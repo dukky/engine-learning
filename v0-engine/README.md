@@ -1,0 +1,131 @@
+# v0-engine
+
+A small, readable chess engine written in Rust with **no external dependencies**.
+It is meant to be studied: each file covers one classic chess-engine idea, and
+the code favours clarity over cleverness.
+
+It is based on the ideas (and reuses the tuned piece-square tables) of
+[`stockfish-challenge`](../../stockfish-challenge) (Rustduck), but strips away
+almost all of its complexity. The goal is to keep a useful amount of playing
+strength while making every part easy for a programmer who is new to chess
+programming to follow.
+
+## Quick start
+
+```bash
+cargo build --release
+printf 'uci\nisready\nposition startpos\ngo depth 5\nquit\n' | ./target/release/v0-engine
+```
+
+Run the tests (perft move-generation checks, hash checks, evaluation checks):
+
+```bash
+cargo test
+```
+
+Play it in a UCI chess GUI (Cute Chess, Arena, En Croissant, Banksia, ...) by
+pointing the GUI at `target/release/v0-engine`.
+
+## What to read, in order
+
+| File | What it teaches |
+|---|---|
+| `src/types.rs` | Squares (`a1 = 0` ... `h8 = 63`), colours, pieces, moves, castling rights |
+| `src/board.rs` | Position state, FEN parsing, `make_move`, attack detection, legal moves, perft |
+| `src/movegen.rs` | Pseudo-legal move generation for every piece, en passant, castling, promotions |
+| `src/zobrist.rs` | Zobrist hashing: a 64-bit fingerprint of a position |
+| `src/eval.rs` | Static evaluation: material + piece-square tables, pawn structure, rook files, king shield, mobility |
+| `src/psqt.rs` | Tuned middlegame/endgame piece-square tables (reused from Rustduck) |
+| `src/tt.rs` | Transposition table: cache of searched positions |
+| `src/search.rs` | Iterative deepening, negamax/alpha-beta, quiescence, move ordering, pruning |
+| `src/main.rs` | UCI protocol loop and command handling |
+
+### The big ideas in one page
+
+1. **Board representation.** A plain `[Option<Piece>; 64]` array. No bitboards,
+   no incremental evaluation accumulators. Squares are numbered so that
+   `sq / 8` is the rank and `sq % 8` is the file.
+2. **Copy-make.** `Board::make_move` returns a new `Board` instead of mutating
+   one and building an `Undo` record. Copying ~100 bytes per node is a little
+   slower than make/unmake, but it is dramatically easier to trust.
+3. **Move generation.** First generate *pseudo-legal* moves (ignoring whether
+   our own king is left in check), then play each one on a copy and discard it
+   if our king is attacked. Simple and correct.
+4. **Hashing.** Every piece/square, castling right, en passant file and the side
+   to move have a random 64-bit Zobrist key. Hashing is updated with a few XORs
+   in `make_move`; `compute_hash` recomputes it from scratch and is used as a
+   test oracle.
+5. **Evaluation.** Piece-square tables (folded with material) are tapered
+   between middlegame and endgame values using the amount of material left.
+   On top of that: bishop pair, doubled/isolated/passed pawns, rooks on open
+   files and the seventh rank, a simple pawn shield, mobility, and basic
+   endgame mop-up.
+6. **Search.** Negamax alpha-beta with iterative deepening. At depth zero,
+   quiescence search keeps looking at captures and promotions so the engine
+   does not stop in the middle of a tactical sequence.
+7. **Search helpers.** Transposition table, principal variation search, MVV-LVA
+   capture ordering, killer moves, history heuristic, null-move pruning,
+   reverse futility pruning, late-move reductions and check extensions.
+8. **UCI.** The engine reads `position`, `go`, `setoption`, etc. from stdin and
+   prints `info` lines and `bestmove` on stdout.
+
+## UCI options and extra commands
+
+Options:
+
+- `Hash` (spin, default 32 MB, 1..1024)
+- `Clear Hash` (button)
+
+Besides standard UCI commands, these are handy while learning:
+
+```text
+position startpos
+d                     # print the board
+eval                  # static evaluation from the side to move
+perft 4               # count leaf nodes at depth 4
+divide 3              # perft split by root move
+```
+
+## What was kept from the base engine
+
+- Tuned middlegame/endgame piece-square tables (`src/psqt.rs`)
+- Several evaluation weights and ideas from Rustduck's handcrafted evaluation
+  (bishop pair, pawn structure, passed pawns, rook files, king shield, mop-up)
+- The core search feature set: alpha-beta, iterative deepening, transposition
+  table, quiescence, PVS, LMR, null-move pruning, killers, history
+- Basic UCI behaviour
+
+## What was removed to make it easy to learn
+
+- NNUE neural-network evaluation and all SIMD kernels
+- Bitboard board representation and incremental evaluation accumulators
+- Make/unmake with undo records (replaced by copy-make)
+- Syzygy tablebases
+- Opening book and book styles
+- Multi-threading / Lazy SMP
+- Evaluation cache, correction history, continuation history, SEE, ProbCut,
+  singular extensions, aspiration windows, cycle detection
+- Datagen, tuning tools, SPSA tunables, NNUE trainers
+- Benchmark/freeze/CI scripts and engine-specific workflow tooling
+
+## Rough strength
+
+This is not a tuned rating, just a sanity check at 50 ms per move against
+Stockfish's `UCI_LimitStrength`: it beat `UCI_Elo=1500` 7.5/8 and scored 3.5/8
+against `UCI_Elo=2000` in small local matches. That puts it roughly in the
+1900-2000 range on that scale; the sample is tiny.
+
+## Ideas for v1
+
+- Static exchange evaluation (SEE) to prune losing captures and improve ordering
+- Better king safety (attackers near the king, open files)
+- More pawn-structure terms (connected, backward, candidate passers)
+- Aspiration windows around the previous iteration's score
+- More thorough repetition / fifty-move handling in the transposition table
+- Optional small opening book or probe for analysis tools
+- A simple fixed-position benchmark command
+
+## License
+
+Apache License 2.0 (see `LICENSE`). Piece-square tables and evaluation ideas
+come from Rustduck (`stockfish-challenge`), which is also Apache-2.0.
