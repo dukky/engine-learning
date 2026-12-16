@@ -59,7 +59,12 @@ cargo run --release -- --fen "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1" --sims 64
 cargo run --release -- --moves "e2e4 e7e5" --sims 256 --top 8
 cargo run --release -- --selfplay 12 --sims 64
 cargo run --release -- --net ../policy-net/out/smoke-policy.rdpol --sims 256
+cargo run --release --bin gumbel_uci -- --sims 128   # UCI on stdin/stdout
 ```
+
+`gumbel_uci` is a minimal UCI wrapper for fastchess (`Sims`,
+`MaxConsidered`, `GumbelScale`, `ValueScaleCp`, `PolicyNet` options; fixed
+sims per move, ignores the clock).
 
 Options: `--sims`, `--m`, `--gumbel-scale`, `--seed`, `--net`, `--value-scale`,
 `--selfplay`, `--top`, `--puct-interior`, `--cpuct`.
@@ -83,6 +88,20 @@ and the top root edges (`visits`, `visit%`, `q`, `prior`, `improved`).
 Note: with a uniform prior and only a static value, the search's move quality
 is weak by design (it is a Gumbel MCTS harness, not a strong engine).
 
+## Rough strength (16 Dec 2026)
+
+A tiny ladder (16 games per anchor per budget, `ladder/`) against the weak
+CCRL Blitz 1CPU anchors from the eval-only session — Pasteque 0.0.0 (350),
+Monchester 1.0 (565), Algae 1.1 (743), Megalodon 1.1.0 (935), Quokka 2.1
+(1277), fixed sims per move, handcrafted value + uniform policy, no net:
+logistic MLE gives **~230 / 280 / 320 Elo at 64 / 256 / 1024 sims** (95% CI
+about +-110-130 over 75-76 clean games per budget, excluding the doubtful
+Minnow anchor; ~350-440 if included). The bottom anchors are mutually
+inconsistent (75% vs Pasteque 350, but 0/16 vs Monchester/Algae/Quokka); treat
+it as a band. 16x sims bought only ~+90 Elo, and 1024 sims is only ~30 ms/move
+against the anchors' ~200 ms/move at 2+0.1, so this is not equal time.
+See `ladder/README.md` for the table and method.
+
 ## Files
 
 - `src/mcts.rs` — tree, root/interior selection, qtransform, `Config`, tests.
@@ -91,6 +110,8 @@ is weak by design (it is a Gumbel MCTS harness, not a strong engine).
 - `src/main.rs` — CLI demo (`--fen`, `--moves`, `--selfplay`, `--net`).
 - `src/bin/policy_check.rs` — prints logits for parity tests
   (`tests/rust_parity.py` in `../policy-net`).
+- `src/bin/gumbel_uci.rs` — minimal UCI wrapper for match ladders.
+- `ladder/` — fastchess driver, analysis script and the strength table.
 
 ## Limits / next steps
 
