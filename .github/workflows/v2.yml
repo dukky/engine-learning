@@ -4,10 +4,14 @@ on:
   push:
     paths:
       - "v2-engine/**"
+      - "v1-engine/**"
+      - "tools/**"
       - ".github/workflows/v2.yml"
   pull_request:
     paths:
       - "v2-engine/**"
+      - "v1-engine/**"
+      - "tools/**"
       - ".github/workflows/v2.yml"
   workflow_dispatch:
 
@@ -30,3 +34,48 @@ jobs:
         run: cargo build --release
       - name: Show selected SIMD kernel set
         run: printf 'simd\nquit\n' | ./target/release/v2-engine
+
+  games:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build v1
+        run: cargo build --release --manifest-path v1-engine/Cargo.toml
+      - name: Build v2
+        run: cargo build --release --manifest-path v2-engine/Cargo.toml
+      - name: Show selected SIMD kernel set
+        run: printf 'simd\nquit\n' | ./v2-engine/target/release/v2-engine
+      - name: Run v2 vs v1 match (64 games, 50 ms)
+        env:
+          GAUNTLET_REFEREE: ${{ github.workspace }}/v2-engine/target/release/v2-engine
+        run: |
+          python3 tools/gauntlet.py \
+            --engine-a "$GITHUB_WORKSPACE/v2-engine/target/release/v2-engine" \
+            --engine-a-name v2 \
+            --engine-b "$GITHUB_WORKSPACE/v1-engine/target/release/v1-engine" \
+            --engine-b-name v1 \
+            --games 64 --movetime 50 --max-plies 200 --parallel 4 \
+            --openings-file tools/openings.txt \
+            --jsonl v2-vs-v1.jsonl | tee v2-vs-v1.log
+      - name: Summarise match
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json, sys
+          rows = [json.loads(line) for line in open("v2-vs-v1.jsonl") if line.strip()]
+          end = next(r for r in reversed(rows) if r.get("event") == "run_end")
+          print("## v2 vs v1 on x86-64 CI")
+          print()
+          print(f"- W/D/L: {end['wins']}/{end['draws']}/{end['losses']}")
+          print(f"- Score: {end['score_pct']:.1f}%")
+          print(f"- Approx Elo diff: {end['approx_elo_diff']:+.1f} ({end['approx_elo_ci_low']:+.1f} .. {end['approx_elo_ci_high']:+.1f})")
+          if end["score_frac"] < 0.5:
+              sys.exit("v2 did not outperform v1; SIMD path may be broken")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: v2-vs-v1-match
+          path: |
+            v2-vs-v1.jsonl
+            v2-vs-v1.log
