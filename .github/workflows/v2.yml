@@ -1,0 +1,32 @@
+name: v2-engine
+
+on:
+  push:
+    paths:
+      - "v2-engine/**"
+      - ".github/workflows/v2.yml"
+  pull_request:
+    paths:
+      - "v2-engine/**"
+      - ".github/workflows/v2.yml"
+  workflow_dispatch:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-13, macos-14]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: v2-engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tests (SIMD parity, perft, incremental NNUE)
+        run: cargo test --release
+      - name: Build
+        run: cargo build --release
+      - name: Show selected SIMD kernel set
+        run: printf 'simd\nquit\n' | ./target/release/v2-engine
