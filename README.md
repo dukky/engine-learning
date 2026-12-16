@@ -6,6 +6,9 @@ ideas in `../stockfish-challenge`.
 - [`v0-engine/`](v0-engine/README.md) — a small, readable UCI chess engine in
   Rust with no dependencies: array board, clear move generation, handcrafted
   evaluation, alpha-beta search and transposition table.
+- [`v1-engine/`](v1-engine/README.md) — the next step up: bitboards for fast
+  move generation and a small NNUE neural-network evaluator with incremental
+  accumulators, while keeping the clear v0-style search and UCI layer.
 - [`experiments/`](experiments/README.md) — research experiments built on the
   engine: Gumbel AlphaZero/MuZero tree search (`gumbel-mcts/`) and a tiny
   policy-net pipeline with label generation, trainers and Rust inference
