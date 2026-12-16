@@ -12,23 +12,14 @@
 //!   * `tt.rs`     - transposition table
 //!   * `psqt.rs`   - tuned piece-square tables
 
-mod board;
-mod eval;
-mod movegen;
-mod psqt;
-mod search;
-mod tt;
-mod types;
-mod zobrist;
-
 use std::io::{self, BufRead, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 
-use board::Board;
-use search::{Search, SearchLimits};
-use tt::TranspositionTable;
+use v0_engine::board::Board;
+use v0_engine::search::{Search, SearchLimits};
+use v0_engine::tt::TranspositionTable;
 
 /// Set by the input thread when the GUI sends `stop` during a search.
 static STOP: AtomicBool = AtomicBool::new(false);

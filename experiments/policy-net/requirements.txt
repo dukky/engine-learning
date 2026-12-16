@@ -1,0 +1,5 @@
+numpy>=2.0
+python-chess>=1.10
+
+# Optional, for train_torch.py (desktop GPU):
+# torch>=2.0

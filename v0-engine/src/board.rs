@@ -445,6 +445,65 @@ impl Board {
     pub fn parse_uci_move(&self, text: &str) -> Option<Move> {
         self.legal_moves().iter().find(|mv| mv.to_uci() == text)
     }
+
+    /// Export the position as a FEN string (the inverse of `from_fen`).
+    pub fn to_fen(&self) -> String {
+        let mut s = String::new();
+        for rank in (0..8).rev() {
+            let mut empty = 0;
+            for file in 0..8 {
+                match self.squares[rank * 8 + file] {
+                    None => empty += 1,
+                    Some(piece) => {
+                        if empty > 0 {
+                            s.push_str(&empty.to_string());
+                            empty = 0;
+                        }
+                        let c = piece.kind.to_char();
+                        s.push(if piece.color == Color::White {
+                            c.to_ascii_uppercase()
+                        } else {
+                            c
+                        });
+                    }
+                }
+            }
+            if empty > 0 {
+                s.push_str(&empty.to_string());
+            }
+            if rank > 0 {
+                s.push('/');
+            }
+        }
+        s.push_str(if self.side_to_move == Color::White {
+            " w "
+        } else {
+            " b "
+        });
+        let mut castling = String::new();
+        if self.castling.white_kingside {
+            castling.push('K');
+        }
+        if self.castling.white_queenside {
+            castling.push('Q');
+        }
+        if self.castling.black_kingside {
+            castling.push('k');
+        }
+        if self.castling.black_queenside {
+            castling.push('q');
+        }
+        s.push_str(if castling.is_empty() { "-" } else { &castling });
+        s.push(' ');
+        s.push_str(
+            &self
+                .en_passant
+                .map(crate::types::square_name)
+                .unwrap_or_else(|| "-".to_string()),
+        );
+        s.push_str(&format!(" {} {}", self.halfmove_clock, self.fullmove_number));
+        s
+    }
 }
 
 impl fmt::Display for Board {
@@ -525,6 +584,16 @@ mod tests {
     #[test]
     fn startpos_move_count() {
         assert_eq!(Board::startpos().legal_moves().len(), 20);
+    }
+
+    #[test]
+    fn to_fen_roundtrip() {
+        assert_eq!(Board::startpos().to_fen(), START_FEN);
+        let board = fen_after_moves(&["e2e4", "d7d5", "e4e5", "f7f6"]);
+        let fen = board.to_fen();
+        let reparsed = Board::from_fen(&fen).unwrap();
+        assert_eq!(reparsed.to_fen(), fen);
+        assert_eq!(reparsed.hash, board.hash);
     }
 
     #[test]

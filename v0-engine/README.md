@@ -26,6 +26,10 @@ cargo test
 Play it in a UCI chess GUI (Cute Chess, Arena, En Croissant, Banksia, ...) by
 pointing the GUI at `target/release/v0-engine`.
 
+The crate also builds as a library (`src/lib.rs`), so the `experiments/`
+crates can reuse the board, move generation, evaluation and search directly.
+`Board::to_fen()` is the inverse of `Board::from_fen()`.
+
 ## What to read, in order
 
 | File | What it teaches |
