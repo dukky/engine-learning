@@ -110,10 +110,18 @@ divide 3              # perft split by root move
 
 ## Rough strength
 
-This is not a tuned rating, just a sanity check at 50 ms per move against
-Stockfish's `UCI_LimitStrength`: it beat `UCI_Elo=1500` 7.5/8 and scored 3.5/8
-against `UCI_Elo=2000` in small local matches. That puts it roughly in the
-1900-2000 range on that scale; the sample is tiny.
+Roughly **1820 Elo** (95% CI 1770–1864) from 400 games at 50 ms per move
+against real CCRL-rated engines: 288 games vs Stash 14 (CCRL 2059, scored
+20.1%), 48 vs Stash 15.3 (2173, 14.6%), 16 vs Rusty Rival 1.0.23 (2218, 0%),
+16 vs Stash 17.0 (2297, 15.6%), 16 vs Tantabus 1.0.2 (2331, 0%), and 16 vs
+Reckless 0.2.0 (2352, 0%). The rating comes from fitting a logistic model to
+those results, with a bootstrap confidence interval.
+
+The anchors are CCRL Blitz ratings, but these games were played at 50 ms per
+move without time-control normalisation, so this is an estimate of strength
+on a CCRL-like scale rather than an official CCRL rating. Small matches against
+Stockfish's `UCI_LimitStrength` were not a reliable absolute scale (that scale
+is not linear and the samples were noisy).
 
 ## Ideas for v1
 
