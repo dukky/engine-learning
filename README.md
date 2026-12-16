@@ -12,6 +12,8 @@ ideas in `../stockfish-challenge`.
 - [`v2-engine/`](v2-engine/README.md) — performance-focused step over v1:
   magic bitboards and SIMD NNUE inference (NEON, AVX2, AVX-512/VNNI with
   runtime dispatch and scalar fallback), with the same search and net scores.
+- [`BENCHMARKS.md`](BENCHMARKS.md) — rough Elo estimates for v0, v1 and v2,
+  and the v2-vs-v1 match run on GitHub Actions.
 - [`experiments/`](experiments/README.md) — research experiments built on the
   engine: Gumbel AlphaZero/MuZero tree search (`gumbel-mcts/`) and a tiny
   policy-net pipeline with label generation, trainers and Rust inference
