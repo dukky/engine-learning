@@ -289,3 +289,57 @@ mod clone_probe {
         println!("plain clone {:.0} ns ({s})", t.elapsed().as_nanos() as f64 / n as f64);
     }
 }
+
+impl Position {
+    /// FEN of the position (placement, side, castling, en passant, clocks).
+    pub fn to_fen(&self) -> String {
+        let b = &self.board;
+        let mut out = String::new();
+        for rank in (0..8).rev() {
+            let mut empty = 0;
+            for file in 0..8 {
+                match b.squares[rank * 8 + file] {
+                    None => empty += 1,
+                    Some(p) => {
+                        if empty > 0 {
+                            out.push_str(&empty.to_string());
+                            empty = 0;
+                        }
+                        let c = match p.kind {
+                            PieceType::Pawn => 'p',
+                            PieceType::Knight => 'n',
+                            PieceType::Bishop => 'b',
+                            PieceType::Rook => 'r',
+                            PieceType::Queen => 'q',
+                            PieceType::King => 'k',
+                        };
+                        out.push(if p.color == Color::White { c.to_ascii_uppercase() } else { c });
+                    }
+                }
+            }
+            if empty > 0 {
+                out.push_str(&empty.to_string());
+            }
+            if rank > 0 {
+                out.push('/');
+            }
+        }
+        out.push(' ');
+        out.push(if b.side_to_move == Color::White { 'w' } else { 'b' });
+        out.push(' ');
+        let mut castle = String::new();
+        for (bit, ch) in [(1u8, 'K'), (2, 'Q'), (4, 'k'), (8, 'q')] {
+            if b.castling & bit != 0 {
+                castle.push(ch);
+            }
+        }
+        out.push_str(if castle.is_empty() { "-" } else { &castle });
+        out.push(' ');
+        match b.en_passant {
+            Some(sq) => out.push_str(&format!("{}{}", (b'a' + sq % 8) as char, sq / 8 + 1)),
+            None => out.push('-'),
+        }
+        out.push_str(&format!(" {} {}", b.halfmove_clock, b.fullmove_number));
+        out
+    }
+}

@@ -202,7 +202,21 @@ const _: () = assert!(std::mem::size_of::<Option<Move>>() == 2);
 
 const NO_SQUARE: u8 = 64;
 
+/// Castling-rights bits kept after a move from or to each square: a1, e1, h1,
+/// a8, e8, h8 clear the rights tied to them (bits: 1 = K, 2 = Q, 4 = k, 8 = q).
+const CASTLE_MASK: [u8; 64] = {
+    let mut t = [0xFFu8; 64];
+    t[0] = !2; // a1: white queenside
+    t[4] = !(1 | 2); // e1: white king
+    t[7] = !1; // h1: white kingside
+    t[56] = !8; // a8: black queenside
+    t[60] = !(4 | 8); // e8: black king
+    t[63] = !4; // h8: black kingside
+    t
+};
+
 #[derive(Copy, Clone, Debug)]
+
 struct Undo {
     captured: Option<Piece>,
     captured_sq: u8,
@@ -331,6 +345,9 @@ struct Board {
     white_king_sq: Option<u8>,
     black_king_sq: Option<u8>,
     eval_acc: EvalAcc,
+    /// True when the handcrafted accumulator is kept up to date (no NNUE attached).
+    /// With NNUE attached the accumulator is not needed, so moves skip it.
+    hce_live: bool,
     bb: bitboard::BoardBB,
     /// NNUE accumulator stack; `None` (the default) costs one branch per
     /// make/undo and leaves the HCE path untouched.
@@ -388,6 +405,7 @@ impl Board {
             white_king_sq: None,
             black_king_sq: None,
             eval_acc: EvalAcc::default(),
+            hce_live: true,
             bb: bitboard::BoardBB::default(),
             nnue: None,
         };
@@ -396,19 +414,25 @@ impl Board {
     }
 
     fn acc_add(&mut self, sq: u8, p: Piece) {
-        self.eval_acc.apply(sq, p, 1);
+        if self.hce_live {
+            self.eval_acc.apply(sq, p, 1);
+        }
         self.bb.toggle(sq, p);
     }
 
     fn acc_remove(&mut self, sq: u8, p: Piece) {
-        self.eval_acc.apply(sq, p, -1);
+        if self.hce_live {
+            self.eval_acc.apply(sq, p, -1);
+        }
         self.bb.toggle(sq, p);
     }
 
     /// `acc_remove(from, p)` + `acc_add(to, p)` in one step.
     #[inline]
     fn acc_shift(&mut self, from: u8, to: u8, p: Piece) {
-        self.eval_acc.shift(from, to, p);
+        if self.hce_live {
+            self.eval_acc.shift(from, to, p);
+        }
         let bits = square_mask(from) | square_mask(to);
         let c = color_index(p.color);
         self.bb.pieces[c][p.kind as usize] ^= bits;
@@ -540,6 +564,10 @@ impl Board {
 
     /// Attach (refreshing from scratch) or detach the NNUE accumulators.
     fn attach_nnue(&mut self, net: Option<std::sync::Arc<nnue::Network>>) {
+        self.hce_live = net.is_none();
+        if self.hce_live {
+            self.eval_acc = self.recompute_eval_acc();
+        }
         self.nnue = net.map(|n| Box::new(nnue::NnueState::new(n, self)));
     }
 
@@ -824,54 +852,9 @@ impl Board {
             }
         }
 
-        match moving_piece.color {
-            Color::White => {
-                if moving_piece.kind == PieceType::King {
-                    self.castling &= !(1 | 2);
-                }
-                if moving_piece.kind == PieceType::Rook {
-                    if mv.from() == 0 {
-                        self.castling &= !2;
-                    }
-                    if mv.from() == 7 {
-                        self.castling &= !1;
-                    }
-                }
-                if let Some(c) = captured {
-                    if c.kind == PieceType::Rook {
-                        if mv.to() == 56 {
-                            self.castling &= !8;
-                        }
-                        if mv.to() == 63 {
-                            self.castling &= !4;
-                        }
-                    }
-                }
-            }
-            Color::Black => {
-                if moving_piece.kind == PieceType::King {
-                    self.castling &= !(4 | 8);
-                }
-                if moving_piece.kind == PieceType::Rook {
-                    if mv.from() == 56 {
-                        self.castling &= !8;
-                    }
-                    if mv.from() == 63 {
-                        self.castling &= !4;
-                    }
-                }
-                if let Some(c) = captured {
-                    if c.kind == PieceType::Rook {
-                        if mv.to() == 0 {
-                            self.castling &= !2;
-                        }
-                        if mv.to() == 7 {
-                            self.castling &= !1;
-                        }
-                    }
-                }
-            }
-        }
+        // Castling rights: a king or rook leaving its home square, or a capture
+        // on a rook's home square, removes the matching rights (one table lookup each).
+        self.castling &= CASTLE_MASK[mv.from() as usize] & CASTLE_MASK[mv.to() as usize];
 
         if self.side_to_move == Color::Black {
             self.fullmove_number += 1;
