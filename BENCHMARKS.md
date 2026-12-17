@@ -24,6 +24,21 @@ The v0, v1 and v2 ratings in the table above come from the engine READMEs
 READMEs record their own games and anchors, but the repository does not record
 a CI run that produced them.
 
+## Search speed (NPS)
+
+Median of three 1.5-second searches from the start position, with
+`tools/nps_bench.py`.
+
+| Platform | v1 NPS | v2 NPS | v2 / v1 |
+|---|---:|---:|---:|
+| x86-64 Linux, `ubuntu-latest` (CI job `nps`, run 50015711428) | 136,155 | 456,919 | 3.36x |
+| Apple Silicon (development machine, `v2-engine/README.md`) | ~304k | ~753k | ~2.5x |
+
+The Apple Silicon row is the earlier local measurement. A local re-run on
+2026-12-17 reproduced it (v1 304,408 and v2 752,929 in one 1.5 s run each). The
+x86 kernel set selected in the `nps` job is not in its log, but the `games` job
+on the same runner image selected `avx512vnni`.
+
 ## How the ratings were made
 
 ### Anchor ratings (v0, v1, v2)

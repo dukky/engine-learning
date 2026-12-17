@@ -165,6 +165,14 @@ On the Apple Silicon development machine, median search speed over three
 set are unchanged, but at a fixed time control the faster evaluator lets v2
 search more nodes and therefore play stronger.
 
+On x86-64, the GitHub Actions `ubuntu-latest` runner (same method: median of
+three 1.5-second runs from the starting position, via `tools/nps_bench.py`,
+job `nps` in `.github/workflows/v2.yml`) gave **136k NPS** for v1 and
+**457k NPS** for v2, a **3.36x** speedup. The x86 speedup is larger than the
+Apple Silicon one. The x86 runner's selected kernel set is not captured in the
+job's log, but the `games` job on the same runner image selected
+`avx512vnni`.
+
 ## Rough strength
 
 Against the same six CCRL-rated anchors and opening book as v1, at 50 ms per
