@@ -453,7 +453,7 @@ impl Board {
         let Some(king_sq) = self.king_square(color) else {
             return st;
         };
-        use crate::bitboard::{DIAG_RAYS, KING_ATTACKS, KNIGHT_ATTACKS, ORTHO_RAYS, PAWN_ATTACKERS};
+        use crate::bitboard::{BETWEEN, EMPTY_BISHOP, EMPTY_ROOK, KING_ATTACKS, KNIGHT_ATTACKS, PAWN_ATTACKERS};
 
         let c = color_index(color);
         let e = 1 - c;
@@ -475,48 +475,24 @@ impl Board {
 
         let diag = bb.pieces[e][2] | bb.pieces[e][4];
         let ortho = bb.pieces[e][3] | bb.pieces[e][4];
-        for (slot_base, rays, sliders) in [(0usize, &DIAG_RAYS, diag), (4usize, &ORTHO_RAYS, ortho)] {
-            if sliders == 0 {
-                continue;
-            }
-            for d in 0..4 {
-                let ray = rays[d][k];
-                if ray & sliders == 0 {
-                    continue;
-                }
-                let first_of = |b: u64| -> usize {
-                    if d < 2 {
-                        b.trailing_zeros() as usize
-                    } else {
-                        63 - b.leading_zeros() as usize
-                    }
-                };
-                let blockers = ray & occ;
-                let b1 = first_of(blockers);
-                let b1_bit = 1u64 << b1;
-                if b1_bit & own == 0 {
-                    if b1_bit & sliders != 0 {
-                        st.check_count += 1;
-                        st.evasion_mask = if st.check_count == 1 {
-                            (ray & !rays[d][b1]) | king_bit
-                        } else {
-                            0
-                        };
-                    }
-                    continue;
-                }
-                let rest = blockers & rays[d][b1];
-                if rest == 0 {
-                    continue;
-                }
-                let b2 = first_of(rest);
-                if (1u64 << b2) & sliders != 0 {
-                    st.pinned |= b1_bit;
-                    st.pin_rays[slot_base + d] = (ray & !rays[d][b2]) | king_bit;
-                }
+        // Enemy sliders on an empty-board line with the king: with nothing
+        // between, a checker; with one own piece between, a pin.
+        let mut snipers = (EMPTY_BISHOP[k] & diag) | (EMPTY_ROOK[k] & ortho);
+        let mut slot = 0;
+        while snipers != 0 {
+            let s = snipers.trailing_zeros() as usize;
+            snipers &= snipers - 1;
+            let line = BETWEEN[k][s];
+            let b = line & occ;
+            if b == 0 {
+                st.check_count += 1;
+                st.evasion_mask = if st.check_count == 1 { line | (1u64 << s) | king_bit } else { 0 };
+            } else if b & (b - 1) == 0 && b & own != 0 {
+                st.pinned |= b;
+                st.pin_rays[slot] = line | (1u64 << s) | king_bit;
+                slot += 1;
             }
         }
-
         st
     }
 

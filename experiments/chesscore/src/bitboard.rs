@@ -165,6 +165,46 @@ pub(crate) static DIAG_RAYS: [[u64; 64]; 4] =
 pub(crate) static ORTHO_RAYS: [[u64; 64]; 4] =
     build_ray_table([(0, 1), (1, 0), (0, -1), (-1, 0)]);
 
+const fn ray_union(t: &[[u64; 64]; 4]) -> [u64; 64] {
+    let mut out = [0u64; 64];
+    let mut sq = 0;
+    while sq < 64 {
+        out[sq] = t[0][sq] | t[1][sq] | t[2][sq] | t[3][sq];
+        sq += 1;
+    }
+    out
+}
+
+/// Bishop and rook attacks on an empty board.
+pub(crate) static EMPTY_BISHOP: [u64; 64] = ray_union(&DIAG_RAYS);
+pub(crate) static EMPTY_ROOK: [u64; 64] = ray_union(&ORTHO_RAYS);
+
+/// Squares strictly between two squares on a common line (else empty).
+pub(crate) static BETWEEN: [[u64; 64]; 64] = {
+    let diag = build_ray_table([(1, 1), (-1, 1), (1, -1), (-1, -1)]);
+    let ortho = build_ray_table([(0, 1), (1, 0), (0, -1), (-1, 0)]);
+    let mut t = [[0u64; 64]; 64];
+    let mut a = 0;
+    while a < 64 {
+        let mut d = 0;
+        while d < 8 {
+            let rays = if d < 4 { &diag } else { &ortho };
+            let ray = rays[d % 4][a];
+            let mut b = 0;
+            while b < 64 {
+                if ray & (1u64 << b) != 0 {
+                    // Squares on the ray from a, minus those from b onwards.
+                    t[a][b] = ray & !rays[d % 4][b] & !(1u64 << b);
+                }
+                b += 1;
+            }
+            d += 1;
+        }
+        a += 1;
+    }
+    t
+};
+
 /// Magic-bitboard slider lookup ("plain" magics). Multipliers were found
 /// offline with a fixed-seed search; the attack table itself is built at
 /// compile time, so there is no runtime init and no lazy-init check.
