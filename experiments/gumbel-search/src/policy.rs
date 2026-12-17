@@ -17,8 +17,8 @@
 use std::fs;
 use std::path::Path;
 
-use crate::board::Board;
-use crate::types::Move;
+use chesscore::Position as Board;
+use chesscore::Move;
 
 use crate::mcts::{EvalOut, Evaluator};
 
@@ -33,19 +33,14 @@ pub const N_OUT: usize = 128;
 /// For each piece: 0=own/1=opponent relative to side to move, kind
 /// 0=Pawn..5=King, square a1=0..h8=63. Index = rel*384 + kind*64 + sq.
 pub fn features(board: &Board) -> Vec<usize> {
-    let mut out = Vec::with_capacity(32);
-    for (sq, cell) in board.squares.iter().enumerate() {
-        if let Some(piece) = cell {
-            let rel = if piece.color == board.side_to_move {
-                0usize
-            } else {
-                1usize
-            };
-            let idx = rel * 384 + piece.kind.index() * 64 + sq;
-            out.push(idx);
-        }
-    }
-    out
+    let stm = board.side_to_move();
+    board
+        .pieces()
+        .map(|(sq, color, kind)| {
+            let rel = if color == stm { 0usize } else { 1usize };
+            rel * 384 + chesscore::position::kind_index(kind) * 64 + sq as usize
+        })
+        .collect()
 }
 
 pub struct PolicyNet {
@@ -217,7 +212,7 @@ impl PolicyNet {
         let out = self.logits(board);
         moves
             .iter()
-            .map(|mv| out[mv.from as usize] + out[N_OUT_HALF + mv.to as usize])
+            .map(|mv| out[mv.from() as usize] + out[N_OUT_HALF + mv.to() as usize])
             .collect()
     }
 }
@@ -283,7 +278,7 @@ impl<'a> crate::mcts::BatchEvaluator for NetBatch<'a> {
                 let logits = r
                     .moves
                     .iter()
-                    .map(|mv| out[mv.from as usize] + out[N_OUT_HALF + mv.to as usize])
+                    .map(|mv| out[mv.from() as usize] + out[N_OUT_HALF + mv.to() as usize])
                     .collect();
                 let cp = r.board.evaluate() as f32;
                 crate::mcts::EvalOut {

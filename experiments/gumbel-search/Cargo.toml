@@ -1,0 +1,12 @@
+[package]
+name = "gumbel-search"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Batched Gumbel MCTS and policy-net inference on top of chesscore"
+
+[dependencies]
+chesscore = { path = "../chesscore" }
+
+[profile.release]
+opt-level = 3

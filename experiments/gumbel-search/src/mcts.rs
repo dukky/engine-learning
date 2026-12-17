@@ -24,8 +24,8 @@
 
 use std::time::Instant;
 
-use crate::board::Board;
-use crate::types::Move;
+use chesscore::Position as Board;
+use chesscore::Move;
 
 const EPSILON: f32 = 1e-8;
 const LOW_LOGIT: f32 = -1e9;
@@ -411,8 +411,8 @@ impl Tree {
     /// Create a node. Returns `true` if it needs an evaluation (the caller must
     /// `fill_node` it); terminal and draw nodes are complete immediately.
     fn begin_node(&mut self, board: Board) -> bool {
-        let legal: Vec<Move> = board.legal_moves().iter().collect();
-        let draw_by_rule = board.halfmove_clock >= 100 || board.insufficient_material();
+        let legal: Vec<Move> = board.legal_moves();
+        let draw_by_rule = board.halfmove_clock() >= 100 || board.insufficient_material();
         let (node, needs_eval) = if legal.is_empty() {
             (
                 Node {
@@ -502,7 +502,7 @@ impl Tree {
 
             // Expand the child node; its evaluation comes back through `supply`.
             let mv = self.nodes[node_idx].edges[edge_idx].mv;
-            let child_board = self.nodes[node_idx].board.make_move(mv);
+            let child_board = self.nodes[node_idx].board.play(mv);
             let needs_eval = self.begin_node(child_board);
             let child_idx = self.nodes.len() - 1;
             self.nodes[node_idx].children[edge_idx] = child_idx;
@@ -712,7 +712,7 @@ pub fn search_one(cfg: Config, root: &Board, eval: &dyn Evaluator) -> SearchRepo
 
 /// Terminal value from the side-to-move perspective: mated = -1, stalemate = 0.
 fn terminal_value(board: &Board) -> f32 {
-    if board.is_in_check(board.side_to_move) {
+    if board.is_in_check() {
         -1.0
     } else {
         0.0
@@ -778,8 +778,7 @@ pub fn uniform_random_logits(num_actions: usize, seed: u64) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::Color;
-
+    
     fn mate_in_one_board() -> Board {
         // Black king g8, pawns f7 g7 h7; white rook a1, king g1, pawns f2 g2 h2.
         // 1.Ra8# is checkmate.
@@ -818,11 +817,11 @@ mod tests {
         };
         let report = search_one(cfg, &board, &evaluator);
         let best = report.best_move.expect("a move");
-        assert_eq!(best.to_uci(), "a1a8", "found {}", best.to_uci());
+        assert_eq!(Board::uci(best), "a1a8", "found {}", Board::uci(best));
         let ra8 = report
             .edges
             .iter()
-            .find(|e| e.mv.to_uci() == "a1a8")
+            .find(|e| Board::uci(e.mv) == "a1a8")
             .unwrap();
         assert!(ra8.visits > 0);
         assert!(ra8.q_value > 0.9, "q = {}", ra8.q_value);
@@ -831,10 +830,10 @@ mod tests {
     #[test]
     fn after_ra8_is_checkmate_terminal() {
         let board = mate_in_one_board();
-        let mv = board.parse_uci_move("a1a8").expect("legal");
-        let after = board.make_move(mv);
+        let mv = board.parse_uci("a1a8").expect("legal");
+        let after = board.play(mv);
         assert!(after.legal_moves().is_empty());
-        assert!(after.is_in_check(Color::Black));
+        assert!(after.is_in_check());
         assert_eq!(terminal_value(&after), -1.0);
     }
 
@@ -861,7 +860,7 @@ mod tests {
             .find(|e| e.mv == best)
             .map(|e| e.q_value)
             .unwrap_or(0.0);
-        assert!(q_best > 0.3, "q_best = {q_best} for {}", best.to_uci());
+        assert!(q_best > 0.3, "q_best = {q_best} for {}", Board::uci(best));
     }
 
     #[test]
@@ -882,13 +881,13 @@ mod tests {
     }
 
     /// Throughput: one tree at a time with the scalar net vs 16 trees in
-    /// lockstep with the batched net. Needs `COUSIN_NET=/path/to/net.rdpol`.
+    /// lockstep with the batched net. Needs `GUMBEL_NET=/path/to/net.rdpol`.
     /// Run with `cargo test --release -- --ignored --nocapture bench_lockstep`.
     #[test]
     #[ignore]
     fn bench_lockstep() {
-        let Ok(path) = std::env::var("COUSIN_NET") else {
-            println!("set COUSIN_NET to a .rdpol file");
+        let Ok(path) = std::env::var("GUMBEL_NET") else {
+            println!("set GUMBEL_NET to a .rdpol file");
             return;
         };
         let net = crate::policy::PolicyNet::load(&path).expect("load net");
@@ -902,8 +901,8 @@ mod tests {
             .map(|i| {
                 let mut b = Board::startpos();
                 for _ in 0..(i % 4) {
-                    let mv = b.legal_moves().iter().next().unwrap();
-                    b = b.make_move(mv);
+                    let mv = *b.legal_moves().first().unwrap();
+                    b = b.play(mv);
                 }
                 b
             })
