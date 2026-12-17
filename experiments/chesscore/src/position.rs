@@ -40,7 +40,9 @@ impl Position {
     /// All legal moves in the position.
     pub fn legal_moves(&self) -> Vec<Move> {
         let mut b = self.board.clone();
-        let mut buf = Vec::with_capacity(64);
+        // The generator reserves room for the maximum move count; asking for
+        // it here saves a realloc per call.
+        let mut buf = Vec::with_capacity(256);
         b.generate_legal_moves(false, &mut buf);
         buf
     }
@@ -48,7 +50,9 @@ impl Position {
     /// Legal moves, generated in place (no board copy). Make/unmake restores
     /// the board, so `self` is unchanged afterwards.
     pub fn legal_moves_mut(&mut self) -> Vec<Move> {
-        let mut buf = Vec::with_capacity(64);
+        // The generator reserves room for the maximum move count; asking for
+        // it here saves a realloc per call.
+        let mut buf = Vec::with_capacity(256);
         self.board.generate_legal_moves(false, &mut buf);
         buf
     }
@@ -174,15 +178,22 @@ impl Position {
         if depth == 0 {
             return 1;
         }
-        let mut moves = Vec::with_capacity(64);
-        self.legal_moves_into(&mut moves);
+        // One move buffer per ply, allocated once: a fresh Vec per node cost
+        // about a third of bulk-perft time in malloc/realloc/free.
+        let mut bufs: Vec<Vec<Move>> = (0..depth).map(|_| Vec::with_capacity(256)).collect();
+        self.perft_with(depth, &mut bufs)
+    }
+
+    fn perft_with(&mut self, depth: u32, bufs: &mut [Vec<Move>]) -> u64 {
+        let (moves, rest) = bufs.split_first_mut().expect("one buffer per ply");
+        self.legal_moves_into(moves);
         if depth == 1 {
             return moves.len() as u64;
         }
         let mut nodes = 0;
-        for mv in moves {
+        for &mv in moves.iter() {
             let u = self.make(mv);
-            nodes += self.perft(depth - 1);
+            nodes += self.perft_with(depth - 1, rest);
             self.unmake(mv, u);
         }
         nodes
