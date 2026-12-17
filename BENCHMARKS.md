@@ -11,6 +11,7 @@ ratings. Treat every Elo figure as an estimate with wide error bars.
 | v0-engine | ~1820 | 1770 .. 1864 | Matches vs CCRL-rated anchors (not run in CI) | 400 | 50 ms/move |
 | v1-engine | ~2810 | 2766 .. 2858 | Matches vs CCRL-rated anchors (not run in CI) | 192 | 50 ms/move |
 | v2-engine | ~2970 | 2927 .. 3019 | Matches vs CCRL-rated anchors (not run in CI) | 192 | 50 ms/move |
+| v2-engine, AVX-512 (CI) | 2954 | 2900 .. 3009 | CI anchored job (`anchored-elo.yml`, run 50016999511), `avx512vnni` | 192 | 50 ms/move |
 
 Head-to-head, GitHub Actions (x86-64 Linux, `ubuntu-latest`, AVX-512/VNNI):
 

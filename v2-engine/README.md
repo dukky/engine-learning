@@ -195,6 +195,13 @@ as losses for Inanis. As with v1, anchor ratings are CCRL Blitz ratings and
 these games were played at 50 ms per move without time-control normalisation,
 so this is a CCRL-like estimate rather than an official rating.
 
+Re-run in CI on `ubuntu-latest` with the AVX-512/VNNI kernel (`avx512vnni`), the
+same six anchors at a fixed 50 ms per move (32 games each, 192 games total,
+`.github/workflows/anchored-elo.yml`, `tools/fit_anchored_elo.py`): v2 scored
+**2954 Elo** (95% CI 2900–3009). This agrees with the local estimate above. The
+fit uses fixed CCRL Blitz anchor ratings and a binomial Fisher interval, so the
+interval is approximate.
+
 ## Strength progression
 
 | Engine | Main change | Anchored Elo (50 ms/move) | Gain vs previous stage |
