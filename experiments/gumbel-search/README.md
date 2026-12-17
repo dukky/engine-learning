@@ -16,16 +16,20 @@ Gumbel MCTS on the chess core, with a batched policy net, a UCI front end
   vs v1. 5000 nodes: 0-1-19 vs v0, 0-20 vs v1. Random mover: 17-3-0.
   Logs: `match/` runs in `/private/tmp` scratch (not kept); rerun with the
   commands below.
-- Value: NNUE from Rustduck (trained for alpha-beta, not for search).
+- Value: NNUE from Rustduck (trained for alpha-beta, not for search). Predicts
+  game results well after the opening (AUC 0.91 overall, 0.70 in plies 0-20).
 - Policy: trained on 579k Rustduck labels at 1000 nodes (17.2% top-1 on held-out
   positions; 5.9% for capture-first ordering, 4.7% uniform).
 
 ## Next steps, in order
 
-1. **Is the value any good for this search?** Measure how well the NNUE value
-   predicts the result of the games played, by ply (AUC and calibration, from
-   the match logs). If it is near chance, the value is the bottleneck. Owner:
-   this step is laptop-cheap. Done criterion: a number per game phase.
+1. **Is the value any good for this search?** DONE (17 Dec). `match/value_check.py`
+   on 6,798 logged positions (800 and 5000 nodes, v0 and v1): AUC 0.91 overall;
+   0.70 for plies 0-20, 0.94 for 20-40, 0.995 for 40-80. The value is informative,
+   so it is not chance-level. Caveat: outcome labels are hindsight, so late-game
+   AUC is flattered; the opening number (0.70) is the one that matters for choices.
+   Next diagnosis, before step 2: does the policy's top move match the move the
+   eventual winner played, by ply? If the policy is the weak part, steps 3-4 move up.
 2. **Search-generated targets.** Record, for each position in self-play at a
    fixed node budget, the root visit distribution and the game result. This is
    the data a value head and a policy trained on search targets need. Compute:

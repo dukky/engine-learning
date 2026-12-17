@@ -156,7 +156,8 @@ def main():
                 losses += res_a == 0.0
                 if log:
                     log.write(json.dumps({"game": games, "opening": i, "a_white": a_white,
-                                          "res_a": res_a, "reason": reason, "moves": moves}) + "\n")
+                                          "start": op[0], "res_a": res_a, "reason": reason,
+                                          "moves": moves}) + "\n")
                     log.flush()
             s = score / games
             d, h = elo(s, games)
