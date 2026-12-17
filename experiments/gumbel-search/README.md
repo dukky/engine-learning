@@ -28,12 +28,19 @@ Gumbel MCTS on the chess core, with a batched policy net, a UCI front end
    0.70 for plies 0-20, 0.94 for 20-40, 0.995 for 40-80. The value is informative,
    so it is not chance-level. Caveat: outcome labels are hindsight, so late-game
    AUC is flattered; the opening number (0.70) is the one that matters for choices.
-   Next diagnosis, before step 2: does the policy's top move match the move the
-   eventual winner played, by ply? If the policy is the weak part, steps 3-4 move up.
-2. **Search-generated targets.** Record, for each position in self-play at a
-   fixed node budget, the root visit distribution and the game result. This is
-   the data a value head and a policy trained on search targets need. Compute:
-   desktop CPU after its jobs, or CI for a small run (no bulk generation on CI).
+   Policy diagnosis (done, `match/policy_check.py`): the policy's top move is the
+   winner's move 21% of the time in plies 0-20 (chance 3%), but only 8% in 20-40 and
+   6% in 40-80 (mean rank 14-16 of about 30). The policy is weak in the middlegame,
+   where most decisions are made, so steps 3-4 move up.
+2. **Search-generated targets.** DONE (17 Dec, laptop CPU). `src/bin/selfplay_targets.rs`:
+   2,100 self-play games at 800 simulations per move (6 processes, 6 random opening
+   plies), 368,719 positions with root visit counts, root value and result, in
+   `data/` (gitignored, 136 MB). Results: 86k wins, 85k losses, 197k draws. Draws
+   dominate: 81k positions end at the 300-ply cap, 69k in insufficient material,
+   46k by the 50-move rule. Search root value AUC vs result: 0.854.
+   Consequence: the targets are weighted towards dead draws; before training, either
+   filter positions (drop the fully drawn endgames) or raise the ply cap and add
+   adjudication. Step 3 starts with that decision.
 3. **Value head** on the shared trunk or on its own, trained on those targets.
    Gate: beats the NNUE value on held-out search positions (AUC or log loss),
    before any match.
