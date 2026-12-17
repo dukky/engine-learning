@@ -211,12 +211,19 @@ impl MoveSink {
     }
 }
 
-/// Pawn moves generated set-wise (whole-bitboard shifts) instead of pawn by
-/// pawn. `false` restores the per-pawn loop (kept for A/B measurement).
-const SETWISE_PAWNS: bool = true;
-
 const NOT_A_FILE: u64 = 0xfefe_fefe_fefe_fefe;
 const NOT_H_FILE: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+
+/// Push one move from `from` to each square of `targets`.
+#[inline(always)]
+fn emit_from(sink: &mut MoveSink, from: u8, mut targets: u64) {
+    let base = 0x8000 | from as u16;
+    while targets != 0 {
+        let to = targets.trailing_zeros() as u16;
+        targets &= targets - 1;
+        sink.push(Move::from_raw(base | (to << 6)));
+    }
+}
 
 /// Push one move per square of `targets`, the origin being `to - delta`
 /// (`delta` is the signed square offset of the move), with move-kind bits
@@ -345,6 +352,74 @@ fn gen_pawns_setwise(
     }
 }
 
+/// Castling moves for a king on its home square `sq` (not in check, the
+/// side holds at least one right). The transit and destination squares are
+/// tested with the king lifted: a slider reaching them through the king's
+/// square would also attack the king, which is not in check, so this equals
+/// the test over the real occupancy (and the old repeat of the destination
+/// test with the king lifted is not needed). Out of line: rarely productive.
+#[inline(never)]
+fn gen_castling(board: &Board, sq: u8, base: u8, k_bit: u8, q_bit: u8, occ_no_king: u64, sink: &mut MoveSink) {
+    let us = board.side_to_move;
+    let c = color_index(us);
+    let enemy = us.opposite();
+    let bb = &board.bb;
+    let occ = bb.occ_all();
+    let rights = board.castling;
+    let rook = bb.pieces[c][3];
+    let safe = |to: u8| !is_square_attacked_occ(board, to, enemy, occ_no_king);
+    if rights & k_bit != 0
+        && rook & (1u64 << (base + 7)) != 0
+        && occ & (0b0110_0000u64 << base) == 0
+        && safe(base + 5)
+        && safe(base + 6)
+    {
+        sink.push(Move::new(sq, base + 6, None, false, true));
+    }
+    if rights & q_bit != 0
+        && rook & (1u64 << base) != 0
+        && occ & (0b0000_1110u64 << base) == 0
+        && safe(base + 3)
+        && safe(base + 2)
+    {
+        sink.push(Move::new(sq, base + 2, None, false, true));
+    }
+}
+
+/// Legal king moves (each destination tested with the king lifted off the
+/// board, so sliders x-ray through its square) and castling.
+#[inline(always)]
+fn gen_king_moves(board: &Board, captures_only: bool, st: &LegalState, target_mask: u64, sink: &mut MoveSink) {
+    use crate::bitboard::KING_ATTACKS;
+
+    let us = board.side_to_move;
+    let bb = &board.bb;
+    let kings = bb.pieces[color_index(us)][5];
+    if kings == 0 {
+        return;
+    }
+    let sq = kings.trailing_zeros() as u8;
+    let enemy = us.opposite();
+    let occ_no_king = bb.occ_all() & !kings;
+    let mut targets = KING_ATTACKS[sq as usize] & target_mask;
+    while targets != 0 {
+        let to = targets.trailing_zeros() as u8;
+        targets &= targets - 1;
+        if !is_square_attacked_occ(board, to, enemy, occ_no_king) {
+            sink.push(Move::new(sq, to, None, false, false));
+        }
+    }
+    // Castling never leaves check (the check test replaces an attack test
+    // of the king's square).
+    if captures_only || st.check_count != 0 {
+        return;
+    }
+    let (base, k_bit, q_bit) = if us == Color::White { (0u8, 1u8, 2u8) } else { (56, 4, 8) };
+    if board.castling & (k_bit | q_bit) != 0 && sq == base + 4 {
+        gen_castling(board, sq, base, k_bit, q_bit, occ_no_king, sink);
+    }
+}
+
 /// Legal move generation: the same moves as `generate_pseudo_moves`
 /// followed by the legality filter (pawn moves come in a different order), with the
 /// check/pin masks applied per piece instead of per move. En passant
@@ -358,108 +433,24 @@ pub(crate) fn generate_legal_moves_fused(
     ep_legal_from: u64,
     moves: &mut Vec<Move>,
 ) {
-    use crate::bitboard::{
-        bishop_attacks, rook_attacks, KING_ATTACKS, KNIGHT_ATTACKS, PAWN_ATTACKERS,
-    };
+    use crate::bitboard::{bishop_attacks, rook_attacks, KNIGHT_ATTACKS};
 
     moves.clear();
     moves.reserve(MAX_LEGAL_MOVES);
     let mut sink = MoveSink { ptr: moves.as_mut_ptr(), len: 0 };
 
-    let us = board.side_to_move;
-    let c = color_index(us);
-    let them_idx = 1 - c;
+    let c = color_index(board.side_to_move);
     let bb = &board.bb;
     let own = bb.occ[c];
-    let them = bb.occ[them_idx];
+    let them = bb.occ[1 - c];
     let occ = own | them;
     let target_mask = if captures_only { them } else { !own };
-
-    let push_move = |out: &mut MoveSink, from: u8, to: u8| {
-        out.push(Move::new(from, to, None, false, false));
-    };
-    let push_promos = |out: &mut MoveSink, from: u8, to: u8| {
-        for promo in [
-            PieceType::Queen,
-            PieceType::Rook,
-            PieceType::Bishop,
-            PieceType::Knight,
-        ] {
-            out.push(Move::new(from, to, Some(promo), false, false));
-        }
-    };
 
     // Double check: only king moves (and en passant, which the caller has
     // already tested via make/undo) can be legal.
     let non_king = st.check_count < 2;
 
-    let ep_bit = board.en_passant.map(|e| 1u64 << e).unwrap_or(0);
-    let promo_from_rank: u8 = if us == Color::White { 6 } else { 1 };
-    let start_rank: u8 = if us == Color::White { 1 } else { 6 };
-
-    if SETWISE_PAWNS {
-        gen_pawns_setwise(board, captures_only, st, ep_legal_from, non_king, &mut sink);
-    }
-
-    let mut pawns = if SETWISE_PAWNS { 0 } else { bb.pieces[c][0] };
-    if captures_only {
-        // Shift enemy targets back one rank to find possible sources.
-        // Keep promotion pushes and the separately validated EP sources.
-        let targets = if us == Color::White { them >> 8 } else { them << 8 };
-        let sources = ((targets & 0xfefe_fefe_fefe_fefe) >> 1)
-            | ((targets & 0x7f7f_7f7f_7f7f_7f7f) << 1);
-        pawns &= sources | ep_legal_from | (0xffu64 << (8 * promo_from_rank));
-    }
-    while pawns != 0 {
-        let sq = pawns.trailing_zeros() as u8;
-        pawns &= pawns - 1;
-        let r = sq / 8;
-        let is_promo = r == promo_from_rank;
-        let allowed = if non_king { st.allowed(sq) } else { 0 };
-
-        if !captures_only {
-            let one = if us == Color::White { sq + 8 } else { sq - 8 };
-            if occ & (1u64 << one) == 0 {
-                if is_promo {
-                    if allowed & (1u64 << one) != 0 {
-                        push_promos(&mut sink, sq, one);
-                    }
-                } else {
-                    if allowed & (1u64 << one) != 0 {
-                        push_move(&mut sink, sq, one);
-                    }
-                    if r == start_rank {
-                        let two = if us == Color::White { sq + 16 } else { sq - 16 };
-                        if occ & (1u64 << two) == 0 && allowed & (1u64 << two) != 0 {
-                            push_move(&mut sink, sq, two);
-                        }
-                    }
-                }
-            }
-        } else if is_promo {
-            // Quiescence move set: a quiet queen promotion is as forcing as
-            // a capture (under-promotions stay out).
-            let one = if us == Color::White { sq + 8 } else { sq - 8 };
-            if occ & (1u64 << one) == 0 && allowed & (1u64 << one) != 0 {
-                sink.push(Move::new(sq, one, Some(PieceType::Queen), false, false));
-            }
-        }
-
-        let attacks = PAWN_ATTACKERS[them_idx][sq as usize];
-        let mut caps = attacks & them & allowed;
-        while caps != 0 {
-            let to = caps.trailing_zeros() as u8;
-            caps &= caps - 1;
-            if is_promo {
-                push_promos(&mut sink, sq, to);
-            } else {
-                push_move(&mut sink, sq, to);
-            }
-        }
-        if attacks & ep_bit != 0 && ep_legal_from & (1u64 << sq) != 0 {
-            sink.push(Move::new(sq, ep_bit.trailing_zeros() as u8, None, true, false));
-        }
-    }
+    gen_pawns_setwise(board, captures_only, st, ep_legal_from, non_king, &mut sink);
 
     if non_king {
         // A pinned knight never has a legal move.
@@ -467,118 +458,27 @@ pub(crate) fn generate_legal_moves_fused(
         while knights != 0 {
             let sq = knights.trailing_zeros() as u8;
             knights &= knights - 1;
-            let mut targets = KNIGHT_ATTACKS[sq as usize] & target_mask & st.evasion_mask;
-            while targets != 0 {
-                let to = targets.trailing_zeros() as u8;
-                targets &= targets - 1;
-                push_move(&mut sink, sq, to);
-            }
+            emit_from(&mut sink, sq, KNIGHT_ATTACKS[sq as usize] & target_mask & st.evasion_mask);
         }
 
-        for kind in [PieceType::Bishop, PieceType::Rook, PieceType::Queen] {
-            let mut sliders = bb.pieces[c][crate::bitboard::kind_index(kind)];
-            while sliders != 0 {
-                let sq = sliders.trailing_zeros() as u8;
-                sliders &= sliders - 1;
-                let attacks = match kind {
-                    PieceType::Bishop => bishop_attacks(sq as usize, occ),
-                    PieceType::Rook => rook_attacks(sq as usize, occ),
-                    _ => bishop_attacks(sq as usize, occ) | rook_attacks(sq as usize, occ),
-                };
-                let mut targets = attacks & target_mask & st.allowed(sq);
-                while targets != 0 {
-                    let to = targets.trailing_zeros() as u8;
-                    targets &= targets - 1;
-                    push_move(&mut sink, sq, to);
-                }
+        let p = &bb.pieces[c];
+        let mut sliders = p[2] | p[3] | p[4];
+        while sliders != 0 {
+            let sq = sliders.trailing_zeros() as u8;
+            let bit = sliders & sliders.wrapping_neg();
+            sliders &= sliders - 1;
+            let mut attacks = 0;
+            if bit & (p[2] | p[4]) != 0 {
+                attacks |= bishop_attacks(sq as usize, occ);
             }
+            if bit & (p[3] | p[4]) != 0 {
+                attacks |= rook_attacks(sq as usize, occ);
+            }
+            emit_from(&mut sink, sq, attacks & target_mask & st.allowed(sq));
         }
     }
 
-    let kings = bb.pieces[c][5];
-    if kings != 0 {
-        let sq = kings.trailing_zeros() as u8;
-        let enemy = us.opposite();
-        // Sliders x-ray through the king's origin square.
-        let occ_no_king = occ & !(1u64 << sq);
-        let mut targets = KING_ATTACKS[sq as usize] & target_mask;
-        while targets != 0 {
-            let to = targets.trailing_zeros() as u8;
-            targets &= targets - 1;
-            if !is_square_attacked_occ(board, to, enemy, occ_no_king) {
-                push_move(&mut sink, sq, to);
-            }
-        }
-
-        if !captures_only {
-            if us == Color::White && sq == 4 {
-                if board.castling & 1 != 0
-                    && board.squares[7]
-                        == Some(Piece {
-                            color: Color::White,
-                            kind: PieceType::Rook,
-                        })
-                    && board.squares[5].is_none()
-                    && board.squares[6].is_none()
-                    && !is_square_attacked(board, 4, Color::Black)
-                    && !is_square_attacked(board, 5, Color::Black)
-                    && !is_square_attacked(board, 6, Color::Black)
-                    && !is_square_attacked_occ(board, 6, enemy, occ_no_king)
-                {
-                    sink.push(Move::new(4, 6, None, false, true));
-                }
-                if board.castling & 2 != 0
-                    && board.squares[0]
-                        == Some(Piece {
-                            color: Color::White,
-                            kind: PieceType::Rook,
-                        })
-                    && board.squares[3].is_none()
-                    && board.squares[2].is_none()
-                    && board.squares[1].is_none()
-                    && !is_square_attacked(board, 4, Color::Black)
-                    && !is_square_attacked(board, 3, Color::Black)
-                    && !is_square_attacked(board, 2, Color::Black)
-                    && !is_square_attacked_occ(board, 2, enemy, occ_no_king)
-                {
-                    sink.push(Move::new(4, 2, None, false, true));
-                }
-            }
-            if us == Color::Black && sq == 60 {
-                if board.castling & 4 != 0
-                    && board.squares[63]
-                        == Some(Piece {
-                            color: Color::Black,
-                            kind: PieceType::Rook,
-                        })
-                    && board.squares[61].is_none()
-                    && board.squares[62].is_none()
-                    && !is_square_attacked(board, 60, Color::White)
-                    && !is_square_attacked(board, 61, Color::White)
-                    && !is_square_attacked(board, 62, Color::White)
-                    && !is_square_attacked_occ(board, 62, enemy, occ_no_king)
-                {
-                    sink.push(Move::new(60, 62, None, false, true));
-                }
-                if board.castling & 8 != 0
-                    && board.squares[56]
-                        == Some(Piece {
-                            color: Color::Black,
-                            kind: PieceType::Rook,
-                        })
-                    && board.squares[59].is_none()
-                    && board.squares[58].is_none()
-                    && board.squares[57].is_none()
-                    && !is_square_attacked(board, 60, Color::White)
-                    && !is_square_attacked(board, 59, Color::White)
-                    && !is_square_attacked(board, 58, Color::White)
-                    && !is_square_attacked_occ(board, 58, enemy, occ_no_king)
-                {
-                    sink.push(Move::new(60, 58, None, false, true));
-                }
-            }
-        }
-    }
+    gen_king_moves(board, captures_only, st, target_mask, &mut sink);
     // SAFETY: the sink wrote `sink.len` initialised moves into the reserved buffer.
     unsafe { moves.set_len(sink.len) };
 }
