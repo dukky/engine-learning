@@ -51,7 +51,7 @@ jobs:
               ("pos3", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 6),
               ("pos4", "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", 5),
           ]
-          p = subprocess.Popen(["/home/runner/stockfish19"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+          p = subprocess.Popen(["/home/runner/stockfish19"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open("sf_stderr.txt", "w"), text=True, bufsize=1)
           def wait_for(prefix):
               for line in p.stdout:
                   if line.startswith(prefix):
@@ -72,12 +72,14 @@ jobs:
           p.stdin.write("quit\n"); p.stdin.flush()
           PY
           : > results.txt
+          python3 -c "print(1)" >/dev/null
           for i in 1 2 3; do
             ./target/release/perft_bench bulk >> results.txt
             ./target/release/perft_bench full >> results.txt
             python3 sf_perft.py >> results.txt
           done
           cat results.txt
+          echo "--- stockfish stderr ---"; cat sf_stderr.txt || true
       - name: Medians on this runner
         working-directory: experiments/chesscore
         run: |
