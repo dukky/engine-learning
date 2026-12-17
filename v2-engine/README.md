@@ -180,11 +180,42 @@ move (32 games per anchor, 192 games total), v2 scored **65.6%**:
 | Viridithas 4.0.0 | 3024 | 6/12/14 | 37.5% |
 
 A logistic fit gives roughly **2970 Elo** (bootstrap 95% CI **2927–3019**),
-about **+158 Elo** over v1's 2811 on the same anchors and time control. Inanis
+about **+158 Elo** over v1's 2811 on the same anchors and time control (95% CI
+for the difference +97 to +220). Inanis
 returned the illegal move `h1h1` in 5 of its 32 games; those games were scored
 as losses for Inanis. As with v1, anchor ratings are CCRL Blitz ratings and
 these games were played at 50 ms per move without time-control normalisation,
 so this is a CCRL-like estimate rather than an official rating.
+
+## Strength progression
+
+| Engine | Main change | Anchored Elo (50 ms/move) | Gain vs previous stage |
+|---|---|---:|---:|
+| v0 | array board, handcrafted eval | ~1820 (95% CI 1770–1864) | — |
+| v1 | bitboards + NNUE, same search | ~2811 (95% CI 2766–2858) | +~990 (95% CI +931 to +1057) |
+| v2 | magic bitboards + SIMD NNUE, same search and net scores | ~2970 (95% CI 2927–3019) | +~158 (95% CI +97 to +220) |
+
+The anchored estimates come from local 50 ms/move games against CCRL Blitz-rated
+anchors: 400 games for v0 and 192 games each for v1 and v2. The difference
+intervals are approximate bootstrap 95% CIs from those game results, with anchor
+ratings held fixed.
+
+The v0 → v1 jump is roughly +990 Elo and is mainly the NNUE evaluation; v1
+actually searches fewer nodes per second than v0 because the scalar network
+costs time at every leaf. The v1 → v2 jump is the value of optimization at a
+fixed time control: magic bitboards and SIMD let the same search and the same
+network scores search more nodes.
+
+On Linux x86-64, GitHub Actions' `ubuntu-latest` runner selected the
+`avx512vnni` kernel. A direct 64-game v2-vs-v1 match there at 50 ms/move scored
+85.9% for v2 (47 wins, 16 draws, 1 loss), about **+314 Elo** (95% CI +240 to
++422). That is a larger speed payoff than the Apple Silicon anchored estimate
+above; it is one 64-game CI sample, not a new absolute rating.
+
+For context, full Rustduck 1.0 reports **3690** (95% interval 3676–3704) at
+120+1 against 11 anchors. That is roughly **720 Elo** above v2, but the time
+control, anchor pool and setup differ, so it is the size of the remaining gap
+rather than a clean measurement of Rustduck's extra search features alone.
 
 ## License
 
