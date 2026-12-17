@@ -68,6 +68,8 @@ jobs:
           make -j"$(nproc)" build ARCH=x86-64-avx512 COMP=gcc > build.log 2>&1 || (tail -40 build.log; exit 1)
           ./stockfish compiler | head -5
           cp stockfish /home/runner/stockfish19
+          cp nn-*.nnue /home/runner/
+          ls /home/runner | grep -i nnue
       - name: "Reference, Stockfish 19 go perft on the same runner"
         working-directory: experiments/chesscore
         run: |
