@@ -48,6 +48,14 @@ Gumbel MCTS on the chess core, with a batched policy net, a UCI front end
    NEXT. The policy is the weak part (middlegame top-1 6-8%). Train on the root visit
    distributions from `data/` (soft targets), with the same features and net shape, and
    check the top-1 and mean rank again on held-out positions before any match.
+   RESULT (17 Dec, `match/policy_visits.py`; held-out ~190 games, 27,654 positions):
+   - visit-trained policy: top-1 21.9% (agreement with the search's most visited move),
+     mean rank 6.66, cross-entropy to the visit distribution 2.639.
+   - current policy: top-1 21.8%, mean rank 6.02, cross-entropy 2.678.
+   A tie on top-1 and mean rank (the current one ranks slightly better), a small
+   cross-entropy gain. NOT a clear pass. The policy was trained on too little search
+   data to move the middlegame numbers; more self-play (and a bigger net or features
+   for the middlegame) is the next lever, and any new priors need a match before they count.
 5. **Strength gate**, only after 3: node-matched matches vs v0 at 5000 nodes,
    at least 200 games, on CI. Pass = score above 50% against v0. Kill if the
    gap to v0 does not shrink after steps 3-4.
