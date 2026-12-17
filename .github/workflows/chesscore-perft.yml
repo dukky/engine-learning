@@ -1,0 +1,66 @@
+name: chesscore perft (x86-64)
+
+# Raw move-generation speed of experiments/chesscore on x86-64 CI runners.
+# Reports the CPU model and AVX-512 flags so results can be tied to hardware.
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: repeats per mode (median reported)
+        default: "3"
+
+jobs:
+  perft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: experiments/chesscore
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the net (gitignored here; public in dukky/rustduck)
+        uses: actions/checkout@v4
+        with:
+          repository: dukky/rustduck
+          path: rustduck
+          sparse-checkout: net/nnue.bin
+      - run: cp ../../rustduck/net/nnue.bin net/nnue.bin
+        shell: bash
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Record the CPU
+        run: |
+          grep -m1 "model name" /proc/cpuinfo
+          grep -o "avx512[a-z_]*" /proc/cpuinfo | sort -u | tr '\n' ' '; echo
+      - name: Build (native CPU features, release)
+        env:
+          RUSTFLAGS: "-C target-cpu=native"
+        run: cargo build --release --bin perft_bench
+      - name: Bulk and full perft, repeated
+        run: |
+          : > results.txt
+          for i in $(seq 1 ${{ inputs.runs || '3' }}); do
+            ./target/release/perft_bench bulk >> results.txt
+            ./target/release/perft_bench full >> results.txt
+          done
+          cat results.txt
+      - name: Median per position and mode
+        run: |
+          python3 - <<'PY' | tee median.txt >> "$GITHUB_STEP_SUMMARY"
+          import statistics, collections
+          rows = collections.defaultdict(list)
+          for line in open("results.txt"):
+              name, depth, nodes, secs, mnps, mode = line.split()[:6]
+              rows[(mode, name)].append(float(mnps))
+          print("## chesscore perft, x86-64 CI (median Mnps)")
+          print()
+          print("| mode | position | median Mnps | runs |")
+          print("|---|---|---|---|")
+          for (mode, name), v in sorted(rows.items()):
+              print(f"| {mode} | {name} | {statistics.median(v):.1f} | {len(v)} |")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chesscore-perft-x86
+          path: |
+            experiments/chesscore/results.txt
+            experiments/chesscore/median.txt

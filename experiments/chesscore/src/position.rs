@@ -139,6 +139,59 @@ impl Position {
     }
 }
 
+/// Undo record for [`Position::make`]. Opaque; pass it back to `unmake`.
+pub struct Undo(crate::Undo);
+
+impl Position {
+    /// Position without NNUE attached (handcrafted evaluation; no net needed).
+    /// Use for move-generation work where evaluation is not called.
+    pub fn from_fen_plain(fen: &str) -> Result<Self, String> {
+        if fen.split_whitespace().count() < 4 {
+            return Err(format!("bad FEN: {fen}"));
+        }
+        let mut b = Board::new();
+        b.set_fen(fen);
+        Ok(Position { board: b })
+    }
+
+    /// Legal moves into `buf` (cleared first). No board copy.
+    pub fn legal_moves_into(&mut self, buf: &mut Vec<Move>) {
+        buf.clear();
+        self.board.generate_legal_moves(false, buf);
+    }
+
+    /// Make `mv` in place. Returns the undo record for `unmake`.
+    #[inline]
+    pub fn make(&mut self, mv: Move) -> Undo {
+        Undo(self.board.make_move(mv))
+    }
+
+    /// Undo a `make` of the same move, restoring the position exactly.
+    #[inline]
+    pub fn unmake(&mut self, mv: Move, undo: Undo) {
+        self.board.undo_move(mv, undo.0);
+    }
+
+    /// Perft on the raw make/unmake path (bulk counting at the last ply).
+    pub fn perft(&mut self, depth: u32) -> u64 {
+        if depth == 0 {
+            return 1;
+        }
+        let mut moves = Vec::with_capacity(64);
+        self.legal_moves_into(&mut moves);
+        if depth == 1 {
+            return moves.len() as u64;
+        }
+        let mut nodes = 0;
+        for mv in moves {
+            let u = self.make(mv);
+            nodes += self.perft(depth - 1);
+            self.unmake(mv, u);
+        }
+        nodes
+    }
+}
+
 /// Index of a piece kind, 0 = pawn .. 5 = king.
 pub fn kind_index(kind: PieceType) -> usize {
     match kind {
@@ -179,6 +232,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(perft(&kiwipete, 2), 2039);
+    }
+
+    #[test]
+    fn raw_perft_matches_facade() {
+        let mut p = Position::startpos();
+        assert_eq!(p.perft(3), 8902);
+        let mut k = Position::from_fen_plain("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1").unwrap();
+        assert_eq!(k.perft(2), 2039);
     }
 
     #[test]
