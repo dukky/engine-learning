@@ -1,90 +1,66 @@
-name: chesscore perft (x86-64)
+name: chesscore perft vs Stockfish 19 (x86-64)
 
-# Raw move-generation speed of experiments/chesscore on x86-64 CI runners.
-# Reports the CPU model and AVX-512 flags so results can be tied to hardware.
+# Raw move-generation speed of experiments/chesscore against Stockfish 19 built
+# from its official tag, on the same runner and interleaved in one job (runner
+# speed differs between jobs, so only same-job numbers are comparable).
 on:
   push:
     branches: [chesscore-perft]
   workflow_dispatch:
-    inputs:
-      runs:
-        description: repeats per mode (median reported)
-        default: "3"
 
 jobs:
   perft:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: experiments/chesscore
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch the net (gitignored here; public in dukky/rustduck)
+      - name: Fetch the chess core net (gitignored; public in dukky/rustduck)
         uses: actions/checkout@v4
         with:
           repository: dukky/rustduck
           path: rustduck
           sparse-checkout: net/nnue.bin
-      - run: cp ../../rustduck/net/nnue.bin net/nnue.bin
+      - run: cp rustduck/net/nnue.bin experiments/chesscore/net/nnue.bin
         shell: bash
       - uses: dtolnay/rust-toolchain@stable
       - name: Record the CPU
         run: |
           grep -m1 "model name" /proc/cpuinfo
           grep -o "avx512[a-z_]*" /proc/cpuinfo | sort -u | tr '\n' ' '; echo
-      - name: Build (native CPU features, release)
-        env:
-          RUSTFLAGS: "-C target-cpu=native"
-        run: cargo build --release --bin perft_bench
-      - name: Bulk and full perft, repeated
-        run: |
-          : > results.txt
-          for i in $(seq 1 3); do
-            ./target/release/perft_bench bulk >> results.txt
-            ./target/release/perft_bench full >> results.txt
-          done
-          cat results.txt
-      - name: Median per position and mode
-        run: |
-          python3 - <<'PY' | tee median.txt >> "$GITHUB_STEP_SUMMARY"
-          import statistics, collections
-          rows = collections.defaultdict(list)
-          for line in open("results.txt"):
-              name, depth, nodes, secs, mnps, mode = line.split()[:6]
-              rows[(mode, name)].append(float(mnps))
-          print("## chesscore perft, x86-64 CI (median Mnps)")
-          print()
-          print("| mode | position | median Mnps | runs |")
-          print("|---|---|---|---|")
-          for (mode, name), v in sorted(rows.items()):
-              print(f"| {mode} | {name} | {statistics.median(v):.1f} | {len(v)} |")
-          PY
-      - name: "Build Stockfish 19 from source (official sf_19 tag)"
+      - name: Build Stockfish 19 from the official sf_19 tag
         working-directory: /home/runner
         run: |
           git clone --depth 1 --branch sf_19 https://github.com/official-stockfish/Stockfish.git sf19
           cd sf19/src
           make -j"$(nproc)" build ARCH=x86-64-avx512 COMP=gcc > build.log 2>&1 || (tail -40 build.log; exit 1)
-          ./stockfish compiler | head -5
           cp stockfish /home/runner/stockfish19
           cp nn-*.nnue /home/runner/
-          ls /home/runner | grep -i nnue
-      - name: "Reference, Stockfish 19 go perft on the same runner"
+      - name: Build chesscore (native CPU features, release)
+        working-directory: experiments/chesscore
+        env:
+          RUSTFLAGS: "-C target-cpu=native"
+        run: cargo build --release --bin perft_bench
+      - name: Interleaved runs, ours and Stockfish 19 (3 rounds)
         working-directory: experiments/chesscore
         run: |
           cat > sf_perft.py <<'PY'
           import subprocess, time
-          p = subprocess.Popen(["stockfish"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+          FENS = [
+              ("startpos", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 5),
+              ("kiwipete", "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 4),
+              ("pos3", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 6),
+              ("pos4", "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", 5),
+          ]
+          p = subprocess.Popen(["/home/runner/stockfish19"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
           def wait_for(prefix):
               for line in p.stdout:
                   if line.startswith(prefix):
-                      return line.strip()
+                      return line
           p.stdin.write("uci\nisready\n"); p.stdin.flush(); wait_for("readyok")
-          for i in range(3):
-              p.stdin.write("position startpos\nisready\n"); p.stdin.flush(); wait_for("readyok")
+          for name, fen, depth in FENS:
+              p.stdin.write(f"position fen {fen}\nisready\n"); p.stdin.flush(); wait_for("readyok")
               t0 = time.perf_counter()
-              p.stdin.write("go perft 5\nisready\n"); p.stdin.flush()
+              p.stdin.write(f"go perft {depth}\nisready\n"); p.stdin.flush()
               nodes = None
               for line in p.stdout:
                   if line.startswith("Nodes searched"):
@@ -92,15 +68,47 @@ jobs:
                   if line.startswith("readyok"):
                       break
               secs = time.perf_counter() - t0
-              print(f"stockfish19 perft 5 startpos nodes {nodes} secs {secs:.3f} mnps {nodes / secs / 1e6:.1f}")
+              print(f"sf19 {name} {depth} {nodes} {secs:.4f} {nodes / secs / 1e6:.1f} bulk")
           p.stdin.write("quit\n"); p.stdin.flush()
           PY
-          sed -i 's#\["stockfish"\]#["/home/runner/stockfish19"]#' sf_perft.py
-          python3 sf_perft.py | tee stockfish-perft.txt
+          : > results.txt
+          for i in 1 2 3; do
+            ./target/release/perft_bench bulk >> results.txt
+            ./target/release/perft_bench full >> results.txt
+            python3 sf_perft.py >> results.txt
+          done
+          cat results.txt
+      - name: Medians on this runner
+        working-directory: experiments/chesscore
+        run: |
+          python3 - <<'PY' | tee median.txt >> "$GITHUB_STEP_SUMMARY"
+          import statistics, collections
+          rows = collections.defaultdict(list)
+          for line in open("results.txt"):
+              parts = line.split()
+              if len(parts) < 6:
+                  continue
+              if parts[0] == "sf19":
+                  rows[(parts[1], "bulk", "sf19")].append(float(parts[4]))
+              else:
+                  rows[(parts[0], parts[5], "ours")].append(float(parts[4]))
+          print("## chesscore vs Stockfish 19, same runner (median Mnps, 3 rounds)")
+          print()
+          print("| position | mode | ours | Stockfish 19 | ours / SF19 |")
+          print("|---|---|---|---|---|")
+          for name in ["startpos", "kiwipete", "pos3", "pos4"]:
+              b = rows[(name, "bulk", "ours")]
+              s = rows[(name, "bulk", "sf19")]
+              f = rows[(name, "full", "ours")]
+              bo = statistics.median(b) if b else float("nan")
+              so = statistics.median(s) if s else float("nan")
+              fo = statistics.median(f) if f else float("nan")
+              print(f"| {name} | bulk | {bo:.1f} | {so:.1f} | {bo / so:.2f} |")
+              print(f"| {name} | full (make at every leaf) | {fo:.1f} | n/a | n/a |")
+          PY
       - uses: actions/upload-artifact@v4
         with:
-          name: chesscore-perft-x86
+          name: chesscore-vs-sf19-x86
           path: |
             experiments/chesscore/results.txt
             experiments/chesscore/median.txt
-            experiments/chesscore/stockfish-perft.txt
