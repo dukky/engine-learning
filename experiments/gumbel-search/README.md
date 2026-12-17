@@ -57,7 +57,18 @@ the alpha-beta control with the same NNUE, a tactics suite, and check evasion in
 quiescence. Those would not change the answer unless one of them is dramatically
 different from what we have seen.
 
-## Next steps, in order
+## Status: parked (17 Dec)
+
+Decision: stop the "MCTS beats alpha-beta on CPU" question for now. Evidence against
+the current nets is in the ablations above. Komodo Dragon is not counter-evidence: its
+default search is alpha-beta with NNUE, and its MCTS mode is an option (ChessBase
+reports it did well against grandmasters in handicap games, but not against engines).
+Revisit when a policy and value trained for search are available at a size and
+inference cost closer to Lc0-style networks, or if the owner wants a CPU MCTS
+engine as a research exhibit. The salvage path (policy as a move-ordering or root
+prior in Rustduck) is not started.
+
+## Next steps, in order (paused)
 
 1. **Is the value any good for this search?** DONE (17 Dec). `match/value_check.py`
    on 6,798 logged positions (800 and 5000 nodes, v0 and v1): AUC 0.91 overall;
