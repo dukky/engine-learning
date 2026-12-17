@@ -32,7 +32,7 @@ use std::rc::Rc;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-use crate::{Board, Color, Move, Piece, PieceType};
+use chesscore::{Board, Color, Move, Piece, PieceType};
 
 pub(crate) const INPUTS: usize = 768;
 pub(crate) const H: usize = 1536;
@@ -258,14 +258,14 @@ struct Line([i16; 32]);
 /// (`hugemem`): the update reads 4-8 rows per eval at random.
 #[derive(Clone)]
 struct AlignedI16 {
-    lines: crate::hugemem::HugeBuf<Line>,
+    lines: chesscore::hugemem::HugeBuf<Line>,
     len: usize,
 }
 
 impl AlignedI16 {
     fn new(v: &[i16]) -> Self {
         // SAFETY: all-zero is a valid `Line`.
-        let mut lines = unsafe { crate::hugemem::HugeBuf::<Line>::zeroed(v.len().div_ceil(32)) };
+        let mut lines = unsafe { chesscore::hugemem::HugeBuf::<Line>::zeroed(v.len().div_ceil(32)) };
         for (l, c) in lines.iter_mut().zip(v.chunks(32)) {
             l.0[..c.len()].copy_from_slice(c);
         }
@@ -288,7 +288,7 @@ impl std::ops::Deref for AlignedI16 {
 /// are all multiples of 4 whose quarters fit i8 (exact either way).
 #[derive(Clone)]
 struct I8Rows {
-    lines: crate::hugemem::HugeBuf<Line>,
+    lines: chesscore::hugemem::HugeBuf<Line>,
     rows: usize,
     /// Bytes per row: H (`ROW_I8`, `ROW_I8X4`) or `I10::BYTES` (`ROW_I10`).
     stride: usize,
@@ -297,7 +297,7 @@ struct I8Rows {
 impl I8Rows {
     fn empty() -> Self {
         // SAFETY: all-zero is a valid `Line`.
-        Self { lines: unsafe { crate::hugemem::HugeBuf::<Line>::zeroed(0) }, rows: 0, stride: H }
+        Self { lines: unsafe { chesscore::hugemem::HugeBuf::<Line>::zeroed(0) }, rows: 0, stride: H }
     }
 
     /// Rows of `w >> shift` (shift 0 or 2); `None` unless every weight
@@ -307,7 +307,7 @@ impl I8Rows {
             return None;
         }
         // SAFETY: all-zero is a valid `Line`.
-        let mut lines = unsafe { crate::hugemem::HugeBuf::<Line>::zeroed(ft_w.len() / 64) };
+        let mut lines = unsafe { chesscore::hugemem::HugeBuf::<Line>::zeroed(ft_w.len() / 64) };
         // SAFETY: the buffer holds ft_w.len() bytes.
         let b = unsafe { std::slice::from_raw_parts_mut(lines.as_mut_ptr() as *mut i8, ft_w.len()) };
         b.iter_mut().zip(ft_w).for_each(|(b, &w)| *b = (w >> shift) as i8);
@@ -322,7 +322,7 @@ impl I8Rows {
         let rows = ft_w.len() / H;
         let bytes = rows * I10::BYTES;
         // SAFETY: all-zero is a valid `Line`; I10::BYTES % 64 == 0.
-        let mut lines = unsafe { crate::hugemem::HugeBuf::<Line>::zeroed(bytes / 64) };
+        let mut lines = unsafe { chesscore::hugemem::HugeBuf::<Line>::zeroed(bytes / 64) };
         // SAFETY: the buffer holds `bytes` bytes.
         let b = unsafe { std::slice::from_raw_parts_mut(lines.as_mut_ptr() as *mut u8, bytes) };
         for (r, row) in b.chunks_exact_mut(I10::BYTES).zip(ft_w.chunks_exact(H)) {
@@ -2486,7 +2486,7 @@ pub(crate) mod simd {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::movegen::move_to_uci;
+    use chesscore::movegen::move_to_uci;
 
     fn rng(seed: u64) -> impl FnMut() -> u64 {
         let mut s = seed | 1;
@@ -2557,26 +2557,26 @@ mod tests {
             let mut legal = Vec::new();
             let (mut caps, mut castles, mut eps, mut promos) = (0, 0, 0, 0);
             for game in 0..60 {
-                let mut board = Board::new();
-                board.set_fen(FENS[game % FENS.len()]);
-                board.attach_nnue(Some(net.clone()));
+                let mut pos = crate::position::Position::with_custom_net(FENS[game % FENS.len()], net.clone());
                 let mut history = Vec::new();
                 for _ in 0..120 {
-                    board.generate_legal_moves(false, &mut legal);
+                    pos.legal_moves_into(&mut legal);
                     if legal.is_empty() {
                         break;
                     }
                     let mv = legal[(next() as usize) % legal.len()];
+                    let board = pos.core().board();
                     if board.squares[mv.to() as usize].is_some() || mv.is_en_passant() {
                         caps += 1;
                     }
                     castles += mv.is_castle() as usize;
                     eps += mv.is_en_passant() as usize;
                     promos += mv.promotion().is_some() as usize;
-                    let undo = board.make_move(mv);
+                    let undo = pos.make(mv);
                     history.push((mv, undo));
-                    let st = board.nnue.as_ref().unwrap();
-                    let full = Accumulator::refresh(&net, &board);
+                    let board = pos.core().board();
+                    let st = pos.nnue_state();
+                    let full = Accumulator::refresh(&net, board);
                     assert!(st.current().v == full.v, "after {}", move_to_uci(mv));
                     for stm in [Color::White, Color::Black] {
                         let n = board.bb.occ_all().count_ones();
@@ -2585,9 +2585,9 @@ mod tests {
                 }
                 // Unwind and check the root accumulator is intact.
                 while let Some((mv, undo)) = history.pop() {
-                    board.undo_move(mv, undo);
-                    let full = Accumulator::refresh(&net, &board);
-                    assert!(board.nnue.as_ref().unwrap().current().v == full.v);
+                    pos.unmake(mv, undo);
+                    let full = Accumulator::refresh(&net, pos.core().board());
+                    assert!(pos.nnue_state().current().v == full.v);
                 }
             }
             assert!(caps > 100 && castles > 0 && eps > 0 && promos > 0, "{caps} {castles} {eps} {promos}");

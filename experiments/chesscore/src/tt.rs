@@ -334,7 +334,7 @@ impl Zobrist {
     }
 }
 
-pub(crate) const fn splitmix64(seed: &mut u64) -> u64 {
+pub const fn splitmix64(seed: &mut u64) -> u64 {
     *seed = seed.wrapping_add(0x9e3779b97f4a7c15);
     let mut z = *seed;
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);

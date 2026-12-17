@@ -17,7 +17,7 @@
 use std::fs;
 use std::path::Path;
 
-use chesscore::Position as Board;
+use chesscore_nnue::Position as Board;
 use chesscore::Move;
 
 use crate::mcts::{EvalOut, Evaluator};

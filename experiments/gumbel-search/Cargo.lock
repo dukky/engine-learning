@@ -7,8 +7,16 @@ name = "chesscore"
 version = "0.1.0"
 
 [[package]]
+name = "chesscore-nnue"
+version = "0.1.0"
+dependencies = [
+ "chesscore",
+]
+
+[[package]]
 name = "gumbel-search"
 version = "0.1.0"
 dependencies = [
  "chesscore",
+ "chesscore-nnue",
 ]

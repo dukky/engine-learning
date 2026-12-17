@@ -13,7 +13,7 @@ use std::ptr::NonNull;
 
 const HUGE: usize = 2 << 20;
 
-pub(crate) struct HugeBuf<T> {
+pub struct HugeBuf<T> {
     ptr: NonNull<T>,
     len: usize,
     layout: Layout,
@@ -29,7 +29,7 @@ impl<T> HugeBuf<T> {
     ///
     /// # Safety
     /// The all-zero bit pattern must be a valid `T`.
-    pub(crate) unsafe fn zeroed(len: usize) -> Self {
+    pub unsafe fn zeroed(len: usize) -> Self {
         let bytes = (len * std::mem::size_of::<T>()).max(1);
         let align = if bytes >= HUGE { HUGE } else { std::mem::align_of::<T>().max(64) };
         let layout = Layout::from_size_align(bytes, align).expect("buffer too large");

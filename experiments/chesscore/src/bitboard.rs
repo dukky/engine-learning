@@ -3,9 +3,9 @@ use super::*;
 /// Piece/occupancy bitboards maintained incrementally alongside the mailbox
 /// board. Square 0 = a1 maps to bit 0, square 63 = h8 to bit 63.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct BoardBB {
-    pub(crate) pieces: [[u64; 6]; 2],
-    pub(crate) occ: [u64; 2],
+pub struct BoardBB {
+    pub pieces: [[u64; 6]; 2],
+    pub occ: [u64; 2],
 }
 
 pub(crate) fn kind_index(kind: PieceType) -> usize {
@@ -27,7 +27,7 @@ impl BoardBB {
         self.occ[c] ^= bit;
     }
 
-    pub(crate) fn occ_all(&self) -> u64 {
+    pub fn occ_all(&self) -> u64 {
         self.occ[0] | self.occ[1]
     }
 }

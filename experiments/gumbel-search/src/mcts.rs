@@ -24,7 +24,7 @@
 
 use std::time::Instant;
 
-use chesscore::Position as Board;
+use chesscore_nnue::Position as Board;
 use chesscore::Move;
 
 const EPSILON: f32 = 1e-8;
@@ -958,7 +958,7 @@ mod tests {
 
 #[cfg(test)]
 mod profile_parts {
-    use chesscore::Position;
+    use chesscore_nnue::Position;
     use std::time::Instant;
 
     #[test]
@@ -997,7 +997,7 @@ mod profile_parts {
 #[cfg(test)]
 mod profile_driver {
     use super::*;
-    use chesscore::Position as Board;
+    use chesscore_nnue::Position as Board;
     use std::time::Instant;
 
     #[test]

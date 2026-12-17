@@ -6,7 +6,7 @@
 
 use std::io::{self, BufRead, Write};
 
-use chesscore::Position;
+use chesscore_nnue::Position;
 use gumbel_search::mcts::{search_one, Config};
 use gumbel_search::policy::{NetEvaluator, PolicyNet};
 

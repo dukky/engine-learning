@@ -1,0 +1,196 @@
+//! A chess position with the NNUE evaluation attached.
+//!
+//! Wraps the core `chesscore::Position`. Every move goes through `make` here so
+//! the network's accumulator stays in step with the board.
+
+use std::sync::{Arc, OnceLock};
+
+use chesscore::{Color, Move, PieceType};
+
+use crate::nnue::{Network, NnueState};
+use crate::NNUE_EVAL_DIV;
+
+fn default_net() -> Arc<Network> {
+    static NET: OnceLock<Arc<Network>> = OnceLock::new();
+    NET.get_or_init(|| Arc::new(Network::from_bytes(crate::EMBEDDED_NET).expect("embedded net")))
+        .clone()
+}
+
+/// An immutable position with NNUE evaluation (or without it, for move-only work).
+#[derive(Clone)]
+pub struct Position {
+    pos: chesscore::Position,
+    nnue: Option<Box<NnueState>>,
+}
+
+impl Position {
+    /// Start position with the embedded net.
+    pub fn startpos() -> Self {
+        let pos = chesscore::Position::startpos();
+        Self::with_net(pos)
+    }
+
+    /// Position from FEN with the embedded net.
+    pub fn from_fen(fen: &str) -> Result<Self, String> {
+        Ok(Self::with_net(chesscore::Position::from_fen(fen)?))
+    }
+
+    /// Position from FEN with no net attached (move generation only; `evaluate` panics).
+    pub fn from_fen_plain(fen: &str) -> Result<Self, String> {
+        Ok(Position { pos: chesscore::Position::from_fen(fen)?, nnue: None })
+    }
+
+    fn with_net(pos: chesscore::Position) -> Self {
+        let nnue = NnueState::new(default_net(), pos.board());
+        Position { pos, nnue: Some(Box::new(nnue)) }
+    }
+
+    /// Test helper: a position with a specific net attached.
+    #[cfg(test)]
+    pub(crate) fn with_custom_net(fen: &str, net: Arc<Network>) -> Self {
+        let pos = chesscore::Position::from_fen(fen).unwrap();
+        let nnue = NnueState::new(net, pos.board());
+        Position { pos, nnue: Some(Box::new(nnue)) }
+    }
+
+    /// Test helper: the incremental accumulator state.
+    #[cfg(test)]
+    pub(crate) fn nnue_state(&self) -> &NnueState {
+        self.nnue.as_deref().expect("net attached")
+    }
+
+    /// The core position (for move generation and the board).
+    pub fn core(&self) -> &chesscore::Position {
+        &self.pos
+    }
+
+    pub fn legal_moves(&self) -> Vec<Move> {
+        self.pos.legal_moves()
+    }
+
+    /// Legal moves, generated in place (no board copy).
+    pub fn legal_moves_mut(&mut self) -> Vec<Move> {
+        self.pos.legal_moves_mut()
+    }
+
+    pub fn legal_moves_into(&mut self, buf: &mut Vec<Move>) {
+        self.pos.legal_moves_into(buf)
+    }
+
+    /// The position after `mv` (which must be legal here).
+    pub fn play(&self, mv: Move) -> Position {
+        let mut next = self.clone();
+        let _undo = next.make(mv);
+        next
+    }
+
+    /// Make `mv` in place; the accumulator is updated before the board changes.
+    pub fn make(&mut self, mv: Move) -> chesscore::position::Undo {
+        if let Some(st) = self.nnue.as_mut() {
+            st.push_move(self.pos.board(), mv);
+        }
+        self.pos.make(mv)
+    }
+
+    /// Undo a `make` of the same move.
+    pub fn unmake(&mut self, mv: Move, undo: chesscore::position::Undo) {
+        if let Some(st) = self.nnue.as_mut() {
+            st.pop();
+        }
+        self.pos.unmake(mv, undo);
+    }
+
+    /// Perft with make/unmake (keeps the accumulator in step).
+    pub fn perft(&mut self, depth: u32) -> u64 {
+        if depth == 0 {
+            return 1;
+        }
+        let mut moves = Vec::with_capacity(64);
+        self.legal_moves_into(&mut moves);
+        if depth == 1 {
+            return moves.len() as u64;
+        }
+        let mut nodes = 0;
+        for mv in moves {
+            let u = self.make(mv);
+            nodes += self.perft(depth - 1);
+            self.unmake(mv, u);
+        }
+        nodes
+    }
+
+    /// Static evaluation in centipawns for the side to move.
+    pub fn evaluate(&self) -> i32 {
+        let st = self.nnue.as_ref().expect("evaluate needs a net: use Position::from_fen");
+        let b = self.pos.board();
+        st.evaluate(b.side_to_move, b.bb.occ_all().count_ones()) / NNUE_EVAL_DIV
+    }
+
+    pub fn side_to_move(&self) -> Color {
+        self.pos.side_to_move()
+    }
+
+    pub fn halfmove_clock(&self) -> u32 {
+        self.pos.halfmove_clock()
+    }
+
+    pub fn is_in_check(&self) -> bool {
+        self.pos.is_in_check()
+    }
+
+    pub fn insufficient_material(&self) -> bool {
+        self.pos.insufficient_material()
+    }
+
+    pub fn hash(&self) -> u64 {
+        self.pos.hash()
+    }
+
+    pub fn to_fen(&self) -> String {
+        self.pos.to_fen()
+    }
+
+    pub fn pieces(&self) -> impl Iterator<Item = (u8, Color, PieceType)> + '_ {
+        self.pos.pieces()
+    }
+
+    pub fn uci(mv: Move) -> String {
+        chesscore::Position::uci(mv)
+    }
+
+    pub fn parse_uci(&self, text: &str) -> Option<Move> {
+        self.pos.parse_uci(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evaluations_match_the_pre_split_engine() {
+        // Values recorded from the chesscore that had NNUE inside it.
+        let cases = [
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 24),
+            ("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", -261),
+            ("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2", 8),
+            ("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 74),
+        ];
+        for (fen, want) in cases {
+            assert_eq!(Position::from_fen(fen).unwrap().evaluate(), want, "{fen}");
+        }
+    }
+
+    #[test]
+    fn incremental_eval_matches_fresh_after_moves() {
+        let mut p = Position::from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1").unwrap();
+        let mut moves = Vec::new();
+        p.legal_moves_into(&mut moves);
+        for mv in moves {
+            let u = p.make(mv);
+            let fresh = Position::from_fen(&p.to_fen()).unwrap();
+            assert_eq!(p.evaluate(), fresh.evaluate(), "after {}", Position::uci(mv));
+            p.unmake(mv, u);
+        }
+    }
+}

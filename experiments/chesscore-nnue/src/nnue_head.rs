@@ -1919,7 +1919,7 @@ mod tests {
 mod fixture {
     use super::super::{Accumulator, Active, Network, NnueState, HEAD};
     use super::{scalar, CHUNKS, HALF, NNZ_BUF};
-    use crate::Board;
+    use chesscore::Board;
     use std::sync::Arc;
 
     const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/net/head_fixture.txt");
@@ -2042,7 +2042,7 @@ mod fixture {
                 st.iter_mut().for_each(|s| s.push_move(&board, mv));
                 let undo = board.make_move(mv);
                 let e = ev(&st, &board);
-                assert!(e.iter().all(|&x| x == e[0]), "{fen} {}", crate::movegen::move_to_uci(mv));
+                assert!(e.iter().all(|&x| x == e[0]), "{fen} {}", chesscore::movegen::move_to_uci(mv));
                 board.undo_move(mv, undo);
                 st.iter_mut().for_each(|s| s.pop());
                 evals += 1;
@@ -2072,7 +2072,7 @@ mod fixture {
 mod permute {
     use super::super::{net_bytes, Accumulator, Network, BUCKETS, HEAD, INPUTS, KB};
     use super::{BUCKET_WORDS, H, H1, HALF, N_IN};
-    use crate::Board;
+    use chesscore::Board;
 
     /// Per-pair activity over samples (position x perspective) as bitsets.
     fn activity(net: &Network, path: &str) -> (Vec<Vec<u64>>, usize) {
@@ -2250,7 +2250,7 @@ mod permute {
                         if moves.is_empty() {
                             break;
                         }
-                        let mv = moves[(crate::tt::splitmix64(&mut seed) % moves.len() as u64) as usize];
+                        let mv = moves[(chesscore::tt::splitmix64(&mut seed) % moves.len() as u64) as usize];
                         board.make_move(mv);
                         v.push(Accumulator::refresh(&net, &board));
                     }

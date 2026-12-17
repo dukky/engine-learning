@@ -2,15 +2,10 @@
 //! Board, hyper-optimised move generation, NNUE and handcrafted evaluation,
 //! transposition table. No search and no UCI loop here: those live in the
 //! engines built on top (see `README.md`).
-mod bitboard;
-mod eval;
-mod evalcache;
-mod eval_params;
-mod hugemem;
-mod movegen;
-mod nnue;
-mod psqt;
-mod tt;
+pub mod bitboard;
+pub mod hugemem;
+pub mod movegen;
+pub mod tt;
 
 pub mod position;
 pub use position::Position;
@@ -21,7 +16,6 @@ use std::io::{self, BufRead, Write};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use eval::eval_for_side;
 #[cfg(test)]
 use movegen::{generate_pseudo_moves, is_square_attacked_occ};
 use movegen::{generate_legal_moves_fused, in_bounds, is_square_attacked, piece_attacks, move_to_uci, parse_square, parse_uci_move};
@@ -111,9 +105,9 @@ pub enum PieceType {
 }
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
-struct Piece {
-    color: Color,
-    kind: PieceType,
+pub struct Piece {
+    pub color: Color,
+    pub kind: PieceType,
 }
 
 #[derive(Copy, Clone, Eq, PartialEq)]
@@ -125,7 +119,7 @@ impl Move {
     /// to[6..12], kind[12..15] = normal / N,B,R,Q promotion / en passant /
     /// castle.
     #[inline(always)]
-    fn new(from: u8, to: u8, promotion: Option<PieceType>, is_en_passant: bool, is_castle: bool) -> Self {
+    pub fn new(from: u8, to: u8, promotion: Option<PieceType>, is_en_passant: bool, is_castle: bool) -> Self {
         let kind: u16 = match promotion {
             Some(PieceType::Knight) => 1,
             Some(PieceType::Bishop) => 2,
@@ -217,144 +211,32 @@ const CASTLE_MASK: [u8; 64] = {
 
 #[derive(Copy, Clone, Debug)]
 
-struct Undo {
+pub struct Undo {
     key: u64,
     captured: Option<Piece>,
     captured_sq: u8,
-    castling: u8,
-    en_passant: u8,
-    halfmove_clock: u32,
-    fullmove_number: u32,
+    pub castling: u8,
+    pub en_passant: u8,
+    pub halfmove_clock: u32,
+    pub fullmove_number: u32,
     moved_piece: Piece,
 }
 
 const _: () = assert!(std::mem::size_of::<Undo>() == 24);
 
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-struct EvalAcc {
-    mg: i32,
-    eg: i32,
-    phase: i32,
-    npm: [i32; 2],
-    queens: [i8; 2],
-    bishops: [i8; 2],
-}
-
-/// Non-pawn material (`piece_value` for N/B/R/Q, 0 for P/K) and game
-/// phase weight, indexed by `PieceType as usize`.
-const ACC_NPM: [i32; 6] = [0, 320, 330, 500, 900, 0];
-const ACC_PHASE: [i32; 6] = [0, 1, 1, 2, 4, 0];
-
-impl EvalAcc {
-    #[inline]
-    fn apply(&mut self, sq: u8, p: Piece, sign: i32) {
-        let k = p.kind as usize;
-        let rel = if p.color == Color::White { sq } else { sq ^ 56 } as usize;
-        let mg = psqt::PSQT_MG[k][rel];
-        let eg = psqt::PSQT_EG[k][rel];
-        let side_sign = if p.color == Color::White { sign } else { -sign };
-        self.mg += side_sign * mg;
-        self.eg += side_sign * eg;
-
-        let c = color_index(p.color);
-        self.npm[c] += sign * ACC_NPM[k];
-        self.phase += sign * ACC_PHASE[k];
-        self.queens[c] += sign as i8 * (p.kind == PieceType::Queen) as i8;
-        self.bishops[c] += sign as i8 * (p.kind == PieceType::Bishop) as i8;
-    }
-
-    /// Same result as `apply(from, p, -1)` then `apply(to, p, 1)`: material
-    /// and phase cancel, only the PSQT delta remains (exact integer sums).
-    #[inline]
-    fn shift(&mut self, from: u8, to: u8, p: Piece) {
-        let k = p.kind as usize;
-        let (f, t) = if p.color == Color::White {
-            (from as usize, to as usize)
-        } else {
-            ((from ^ 56) as usize, (to ^ 56) as usize)
-        };
-        let dmg = psqt::PSQT_MG[k][t] - psqt::PSQT_MG[k][f];
-        let deg = psqt::PSQT_EG[k][t] - psqt::PSQT_EG[k][f];
-        if p.color == Color::White {
-            self.mg += dmg;
-            self.eg += deg;
-        } else {
-            self.mg -= dmg;
-            self.eg -= deg;
-        }
-    }
-}
-
-#[cfg(test)]
-mod eval_acc_tests {
-    use super::*;
-
-    const KINDS: [PieceType; 6] = [
-        PieceType::Pawn,
-        PieceType::Knight,
-        PieceType::Bishop,
-        PieceType::Rook,
-        PieceType::Queen,
-        PieceType::King,
-    ];
-
-    #[test]
-    fn tables_match_piece_value_and_phase() {
-        for kind in KINDS {
-            let minor_major = !matches!(kind, PieceType::Pawn | PieceType::King);
-            let npm = if minor_major { piece_value(kind) } else { 0 };
-            assert_eq!(ACC_NPM[kind as usize], npm);
-            let phase = match kind {
-                PieceType::Knight | PieceType::Bishop => 1,
-                PieceType::Rook => 2,
-                PieceType::Queen => 4,
-                _ => 0,
-            };
-            assert_eq!(ACC_PHASE[kind as usize], phase);
-        }
-    }
-
-    #[test]
-    fn shift_equals_remove_then_add() {
-        let base = EvalAcc { mg: 17, eg: -9, phase: 12, npm: [1000, 2000], queens: [1, 1], bishops: [2, 1] };
-        for color in [Color::White, Color::Black] {
-            for kind in KINDS {
-                let p = Piece { color, kind };
-                for from in 0..64u8 {
-                    for to in 0..64u8 {
-                        let mut a = base;
-                        a.apply(from, p, -1);
-                        a.apply(to, p, 1);
-                        let mut b = base;
-                        b.shift(from, to, p);
-                        assert_eq!(a, b);
-                    }
-                }
-            }
-        }
-    }
-}
-
 #[derive(Clone, Eq)]
-struct Board {
-    squares: [Option<Piece>; 64],
-    side_to_move: Color,
+pub struct Board {
+    pub squares: [Option<Piece>; 64],
+    pub side_to_move: Color,
     castling: u8,
     en_passant: Option<u8>,
     halfmove_clock: u32,
     fullmove_number: u32,
-    white_king_sq: Option<u8>,
-    black_king_sq: Option<u8>,
-    eval_acc: EvalAcc,
+    pub white_king_sq: Option<u8>,
+    pub black_king_sq: Option<u8>,
     /// Zobrist key of the position, maintained by make/unmake.
     key: u64,
-    /// True when the handcrafted accumulator is kept up to date (no NNUE attached).
-    /// With NNUE attached the accumulator is not needed, so moves skip it.
-    hce_live: bool,
-    bb: bitboard::BoardBB,
-    /// NNUE accumulator stack; `None` (the default) costs one branch per
-    /// make/undo and leaves the HCE path untouched.
-    nnue: Option<Box<nnue::NnueState>>,
+    pub bb: bitboard::BoardBB,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -397,7 +279,7 @@ impl PartialEq for Board {
 }
 
 impl Board {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let mut b = Self {
             squares: [None; 64],
             side_to_move: Color::White,
@@ -407,53 +289,31 @@ impl Board {
             fullmove_number: 1,
             white_king_sq: None,
             black_king_sq: None,
-            eval_acc: EvalAcc::default(),
             key: 0,
-            hce_live: true,
             bb: bitboard::BoardBB::default(),
-            nnue: None,
         };
         b.set_startpos();
         b
     }
 
-    fn acc_add(&mut self, sq: u8, p: Piece) {
-        if self.hce_live {
-            self.eval_acc.apply(sq, p, 1);
-        }
+    fn bb_add(&mut self, sq: u8, p: Piece) {
         self.bb.toggle(sq, p);
     }
 
-    fn acc_remove(&mut self, sq: u8, p: Piece) {
-        if self.hce_live {
-            self.eval_acc.apply(sq, p, -1);
-        }
+    fn bb_remove(&mut self, sq: u8, p: Piece) {
         self.bb.toggle(sq, p);
     }
 
-    /// `acc_remove(from, p)` + `acc_add(to, p)` in one step.
+    /// `bb_remove(from, p)` + `bb_add(to, p)` in one step.
     #[inline]
-    fn acc_shift(&mut self, from: u8, to: u8, p: Piece) {
-        if self.hce_live {
-            self.eval_acc.shift(from, to, p);
-        }
+    fn bb_shift(&mut self, from: u8, to: u8, p: Piece) {
         let bits = square_mask(from) | square_mask(to);
         let c = color_index(p.color);
         self.bb.pieces[c][p.kind as usize] ^= bits;
         self.bb.occ[c] ^= bits;
     }
 
-    fn recompute_eval_acc(&self) -> EvalAcc {
-        let mut acc = EvalAcc::default();
-        for sq in 0..64u8 {
-            if let Some(p) = self.squares[sq as usize] {
-                acc.apply(sq, p, 1);
-            }
-        }
-        acc
-    }
-
-    fn recompute_bb(&self) -> bitboard::BoardBB {
+    pub fn recompute_bb(&self) -> bitboard::BoardBB {
         let mut bb = bitboard::BoardBB::default();
         for sq in 0..64u8 {
             if let Some(p) = self.squares[sq as usize] {
@@ -463,11 +323,11 @@ impl Board {
         bb
     }
 
-    fn set_startpos(&mut self) {
+    pub fn set_startpos(&mut self) {
         self.set_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
     }
 
-    fn set_fen(&mut self, fen: &str) {
+    pub fn set_fen(&mut self, fen: &str) {
         self.squares = [None; 64];
         self.castling = 0;
         self.en_passant = None;
@@ -552,7 +412,6 @@ impl Board {
             self.fullmove_number = parts[5].parse().unwrap_or(1);
         }
 
-        self.eval_acc = self.recompute_eval_acc();
         self.bb = self.recompute_bb();
         // Same rule as make_move: drop an en passant square no pawn can capture on.
         let capturer = self.side_to_move;
@@ -560,23 +419,10 @@ impl Board {
             let pushed = if capturer == Color::White { ep.wrapping_sub(8) } else { ep + 8 };
             pushed < 64 && self.ep_capturable(pushed, capturer)
         });
-        if let Some(mut st) = self.nnue.take() {
-            st.refresh(self);
-            self.nnue = Some(st);
-        }
         self.key = tt::board_hash(self, tt::zobrist());
     }
 
-    /// Attach (refreshing from scratch) or detach the NNUE accumulators.
-    fn attach_nnue(&mut self, net: Option<std::sync::Arc<nnue::Network>>) {
-        self.hce_live = net.is_none();
-        if self.hce_live {
-            self.eval_acc = self.recompute_eval_acc();
-        }
-        self.nnue = net.map(|n| Box::new(nnue::NnueState::new(n, self)));
-    }
-
-    fn king_square(&self, color: Color) -> Option<u8> {
+    pub fn king_square(&self, color: Color) -> Option<u8> {
         match color {
             Color::White => self.white_king_sq,
             Color::Black => self.black_king_sq,
@@ -595,7 +441,7 @@ impl Board {
     /// generator. A pinned piece's legal targets are the one `pin_rays` entry
     /// containing it (king..pinner inclusive); `pinned` marks those pieces.
     #[inline(always)]
-    fn legal_state(&self, color: Color) -> LegalState {
+    pub fn legal_state(&self, color: Color) -> LegalState {
         let mut st = LegalState {
             check_count: 0,
             evasion_mask: u64::MAX,
@@ -751,7 +597,7 @@ impl Board {
     }
 
     /// Whether a `capturer` pawn stands beside the pawn just double-pushed to `pushed_to`.
-    fn ep_capturable(&self, pushed_to: u8, capturer: Color) -> bool {
+    pub fn ep_capturable(&self, pushed_to: u8, capturer: Color) -> bool {
         let file = pushed_to % 8;
         let mut beside = 0u64;
         if file > 0 {
@@ -763,11 +609,7 @@ impl Board {
         self.bb.pieces[color_index(capturer)][0] & beside != 0
     }
 
-    fn make_move(&mut self, mv: Move) -> Undo {
-        if let Some(mut st) = self.nnue.take() {
-            st.push_move(self, mv);
-            self.nnue = Some(st);
-        }
+    pub fn make_move(&mut self, mv: Move) -> Undo {
         let zob = tt::zobrist();
         let old_key = self.key;
         let mut key = old_key ^ zob.side ^ zob.castling[self.castling as usize];
@@ -807,22 +649,22 @@ impl Board {
             captured = self.squares[cap_sq as usize];
             captured_sq = cap_sq;
             if let Some(cp) = captured {
-                self.acc_remove(cap_sq, cp);
+                self.bb_remove(cap_sq, cp);
                 key ^= zob.piece[tt::piece_index(cp)][cap_sq as usize];
             }
             self.squares[cap_sq as usize] = None;
         } else if let Some(cp) = captured {
-            self.acc_remove(mv.to(), cp);
+            self.bb_remove(mv.to(), cp);
             key ^= zob.piece[tt::piece_index(cp)][mv.to() as usize];
         }
 
         let mut placed = moving_piece;
         if let Some(promo) = mv.promotion() {
             placed.kind = promo;
-            self.acc_remove(mv.from(), moving_piece);
-            self.acc_add(mv.to(), placed);
+            self.bb_remove(mv.from(), moving_piece);
+            self.bb_add(mv.to(), placed);
         } else {
-            self.acc_shift(mv.from(), mv.to(), moving_piece);
+            self.bb_shift(mv.from(), mv.to(), moving_piece);
         }
         key ^= zob.piece[tt::piece_index(placed)][mv.to() as usize];
         self.squares[mv.to() as usize] = Some(placed);
@@ -850,7 +692,7 @@ impl Board {
                 self.squares[rook_from as usize] = None;
                 key ^= zob.piece[tt::piece_index(rook)][rook_from as usize] ^ zob.piece[tt::piece_index(rook)][rook_to as usize];
                 self.squares[rook_to as usize] = Some(rook);
-                self.acc_shift(rook_from, rook_to, rook);
+                self.bb_shift(rook_from, rook_to, rook);
             }
         }
 
@@ -891,10 +733,7 @@ impl Board {
         }
     }
 
-    fn undo_move(&mut self, mv: Move, undo: Undo) {
-        if let Some(st) = self.nnue.as_mut() {
-            st.pop();
-        }
+    pub fn undo_move(&mut self, mv: Move, undo: Undo) {
         self.key = undo.key;
         self.side_to_move = self.side_to_move.opposite();
         self.castling = undo.castling;
@@ -905,10 +744,10 @@ impl Board {
         if let Some(promo) = mv.promotion() {
             let mut placed = undo.moved_piece;
             placed.kind = promo;
-            self.acc_remove(mv.to(), placed);
-            self.acc_add(mv.from(), undo.moved_piece);
+            self.bb_remove(mv.to(), placed);
+            self.bb_add(mv.from(), undo.moved_piece);
         } else {
-            self.acc_shift(mv.to(), mv.from(), undo.moved_piece);
+            self.bb_shift(mv.to(), mv.from(), undo.moved_piece);
         }
 
         self.squares[mv.to() as usize] = None;
@@ -936,21 +775,21 @@ impl Board {
                 };
                 self.squares[rook_to as usize] = None;
                 self.squares[rook_from as usize] = Some(rook);
-                self.acc_shift(rook_to, rook_from, rook);
+                self.bb_shift(rook_to, rook_from, rook);
             }
         }
 
         if let Some(cp) = undo.captured {
             if undo.captured_sq != NO_SQUARE {
                 self.squares[undo.captured_sq as usize] = Some(cp);
-                self.acc_add(undo.captured_sq, cp);
+                self.bb_add(undo.captured_sq, cp);
             }
         }
     }
 
     /// `captures_only` is the quiescence move set: captures (with every
     /// promotion piece) plus non-capturing queen promotions.
-    fn generate_legal_moves(&mut self, captures_only: bool, buf: &mut Vec<Move>) {
+    pub fn generate_legal_moves(&mut self, captures_only: bool, buf: &mut Vec<Move>) {
         let side = self.side_to_move;
         let st = self.legal_state(side);
         // En passant is the one case the pin/check masks cannot decide
@@ -980,7 +819,7 @@ impl Board {
     }
 
     #[cfg(test)]
-    fn generate_legal_moves_reference(&mut self, captures_only: bool, buf: &mut Vec<Move>) {
+    pub fn generate_legal_moves_reference(&mut self, captures_only: bool, buf: &mut Vec<Move>) {
         let side = self.side_to_move;
         let (check_count, evasion_mask, pin_masks) = self.legal_filter_state(side);
         generate_pseudo_moves(self, captures_only, buf);
@@ -1025,42 +864,3 @@ impl Board {
         buf.truncate(write);
     }
 }
-
-
-/// The default net (`net/nnue.bin`), embedded so the NNUE evaluation works
-/// out of the box. Copy the file from the Rustduck repo (see README).
-pub(crate) const EMBEDDED_NET: &[u8] = include_bytes!("../net/nnue.bin");
-
-/// Non-pawn material value used by the evaluation (N/B/R/Q; P and K are 0 here).
-pub(crate) fn piece_value(kind: PieceType) -> i32 {
-    match kind {
-        PieceType::Pawn => 100,
-        PieceType::Knight => 320,
-        PieceType::Bishop => 330,
-        PieceType::Rook => 500,
-        PieceType::Queen => 900,
-        PieceType::King => 20_000,
-    }
-}
-
-/// Environment lookup with the engine's `RUSTDUCK_` / `RUSTFISH_` prefixes.
-pub(crate) fn env_var(name: &str) -> Result<String, std::env::VarError> {
-    std::env::var(format!("RUSTDUCK_{name}")).or_else(|_| std::env::var(format!("RUSTFISH_{name}")))
-}
-
-/// Fixed positions for consistency checks (from the engine's bench list).
-pub(crate) const BENCH_FENS: [&str; 13] = [
-    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-    "r1bq1rk1/pppn1ppp/3bpn2/3p4/2PP4/2N1PN2/PPQ2PPP/R1B1KB1R w KQ - 2 8",
-    "r3k2r/p1ppqpb1/bn2pnp1/2pP4/1p2P3/2N2N2/PPQBBPPP/R3K2R w KQkq - 0 1",
-    "8/2p5/3p4/KP5r/1R3pk1/4P1p1/5P2/8 w - - 0 1",
-    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
-    "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
-    "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8",
-    "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
-    "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4",
-    "4rrk1/pp1n3p/3q2pQ/2p1pb2/2PP4/2P3N1/P2B2PP/4RRK1 b - - 7 19",
-    "r3r1k1/2p2ppp/p1p1bn2/8/1q2P3/2NPQN2/PPP3PP/R4RK1 b - - 2 15",
-    "6k1/6p1/6Pp/ppp5/3pn2P/1P3K2/1PP2P2/8 b - - 0 1",
-    "8/8/8/8/5kp1/P7/8/1K1N4 w - - 0 80",
-];

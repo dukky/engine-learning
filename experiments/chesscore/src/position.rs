@@ -2,16 +2,8 @@
 //! generation, make-move (returns a new position), and the evaluation.
 //! Search code works on `Position` values and never sees the internals.
 
-use std::sync::{Arc, OnceLock};
 
-use crate::nnue::Network;
-use crate::{eval, Board, Color, Move, PieceType};
-
-fn default_net() -> Arc<Network> {
-    static NET: OnceLock<Arc<Network>> = OnceLock::new();
-    NET.get_or_init(|| Arc::new(Network::from_bytes(crate::EMBEDDED_NET).expect("embedded net")))
-        .clone()
-}
+use crate::{Board, Color, Move, PieceType};
 
 /// An immutable chess position with the embedded NNUE attached.
 #[derive(Clone)]
@@ -23,7 +15,7 @@ impl Position {
     pub fn startpos() -> Self {
         let mut b = Board::new();
         b.set_startpos();
-        Self::with_net(b)
+        Position { board: b }
     }
 
     pub fn from_fen(fen: &str) -> Result<Self, String> {
@@ -32,12 +24,17 @@ impl Position {
         }
         let mut b = Board::new();
         b.set_fen(fen);
-        Ok(Self::with_net(b))
+        Ok(Position { board: b })
     }
 
-    fn with_net(mut board: Board) -> Self {
-        board.attach_nnue(Some(default_net()));
-        Position { board }
+    /// The board, for evaluators and other layers built on the core.
+    pub fn board(&self) -> &Board {
+        &self.board
+    }
+
+    /// Mutable board, for layers that keep their own state beside it.
+    pub fn board_mut(&mut self) -> &mut Board {
+        &mut self.board
     }
 
     /// All legal moves in the position.
@@ -132,11 +129,6 @@ impl Position {
         crate::movegen::parse_uci_move(&mut b, text)
     }
 
-    /// Static evaluation in centipawns from the side to move (NNUE when attached).
-    /// `eval::evaluate` is White-relative, so flip it here.
-    pub fn evaluate(&self) -> i32 {
-        eval::eval_for_side(&self.board)
-    }
 }
 
 /// Undo record for [`Position::make`]. Opaque; pass it back to `unmake`.
@@ -256,42 +248,6 @@ mod tests {
         assert!(draw("5b2/8/8/4k3/8/8/8/2B1K3 w - - 0 1")); // same-colour bishops (both dark)
         assert!(!draw("5b2/8/8/4k3/8/8/2B5/4K3 w - - 0 1")); // opposite-colour bishops can mate
         assert!(!draw("8/8/8/4k3/8/8/4P3/4K3 w - - 0 1")); // a pawn can mate
-    }
-}
-
-#[cfg(test)]
-mod size_probe {
-    #[test]
-    #[ignore]
-    fn print_sizes() {
-        println!("Board {} bytes, NnueState {} bytes, Position {} bytes",
-            std::mem::size_of::<crate::Board>(),
-            std::mem::size_of::<crate::nnue::NnueState>(),
-            std::mem::size_of::<super::Position>());
-    }
-}
-
-#[cfg(test)]
-mod clone_probe {
-    use std::time::Instant;
-    #[test]
-    #[ignore]
-    fn clone_cost_with_and_without_nnue() {
-        let p = super::Position::startpos();
-        let mut plain = crate::Board::new();
-        plain.set_startpos();
-        let n = 100_000;
-        let t = Instant::now();
-        let mut s = 0usize;
-        for _ in 0..n {
-            s += p.clone().halfmove_clock() as usize;
-        }
-        println!("nnue clone {:.0} ns ({s})", t.elapsed().as_nanos() as f64 / n as f64);
-        let t = Instant::now();
-        for _ in 0..n {
-            s += plain.clone().halfmove_clock as usize;
-        }
-        println!("plain clone {:.0} ns ({s})", t.elapsed().as_nanos() as f64 / n as f64);
     }
 }
 

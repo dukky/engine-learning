@@ -14,14 +14,6 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch the chess core net (gitignored; public in dukky/rustduck)
-        uses: actions/checkout@v4
-        with:
-          repository: dukky/rustduck
-          path: rustduck
-          sparse-checkout: net/nnue.bin
-      - run: cp rustduck/net/nnue.bin experiments/chesscore/net/nnue.bin
-        shell: bash
       - uses: dtolnay/rust-toolchain@stable
       - name: Record the CPU
         run: |

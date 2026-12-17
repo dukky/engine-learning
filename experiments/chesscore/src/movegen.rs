@@ -820,7 +820,7 @@ pub(crate) fn parse_square(s: &str) -> Option<u8> {
     Some(r * 8 + f)
 }
 
-pub(crate) fn move_to_uci(mv: Move) -> String {
+pub fn move_to_uci(mv: Move) -> String {
     let mut out = format!("{}{}", square_to_string(mv.from()), square_to_string(mv.to()));
     if let Some(p) = mv.promotion() {
         out.push(match p {
