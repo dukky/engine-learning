@@ -149,7 +149,7 @@ network scores search more nodes.
 On Linux x86-64, GitHub Actions' `ubuntu-latest` runner selected the
 `avx512vnni` kernel. A direct 64-game v2-vs-v1 match there at 50 ms/move scored
 85.9% for v2 (47 wins, 16 draws, 1 loss), about **+314 Elo** (95% CI +240 to
-+422). That is a larger speed payoff than the Apple Silicon anchored estimate
++422). That gap is larger than the anchored estimate
 above; it is one 64-game CI sample, not a new absolute rating.
 
 For context, full Rustduck 1.0 reports **3690** (95% interval 3676–3704) at
