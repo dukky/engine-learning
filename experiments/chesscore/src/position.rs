@@ -154,6 +154,11 @@ impl Position {
         Ok(Position { board: b })
     }
 
+    /// Zobrist hash of the position (side, placement, castling, en passant).
+    pub fn hash(&self) -> u64 {
+        self.board.key
+    }
+
     /// Legal moves into `buf` (cleared first). No board copy.
     pub fn legal_moves_into(&mut self, buf: &mut Vec<Move>) {
         buf.clear();
@@ -341,5 +346,38 @@ impl Position {
         }
         out.push_str(&format!(" {} {}", b.halfmove_clock, b.fullmove_number));
         out
+    }
+}
+
+#[cfg(test)]
+mod hash_tests {
+    use super::*;
+
+    /// The incremental key must equal a from-scratch hash at every node.
+    fn walk(p: &mut Position, depth: u32) -> u64 {
+        let fresh = Position::from_fen_plain(&p.to_fen()).unwrap();
+        assert_eq!(p.hash(), fresh.hash(), "hash drift at {}", p.to_fen());
+        if depth == 0 {
+            return 1;
+        }
+        let mut moves = Vec::new();
+        p.legal_moves_into(&mut moves);
+        let mut n = 0;
+        for mv in moves {
+            let u = p.make(mv);
+            n += walk(p, depth - 1);
+            p.unmake(mv, u);
+        }
+        n
+    }
+
+    #[test]
+    fn incremental_hash_matches_recomputed() {
+        let mut k = Position::from_fen_plain("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1").unwrap();
+        let before = k.hash();
+        assert_eq!(walk(&mut k, 2), 2039);
+        assert_eq!(k.hash(), before, "unmake must restore the key");
+        let mut s = Position::startpos();
+        assert_eq!(walk(&mut s, 3), 8902);
     }
 }

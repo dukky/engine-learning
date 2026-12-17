@@ -218,6 +218,7 @@ const CASTLE_MASK: [u8; 64] = {
 #[derive(Copy, Clone, Debug)]
 
 struct Undo {
+    key: u64,
     captured: Option<Piece>,
     captured_sq: u8,
     castling: u8,
@@ -227,7 +228,7 @@ struct Undo {
     moved_piece: Piece,
 }
 
-const _: () = assert!(std::mem::size_of::<Undo>() == 16);
+const _: () = assert!(std::mem::size_of::<Undo>() == 24);
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 struct EvalAcc {
@@ -345,6 +346,8 @@ struct Board {
     white_king_sq: Option<u8>,
     black_king_sq: Option<u8>,
     eval_acc: EvalAcc,
+    /// Zobrist key of the position, maintained by make/unmake.
+    key: u64,
     /// True when the handcrafted accumulator is kept up to date (no NNUE attached).
     /// With NNUE attached the accumulator is not needed, so moves skip it.
     hce_live: bool,
@@ -405,6 +408,7 @@ impl Board {
             white_king_sq: None,
             black_king_sq: None,
             eval_acc: EvalAcc::default(),
+            key: 0,
             hce_live: true,
             bb: bitboard::BoardBB::default(),
             nnue: None,
@@ -560,6 +564,7 @@ impl Board {
             st.refresh(self);
             self.nnue = Some(st);
         }
+        self.key = tt::board_hash(self, tt::zobrist());
     }
 
     /// Attach (refreshing from scratch) or detach the NNUE accumulators.
@@ -763,11 +768,19 @@ impl Board {
             st.push_move(self, mv);
             self.nnue = Some(st);
         }
+        let zob = tt::zobrist();
+        let old_key = self.key;
+        let mut key = old_key ^ zob.side ^ zob.castling[self.castling as usize];
+        if let Some(ep) = self.en_passant {
+            key ^= zob.ep_file[(ep % 8) as usize];
+        }
         let moving_piece = self.squares[mv.from() as usize].unwrap();
+        key ^= zob.piece[tt::piece_index(moving_piece)][mv.from() as usize];
         let mut captured = self.squares[mv.to() as usize];
         let mut captured_sq = if captured.is_some() { mv.to() } else { NO_SQUARE };
 
         let undo = Undo {
+            key: old_key,
             captured,
             captured_sq,
             castling: self.castling,
@@ -795,10 +808,12 @@ impl Board {
             captured_sq = cap_sq;
             if let Some(cp) = captured {
                 self.acc_remove(cap_sq, cp);
+                key ^= zob.piece[tt::piece_index(cp)][cap_sq as usize];
             }
             self.squares[cap_sq as usize] = None;
         } else if let Some(cp) = captured {
             self.acc_remove(mv.to(), cp);
+            key ^= zob.piece[tt::piece_index(cp)][mv.to() as usize];
         }
 
         let mut placed = moving_piece;
@@ -809,6 +824,7 @@ impl Board {
         } else {
             self.acc_shift(mv.from(), mv.to(), moving_piece);
         }
+        key ^= zob.piece[tt::piece_index(placed)][mv.to() as usize];
         self.squares[mv.to() as usize] = Some(placed);
         if moving_piece.kind == PieceType::King {
             if moving_piece.color == Color::White {
@@ -832,6 +848,7 @@ impl Board {
                     kind: PieceType::Rook,
                 };
                 self.squares[rook_from as usize] = None;
+                key ^= zob.piece[tt::piece_index(rook)][rook_from as usize] ^ zob.piece[tt::piece_index(rook)][rook_to as usize];
                 self.squares[rook_to as usize] = Some(rook);
                 self.acc_shift(rook_from, rook_to, rook);
             }
@@ -856,6 +873,12 @@ impl Board {
         // on a rook's home square, removes the matching rights (one table lookup each).
         self.castling &= CASTLE_MASK[mv.from() as usize] & CASTLE_MASK[mv.to() as usize];
 
+        key ^= zob.castling[self.castling as usize];
+        if let Some(ep) = self.en_passant {
+            key ^= zob.ep_file[(ep % 8) as usize];
+        }
+        self.key = key;
+
         if self.side_to_move == Color::Black {
             self.fullmove_number += 1;
         }
@@ -872,6 +895,7 @@ impl Board {
         if let Some(st) = self.nnue.as_mut() {
             st.pop();
         }
+        self.key = undo.key;
         self.side_to_move = self.side_to_move.opposite();
         self.castling = undo.castling;
         self.en_passant = if undo.en_passant == NO_SQUARE { None } else { Some(undo.en_passant) };

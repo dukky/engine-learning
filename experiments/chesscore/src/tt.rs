@@ -335,6 +335,12 @@ pub(crate) fn splitmix64(seed: &mut u64) -> u64 {
 }
 
 #[inline]
+/// The engine's Zobrist keys (fixed seed; built once).
+pub(crate) fn zobrist() -> &'static Zobrist {
+    static Z: std::sync::OnceLock<Zobrist> = std::sync::OnceLock::new();
+    Z.get_or_init(Zobrist::new)
+}
+
 pub(crate) fn piece_index(piece: Piece) -> usize {
     // Color::White = 0 / Black = 1 and PieceType Pawn..King = 0..5.
     piece.color as usize * 6 + piece.kind as usize
