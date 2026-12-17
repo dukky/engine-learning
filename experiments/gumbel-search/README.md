@@ -21,6 +21,27 @@ Gumbel MCTS on the chess core, with a batched policy net, a UCI front end
 - Policy: trained on 579k Rustduck labels at 1000 nodes (17.2% top-1 on held-out
   positions; 5.9% for capture-first ordering, 4.7% uniform).
 
+## Advice received (17 Dec, Opus subagent) and first ablation
+
+Advice: the 0-48 result against v1 is a structural flaw, not under-training.
+Likely causes: (1) no quiescence at the leaves, so a sim scores a possibly hanging
+position with a static eval; (2) the value scale in sigma(q) may be wrong. Order:
+ablations at fixed sims (uniform vs policy prior; NNUE leaves vs capture-only
+quiescence; a q-scale sweep), match by wall time or total evals rather than nodes,
+an alpha-beta control with the same NNUE, a root-sanity check against Rustduck-
+labelled positions, and a tactics suite. Kill: after the leaf and scale fixes,
+under 35% vs v0 over 100 games at equal wall time means stop the question. Do not:
+more self-play at 800 sims, more heads or bigger nets before the search is sound,
+or CI gates before the ablations.
+
+Ablation 1 (done): uniform prior vs trained prior, 800 sims, 40 games each vs v0.
+Uniform: 0W 1D 39L. Trained prior: 1W 5D 34L. The prior helps a little; it is not
+the main problem.
+
+Timing note: at equal nodes the search costs far more per node than v0 (policy and
+NNUE per leaf), so node-matched is not time-matched. Measure with in-process timing
+(process start-up dominates the command-line timings).
+
 ## Next steps, in order
 
 1. **Is the value any good for this search?** DONE (17 Dec). `match/value_check.py`
