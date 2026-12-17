@@ -35,6 +35,41 @@ jobs:
       - name: Show selected SIMD kernel set
         run: printf 'simd\nquit\n' | ./target/release/v2-engine
 
+  nps:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build v1
+        run: cargo build --release --manifest-path v1-engine/Cargo.toml
+      - name: Build v2
+        run: cargo build --release --manifest-path v2-engine/Cargo.toml
+      - name: Show selected SIMD kernel set
+        run: printf 'simd\nquit\n' | ./v2-engine/target/release/v2-engine
+      - name: Median NPS, v1 and v2 (3 x 1.5 s from startpos)
+        run: |
+          python3 tools/nps_bench.py --engine "$GITHUB_WORKSPACE/v1-engine/target/release/v1-engine" --name v1 --movetime 1500 --runs 3 --json nps-v1.json
+          python3 tools/nps_bench.py --engine "$GITHUB_WORKSPACE/v2-engine/target/release/v2-engine" --name v2 --movetime 1500 --runs 3 --json nps-v2.json
+      - name: Summarise NPS
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          v1 = json.load(open("nps-v1.json"))
+          v2 = json.load(open("nps-v2.json"))
+          print("## Search NPS on x86-64 CI (ubuntu-latest)")
+          print()
+          print(f"- v1 median: {v1['nps_median']:,} NPS (samples {v1['nps_samples']})")
+          print(f"- v2 median: {v2['nps_median']:,} NPS (samples {v2['nps_samples']})")
+          print(f"- v2 / v1: {v2['nps_median'] / v1['nps_median']:.2f}x")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nps-x86
+          path: |
+            nps-v1.json
+            nps-v2.json
+
   games:
     runs-on: ubuntu-latest
     steps:
