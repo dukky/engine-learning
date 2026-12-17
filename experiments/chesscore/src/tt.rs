@@ -299,21 +299,29 @@ pub(crate) struct Zobrist {
 }
 
 impl Zobrist {
-    pub(crate) fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         let mut seed = 0x9e3779b97f4a7c15u64;
         let mut piece = [[0u64; 64]; 12];
-        for p in 0..12 {
-            for sq in 0..64 {
+        let mut p = 0;
+        while p < 12 {
+            let mut sq = 0;
+            while sq < 64 {
                 piece[p][sq] = splitmix64(&mut seed);
+                sq += 1;
             }
+            p += 1;
         }
         let mut castling = [0u64; 16];
-        for i in 0..16 {
+        let mut i = 0;
+        while i < 16 {
             castling[i] = splitmix64(&mut seed);
+            i += 1;
         }
         let mut ep_file = [0u64; 8];
-        for i in 0..8 {
-            ep_file[i] = splitmix64(&mut seed);
+        let mut f = 0;
+        while f < 8 {
+            ep_file[f] = splitmix64(&mut seed);
+            f += 1;
         }
         let side = splitmix64(&mut seed);
 
@@ -326,7 +334,7 @@ impl Zobrist {
     }
 }
 
-pub(crate) fn splitmix64(seed: &mut u64) -> u64 {
+pub(crate) const fn splitmix64(seed: &mut u64) -> u64 {
     *seed = seed.wrapping_add(0x9e3779b97f4a7c15);
     let mut z = *seed;
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
@@ -334,11 +342,12 @@ pub(crate) fn splitmix64(seed: &mut u64) -> u64 {
     z ^ (z >> 31)
 }
 
-#[inline]
-/// The engine's Zobrist keys (fixed seed; built once).
+/// The engine's Zobrist keys, a compile-time table (no lazy-init check per move).
+pub(crate) static ZOBRIST: Zobrist = Zobrist::new();
+
+#[inline(always)]
 pub(crate) fn zobrist() -> &'static Zobrist {
-    static Z: std::sync::OnceLock<Zobrist> = std::sync::OnceLock::new();
-    Z.get_or_init(Zobrist::new)
+    &ZOBRIST
 }
 
 pub(crate) fn piece_index(piece: Piece) -> usize {

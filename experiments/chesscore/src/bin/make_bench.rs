@@ -26,7 +26,7 @@ fn main() {
 
         let reps = 20_000usize;
         let mut samples = Vec::new();
-        for _ in 0..5 {
+        for _ in 0..15 {
             let t = Instant::now();
             for _ in 0..reps {
                 for &mv in &moves {
