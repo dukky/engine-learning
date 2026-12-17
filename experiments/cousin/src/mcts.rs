@@ -1,0 +1,958 @@
+//! Gumbel AlphaZero / Gumbel MuZero tree search experiment on top of `v0-engine`.
+//!
+//! This is a Rust port of the root and interior action-selection rules from
+//! "Policy improvement by planning with Gumbel" (Danihelka et al., ICLR 2022)
+//! as implemented in DeepMind's `mctx` (`gumbel_muzero_policy`, the "Full
+//! Gumbel MuZero" variant):
+//!
+//! * Root: **Sequential Halving with Gumbel**. Sample `m` Gumbel variables, take
+//!   the top-`m` actions by `g(a) + logit(a)`; the simulation schedule
+//!   (`get_sequence_of_considered_visits`) visits the considered actions
+//!   equally often in rounds, halving the considered set after each phase.
+//!   Within a round the action is
+//!   `argmax_{N(a) == considered_visit} g(a) + logit(a) + sigma(qhat(a))`.
+//! * Interior nodes: deterministic regularised-policy selection
+//!   `argmax_a [ softmax(logit + sigma(qhat))(a) - N(a) / (1 + sum_b N(b)) ]`.
+//! * `sigma(qhat)` is the `qtransform_completed_by_mix_value` transform:
+//!   unvisited actions are completed with the mixed value estimator, the values
+//!   are rescaled to `[0, 1]`, then scaled by
+//!   `(maxvisit_init + max_b N(b)) * value_scale` (mctx defaults: 50.0, 0.1).
+//! * The played action is the best of the most-visited rooted actions by
+//!   `g(a) + logit(a) + sigma(qhat(a))` (mctx calls this the considered visit).
+//!
+//! The leaf policy logits and value come from a pluggable [`Evaluator`].
+
+use std::time::Instant;
+
+use crate::board::Board;
+use crate::types::Move;
+
+const EPSILON: f32 = 1e-8;
+const LOW_LOGIT: f32 = -1e9;
+
+/// Search hyperparameters (defaults follow the mctx implementation of the
+/// paper: `max_num_considered_actions = 16`, `maxvisit_init = 50`,
+/// `value_scale = 0.1`, `gumbel_scale = 1.0`).
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub simulations: u32,
+    pub max_considered: usize,
+    pub maxvisit_init: f32,
+    pub value_scale: f32,
+    pub use_mixed_value: bool,
+    pub rescale_values: bool,
+    pub gumbel_scale: f32,
+    pub seed: u64,
+    /// Optional non-root selection override used only for ablations:
+    /// `true` uses the paper's Full Gumbel MuZero interior rule; `false`
+    /// falls back to plain PUCT (`q + cpuct * p * sqrt(sum N) / (1 + N)`).
+    pub full_gumbel_interior: bool,
+    /// PUCT exploration constant, only used when `full_gumbel_interior == false`.
+    pub cpuct: f32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            simulations: 128,
+            max_considered: 16,
+            maxvisit_init: 50.0,
+            value_scale: 0.1,
+            use_mixed_value: true,
+            rescale_values: true,
+            gumbel_scale: 1.0,
+            seed: 1,
+            full_gumbel_interior: true,
+            cpuct: 1.5,
+        }
+    }
+}
+
+/// What an evaluator returns for one position:
+/// * `logits`: one policy logit per legal move (same order as `moves`);
+///   the policy prior is `softmax(logits)`.
+/// * `value`: estimated value in `[-1, 1]` from the side to move's point of
+///   view (`+1` = winning, `-1` = losing, `0` = draw).
+#[derive(Clone, Debug)]
+pub struct EvalOut {
+    pub logits: Vec<f32>,
+    pub value: f32,
+}
+
+pub trait Evaluator {
+    fn evaluate(&self, board: &Board, moves: &[Move]) -> EvalOut;
+}
+
+/// Uniform policy logits (all zero) and the handcrafted evaluation as value:
+/// `value = tanh(cp / value_scale_cp)`.
+pub struct HandcraftedEvaluator {
+    pub value_scale_cp: f32,
+}
+
+impl Default for HandcraftedEvaluator {
+    fn default() -> Self {
+        HandcraftedEvaluator {
+            value_scale_cp: 400.0,
+        }
+    }
+}
+
+impl Evaluator for HandcraftedEvaluator {
+    fn evaluate(&self, board: &Board, moves: &[Move]) -> EvalOut {
+        let cp = board.evaluate() as f32;
+        EvalOut {
+            logits: vec![0.0; moves.len()],
+            value: (cp / self.value_scale_cp).tanh(),
+        }
+    }
+}
+
+/// Root edge summary returned to callers.
+#[derive(Clone, Debug)]
+pub struct RootEdgeInfo {
+    pub mv: Move,
+    pub prior: f32,
+    pub visits: u32,
+    pub q_value: f32,
+    /// Improved policy `softmax(logits + sigma(completed_q))`.
+    pub improved: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct SearchReport {
+    /// Action chosen like mctx: best by `g + logit + sigma(q)` among the
+    /// most visited actions.
+    pub best_move: Option<Move>,
+    /// Argmax of the improved policy weights (no Gumbel).
+    pub policy_move: Option<Move>,
+    /// Root raw value estimate from the evaluator (side to move perspective).
+    pub root_value: f32,
+    pub edges: Vec<RootEdgeInfo>,
+    pub nodes: usize,
+    pub leaf_evals: u32,
+    pub elapsed_ms: f64,
+}
+
+impl SearchReport {
+    pub fn total_visits(&self) -> u32 {
+        self.edges.iter().map(|e| e.visits).sum()
+    }
+}
+
+struct Edge {
+    mv: Move,
+    logit: f32,
+    visits: u32,
+    /// Sum of action values from the node's side-to-move perspective.
+    value_sum: f32,
+}
+
+impl Edge {
+    fn q(&self, node_value: f32) -> f32 {
+        if self.visits > 0 {
+            self.value_sum / self.visits as f32
+        } else {
+            node_value
+        }
+    }
+}
+
+struct Node {
+    board: Board,
+    /// Legal moves, kept until the node is evaluated.
+    legal: Vec<Move>,
+    edges: Vec<Edge>,
+    children: Vec<usize>,
+    /// Raw value estimate from this node's side to move perspective.
+    value: f32,
+    visits: u32,
+    terminal: bool,
+}
+
+const NO_CHILD: usize = usize::MAX;
+
+/// Deterministic SplitMix64 RNG; only used for Gumbel samples.
+pub struct Rng {
+    state: u64,
+}
+
+impl Rng {
+    pub fn new(seed: u64) -> Rng {
+        Rng { state: seed }
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform in the open interval (0, 1).
+    fn uniform(&mut self) -> f64 {
+        let bits = self.next_u64() >> 11;
+        (bits as f64 + 0.5) / (1u64 << 53) as f64
+    }
+
+    /// Gumbel(0, 1) sample: -ln(-ln(U)).
+    pub fn gumbel(&mut self) -> f32 {
+        let u = self.uniform();
+        (-(-u.ln()).ln()) as f32
+    }
+}
+
+/// One Gumbel search as a resumable state machine. A tree never evaluates a
+/// leaf itself: `advance` runs simulations until one needs a leaf evaluation
+/// and returns the request, and `supply` feeds the result back. This lets many
+/// trees share one batched evaluator call (see [`search_lockstep`]) while each
+/// tree still makes exactly the choices a sequential search would make.
+pub struct Tree {
+    cfg: Config,
+    nodes: Vec<Node>,
+    rng: Rng,
+    leaf_evals: u32,
+    start: Instant,
+    gumbels: Vec<f32>,
+    considered_seq: Vec<u32>,
+    next_sim: usize,
+    pending: Option<Pending>,
+    root_idx: usize,
+    finished: bool,
+}
+
+enum Pending {
+    /// The root itself awaits its evaluation.
+    Root,
+    /// A simulation awaits the evaluation of the new leaf `child`.
+    Leaf { path: Vec<(usize, usize)>, child: usize },
+}
+
+/// A leaf that needs a policy/value evaluation.
+pub struct EvalRequest {
+    pub board: Board,
+    pub moves: Vec<Move>,
+}
+
+impl Tree {
+    /// Start a search from `root`. Resets the RNG seed first, so repeated
+    /// searches with the same config are deterministic.
+    pub fn new(cfg: Config, root: &Board) -> Self {
+        let rng = Rng::new(cfg.seed);
+        let mut tree = Tree {
+            cfg,
+            nodes: Vec::new(),
+            rng,
+            leaf_evals: 0,
+            start: Instant::now(),
+            gumbels: Vec::new(),
+            considered_seq: Vec::new(),
+            next_sim: 0,
+            pending: None,
+            root_idx: 0,
+            finished: false,
+        };
+        if tree.begin_node(root.clone()) {
+            tree.root_idx = tree.nodes.len() - 1;
+            tree.pending = Some(Pending::Root);
+        } else {
+            tree.finished = true;
+        }
+        tree
+    }
+
+    /// Run simulations until one needs an evaluation (returned) or the search
+    /// is complete (`None`). Must be followed by `supply` for the request.
+    pub fn advance(&mut self) -> Option<EvalRequest> {
+        if let Some(Pending::Root) = self.pending {
+            // The root is the first request; it is answered by `supply`.
+            let root = &self.nodes[self.root_idx];
+            return Some(EvalRequest { board: root.board.clone(), moves: root.legal.clone() });
+        }
+        assert!(self.pending.is_none(), "advance called with an evaluation outstanding");
+        if self.finished {
+            return None;
+        }
+        while self.next_sim < self.cfg.simulations as usize {
+            let considered_visit = self.considered_seq[self.next_sim];
+            if let Some(req) = self.run_simulation(considered_visit) {
+                return Some(req);
+            }
+            self.next_sim += 1;
+        }
+        self.finished = true;
+        None
+    }
+
+    /// Give the evaluation for the outstanding request back to the tree.
+    pub fn supply(&mut self, eval: EvalOut) {
+        match self.pending.take().expect("supply without a pending request") {
+            Pending::Root => {
+                let root = self.root_idx;
+                self.fill_node(root, eval);
+                let num_actions = self.nodes[root].edges.len();
+                self.gumbels = (0..num_actions)
+                    .map(|_| self.cfg.gumbel_scale * self.rng.gumbel())
+                    .collect();
+                self.considered_seq = considered_visit_sequence(
+                    self.cfg.max_considered.min(num_actions).max(1),
+                    self.cfg.simulations as usize,
+                );
+            }
+            Pending::Leaf { path, child } => {
+                self.fill_node(child, eval);
+                let leaf_value = self.nodes[child].value;
+                self.backup(path, child, leaf_value);
+                self.next_sim += 1;
+            }
+        }
+    }
+
+    /// Final report (call after `advance` returned `None`).
+    pub fn finish(&self) -> SearchReport {
+        let start = self.start;
+        let root_idx = self.root_idx;
+        if self.nodes.is_empty() || self.nodes[root_idx].edges.is_empty() {
+            return SearchReport {
+                best_move: None,
+                policy_move: None,
+                root_value: self.nodes.get(root_idx).map_or(0.0, |n| n.value),
+                edges: Vec::new(),
+                nodes: self.nodes.len(),
+                leaf_evals: self.leaf_evals,
+                elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+            };
+        }
+        let gumbels = &self.gumbels;
+
+        // Root improved policy weights: softmax(logits + sigma(completed q)).
+        let sigma = self.completed_scaled_qvalues(root_idx);
+        let root_logits: Vec<f32> = self.nodes[root_idx].edges.iter().map(|e| e.logit).collect();
+        let improved = softmax_shifted(&add_logits(&root_logits, &sigma));
+
+        // Played action: best by g + logit + sigma among the most visited
+        // actions (mctx `score_considered(considered_visit = max visit)`).
+        let max_visits = self.nodes[root_idx]
+            .edges
+            .iter()
+            .map(|e| e.visits)
+            .max()
+            .unwrap_or(0);
+        let shifted = shift_logits(&root_logits);
+        let mut best: Option<usize> = None;
+        let mut best_score = f32::NEG_INFINITY;
+        for (i, e) in self.nodes[root_idx].edges.iter().enumerate() {
+            let mut score = LOW_LOGIT.max(gumbels[i] + shifted[i] + sigma[i]);
+            if e.visits != max_visits {
+                score = f32::NEG_INFINITY;
+            }
+            if score > best_score {
+                best_score = score;
+                best = Some(i);
+            }
+        }
+        let best_move = best.map(|i| self.nodes[root_idx].edges[i].mv);
+        let policy_move = improved
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(i, _)| self.nodes[root_idx].edges[i].mv);
+
+        let prior_probs = softmax_shifted(&root_logits);
+        let edges: Vec<RootEdgeInfo> = self.nodes[root_idx]
+            .edges
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let q = if e.visits > 0 {
+                    e.value_sum / e.visits as f32
+                } else {
+                    0.0
+                };
+                RootEdgeInfo {
+                    mv: e.mv,
+                    prior: prior_probs[i],
+                    visits: e.visits,
+                    q_value: q,
+                    improved: improved[i],
+                }
+            })
+            .collect();
+        SearchReport {
+            best_move,
+            policy_move,
+            root_value: self.nodes[root_idx].value,
+            edges,
+            nodes: self.nodes.len(),
+            leaf_evals: self.leaf_evals,
+            elapsed_ms: start.elapsed().as_secs_f64() * 1000.0,
+        }
+    }
+
+    /// Fill a node created by `begin_node` with its evaluation.
+    fn fill_node(&mut self, idx: usize, eval: EvalOut) {
+        self.leaf_evals += 1;
+        let node = &mut self.nodes[idx];
+        node.edges = node
+            .legal
+            .iter()
+            .enumerate()
+            .map(|(i, &mv)| Edge {
+                mv,
+                logit: eval.logits.get(i).copied().unwrap_or(0.0),
+                visits: 0,
+                value_sum: 0.0,
+            })
+            .collect();
+        node.children = vec![NO_CHILD; node.legal.len()];
+        node.value = eval.value.clamp(-1.0, 1.0);
+    }
+
+    /// Create a node. Returns `true` if it needs an evaluation (the caller must
+    /// `fill_node` it); terminal and draw nodes are complete immediately.
+    fn begin_node(&mut self, board: Board) -> bool {
+        let legal: Vec<Move> = board.legal_moves().iter().collect();
+        let draw_by_rule = board.halfmove_clock >= 100 || board.insufficient_material();
+        let (node, needs_eval) = if legal.is_empty() {
+            (
+                Node {
+                    value: terminal_value(&board),
+                    board,
+                    legal: Vec::new(),
+                    edges: Vec::new(),
+                    children: Vec::new(),
+                    visits: 0,
+                    terminal: true,
+                },
+                false,
+            )
+        } else if draw_by_rule {
+            (
+                Node {
+                    value: 0.0,
+                    board,
+                    legal: Vec::new(),
+                    edges: Vec::new(),
+                    children: Vec::new(),
+                    visits: 0,
+                    terminal: true,
+                },
+                false,
+            )
+        } else {
+            (
+                Node {
+                    value: 0.0,
+                    board,
+                    legal,
+                    edges: Vec::new(),
+                    children: Vec::new(),
+                    visits: 0,
+                    terminal: false,
+                },
+                true,
+            )
+        };
+        self.nodes.push(node);
+        needs_eval
+    }
+
+    /// Back up the leaf value along `path` (negamax), ending at `leaf`.
+    fn backup(&mut self, path: Vec<(usize, usize)>, leaf: usize, leaf_value: f32) {
+        // `v` is the value from the side-to-move perspective at the current node.
+        let mut v = leaf_value;
+        self.nodes[leaf].visits += 1;
+        for &(n, e) in path.iter().rev() {
+            v = -v; // now from the perspective of the mover at node n
+            let node = &mut self.nodes[n];
+            node.visits += 1;
+            let edge = &mut node.edges[e];
+            edge.visits += 1;
+            edge.value_sum += v;
+        }
+    }
+
+    /// One simulation: descend by the selection rules and back up values.
+    /// Returns a request when the simulation reaches an unevaluated leaf; the
+    /// backup then happens in `supply`.
+    fn run_simulation(&mut self, considered_visit: u32) -> Option<EvalRequest> {
+        let mut path: Vec<(usize, usize)> = Vec::new();
+        let mut node_idx = 0usize;
+        loop {
+            let gumbels = &self.gumbels;
+            let edge_idx = if node_idx == 0 {
+                self.pick_root_edge(gumbels, considered_visit)
+            } else if self.cfg.full_gumbel_interior {
+                self.pick_interior_edge(node_idx)
+            } else {
+                self.pick_puct_edge(node_idx)
+            };
+            path.push((node_idx, edge_idx));
+
+            let child = self.nodes[node_idx].children[edge_idx];
+            if child != NO_CHILD {
+                node_idx = child;
+                if self.nodes[node_idx].terminal {
+                    let leaf_value = self.nodes[node_idx].value;
+                    self.backup(path, node_idx, leaf_value);
+                    return None;
+                }
+                continue;
+            }
+
+            // Expand the child node; its evaluation comes back through `supply`.
+            let mv = self.nodes[node_idx].edges[edge_idx].mv;
+            let child_board = self.nodes[node_idx].board.make_move(mv);
+            let needs_eval = self.begin_node(child_board);
+            let child_idx = self.nodes.len() - 1;
+            self.nodes[node_idx].children[edge_idx] = child_idx;
+            if needs_eval {
+                let req = EvalRequest {
+                    board: self.nodes[child_idx].board.clone(),
+                    moves: self.nodes[child_idx].legal.clone(),
+                };
+                self.pending = Some(Pending::Leaf { path, child: child_idx });
+                return Some(req);
+            }
+            let leaf_value = self.nodes[child_idx].value;
+            self.backup(path, child_idx, leaf_value);
+            return None;
+        }
+    }
+
+    /// Root selection (Sequential Halving with Gumbel / mctx
+    /// `gumbel_muzero_root_action_selection`).
+    fn pick_root_edge(&self, gumbels: &[f32], considered_visit: u32) -> usize {
+        let node = &self.nodes[0];
+        let sigma = self.completed_scaled_qvalues(0);
+        let logits: Vec<f32> = node.edges.iter().map(|e| e.logit).collect();
+        let shifted = shift_logits(&logits);
+        let mut best = 0usize;
+        let mut best_score = f32::NEG_INFINITY;
+        for (i, e) in node.edges.iter().enumerate() {
+            let mut score = LOW_LOGIT.max(gumbels[i] + shifted[i] + sigma[i]);
+            if e.visits != considered_visit {
+                score = f32::NEG_INFINITY;
+            }
+            if score > best_score {
+                best_score = score;
+                best = i;
+            }
+        }
+        best
+    }
+
+    /// Interior selection (Full Gumbel MuZero, Eq. 14 + mctx
+    /// `gumbel_muzero_interior_action_selection`):
+    /// argmax_a softmax(logits + sigma)(a) - N(a) / (1 + sum_b N(b)).
+    fn pick_interior_edge(&self, node_idx: usize) -> usize {
+        let node = &self.nodes[node_idx];
+        let sigma = self.completed_scaled_qvalues(node_idx);
+        let logits: Vec<f32> = node.edges.iter().map(|e| e.logit).collect();
+        let probs = softmax_shifted(&add_logits(&logits, &sigma));
+        let sum_visits: u32 = node.edges.iter().map(|e| e.visits).sum();
+        let denom = 1.0 + sum_visits as f32;
+        let mut best = 0usize;
+        let mut best_score = f32::NEG_INFINITY;
+        for (i, e) in node.edges.iter().enumerate() {
+            let score = probs[i] - e.visits as f32 / denom;
+            if score > best_score {
+                best_score = score;
+                best = i;
+            }
+        }
+        best
+    }
+
+    /// Ablation: plain PUCT interior selection.
+    fn pick_puct_edge(&self, node_idx: usize) -> usize {
+        let node = &self.nodes[node_idx];
+        let sum_visits: u32 = node.edges.iter().map(|e| e.visits).sum();
+        let sqrt_sum = (sum_visits as f32).sqrt();
+        let logits: Vec<f32> = node.edges.iter().map(|e| e.logit).collect();
+        let probs = softmax_shifted(&logits);
+        let mut best = 0usize;
+        let mut best_score = f32::NEG_INFINITY;
+        for (i, e) in node.edges.iter().enumerate() {
+            let q = e.q(node.value);
+            let u = self.cfg.cpuct * probs[i] * sqrt_sum / (1.0 + e.visits as f32);
+            let score = q + u;
+            if score > best_score {
+                best_score = score;
+                best = i;
+            }
+        }
+        best
+    }
+
+    /// mctx `qtransform_completed_by_mix_value`: per-action sigma(qhat) from
+    /// the perspective of the player to move at `node_idx`.
+    fn completed_scaled_qvalues(&self, node_idx: usize) -> Vec<f32> {
+        let node = &self.nodes[node_idx];
+        let n = node.edges.len();
+        let sum_visits: u32 = node.edges.iter().map(|e| e.visits).sum();
+
+        let logits: Vec<f32> = node.edges.iter().map(|e| e.logit).collect();
+        let prior_probs = softmax_shifted(&logits);
+
+        let value = if self.cfg.use_mixed_value {
+            // mixed value = (raw_value + sumN * weighted_q) / (sumN + 1)
+            let sum_probs: f32 = node
+                .edges
+                .iter()
+                .zip(prior_probs.iter())
+                .filter(|(e, _)| e.visits > 0)
+                .map(|(_, p)| p.max(f32::MIN_POSITIVE))
+                .sum();
+            let weighted_q: f32 = if sum_probs > 0.0 {
+                node.edges
+                    .iter()
+                    .zip(prior_probs.iter())
+                    .filter(|(e, _)| e.visits > 0)
+                    .map(|(e, p)| {
+                        let q = e.value_sum / e.visits as f32;
+                        p.max(f32::MIN_POSITIVE) * q / sum_probs
+                    })
+                    .sum()
+            } else {
+                0.0
+            };
+            (node.value + sum_visits as f32 * weighted_q) / (sum_visits as f32 + 1.0)
+        } else {
+            node.value
+        };
+
+        let mut completed = vec![0.0f32; n];
+        for (i, e) in node.edges.iter().enumerate() {
+            completed[i] = if e.visits > 0 {
+                e.value_sum / e.visits as f32
+            } else {
+                value
+            };
+        }
+
+        if self.cfg.rescale_values {
+            let min_v = completed
+                .iter()
+                .copied()
+                .fold(f32::INFINITY, f32::min);
+            let max_v = completed
+                .iter()
+                .copied()
+                .fold(f32::NEG_INFINITY, f32::max);
+            let span = (max_v - min_v).max(EPSILON);
+            for c in &mut completed {
+                *c = (*c - min_v) / span;
+            }
+        }
+
+        let max_visits = node.edges.iter().map(|e| e.visits).max().unwrap_or(0);
+        let visit_scale = self.cfg.maxvisit_init + max_visits as f32;
+        for c in &mut completed {
+            *c *= visit_scale * self.cfg.value_scale;
+        }
+        completed
+    }
+
+}
+
+/// Evaluates many leaves at once. Each entry of `reqs` is one leaf; the result
+/// for `reqs[i]` must be at index `i`.
+pub trait BatchEvaluator {
+    fn evaluate_batch(&self, reqs: &[EvalRequest]) -> Vec<EvalOut>;
+}
+
+/// Adapter: any single-leaf [`Evaluator`] is a (sequential) batch evaluator.
+pub struct Sequential<'a>(pub &'a dyn Evaluator);
+
+impl BatchEvaluator for Sequential<'_> {
+    fn evaluate_batch(&self, reqs: &[EvalRequest]) -> Vec<EvalOut> {
+        reqs.iter().map(|r| self.0.evaluate(&r.board, &r.moves)).collect()
+    }
+}
+
+/// Run one search per root, in lockstep: every step gathers the leaf requests
+/// of all unfinished trees and evaluates them in one batch. Each tree makes
+/// the same choices as a sequential search with the same config and seed.
+pub fn search_lockstep(cfg: &Config, roots: &[Board], eval: &dyn BatchEvaluator) -> Vec<SearchReport> {
+    let mut trees: Vec<Tree> = roots.iter().map(|r| Tree::new(cfg.clone(), r)).collect();
+    let mut reports: Vec<Option<SearchReport>> = vec![None; roots.len()];
+    loop {
+        let mut reqs: Vec<EvalRequest> = Vec::new();
+        let mut owners: Vec<usize> = Vec::new();
+        for (i, tree) in trees.iter_mut().enumerate() {
+            if reports[i].is_some() {
+                continue;
+            }
+            match tree.advance() {
+                Some(req) => {
+                    reqs.push(req);
+                    owners.push(i);
+                }
+                None => reports[i] = Some(tree.finish()),
+            }
+        }
+        if reqs.is_empty() {
+            break;
+        }
+        let outs = eval.evaluate_batch(&reqs);
+        for (&i, out) in owners.iter().zip(outs) {
+            trees[i].supply(out);
+        }
+    }
+    reports.into_iter().map(|r| r.expect("every tree finishes")).collect()
+}
+
+/// Single-root search through the same state machine.
+pub fn search_one(cfg: Config, root: &Board, eval: &dyn Evaluator) -> SearchReport {
+    search_lockstep(&cfg, std::slice::from_ref(root), &Sequential(eval))
+        .pop()
+        .expect("one report")
+}
+
+/// Terminal value from the side-to-move perspective: mated = -1, stalemate = 0.
+fn terminal_value(board: &Board) -> f32 {
+    if board.is_in_check(board.side_to_move) {
+        -1.0
+    } else {
+        0.0
+    }
+}
+
+fn add_logits(logits: &[f32], sigma: &[f32]) -> Vec<f32> {
+    logits
+        .iter()
+        .zip(sigma.iter())
+        .map(|(l, s)| l + s)
+        .collect()
+}
+
+fn shift_logits(logits: &[f32]) -> Vec<f32> {
+    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    logits.iter().map(|l| l - max).collect()
+}
+
+fn softmax_shifted(logits: &[f32]) -> Vec<f32> {
+    let shifted = shift_logits(logits);
+    let max = shifted.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let exps: Vec<f32> = shifted.iter().map(|l| (l - max).exp()).collect();
+    let sum: f32 = exps.iter().sum();
+    exps.into_iter().map(|e| e / sum).collect()
+}
+
+/// mctx `seq_halving.get_sequence_of_considered_visits`: the visit count that
+/// defines the considered actions for each simulation index.
+pub fn considered_visit_sequence(max_considered: usize, num_simulations: usize) -> Vec<u32> {
+    if max_considered <= 1 {
+        return (0..num_simulations as u32).collect();
+    }
+    let log2max = (max_considered as f64).log2().ceil() as usize;
+    let mut sequence: Vec<u32> = Vec::with_capacity(num_simulations);
+    let mut visits = vec![0u32; max_considered];
+    let mut num_considered = max_considered;
+    while sequence.len() < num_simulations {
+        let num_extra_visits = (num_simulations / (log2max * num_considered)).max(1);
+        for _ in 0..num_extra_visits {
+            sequence.extend_from_slice(&visits[..num_considered]);
+            for v in visits.iter_mut().take(num_considered) {
+                *v += 1;
+            }
+            if sequence.len() >= num_simulations {
+                break;
+            }
+        }
+        num_considered = (num_considered / 2).max(2);
+    }
+    sequence.truncate(num_simulations);
+    sequence
+}
+
+/// Small helper: a two-action one-ply toy evaluator is not needed here; tests
+/// use real chess positions. Also expose a tiny deterministic cache-free
+/// uniform-random policy for smoke runs.
+pub fn uniform_random_logits(num_actions: usize, seed: u64) -> Vec<f32> {
+    let mut rng = Rng::new(seed);
+    (0..num_actions).map(|_| rng.gumbel()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Color;
+
+    fn mate_in_one_board() -> Board {
+        // Black king g8, pawns f7 g7 h7; white rook a1, king g1, pawns f2 g2 h2.
+        // 1.Ra8# is checkmate.
+        Board::from_fen("6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1").unwrap()
+    }
+
+    #[test]
+    fn considered_visit_sequence_matches_shapes() {
+        let seq = considered_visit_sequence(16, 64);
+        assert_eq!(seq.len(), 64);
+        // Phase 0 (16 actions): one round of 16 sims at considered_visit = 0.
+        assert_eq!(&seq[..16], &[0u32; 16]);
+        // Phase 1 (8 actions): two rounds, considered_visit 1 then 2.
+        assert_eq!(&seq[16..24], &[1u32; 8]);
+        assert_eq!(&seq[24..32], &[2u32; 8]);
+        // Phase 2 (4 actions): four rounds, considered_visit 3, 4, 5, 6.
+        assert_eq!(&seq[32..36], &[3u32; 4]);
+        // Every simulation gets a considered visit and the budget is filled.
+        assert_eq!(seq.len(), 64);
+        let seq_small = considered_visit_sequence(4, 12);
+        // m=4, log2max=2: first phase num_extra=ceil(12/(2*4))=1 -> visits 0,0,0,0
+        // then k=2: num_extra=max(1,12/(2*2))=3 -> 3 rounds of [1,1]...
+        assert_eq!(seq_small.len(), 12);
+        assert!(seq_small.iter().all(|&v| v <= 4));
+    }
+
+    #[test]
+    fn mate_in_one_is_found() {
+        let board = mate_in_one_board();
+        let evaluator = HandcraftedEvaluator::default();
+        let cfg = Config {
+            simulations: 64,
+            max_considered: 64, // consider every legal move
+            seed: 7,
+            ..Config::default()
+        };
+        let report = search_one(cfg, &board, &evaluator);
+        let best = report.best_move.expect("a move");
+        assert_eq!(best.to_uci(), "a1a8", "found {}", best.to_uci());
+        let ra8 = report
+            .edges
+            .iter()
+            .find(|e| e.mv.to_uci() == "a1a8")
+            .unwrap();
+        assert!(ra8.visits > 0);
+        assert!(ra8.q_value > 0.9, "q = {}", ra8.q_value);
+    }
+
+    #[test]
+    fn after_ra8_is_checkmate_terminal() {
+        let board = mate_in_one_board();
+        let mv = board.parse_uci_move("a1a8").expect("legal");
+        let after = board.make_move(mv);
+        assert!(after.legal_moves().is_empty());
+        assert!(after.is_in_check(Color::Black));
+        assert_eq!(terminal_value(&after), -1.0);
+    }
+
+    #[test]
+    fn captures_free_queen_and_value_sign() {
+        // White queen on d1 can take a loose black queen on d8? Use a clean
+        // position: white queen e2, black queen e5 undefended; white to move.
+        let board = Board::from_fen("4k3/8/8/4q3/8/8/4Q3/4K3 w - - 0 1").unwrap();
+        let evaluator = HandcraftedEvaluator::default();
+        let cfg = Config {
+            simulations: 128,
+            max_considered: 16,
+            seed: 3,
+            ..Config::default()
+        };
+        let report = search_one(cfg, &board, &evaluator);
+        assert!(report.root_value.abs() < 0.3);
+        // The engine should see the free queen: it is equal material for the
+        // moment, so the handcrafted eval prefers taking it (q high).
+        let best = report.best_move.expect("move");
+        let q_best = report
+            .edges
+            .iter()
+            .find(|e| e.mv == best)
+            .map(|e| e.q_value)
+            .unwrap_or(0.0);
+        assert!(q_best > 0.3, "q_best = {q_best} for {}", best.to_uci());
+    }
+
+    #[test]
+    fn deterministic_with_seed() {
+        let board = Board::startpos();
+        let evaluator = HandcraftedEvaluator::default();
+        let cfg = Config {
+            simulations: 64,
+            seed: 42,
+            ..Config::default()
+        };
+        let ra = search_one(cfg.clone(), &board, &evaluator);
+        let rb = search_one(cfg.clone(), &board, &evaluator);
+        assert_eq!(ra.best_move, rb.best_move);
+        let va: Vec<u32> = ra.edges.iter().map(|e| e.visits).collect();
+        let vb: Vec<u32> = rb.edges.iter().map(|e| e.visits).collect();
+        assert_eq!(va, vb);
+    }
+
+    /// Throughput: one tree at a time with the scalar net vs 16 trees in
+    /// lockstep with the batched net. Needs `COUSIN_NET=/path/to/net.rdpol`.
+    /// Run with `cargo test --release -- --ignored --nocapture bench_lockstep`.
+    #[test]
+    #[ignore]
+    fn bench_lockstep() {
+        let Ok(path) = std::env::var("COUSIN_NET") else {
+            println!("set COUSIN_NET to a .rdpol file");
+            return;
+        };
+        let net = crate::policy::PolicyNet::load(&path).expect("load net");
+        let cfg = Config {
+            simulations: 2000,
+            max_considered: 16,
+            seed: 5,
+            ..Config::default()
+        };
+        let roots: Vec<Board> = (0..16)
+            .map(|i| {
+                let mut b = Board::startpos();
+                for _ in 0..(i % 4) {
+                    let mv = b.legal_moves().iter().next().unwrap();
+                    b = b.make_move(mv);
+                }
+                b
+            })
+            .collect();
+        let scalar_eval = crate::policy::NetEvaluator::new(&net);
+        let t = std::time::Instant::now();
+        let mut sims = 0u64;
+        for r in &roots {
+            let rep = search_one(cfg.clone(), r, &scalar_eval);
+            sims += rep.edges.iter().map(|e| e.visits as u64).sum::<u64>();
+        }
+        let scalar = sims as f64 / t.elapsed().as_secs_f64();
+        let batch_eval = crate::policy::NetBatch { net: &net, value_scale_cp: 400.0 };
+        let t = std::time::Instant::now();
+        let reps = search_lockstep(&cfg, &roots, &batch_eval);
+        let batched_sims: u64 = reps.iter().map(|r| r.edges.iter().map(|e| e.visits as u64).sum::<u64>()).sum();
+        let batched = batched_sims as f64 / t.elapsed().as_secs_f64();
+        println!("scalar {scalar:.0} root sims/s, lockstep x16 {batched:.0} root sims/s, x{:.2}", batched / scalar);
+    }
+
+    #[test]
+    fn lockstep_matches_one_tree_at_a_time() {
+        let evaluator = HandcraftedEvaluator::default();
+        let cfg = Config {
+            simulations: 96,
+            max_considered: 8,
+            seed: 11,
+            ..Config::default()
+        };
+        let roots = [
+            Board::startpos(),
+            Board::from_fen("4k3/8/8/4q3/8/8/4Q3/4K3 w - - 0 1").unwrap(),
+            mate_in_one_board(),
+        ];
+        let together = search_lockstep(&cfg, &roots, &Sequential(&evaluator));
+        for (root, t) in roots.iter().zip(&together) {
+            let alone = search_one(cfg.clone(), root, &evaluator);
+            assert_eq!(alone.best_move, t.best_move);
+            assert_eq!(alone.root_value.to_bits(), t.root_value.to_bits());
+            let va: Vec<u32> = alone.edges.iter().map(|e| e.visits).collect();
+            let vb: Vec<u32> = t.edges.iter().map(|e| e.visits).collect();
+            assert_eq!(va, vb);
+        }
+    }
+
+    #[test]
+    fn uniform_random_logits_deterministic() {
+        let a = uniform_random_logits(20, 5);
+        let b = uniform_random_logits(20, 5);
+        assert_eq!(a, b);
+    }
+}

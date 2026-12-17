@@ -54,8 +54,15 @@ pub struct PolicyNet {
     pub s2: Vec<f32>,
     pub b2: Vec<f32>,
     pub w1: Vec<i8>,
+    /// `w1` transposed to feature-major `[i][j]`, so one active feature adds a
+    /// contiguous row of hidden units (vectorises; used by the batch path).
+    pub w1_t: Vec<i8>,
     pub w2: Vec<i8>,
 }
+
+/// Lanes per batch in [`PolicyNet::logits_batch`]. Positions are evaluated in
+/// groups of this size so each layer-2 weight is read once per group.
+pub const LANES: usize = 16;
 
 impl PolicyNet {
     /// Load a `.rdpol` file.
@@ -114,14 +121,70 @@ impl PolicyNet {
             .iter()
             .map(|&b| b as i8)
             .collect::<Vec<i8>>();
+        let mut w1_t = vec![0i8; n_in * n_hidden];
+        for j in 0..n_hidden {
+            for i in 0..n_in {
+                w1_t[i * n_hidden + j] = w1[j * n_in + i];
+            }
+        }
         Ok(PolicyNet {
             s1,
             b1,
             s2,
             b2,
             w1,
+            w1_t,
             w2,
         })
+    }
+
+    /// Batched forward pass: same arithmetic as [`PolicyNet::logits`] per
+    /// position (identical f32 results), but positions are processed in groups
+    /// of [`LANES`]. Layer 1 accumulates integer sums over feature-major rows;
+    /// layer 2 reads each weight once per group and applies it to all lanes.
+    pub fn logits_batch(&self, boards: &[Board]) -> Vec<Vec<f32>> {
+        let mut result = Vec::with_capacity(boards.len());
+        for group in boards.chunks(LANES) {
+            let n = group.len();
+            // Layer 1: integer sums, one row of N_HIDDEN per lane.
+            let mut sums = vec![[0i32; LANES]; N_HIDDEN];
+            for (lane, board) in group.iter().enumerate() {
+                for idx in features(board) {
+                    let row = &self.w1_t[idx * N_HIDDEN..(idx + 1) * N_HIDDEN];
+                    for j in 0..N_HIDDEN {
+                        sums[j][lane] += row[j] as i32;
+                    }
+                }
+            }
+            // Hidden activations, lane-major so layer 2 reads them contiguously.
+            let mut hidden = vec![[0f32; LANES]; N_HIDDEN];
+            for j in 0..N_HIDDEN {
+                for lane in 0..n {
+                    hidden[j][lane] =
+                        (self.b1[j] + self.s1[j] * sums[j][lane] as f32).max(0.0);
+                }
+            }
+            // Layer 2: each weight row is read once and applied to every lane.
+            let mut out = vec![[0f32; LANES]; N_OUT];
+            for o in 0..N_OUT {
+                let row = &self.w2[o * N_HIDDEN..(o + 1) * N_HIDDEN];
+                let mut acc = [0f32; LANES];
+                for j in 0..N_HIDDEN {
+                    let w = row[j] as f32;
+                    let h = &hidden[j];
+                    for lane in 0..LANES {
+                        acc[lane] += w * h[lane];
+                    }
+                }
+                for lane in 0..n {
+                    out[o][lane] = self.b2[o] + self.s2[o] * acc[lane];
+                }
+            }
+            for lane in 0..n {
+                result.push((0..N_OUT).map(|o| out[o][lane]).collect());
+            }
+        }
+        result
     }
 
     /// Forward pass: 128 logits (first 64 = "from" squares, next 64 = "to").
@@ -222,5 +285,78 @@ mod tests {
     #[test]
     fn load_rejects_bad_magic() {
         assert!(PolicyNet::from_bytes(b"nope").is_err());
+    }
+
+    /// A synthetic net with pseudo-random weights in the .rdpol layout.
+    fn synthetic_net() -> PolicyNet {
+        let mut data = Vec::new();
+        data.extend_from_slice(MAGIC);
+        for v in [N_IN as u32, N_HIDDEN as u32, N_OUT as u32] {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..(2 * N_HIDDEN + 2 * N_OUT) {
+            let x = (next() % 1000) as f32 / 1000.0 * 0.02 - 0.01;
+            data.extend_from_slice(&x.to_le_bytes());
+        }
+        for _ in 0..(N_HIDDEN * N_IN + N_OUT * N_HIDDEN) {
+            data.push((next() % 255) as u8);
+        }
+        PolicyNet::from_bytes(&data).unwrap()
+    }
+
+    #[test]
+    fn batch_logits_are_bit_identical_to_scalar() {
+        let net = synthetic_net();
+        let fens = [
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+            "6k1/5ppp/8/8/8/8/5PPP/R5K1 b - - 0 1",
+            "4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",
+        ];
+        // 20 boards: more than one group of LANES, and a partial last group.
+        let boards: Vec<Board> = (0..20)
+            .map(|i| Board::from_fen(fens[i % fens.len()]).unwrap())
+            .collect();
+        let batch = net.logits_batch(&boards);
+        assert_eq!(batch.len(), boards.len());
+        for (b, got) in boards.iter().zip(&batch) {
+            let want = net.logits(b);
+            for (a, c) in want.iter().zip(got) {
+                assert_eq!(a.to_bits(), c.to_bits());
+            }
+        }
+    }
+
+    /// Throughput of scalar vs batched inference. Run with
+    /// `cargo test --release -- --ignored --nocapture bench_`.
+    #[test]
+    #[ignore]
+    fn bench_batch_vs_scalar() {
+        use std::time::Instant;
+        let net = synthetic_net();
+        let fen = "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4";
+        let boards: Vec<Board> = (0..LANES * 64).map(|_| Board::from_fen(fen).unwrap()).collect();
+        let reps = 20;
+        let t = Instant::now();
+        let mut sink = 0f32;
+        for _ in 0..reps {
+            for b in &boards {
+                sink += net.logits(b)[0];
+            }
+        }
+        let scalar = (reps * boards.len()) as f64 / t.elapsed().as_secs_f64();
+        let t = Instant::now();
+        for _ in 0..reps {
+            sink += net.logits_batch(&boards)[0][0];
+        }
+        let batch = (reps * boards.len()) as f64 / t.elapsed().as_secs_f64();
+        println!("scalar {scalar:.0} pos/s, batch {batch:.0} pos/s, x{:.2} (sink {sink})", batch / scalar);
     }
 }
