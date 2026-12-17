@@ -302,10 +302,77 @@ const fn build_slider_table() -> [u64; SLIDER_TABLE_SIZE] {
 #[allow(long_running_const_eval)]
 static SLIDER_ATTACKS: [u64; SLIDER_TABLE_SIZE] = build_slider_table();
 
+/// Whether slider lookups index by PEXT (x86 BMI2, enabled at compile time,
+/// e.g. `-C target-cpu=native`) instead of by magic multiplication. The
+/// `no-pext` feature keeps magics (A/B measurement).
+const USE_PEXT: bool = cfg!(all(target_arch = "x86_64", target_feature = "bmi2", not(feature = "no-pext")));
+
+/// Software PEXT: the bits of `x` selected by `mask`, packed to the bottom.
+const fn pext_soft(x: u64, mut mask: u64) -> u64 {
+    let mut out = 0u64;
+    let mut k = 0;
+    while mask != 0 {
+        let bit = mask & mask.wrapping_neg();
+        if x & bit != 0 {
+            out |= 1u64 << k;
+        }
+        k += 1;
+        mask &= mask - 1;
+    }
+    out
+}
+
+/// The slider table indexed by PEXT: same per-square blocks and offsets as
+/// the magic table, entry `pext(occ, mask)` within a block.
+const fn build_pext_table() -> [u64; SLIDER_TABLE_SIZE] {
+    let mut t = [0u64; SLIDER_TABLE_SIZE];
+    let mut pass = 0;
+    while pass < 2 {
+        let (magics, dirs) = if pass == 0 { (&ROOK_MAGIC, &ROOK_DIRS) } else { (&BISHOP_MAGIC, &BISHOP_DIRS) };
+        let mut sq = 0;
+        while sq < 64 {
+            let m = magics[sq];
+            let mut sub = 0u64;
+            loop {
+                t[m.offset as usize + pext_soft(sub, m.mask) as usize] = slide(sq, sub, dirs, false);
+                sub = sub.wrapping_sub(m.mask) & m.mask;
+                if sub == 0 {
+                    break;
+                }
+            }
+            sq += 1;
+        }
+        pass += 1;
+    }
+    t
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "bmi2", not(feature = "no-pext")))]
+#[allow(long_running_const_eval)]
+static PEXT_ATTACKS: [u64; SLIDER_TABLE_SIZE] = build_pext_table();
+
 #[inline(always)]
 fn magic_lookup(m: &Magic, occ: u64) -> u64 {
+    #[cfg(all(target_arch = "x86_64", target_feature = "bmi2", not(feature = "no-pext")))]
+    if USE_PEXT {
+        // SAFETY: BMI2 is enabled for the whole build (cfg above), so the CPU
+        // running this binary supports PEXT; the result is < 2^popcount(mask),
+        // the size of this square's block, so the index is in bounds (and
+        // the slice index is checked anyway).
+        let idx = m.offset as usize + unsafe { std::arch::x86_64::_pext_u64(occ, m.mask) } as usize;
+        return PEXT_ATTACKS[idx];
+    }
     let idx = m.offset as usize + ((occ & m.mask).wrapping_mul(m.magic) >> m.shift) as usize;
     SLIDER_ATTACKS[idx]
+}
+
+#[cfg(test)]
+#[test]
+fn pext_soft_matches_definition() {
+    assert_eq!(pext_soft(0b1011_0110, 0b1111_0000), 0b1011);
+    assert_eq!(pext_soft(u64::MAX, 0x8000_0000_0000_0001), 0b11);
+    let _ = USE_PEXT;
+    let _ = build_pext_table;
 }
 
 /// Sliding attacks from `sq` over occupancy `occ` along diagonal rays.

@@ -42,7 +42,7 @@ impl Position {
         let mut b = self.board.clone();
         // The generator reserves room for the maximum move count; asking for
         // it here saves a realloc per call.
-        let mut buf = Vec::with_capacity(256);
+        let mut buf = Vec::with_capacity(crate::movegen::MOVE_BUF_CAPACITY);
         b.generate_legal_moves(false, &mut buf);
         buf
     }
@@ -52,7 +52,7 @@ impl Position {
     pub fn legal_moves_mut(&mut self) -> Vec<Move> {
         // The generator reserves room for the maximum move count; asking for
         // it here saves a realloc per call.
-        let mut buf = Vec::with_capacity(256);
+        let mut buf = Vec::with_capacity(crate::movegen::MOVE_BUF_CAPACITY);
         self.board.generate_legal_moves(false, &mut buf);
         buf
     }
@@ -180,7 +180,7 @@ impl Position {
         }
         // One move buffer per ply, allocated once: a fresh Vec per node cost
         // about a third of bulk-perft time in malloc/realloc/free.
-        let mut bufs: Vec<Vec<Move>> = (0..depth).map(|_| Vec::with_capacity(256)).collect();
+        let mut bufs: Vec<Vec<Move>> = (0..depth).map(|_| Vec::with_capacity(crate::movegen::MOVE_BUF_CAPACITY)).collect();
         self.perft_with(depth, &mut bufs)
     }
 

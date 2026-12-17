@@ -32,6 +32,64 @@ jobs:
         env:
           RUSTFLAGS: "-C target-cpu=native"
         run: cargo build --release --bin perft_bench
+      - name: Build A/B variants (baseline = chesscore-perft branch; scalar and pawn-only SIMD writers)
+        if: github.ref_name != 'chesscore-perft'
+        env:
+          RUSTFLAGS: "-C target-cpu=native"
+        run: |
+          set -e
+          mkdir -p /home/runner/ab
+          git fetch --depth 1 origin chesscore-perft
+          git worktree add /home/runner/base FETCH_HEAD
+          (cd /home/runner/base/experiments/chesscore && cargo build --release --bin perft_bench && cp target/release/perft_bench /home/runner/ab/base)
+          cd experiments/chesscore
+          cp target/release/perft_bench /home/runner/ab/head
+          build() { cargo build --release --bin perft_bench --features "$2" --target-dir "target-$1" && cp "target-$1/release/perft_bench" "/home/runner/ab/$1"; }
+          build scalar "scalar,no-pext"
+          build pext "scalar"
+          build pawnsimd "simd-pawns-only,no-pext"
+          build avx "no-pext"
+      - name: Unit tests (native; runs the AVX-512 writer test where supported)
+        working-directory: experiments/chesscore
+        env:
+          RUSTFLAGS: "-C target-cpu=native"
+        run: |
+          set -o pipefail
+          cargo test --release -- --nocapture 2>&1 | grep -E "writers tested|test result|panicked|FAILED"
+      - name: Interleaved A/B rounds (7), same runner
+        if: github.ref_name != 'chesscore-perft'
+        working-directory: /home/runner/ab
+        run: |
+          : > ab.txt
+          for i in 1 2 3 4 5 6 7; do
+            for b in base scalar pext pawnsimd avx head; do
+              for m in bulk full; do
+                ./$b $m | sed "s/^/$b /" >> ab.txt
+              done
+            done
+          done
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import statistics, collections
+          rows = collections.defaultdict(list)
+          for line in open("ab.txt"):
+              p = line.split()
+              assert "MISMATCH" not in line, line
+              rows[(p[1], p[6], p[0])].append(float(p[5]))
+          bins = ["base", "scalar", "pext", "pawnsimd", "avx", "head"]
+          print("## A/B on this runner (median Mnps, 7 rounds)")
+          print()
+          print("scalar = all scalar changes, magics; pext = scalar + PEXT; pawnsimd = AVX-512 writer for pawn sets;")
+          print("avx = AVX-512 writer for all sets; head = avx + PEXT (the default native build).")
+          print()
+          print("| position | mode | " + " | ".join(bins) + " | scalar/base | pext/scalar | pawnsimd/scalar | avx/scalar | head/scalar | head/base |")
+          print("|---|---|" + "---|" * (len(bins) + 6))
+          for mode in ["bulk", "full"]:
+              for name in ["startpos", "kiwipete", "pos3", "pos4"]:
+                  m = {b: statistics.median(rows[(name, mode, b)]) for b in bins}
+                  r = lambda a, b: f"{m[a] / m[b]:.3f}"
+                  print(f"| {name} | {mode} | " + " | ".join(f"{m[b]:.1f}" for b in bins)
+                        + f" | {r('scalar','base')} | {r('pext','scalar')} | {r('pawnsimd','scalar')} | {r('avx','scalar')} | {r('head','scalar')} | {r('head','base')} |")
+          PY
       - name: Interleaved runs, ours and Stockfish 19 (3 rounds)
         working-directory: experiments/chesscore
         run: |
@@ -106,3 +164,4 @@ jobs:
           path: |
             experiments/chesscore/results.txt
             experiments/chesscore/median.txt
+            /home/runner/ab/ab.txt

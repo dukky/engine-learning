@@ -193,14 +193,33 @@ pub(crate) fn generate_pseudo_moves(board: &Board, captures_only: bool, moves: &
 /// Upper bound on the legal moves of a position (218 is the known maximum).
 const MAX_LEGAL_MOVES: usize = 256;
 
+/// Capacity the generator reserves in its output buffer (moves plus the
+/// vector writers' scratch slots); buffers created at this size never grow.
+pub(crate) const MOVE_BUF_CAPACITY: usize = MAX_LEGAL_MOVES + crate::emit::MAX_EMIT_SLACK;
+
+/// Piece destination sets (knights, sliders) also go through the vector
+/// writer. NEON: off (the table writer loses on sparse multi-rank sets).
+/// AVX-512: on unless the `simd-pawns-only` feature is set.
+const SIMD_PIECE_SETS: bool = cfg!(all(target_arch = "x86_64", not(feature = "simd-pawns-only")));
+
+/// Sets with fewer moves than this use the scalar loop (3 measured worse
+/// than 1 with the NEON writer).
+const SIMD_MIN_MOVES: usize = 1;
+
+/// Move writers: the scalar bit loop, AVX-512 compress, or the NEON table.
+pub(crate) const EMIT_SCALAR: u8 = 0;
+pub(crate) const EMIT_AVX512: u8 = 1;
+pub(crate) const EMIT_NEON: u8 = 2;
+
 /// Append-only writer into a `Vec<Move>`'s reserved spare capacity, without
 /// the per-push capacity check; the generator commits the length at the end.
-struct MoveSink {
+/// `V` picks the kernel that writes whole destination sets (`emit`).
+struct MoveSink<const V: u8> {
     ptr: *mut Move,
     len: usize,
 }
 
-impl MoveSink {
+impl<const V: u8> MoveSink<V> {
     #[inline(always)]
     fn push(&mut self, mv: Move) {
         assert!(self.len < MAX_LEGAL_MOVES);
@@ -209,6 +228,46 @@ impl MoveSink {
         unsafe { self.ptr.add(self.len).write(mv) };
         self.len += 1;
     }
+
+    /// One move per square of `targets`: `base + (sq << 6)`, plus `sq` when
+    /// `with_sq` (see `emit.rs`). Every value written has bit 15 set, as
+    /// `Move` requires: `base` carries it and the additions never carry
+    /// out of the low 15 bits for squares in `targets`.
+    ///
+    /// `dense` marks sets whose squares tend to share ranks (pawn moves):
+    /// the vector writers are used for those only, unless every set is
+    /// routed to them (`SIMD_PIECE_SETS`).
+    #[inline(always)]
+    fn emit(&mut self, targets: u64, base: u16, with_sq: bool, dense: bool) {
+        let count = targets.count_ones() as usize;
+        let v = if (dense || SIMD_PIECE_SETS) && count >= SIMD_MIN_MOVES { V } else { EMIT_SCALAR };
+        let end = self.len + count;
+        assert!(end <= MAX_LEGAL_MOVES);
+        // `Move` is `repr(transparent)` over `NonZeroU16`, so its slots are u16s.
+        // SAFETY: the buffer has MAX_LEGAL_MOVES + MAX_EMIT_SLACK slots and
+        // end <= MAX_LEGAL_MOVES, so every kernel's writes (at most
+        // count + MAX_EMIT_SLACK slots from `len`) stay in the reservation.
+        // Slots past `end` hold scratch values and are never read as moves.
+        let dst = unsafe { self.ptr.add(self.len) } as *mut u16;
+        match v {
+            #[cfg(target_arch = "x86_64")]
+            // SAFETY: V == EMIT_AVX512 only inside `fused_avx512`, which runs
+            // only after `emit::avx512::available()` returned true.
+            EMIT_AVX512 => unsafe {
+                crate::emit::avx512::write(dst, targets, base, with_sq);
+            },
+            #[cfg(target_arch = "aarch64")]
+            // SAFETY: as above; NEON needs no runtime check on aarch64.
+            EMIT_NEON => unsafe {
+                crate::emit::neon::write(dst, targets, base, with_sq);
+            },
+            // SAFETY: as above.
+            _ => unsafe {
+                crate::emit::write_scalar(dst, targets, base, with_sq);
+            },
+        }
+        self.len = end;
+    }
 }
 
 const NOT_A_FILE: u64 = 0xfefe_fefe_fefe_fefe;
@@ -216,31 +275,21 @@ const NOT_H_FILE: u64 = 0x7f7f_7f7f_7f7f_7f7f;
 
 /// Push one move from `from` to each square of `targets`.
 #[inline(always)]
-fn emit_from(sink: &mut MoveSink, from: u8, mut targets: u64) {
-    let base = 0x8000 | from as u16;
-    while targets != 0 {
-        let to = targets.trailing_zeros() as u16;
-        targets &= targets - 1;
-        sink.push(Move::from_raw(base | (to << 6)));
-    }
+fn emit_from<const V: u8>(sink: &mut MoveSink<V>, from: u8, targets: u64) {
+    sink.emit(targets, 0x8000 | from as u16, false, false);
 }
 
 /// Push one move per square of `targets`, the origin being `to - delta`
 /// (`delta` is the signed square offset of the move), with move-kind bits
 /// `kind` (0 = normal, 1..4 = N/B/R/Q promotion).
 #[inline(always)]
-fn emit_shifted(sink: &mut MoveSink, mut targets: u64, delta: i32, kind: u16) {
-    while targets != 0 {
-        let to = targets.trailing_zeros();
-        targets &= targets - 1;
-        let from = (to as i32 - delta) as u16;
-        sink.push(Move::from_raw(0x8000 | from | ((to as u16) << 6) | (kind << 12)));
-    }
+fn emit_shifted<const V: u8>(sink: &mut MoveSink<V>, targets: u64, delta: i32, kind: u16) {
+    sink.emit(targets, (0x8000u16 | (kind << 12)).wrapping_sub(delta as u16), true, true);
 }
 
 /// All four promotions (queen first, as `push_promos`) per target square.
 #[inline(always)]
-fn emit_promos(sink: &mut MoveSink, mut targets: u64, delta: i32) {
+fn emit_promos<const V: u8>(sink: &mut MoveSink<V>, mut targets: u64, delta: i32) {
     while targets != 0 {
         let to = targets.trailing_zeros();
         targets &= targets - 1;
@@ -256,13 +305,13 @@ fn emit_promos(sink: &mut MoveSink, mut targets: u64, delta: i32) {
 /// the per-pawn path with their pin ray. En passant moves come from
 /// `ep_legal_from`, which the caller has already decided by make/undo.
 #[inline(always)]
-fn gen_pawns_setwise(
+fn gen_pawns_setwise<const V: u8>(
     board: &Board,
     captures_only: bool,
     st: &LegalState,
     ep_legal_from: u64,
     non_king: bool,
-    sink: &mut MoveSink,
+    sink: &mut MoveSink<V>,
 ) {
     use crate::bitboard::PAWN_ATTACKERS;
 
@@ -359,7 +408,7 @@ fn gen_pawns_setwise(
 /// the test over the real occupancy (and the old repeat of the destination
 /// test with the king lifted is not needed). Out of line: rarely productive.
 #[inline(never)]
-fn gen_castling(board: &Board, sq: u8, base: u8, k_bit: u8, q_bit: u8, occ_no_king: u64, sink: &mut MoveSink) {
+fn gen_castling<const V: u8>(board: &Board, sq: u8, base: u8, k_bit: u8, q_bit: u8, occ_no_king: u64, sink: &mut MoveSink<V>) {
     let us = board.side_to_move;
     let c = color_index(us);
     let enemy = us.opposite();
@@ -389,7 +438,7 @@ fn gen_castling(board: &Board, sq: u8, base: u8, k_bit: u8, q_bit: u8, occ_no_ki
 /// Legal king moves (each destination tested with the king lifted off the
 /// board, so sliders x-ray through its square) and castling.
 #[inline(always)]
-fn gen_king_moves(board: &Board, captures_only: bool, st: &LegalState, target_mask: u64, sink: &mut MoveSink) {
+fn gen_king_moves<const V: u8>(board: &Board, captures_only: bool, st: &LegalState, target_mask: u64, sink: &mut MoveSink<V>) {
     use crate::bitboard::KING_ATTACKS;
 
     let us = board.side_to_move;
@@ -433,11 +482,53 @@ pub(crate) fn generate_legal_moves_fused(
     ep_legal_from: u64,
     moves: &mut Vec<Move>,
 ) {
+    #[cfg(all(target_arch = "x86_64", not(feature = "scalar")))]
+    if crate::emit::avx512::available() {
+        // SAFETY: the CPU supports the features `fused_avx512` enables.
+        return unsafe { fused_avx512(board, captures_only, st, ep_legal_from, moves) };
+    }
+    #[cfg(all(target_arch = "aarch64", not(feature = "scalar")))]
+    if USE_NEON_EMIT {
+        return fused_impl::<EMIT_NEON>(board, captures_only, st, ep_legal_from, moves);
+    }
+    fused_impl::<EMIT_SCALAR>(board, captures_only, st, ep_legal_from, moves)
+}
+
+/// Whether aarch64 builds use the NEON table writer (see REPORT: measured).
+#[cfg(target_arch = "aarch64")]
+const USE_NEON_EMIT: bool = true;
+
+/// The generator compiled with AVX-512 enabled, so the compress kernels
+/// inline into it.
+///
+/// # Safety
+/// The CPU must support avx512f, avx512bw and avx512vbmi2.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi2")]
+unsafe fn fused_avx512(
+    board: &Board,
+    captures_only: bool,
+    st: &LegalState,
+    ep_legal_from: u64,
+    moves: &mut Vec<Move>,
+) {
+    fused_impl::<EMIT_AVX512>(board, captures_only, st, ep_legal_from, moves)
+}
+
+/// The generator with move writer `V` (`EMIT_*`).
+#[inline(always)]
+pub(crate) fn fused_impl<const V: u8>(
+    board: &Board,
+    captures_only: bool,
+    st: &LegalState,
+    ep_legal_from: u64,
+    moves: &mut Vec<Move>,
+) {
     use crate::bitboard::{bishop_attacks, rook_attacks, KNIGHT_ATTACKS};
 
     moves.clear();
-    moves.reserve(MAX_LEGAL_MOVES);
-    let mut sink = MoveSink { ptr: moves.as_mut_ptr(), len: 0 };
+    moves.reserve(MOVE_BUF_CAPACITY);
+    let mut sink = MoveSink::<V> { ptr: moves.as_mut_ptr(), len: 0 };
 
     let c = color_index(board.side_to_move);
     let bb = &board.bb;
@@ -813,6 +904,59 @@ mod tests {
             }
         }
         assert!(positions > 10_000, "{positions}");
+    }
+
+    /// Every vector move writer available on this machine must produce the
+    /// scalar writer's moves in the same order, for both move sets.
+    #[test]
+    fn simd_writers_match_scalar() {
+        let fens = [
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            "R6R/3Q4/1Q4Q1/4Q3/2Q4Q/Q4Q2/pp1Q4/kBNN1KB1 w - - 0 1",
+            "r3k2r/1P4P1/8/2pPp3/8/8/1p4p1/R3K2R w KQkq e6 0 1",
+        ];
+        let mut writers: Vec<(&str, fn(&Board, bool, &LegalState, u64, &mut Vec<Move>))> =
+            vec![("scalar", fused_impl::<EMIT_SCALAR>)];
+        #[cfg(target_arch = "aarch64")]
+        writers.push(("neon", fused_impl::<EMIT_NEON>));
+        #[cfg(target_arch = "x86_64")]
+        if crate::emit::avx512::available() {
+            // SAFETY: the features were detected just above.
+            writers.push(("avx512", |b, c, st, ep, m| unsafe { fused_avx512(b, c, st, ep, m) }));
+        }
+        eprintln!("move writers tested: {:?}", writers.iter().map(|w| w.0).collect::<Vec<_>>());
+        let mut rng = 0x0bad_5eed_1234_5678u64;
+        let (mut want, mut got) = (Vec::new(), Vec::new());
+        let mut max_moves = 0;
+        for fen in fens {
+            for _ in 0..40 {
+                let mut board = Board::new();
+                board.set_fen(fen);
+                for _ in 0..80 {
+                    let st = board.legal_state(board.side_to_move);
+                    for captures_only in [false, true] {
+                        // En passant sources are exercised by the fused-vs-reference test.
+                        fused_impl::<EMIT_SCALAR>(&board, captures_only, &st, 0, &mut want);
+                        max_moves = max_moves.max(want.len());
+                        for (name, f) in &writers {
+                            f(&board, captures_only, &st, 0, &mut got);
+                            assert_eq!(want, got, "{name} captures_only={captures_only} in a line from {fen}");
+                        }
+                    }
+                    board.generate_legal_moves(false, &mut want);
+                    if want.is_empty() {
+                        break;
+                    }
+                    let r = crate::tt::splitmix64(&mut rng);
+                    let mv = want[(r >> 8) as usize % want.len()];
+                    board.make_move(mv);
+                }
+            }
+        }
+        assert!(max_moves >= 100, "{max_moves}");
     }
 
     #[test]

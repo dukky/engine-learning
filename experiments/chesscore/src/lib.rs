@@ -3,6 +3,7 @@
 //! transposition table. No search and no UCI loop here: those live in the
 //! engines built on top (see `README.md`).
 pub mod bitboard;
+mod emit;
 pub mod hugemem;
 pub mod movegen;
 pub mod tt;
@@ -111,6 +112,7 @@ pub struct Piece {
 }
 
 #[derive(Copy, Clone, Eq, PartialEq)]
+#[repr(transparent)]
 pub struct Move(pub(crate) std::num::NonZeroU16);
 
 impl Move {
