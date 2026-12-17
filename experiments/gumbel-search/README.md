@@ -45,6 +45,9 @@ Gumbel MCTS on the chess core, with a batched policy net, a UCI front end
    Gate: beats the NNUE value on held-out search positions (AUC or log loss),
    before any match.
 4. **Policy trained on visit counts** (not single moves), then re-test priors.
+   NEXT. The policy is the weak part (middlegame top-1 6-8%). Train on the root visit
+   distributions from `data/` (soft targets), with the same features and net shape, and
+   check the top-1 and mean rank again on held-out positions before any match.
 5. **Strength gate**, only after 3: node-matched matches vs v0 at 5000 nodes,
    at least 200 games, on CI. Pass = score above 50% against v0. Kill if the
    gap to v0 does not shrink after steps 3-4.
