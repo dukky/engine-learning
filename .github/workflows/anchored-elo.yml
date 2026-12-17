@@ -1,0 +1,135 @@
+name: v2 anchored Elo
+
+# Plays v2 (the AVX-512/VNNI kernel on the ubuntu-latest x86-64 runner) against
+# the CCRL-rated anchors in tools/anchors.json at a fixed 50 ms per move, the
+# same setup as the anchored numbers in v2-engine/README.md, then fits one
+# logistic Elo with tools/fit_anchored_elo.py. This is not a CCRL ladder: no
+# CCRL time control, no normalisation, and only six anchors.
+
+on:
+  workflow_dispatch:
+    inputs:
+      games_per_anchor:
+        description: "Games per anchor (even: each opening is played with colours swapped)"
+        default: "32"
+      movetime_ms:
+        description: "Fixed time per move in milliseconds"
+        default: "50"
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          anchors = json.load(open("tools/anchors.json"))["anchors"]
+          print("matrix=" + json.dumps({"include": anchors}))
+          PY
+
+  play:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: vs ${{ matrix.name }}
+    env:
+      GAMES: ${{ inputs.games_per_anchor }}
+      MOVETIME: ${{ inputs.movetime_ms }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build v2
+        run: cargo build --release --manifest-path v2-engine/Cargo.toml
+
+      - name: Show selected SIMD kernel set
+        id: simd
+        run: |
+          kernel=$(printf 'simd\nquit\n' | ./v2-engine/target/release/v2-engine | tail -1)
+          echo "kernel=$kernel" >> "$GITHUB_OUTPUT"
+          echo "v2 SIMD kernel: $kernel"
+          echo "$kernel" > simd-kernel.txt
+
+      - name: Build ${{ matrix.name }}
+        env:
+          REPO: ${{ matrix.repo }}
+          REF: ${{ matrix.ref }}
+          KIND: ${{ matrix.kind }}
+          PKG: ${{ matrix.pkg }}
+          BIN: ${{ matrix.bin }}
+          NAME: ${{ matrix.name }}
+        run: |
+          git clone --quiet --depth 1 --branch "$REF" "https://github.com/$REPO.git" anchor-src
+          mkdir -p engines
+          case "$KIND" in
+            # Stash builds with -Werror; the runner's glibc trips a harmless
+            # discarded-qualifiers warning in board.c (same workaround as the
+            # stockfish-challenge CCRL ladder).
+            stash) CFLAGS=-Wno-discarded-qualifiers make -C anchor-src/src -j"$(nproc)" EXE=anchor \
+                     && cp anchor-src/src/anchor "engines/$NAME" ;;
+            cargo) RUSTFLAGS="-C target-cpu=native" cargo build --release --manifest-path anchor-src/Cargo.toml -p "$PKG" \
+                     && cp "anchor-src/target/release/$BIN" "engines/$NAME" ;;
+            *) echo "unknown kind $KIND"; exit 1 ;;
+          esac
+
+      - name: Smoke-test the anchor
+        run: |
+          out=$( (printf 'uci\nisready\nucinewgame\nisready\nposition startpos\ngo depth 4\n'; sleep 2; printf 'quit\n') | "engines/${{ matrix.name }}" 2>&1 ) \
+            || echo "engine exited with status $? (accepted only if it printed bestmove)"
+          grep bestmove <<<"$out" || { echo "no bestmove; engine said:"; echo "$out"; exit 1; }
+
+      - name: Play v2 vs ${{ matrix.name }} (${{ env.GAMES }} games, ${{ env.MOVETIME }} ms)
+        env:
+          GAUNTLET_REFEREE: ${{ github.workspace }}/v2-engine/target/release/v2-engine
+        run: |
+          python3 tools/gauntlet.py \
+            --engine-a "$GITHUB_WORKSPACE/v2-engine/target/release/v2-engine" --engine-a-name v2 \
+            --engine-b "$GITHUB_WORKSPACE/engines/${{ matrix.name }}" --engine-b-name "${{ matrix.name }}" \
+            --games "$GAMES" --movetime "$MOVETIME" --max-plies 200 --parallel 4 \
+            --openings-file tools/openings.txt \
+            --jsonl "match-${{ matrix.name }}.jsonl" | tee "match-${{ matrix.name }}.log"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: match-${{ matrix.name }}
+          path: |
+            match-${{ matrix.name }}.jsonl
+            match-${{ matrix.name }}.log
+            simd-kernel.txt
+
+  report:
+    needs: play
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: match-*
+          path: results
+          merge-multiple: true
+      - name: Fit v2 Elo
+        run: |
+          {
+            echo "Kernel: $(cat results/simd-kernel.txt 2>/dev/null || echo unknown)"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 tools/fit_anchored_elo.py --anchors tools/anchors.json --engine v2 \
+            --summary "$GITHUB_STEP_SUMMARY" --json anchored-elo.json results/*.jsonl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anchored-elo
+          path: |
+            anchored-elo.json
+            results/
