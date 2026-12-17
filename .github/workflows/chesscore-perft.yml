@@ -5,7 +5,7 @@ name: chesscore perft vs Stockfish 19 (x86-64)
 # speed differs between jobs, so only same-job numbers are comparable).
 on:
   push:
-    branches: [chesscore-perft]
+    branches: [chesscore-perft, chesscore-simd]
   workflow_dispatch:
 
 jobs:

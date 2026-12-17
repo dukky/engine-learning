@@ -211,8 +211,142 @@ impl MoveSink {
     }
 }
 
-/// Legal move generation: the same moves, in the same order, as
-/// `generate_pseudo_moves` followed by the legality filter, with the
+/// Pawn moves generated set-wise (whole-bitboard shifts) instead of pawn by
+/// pawn. `false` restores the per-pawn loop (kept for A/B measurement).
+const SETWISE_PAWNS: bool = true;
+
+const NOT_A_FILE: u64 = 0xfefe_fefe_fefe_fefe;
+const NOT_H_FILE: u64 = 0x7f7f_7f7f_7f7f_7f7f;
+
+/// Push one move per square of `targets`, the origin being `to - delta`
+/// (`delta` is the signed square offset of the move), with move-kind bits
+/// `kind` (0 = normal, 1..4 = N/B/R/Q promotion).
+#[inline(always)]
+fn emit_shifted(sink: &mut MoveSink, mut targets: u64, delta: i32, kind: u16) {
+    while targets != 0 {
+        let to = targets.trailing_zeros();
+        targets &= targets - 1;
+        let from = (to as i32 - delta) as u16;
+        sink.push(Move::from_raw(0x8000 | from | ((to as u16) << 6) | (kind << 12)));
+    }
+}
+
+/// All four promotions (queen first, as `push_promos`) per target square.
+#[inline(always)]
+fn emit_promos(sink: &mut MoveSink, mut targets: u64, delta: i32) {
+    while targets != 0 {
+        let to = targets.trailing_zeros();
+        targets &= targets - 1;
+        let base = 0x8000 | (to as i32 - delta) as u16 | ((to as u16) << 6);
+        for kind in [4u16, 3, 2, 1] {
+            sink.push(Move::from_raw(base | (kind << 12)));
+        }
+    }
+}
+
+/// Set-wise legal pawn moves. Unpinned pawns only need the check-evasion
+/// mask, which applies to whole destination sets; pinned pawns (rare) keep
+/// the per-pawn path with their pin ray. En passant moves come from
+/// `ep_legal_from`, which the caller has already decided by make/undo.
+#[inline(always)]
+fn gen_pawns_setwise(
+    board: &Board,
+    captures_only: bool,
+    st: &LegalState,
+    ep_legal_from: u64,
+    non_king: bool,
+    sink: &mut MoveSink,
+) {
+    use crate::bitboard::PAWN_ATTACKERS;
+
+    let white = board.side_to_move == Color::White;
+    let c = color_index(board.side_to_move);
+    let bb = &board.bb;
+    let them = bb.occ[1 - c];
+    let empty = !(bb.occ[c] | them);
+    let pawns = bb.pieces[c][0];
+
+    if non_king {
+        let ev = st.evasion_mask;
+        let (promo_rank, third_rank) = if white {
+            (0xffu64 << 48, 0xffu64 << 16)
+        } else {
+            (0xffu64 << 8, 0xffu64 << 40)
+        };
+        // Square offsets: forward one rank, and the captures toward the a-file
+        // (west) and h-file (east).
+        let (fwd, west, east) = if white { (8, 7, 9) } else { (-8, -9, -7) };
+        let shift = |b: u64, d: i32| if d > 0 { b << d } else { b >> -d };
+
+        let free = pawns & !st.pinned;
+        let normal = free & !promo_rank;
+        let promo = free & promo_rank;
+
+        if !captures_only {
+            let single = shift(normal, fwd) & empty;
+            let double = shift(single & third_rank, fwd) & empty & ev;
+            emit_shifted(sink, single & ev, fwd, 0);
+            emit_shifted(sink, double, 2 * fwd, 0);
+        }
+        emit_shifted(sink, shift(normal & NOT_A_FILE, west) & them & ev, west, 0);
+        emit_shifted(sink, shift(normal & NOT_H_FILE, east) & them & ev, east, 0);
+
+        if promo != 0 {
+            let push = shift(promo, fwd) & empty & ev;
+            if captures_only {
+                // Quiescence set: quiet queen promotions only.
+                emit_shifted(sink, push, fwd, 4);
+            } else {
+                emit_promos(sink, push, fwd);
+            }
+            emit_promos(sink, shift(promo & NOT_A_FILE, west) & them & ev, west);
+            emit_promos(sink, shift(promo & NOT_H_FILE, east) & them & ev, east);
+        }
+
+        // Pinned pawns: destinations limited to the pin ray (and evasions).
+        let mut pinned = pawns & st.pinned;
+        while pinned != 0 {
+            let sq = pinned.trailing_zeros() as u8;
+            pinned &= pinned - 1;
+            let bit = 1u64 << sq;
+            let allowed = st.allowed(sq);
+            let is_promo = bit & promo_rank != 0;
+            let one = shift(bit, fwd) & empty;
+            if !captures_only {
+                if is_promo {
+                    emit_promos(sink, one & allowed, fwd);
+                } else {
+                    emit_shifted(sink, one & allowed, fwd, 0);
+                    let two = shift(one & third_rank, fwd) & empty & allowed;
+                    emit_shifted(sink, two, 2 * fwd, 0);
+                }
+            } else if is_promo {
+                emit_shifted(sink, one & allowed, fwd, 4);
+            }
+            let caps = PAWN_ATTACKERS[1 - c][sq as usize] & them & allowed;
+            for (d, files) in [(west, NOT_A_FILE), (east, NOT_H_FILE)] {
+                let t = shift(bit & files, d) & caps;
+                if is_promo {
+                    emit_promos(sink, t, d);
+                } else {
+                    emit_shifted(sink, t, d, 0);
+                }
+            }
+        }
+    }
+
+    if let Some(ep) = board.en_passant {
+        let mut from = ep_legal_from;
+        while from != 0 {
+            let sq = from.trailing_zeros() as u8;
+            from &= from - 1;
+            sink.push(Move::new(sq, ep, None, true, false));
+        }
+    }
+}
+
+/// Legal move generation: the same moves as `generate_pseudo_moves`
+/// followed by the legality filter (pawn moves come in a different order), with the
 /// check/pin masks applied per piece instead of per move. En passant
 /// legality is decided by the caller (`ep_legal_from`: pawns whose en
 /// passant capture is legal); king destinations are tested with the king
@@ -263,7 +397,11 @@ pub(crate) fn generate_legal_moves_fused(
     let promo_from_rank: u8 = if us == Color::White { 6 } else { 1 };
     let start_rank: u8 = if us == Color::White { 1 } else { 6 };
 
-    let mut pawns = bb.pieces[c][0];
+    if SETWISE_PAWNS {
+        gen_pawns_setwise(board, captures_only, st, ep_legal_from, non_king, &mut sink);
+    }
+
+    let mut pawns = if SETWISE_PAWNS { 0 } else { bb.pieces[c][0] };
     if captures_only {
         // Shift enemy targets back one rank to find possible sources.
         // Keep promotion pushes and the separately validated EP sources.
@@ -728,6 +866,53 @@ mod tests {
                 assert_eq!(t.rook & !t.all, 0);
             }
         }
+    }
+
+    /// The fused generator must produce exactly the move set of the
+    /// pseudo-legal generator plus the reference legality filter, for both
+    /// move sets, along random games from positions rich in pins, checks,
+    /// promotions and en passant.
+    #[test]
+    fn fused_matches_reference_filter() {
+        let fens = [
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
+            "r3k2r/1P4P1/8/2pPp3/8/8/1p4p1/R3K2R w KQkq e6 0 1",
+            "n1n5/PPPk4/8/8/8/8/4Kppp/5N1N b - - 0 1",
+            "8/8/8/K2pP2r/8/8/8/7k w - d6 0 1",
+            "4k3/8/8/1b6/8/3P4/4K3/8 w - - 0 1",
+        ];
+        let mut rng = 0x1234_5678_9abc_def1u64;
+        let (mut fast, mut slow) = (Vec::new(), Vec::new());
+        let mut positions = 0u32;
+        for fen in fens {
+            for _ in 0..60 {
+                let mut board = Board::new();
+                board.set_fen(fen);
+                for _ in 0..80 {
+                    for captures_only in [false, true] {
+                        board.generate_legal_moves(captures_only, &mut fast);
+                        board.generate_legal_moves_reference(captures_only, &mut slow);
+                        let mut a: Vec<u16> = fast.iter().map(|m| m.raw()).collect();
+                        let mut b: Vec<u16> = slow.iter().map(|m| m.raw()).collect();
+                        a.sort_unstable();
+                        b.sort_unstable();
+                        assert_eq!(a, b, "captures_only={captures_only} in a line from {fen}");
+                    }
+                    positions += 1;
+                    board.generate_legal_moves(false, &mut fast);
+                    if fast.is_empty() {
+                        break;
+                    }
+                    let r = crate::tt::splitmix64(&mut rng);
+                    let mv = fast[(r >> 8) as usize % fast.len()];
+                    board.make_move(mv);
+                }
+            }
+        }
+        assert!(positions > 10_000, "{positions}");
     }
 
     #[test]
