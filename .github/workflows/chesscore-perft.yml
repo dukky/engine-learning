@@ -60,9 +60,18 @@ jobs:
           for (mode, name), v in sorted(rows.items()):
               print(f"| {mode} | {name} | {statistics.median(v):.1f} | {len(v)} |")
           PY
+      - name: Reference: Stockfish go perft on the same runner
+        working-directory: experiments/chesscore
+        run: |
+          sudo apt-get install -y stockfish >/dev/null 2>&1 || true
+          command -v stockfish || { echo "no stockfish package"; exit 0; }
+          for i in 1 2 3; do
+            printf 'uci\nposition startpos\ngo perft 5\nquit\n' | stockfish | grep -E "Nodes searched|Nodes/second" | tr '\n' ' '; echo
+          done | tee stockfish-perft.txt
       - uses: actions/upload-artifact@v4
         with:
           name: chesscore-perft-x86
           path: |
             experiments/chesscore/results.txt
             experiments/chesscore/median.txt
+            experiments/chesscore/stockfish-perft.txt
