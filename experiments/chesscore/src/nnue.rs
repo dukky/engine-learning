@@ -28,6 +28,7 @@
 //! used), so results never depend on the target.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -938,7 +939,6 @@ impl Slot {
 /// computed one. Nodes that never evaluate (TT cutoffs, eval-cache hits,
 /// checks, repetitions) then cost no accumulator work at all. The values
 /// are identical to eager updating: the same wrapping adds in the same chain.
-#[derive(Clone)]
 pub(crate) struct NnueState<L: Layout = Active> {
     net: Arc<Network>,
     /// `stack[..=computed]` hold valid accumulators for the current line;
@@ -949,8 +949,30 @@ pub(crate) struct NnueState<L: Layout = Active> {
     top: usize,
     /// Finny table, `[perspective][bucket * 2 + mirrored]`; empty unless
     /// `L::REFRESH`.
-    cache: RefCell<Vec<CacheEntry>>,
+    /// Shared between clones: an entry is a pure function of the position it
+    /// was filled for (it stores that bitboard and diffs from it), so any
+    /// clone may use and update it without changing results.
+    cache: Rc<RefCell<Vec<CacheEntry>>>,
     _layout: PhantomData<L>,
+}
+
+impl<L: Layout> Clone for NnueState<L> {
+    /// Copies only the pending part of the line (`computed..=top`), not the whole
+    /// stack, and shares the Finny cache. Clones are what `Position::play` makes,
+    /// so this keeps a child position cheap.
+    fn clone(&self) -> Self {
+        let base = self.computed.get();
+        let src = self.stack.borrow();
+        let v: Vec<Slot> = src[base..=self.top].to_vec();
+        NnueState {
+            net: self.net.clone(),
+            stack: RefCell::new(v),
+            computed: Cell::new(0),
+            top: self.top - base,
+            cache: Rc::clone(&self.cache),
+            _layout: PhantomData,
+        }
+    }
 }
 
 impl<L: Layout> PartialEq for NnueState<L> {
@@ -976,7 +998,7 @@ impl<L: Layout> NnueState<L> {
             stack: RefCell::new(v),
             computed: Cell::new(0),
             top: 0,
-            cache: RefCell::new(cache),
+            cache: Rc::new(RefCell::new(cache)),
             _layout: PhantomData,
         };
         s.refresh(board);

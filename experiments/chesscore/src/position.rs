@@ -48,6 +48,14 @@ impl Position {
         buf
     }
 
+    /// Legal moves, generated in place (no board copy). Make/unmake restores
+    /// the board, so `self` is unchanged afterwards.
+    pub fn legal_moves_mut(&mut self) -> Vec<Move> {
+        let mut buf = Vec::with_capacity(64);
+        self.board.generate_legal_moves(false, &mut buf);
+        buf
+    }
+
     /// The position after `mv` (which must be legal here).
     pub fn play(&self, mv: Move) -> Position {
         let mut b = self.board.clone();
@@ -182,5 +190,41 @@ mod tests {
         assert!(draw("5b2/8/8/4k3/8/8/8/2B1K3 w - - 0 1")); // same-colour bishops (both dark)
         assert!(!draw("5b2/8/8/4k3/8/8/2B5/4K3 w - - 0 1")); // opposite-colour bishops can mate
         assert!(!draw("8/8/8/4k3/8/8/4P3/4K3 w - - 0 1")); // a pawn can mate
+    }
+}
+
+#[cfg(test)]
+mod size_probe {
+    #[test]
+    #[ignore]
+    fn print_sizes() {
+        println!("Board {} bytes, NnueState {} bytes, Position {} bytes",
+            std::mem::size_of::<crate::Board>(),
+            std::mem::size_of::<crate::nnue::NnueState>(),
+            std::mem::size_of::<super::Position>());
+    }
+}
+
+#[cfg(test)]
+mod clone_probe {
+    use std::time::Instant;
+    #[test]
+    #[ignore]
+    fn clone_cost_with_and_without_nnue() {
+        let p = super::Position::startpos();
+        let mut plain = crate::Board::new();
+        plain.set_startpos();
+        let n = 100_000;
+        let t = Instant::now();
+        let mut s = 0usize;
+        for _ in 0..n {
+            s += p.clone().halfmove_clock() as usize;
+        }
+        println!("nnue clone {:.0} ns ({s})", t.elapsed().as_nanos() as f64 / n as f64);
+        let t = Instant::now();
+        for _ in 0..n {
+            s += plain.clone().halfmove_clock as usize;
+        }
+        println!("plain clone {:.0} ns ({s})", t.elapsed().as_nanos() as f64 / n as f64);
     }
 }

@@ -137,13 +137,13 @@ impl PolicyNet {
     /// position (identical f32 results), but positions are processed in groups
     /// of [`LANES`]. Layer 1 accumulates integer sums over feature-major rows;
     /// layer 2 reads each weight once per group and applies it to all lanes.
-    pub fn logits_batch(&self, boards: &[Board]) -> Vec<Vec<f32>> {
+    pub fn logits_batch(&self, boards: &[&Board]) -> Vec<Vec<f32>> {
         let mut result = Vec::with_capacity(boards.len());
         for group in boards.chunks(LANES) {
             let n = group.len();
             // Layer 1: integer sums, one row of N_HIDDEN per lane.
             let mut sums = vec![[0i32; LANES]; N_HIDDEN];
-            for (lane, board) in group.iter().enumerate() {
+            for (lane, &board) in group.iter().enumerate() {
                 for idx in features(board) {
                     let row = &self.w1_t[idx * N_HIDDEN..(idx + 1) * N_HIDDEN];
                     for j in 0..N_HIDDEN {
@@ -269,18 +269,17 @@ pub struct NetBatch<'a> {
 }
 
 impl<'a> crate::mcts::BatchEvaluator for NetBatch<'a> {
-    fn evaluate_batch(&self, reqs: &[crate::mcts::EvalRequest]) -> Vec<crate::mcts::EvalOut> {
-        let boards: Vec<Board> = reqs.iter().map(|r| r.board.clone()).collect();
+    fn evaluate_batch(&self, reqs: &[(&Board, &[Move])]) -> Vec<crate::mcts::EvalOut> {
+        let boards: Vec<&Board> = reqs.iter().map(|r| r.0).collect();
         let outs = self.net.logits_batch(&boards);
         reqs.iter()
             .zip(outs)
-            .map(|(r, out)| {
-                let logits = r
-                    .moves
+            .map(|((board, moves), out)| {
+                let logits = moves
                     .iter()
                     .map(|mv| out[mv.from() as usize] + out[N_OUT_HALF + mv.to() as usize])
                     .collect();
-                let cp = r.board.evaluate() as f32;
+                let cp = board.evaluate() as f32;
                 crate::mcts::EvalOut {
                     logits,
                     value: (cp / self.value_scale_cp).tanh(),
@@ -348,7 +347,8 @@ mod tests {
         let boards: Vec<Board> = (0..20)
             .map(|i| Board::from_fen(fens[i % fens.len()]).unwrap())
             .collect();
-        let batch = net.logits_batch(&boards);
+        let refs: Vec<&Board> = boards.iter().collect();
+        let batch = net.logits_batch(&refs);
         assert_eq!(batch.len(), boards.len());
         for (b, got) in boards.iter().zip(&batch) {
             let want = net.logits(b);
@@ -378,7 +378,8 @@ mod tests {
         let scalar = (reps * boards.len()) as f64 / t.elapsed().as_secs_f64();
         let t = Instant::now();
         for _ in 0..reps {
-            sink += net.logits_batch(&boards)[0][0];
+            let refs: Vec<&Board> = boards.iter().collect();
+            sink += net.logits_batch(&refs)[0][0];
         }
         let batch = (reps * boards.len()) as f64 / t.elapsed().as_secs_f64();
         println!("scalar {scalar:.0} pos/s, batch {batch:.0} pos/s, x{:.2} (sink {sink})", batch / scalar);

@@ -228,12 +228,6 @@ enum Pending {
     Leaf { path: Vec<(usize, usize)>, child: usize },
 }
 
-/// A leaf that needs a policy/value evaluation.
-pub struct EvalRequest {
-    pub board: Board,
-    pub moves: Vec<Move>,
-}
-
 impl Tree {
     /// Start a search from `root`. Resets the RNG seed first, so repeated
     /// searches with the same config are deterministic.
@@ -261,27 +255,36 @@ impl Tree {
         tree
     }
 
-    /// Run simulations until one needs an evaluation (returned) or the search
-    /// is complete (`None`). Must be followed by `supply` for the request.
-    pub fn advance(&mut self) -> Option<EvalRequest> {
+    /// Run simulations until one needs an evaluation (`true`; read it with
+    /// `request`, answer with `supply`) or the search is complete (`false`;
+    /// then call `finish`).
+    pub fn advance(&mut self) -> bool {
         if let Some(Pending::Root) = self.pending {
-            // The root is the first request; it is answered by `supply`.
-            let root = &self.nodes[self.root_idx];
-            return Some(EvalRequest { board: root.board.clone(), moves: root.legal.clone() });
+            return true; // the root is the first request
         }
         assert!(self.pending.is_none(), "advance called with an evaluation outstanding");
         if self.finished {
-            return None;
+            return false;
         }
         while self.next_sim < self.cfg.simulations as usize {
             let considered_visit = self.considered_seq[self.next_sim];
-            if let Some(req) = self.run_simulation(considered_visit) {
-                return Some(req);
+            if self.run_simulation(considered_visit) {
+                return true;
             }
             self.next_sim += 1;
         }
         self.finished = true;
-        None
+        false
+    }
+
+    /// The outstanding request: the position and its legal moves.
+    pub fn request(&self) -> (&Board, &[Move]) {
+        let idx = match &self.pending {
+            Some(Pending::Root) => self.root_idx,
+            Some(Pending::Leaf { child, .. }) => *child,
+            None => panic!("request without a pending evaluation"),
+        };
+        (&self.nodes[idx].board, &self.nodes[idx].legal)
     }
 
     /// Give the evaluation for the outstanding request back to the tree.
@@ -410,8 +413,8 @@ impl Tree {
 
     /// Create a node. Returns `true` if it needs an evaluation (the caller must
     /// `fill_node` it); terminal and draw nodes are complete immediately.
-    fn begin_node(&mut self, board: Board) -> bool {
-        let legal: Vec<Move> = board.legal_moves();
+    fn begin_node(&mut self, mut board: Board) -> bool {
+        let legal: Vec<Move> = board.legal_moves_mut();
         let draw_by_rule = board.halfmove_clock() >= 100 || board.insufficient_material();
         let (node, needs_eval) = if legal.is_empty() {
             (
@@ -475,7 +478,7 @@ impl Tree {
     /// One simulation: descend by the selection rules and back up values.
     /// Returns a request when the simulation reaches an unevaluated leaf; the
     /// backup then happens in `supply`.
-    fn run_simulation(&mut self, considered_visit: u32) -> Option<EvalRequest> {
+    fn run_simulation(&mut self, considered_visit: u32) -> bool {
         let mut path: Vec<(usize, usize)> = Vec::new();
         let mut node_idx = 0usize;
         loop {
@@ -495,7 +498,7 @@ impl Tree {
                 if self.nodes[node_idx].terminal {
                     let leaf_value = self.nodes[node_idx].value;
                     self.backup(path, node_idx, leaf_value);
-                    return None;
+                    return false;
                 }
                 continue;
             }
@@ -507,16 +510,12 @@ impl Tree {
             let child_idx = self.nodes.len() - 1;
             self.nodes[node_idx].children[edge_idx] = child_idx;
             if needs_eval {
-                let req = EvalRequest {
-                    board: self.nodes[child_idx].board.clone(),
-                    moves: self.nodes[child_idx].legal.clone(),
-                };
                 self.pending = Some(Pending::Leaf { path, child: child_idx });
-                return Some(req);
+                return true;
             }
             let leaf_value = self.nodes[child_idx].value;
             self.backup(path, child_idx, leaf_value);
-            return None;
+            return false;
         }
     }
 
@@ -659,15 +658,16 @@ impl Tree {
 /// Evaluates many leaves at once. Each entry of `reqs` is one leaf; the result
 /// for `reqs[i]` must be at index `i`.
 pub trait BatchEvaluator {
-    fn evaluate_batch(&self, reqs: &[EvalRequest]) -> Vec<EvalOut>;
+    /// Each request is (position, its legal moves); results in the same order.
+    fn evaluate_batch(&self, reqs: &[(&Board, &[Move])]) -> Vec<EvalOut>;
 }
 
 /// Adapter: any single-leaf [`Evaluator`] is a (sequential) batch evaluator.
 pub struct Sequential<'a>(pub &'a dyn Evaluator);
 
 impl BatchEvaluator for Sequential<'_> {
-    fn evaluate_batch(&self, reqs: &[EvalRequest]) -> Vec<EvalOut> {
-        reqs.iter().map(|r| self.0.evaluate(&r.board, &r.moves)).collect()
+    fn evaluate_batch(&self, reqs: &[(&Board, &[Move])]) -> Vec<EvalOut> {
+        reqs.iter().map(|(b, m)| self.0.evaluate(b, m)).collect()
     }
 }
 
@@ -678,24 +678,24 @@ pub fn search_lockstep(cfg: &Config, roots: &[Board], eval: &dyn BatchEvaluator)
     let mut trees: Vec<Tree> = roots.iter().map(|r| Tree::new(cfg.clone(), r)).collect();
     let mut reports: Vec<Option<SearchReport>> = vec![None; roots.len()];
     loop {
-        let mut reqs: Vec<EvalRequest> = Vec::new();
         let mut owners: Vec<usize> = Vec::new();
         for (i, tree) in trees.iter_mut().enumerate() {
             if reports[i].is_some() {
                 continue;
             }
-            match tree.advance() {
-                Some(req) => {
-                    reqs.push(req);
-                    owners.push(i);
-                }
-                None => reports[i] = Some(tree.finish()),
+            if tree.advance() {
+                owners.push(i);
+            } else {
+                reports[i] = Some(tree.finish());
             }
         }
-        if reqs.is_empty() {
+        if owners.is_empty() {
             break;
         }
-        let outs = eval.evaluate_batch(&reqs);
+        let outs = {
+            let reqs: Vec<(&Board, &[Move])> = owners.iter().map(|&i| trees[i].request()).collect();
+            eval.evaluate_batch(&reqs)
+        };
         for (&i, out) in owners.iter().zip(outs) {
             trees[i].supply(out);
         }
@@ -953,5 +953,71 @@ mod tests {
         let a = uniform_random_logits(20, 5);
         let b = uniform_random_logits(20, 5);
         assert_eq!(a, b);
+    }
+}
+
+#[cfg(test)]
+mod profile_parts {
+    use chesscore::Position;
+    use std::time::Instant;
+
+    #[test]
+    #[ignore]
+    fn bench_position_parts() {
+        let p = Position::startpos();
+        let n = 200_000;
+        let t = Instant::now();
+        let mut s = 0;
+        for _ in 0..n {
+            s += p.clone().halfmove_clock();
+        }
+        println!("clone+drop: {:.0} ns  ({s})", t.elapsed().as_nanos() as f64 / n as f64);
+        let t = Instant::now();
+        let mut k = 0;
+        for _ in 0..n {
+            k += p.legal_moves().len();
+        }
+        println!("legal_moves: {:.0} ns ({k})", t.elapsed().as_nanos() as f64 / n as f64);
+        let mv = p.legal_moves()[0];
+        let t = Instant::now();
+        let mut c = 0;
+        for _ in 0..n {
+            c += p.play(mv).halfmove_clock();
+        }
+        println!("play: {:.0} ns ({c})", t.elapsed().as_nanos() as f64 / n as f64);
+        let t = Instant::now();
+        let mut e = 0i64;
+        for _ in 0..n {
+            e += p.evaluate() as i64;
+        }
+        println!("evaluate: {:.0} ns ({e})", t.elapsed().as_nanos() as f64 / n as f64);
+    }
+}
+
+#[cfg(test)]
+mod profile_driver {
+    use super::*;
+    use chesscore::Position as Board;
+    use std::time::Instant;
+
+    #[test]
+    #[ignore]
+    fn bench_driver_overhead() {
+        let Ok(path) = std::env::var("GUMBEL_NET") else { return };
+        let net = crate::policy::PolicyNet::load(&path).expect("load net");
+        let cfg = Config { simulations: 2000, max_considered: 16, seed: 5, ..Config::default() };
+        let roots: Vec<Board> = (0..16).map(|_| Board::startpos()).collect();
+        let se = crate::policy::NetEvaluator::new(&net);
+        let count = |reps: &[SearchReport]| -> u64 { reps.iter().map(|r| r.leaf_evals as u64).sum() };
+        // Same net, same leaves: sequential per-leaf vs lockstep with a sequential adapter.
+        let t = Instant::now();
+        let a = search_lockstep(&cfg, &roots, &Sequential(&se));
+        let ta = t.elapsed().as_secs_f64();
+        let bev = crate::policy::NetBatch { net: &net, value_scale_cp: 400.0 };
+        let t = Instant::now();
+        let b = search_lockstep(&cfg, &roots, &bev);
+        let tb = t.elapsed().as_secs_f64();
+        println!("leaf evals: seq-adapter {} in {:.2}s ({:.0}/s); batch {} in {:.2}s ({:.0}/s)",
+            count(&a), ta, count(&a) as f64 / ta, count(&b), tb, count(&b) as f64 / tb);
     }
 }
