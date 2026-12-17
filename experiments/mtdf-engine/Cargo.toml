@@ -1,0 +1,14 @@
+[package]
+name = "mtdf-engine"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "MTD(f) / null-window search experiment on top of v0-engine"
+
+[dependencies]
+v0-engine = { path = "../../v0-engine" }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

@@ -6,6 +6,7 @@ engine's UCI build; the engine crate is reused as a library.
 | directory | what |
 |---|---|
 | [`gumbel-mcts/`](gumbel-mcts/README.md) | Rust crate: Gumbel AlphaZero / Full Gumbel MuZero tree search (Danihelka et al. 2021, as in `mctx`), pluggable evaluator, policy-net inference |
+| [`mtdf-engine/`](mtdf-engine/README.md) | UCI engine using MTD(f) / null-window probes over v0's board, eval and TT (Plaat et al. 1995) |
 | [`policy-net/`](policy-net/README.md) | Python + Rust foundations for the tiny 768→256→(64+64) factorised policy net: label shards, label generator (any UCI engine), PyTorch + numpy trainers, int8 `.rdpol` export, Rust parity test |
 
 ## Status
@@ -14,6 +15,9 @@ engine's UCI build; the engine crate is reused as a library.
   (Ra8#) and plays legal self-play plies. Handcrafted-eval (uniform policy)
   search runs at roughly 90–180k simulations/s single core; with the smoke
   policy net ~9k sims/s (pure scalar inference for now).
+- `experiments/mtdf-engine`: builds and passes 3 unit tests (legal startpos
+  move, mate in one `Ra8#`, MTD score matches a full-window search on the mate
+  position); plays UCI moves with depth/movetime limits.
 - `experiments/policy-net`: end-to-end smoke pipeline verified on the gateway:
   696 random-playout positions labelled by `v0-engine go nodes 250`, trained
   with `train_numpy.py` (val top-1 ~20–25%, i.e. weak labels/overfit — pipeline
