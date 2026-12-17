@@ -136,6 +136,15 @@ per second than v0. The anchor ratings are CCRL Blitz ratings; these games were
 played at 50 ms per move without time-control normalisation, so this is an
 estimate on a CCRL-like scale rather than an official CCRL rating.
 
+Matched CI run (`.github/workflows/anchored-elo.yml`, `ubuntu-latest`, the same
+six anchors and 50 ms per move as v2, 32 games each, 192 games total): v1 scored
+**2705 Elo** (95% CI 2650–2760). The same setup gives v2 2954 (2900–3009), so
+v2 is about +249 Elo above v1 on that runner. Use the CI figures for the
+v1-to-v2 comparison. The local 2810 above was measured on a machine that isn't
+recorded, and it is about 100 Elo higher than the CI result. Velvet 1.1.0 and
+Stash 21.0 scored 51.6% each in CI, and Inanis scored 26.6% (the local run had
+35.9%); the cause of that gap is not known yet.
+
 ## How the stages compare
 
 | Engine | Main change | Anchored Elo (50 ms/move) | Gain vs previous stage |

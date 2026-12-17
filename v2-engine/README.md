@@ -188,8 +188,9 @@ move (32 games per anchor, 192 games total), v2 scored **65.6%**:
 | Viridithas 4.0.0 | 3024 | 6/12/14 | 37.5% |
 
 A logistic fit gives roughly **2970 Elo** (bootstrap 95% CI **2927–3019**),
-about **+158 Elo** over v1's 2811 on the same anchors and time control (95% CI
-for the difference +97 to +220). Inanis
+about **+158 Elo** over v1's 2811 in local runs (95% CI for the difference
++97 to +220). That local comparison is superseded by the matched CI result below:
+v2 2954 vs v1 2705 on the same runner, about **+249 Elo**. Inanis
 returned the illegal move `h1h1` in 5 of its 32 games; those games were scored
 as losses for Inanis. As with v1, anchor ratings are CCRL Blitz ratings and
 these games were played at 50 ms per move without time-control normalisation,
@@ -220,6 +221,10 @@ actually searches fewer nodes per second than v0 because the scalar network
 costs time at every leaf. The v1 → v2 jump is the value of optimization at a
 fixed time control: magic bitboards and SIMD let the same search and the same
 network scores search more nodes.
+
+Matched CI runs (same runner, same six anchors, 50 ms per move): v1 2705
+(2650–2760) and v2 2954 (2900–3009), about +249 Elo. These replace the local
++158 Elo gain in the table above for comparisons between v1 and v2.
 
 On Linux x86-64, GitHub Actions' `ubuntu-latest` runner selected the
 `avx512vnni` kernel. A direct 64-game v2-vs-v1 match there at 50 ms/move scored

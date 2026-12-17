@@ -11,7 +11,12 @@ ratings. Treat every Elo figure as an estimate with wide error bars.
 | v0-engine | ~1820 | 1770 .. 1864 | Matches vs CCRL-rated anchors (not run in CI) | 400 | 50 ms/move |
 | v1-engine | ~2810 | 2766 .. 2858 | Matches vs CCRL-rated anchors (not run in CI) | 192 | 50 ms/move |
 | v2-engine | ~2970 | 2927 .. 3019 | Matches vs CCRL-rated anchors (not run in CI) | 192 | 50 ms/move |
-| v2-engine, AVX-512 (CI) | 2954 | 2900 .. 3009 | CI anchored job (`anchored-elo.yml`, run 50016999511), `avx512vnni` | 192 | 50 ms/move |
+| v1-engine, CI (matched) | 2705 | 2650 .. 2760 | CI anchored job (`anchored-elo.yml`, run 50018460756), scalar | 192 | 50 ms/move |
+| v2-engine, AVX-512 (CI, matched) | 2954 | 2900 .. 3009 | CI anchored job (`anchored-elo.yml`, run 50016999511), `avx512vnni` | 192 | 50 ms/move |
+
+The two CI rows are the matched comparison: same runner, same six anchors, same
+time per move. The local rows were run on a machine that isn't recorded, and
+their v1 figure (2810) is about 100 Elo above the CI v1 figure. Compare CI with CI.
 
 Head-to-head, GitHub Actions (x86-64 Linux, `ubuntu-latest`, AVX-512/VNNI):
 
@@ -86,14 +91,26 @@ Caveat: 64 games with one loss gives a wide interval, and a shared CI runner
 adds timing noise at 50 ms per move. Use the match result as a direction, not a
 precise number.
 
-## Comparing the two v2 numbers
+## Matched CI comparison: v1 vs v2 (anchored)
 
-The v2 README estimates v2 at about +158 Elo over v1 (2970 vs 2811), using the
-anchor fit. The CI match gives +314 Elo head-to-head. The two numbers come from
-different setups (different anchors and machines, and a direct match instead
-of a fit) and their intervals do not overlap. Do not average them. The
-head-to-head number is the more direct comparison of the two engines, but it
-comes from one 64-game match.
+Both engines were run through `.github/workflows/anchored-elo.yml` on
+`ubuntu-latest` against the same six anchors, 32 games each, at 50 ms per move.
+
+| Engine | Kernel | Anchored Elo (95% CI) | Games | Score vs anchors |
+|---|---|---:|---:|---|
+| v1 | scalar | 2705 (2650 .. 2760) | 192 | Velvet 1.1.0 51.6%, Stash 21.0 51.6%, Velvet 1.2.0 31.2%, Reckless 0.4.0 18.8%, Inanis 1.4.0 26.6%, Viridithas 4.0.0 21.9% |
+| v2 | `avx512vnni` | 2954 (2900 .. 3009) | 192 | Velvet 1.1.0 76.6%, Stash 21.0 76.6%, Velvet 1.2.0 76.6%, Reckless 0.4.0 48.4%, Inanis 1.4.0 65.6%, Viridithas 4.0.0 39.1% |
+
+On matched runs v2 is about **+249 Elo** above v1 (intervals do not overlap),
+and the head-to-head match above (+314) points the same way.
+
+This replaces the earlier local estimate of about +158 Elo (v2 2970 vs v1 2811).
+That figure compared a local v1 run with a local v2 run on different hardware,
+so it isn't a like-for-like difference.
+
+The CI v1 result also disagrees with the local v1 anchor scores in the v1
+README (for example Inanis: 26.6% in CI, 35.9% locally). The cause of that gap
+is not known yet.
 
 ## Caveats
 
@@ -106,6 +123,11 @@ comes from one 64-game match.
   these engines with each other. They are not official ratings.
 
 ## Reproducing
+
+Anchored Elo, as run in CI: start `.github/workflows/anchored-elo.yml` by hand
+(`engine` input `v1` or `v2`). It builds the engine and the six anchors in
+`tools/anchors.json` on `ubuntu-latest` and fits one Elo with
+`tools/fit_anchored_elo.py`.
 
 Head-to-head match, as run in CI:
 
