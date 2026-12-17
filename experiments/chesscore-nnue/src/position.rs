@@ -100,22 +100,30 @@ impl Position {
         self.pos.unmake(mv, undo);
     }
 
-    /// Perft with make/unmake (keeps the accumulator in step).
+    /// Perft with make/unmake (keeps the accumulator in step). One move buffer
+    /// per ply, reused, so no allocation per node.
     pub fn perft(&mut self, depth: u32) -> u64 {
+        let mut bufs: Vec<Vec<Move>> = (0..=depth as usize).map(|_| Vec::with_capacity(64)).collect();
+        self.perft_at(depth, &mut bufs, 0)
+    }
+
+    fn perft_at(&mut self, depth: u32, bufs: &mut Vec<Vec<Move>>, level: usize) -> u64 {
         if depth == 0 {
             return 1;
         }
-        let mut moves = Vec::with_capacity(64);
+        let mut moves = std::mem::take(&mut bufs[level]);
         self.legal_moves_into(&mut moves);
-        if depth == 1 {
-            return moves.len() as u64;
-        }
         let mut nodes = 0;
-        for mv in moves {
-            let u = self.make(mv);
-            nodes += self.perft(depth - 1);
-            self.unmake(mv, u);
+        if depth == 1 {
+            nodes = moves.len() as u64;
+        } else {
+            for &mv in &moves {
+                let u = self.make(mv);
+                nodes += self.perft_at(depth - 1, bufs, level + 1);
+                self.unmake(mv, u);
+            }
         }
+        bufs[level] = moves;
         nodes
     }
 
@@ -192,5 +200,18 @@ mod tests {
             assert_eq!(p.evaluate(), fresh.evaluate(), "after {}", Position::uci(mv));
             p.unmake(mv, u);
         }
+    }
+}
+
+#[cfg(test)]
+mod perft_tests {
+    use super::*;
+
+    #[test]
+    fn nnue_perft_matches_core_counts() {
+        let mut p = Position::from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1").unwrap();
+        assert_eq!(p.perft(3), 8902);
+        let mut k = Position::from_fen("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1").unwrap();
+        assert_eq!(k.perft(2), 2039);
     }
 }
