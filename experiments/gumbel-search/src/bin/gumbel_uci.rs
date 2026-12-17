@@ -14,7 +14,8 @@ fn main() {
     let stdin = io::stdin();
     let mut out = io::stdout();
     let mut pos = Position::startpos();
-    let mut net: Option<PolicyNet> = None;
+    // Default net from the environment (GUMBEL_NET), so match runners need no setoption.
+    let mut net: Option<PolicyNet> = std::env::var("GUMBEL_NET").ok().and_then(|p| PolicyNet::load(p).ok());
     let mut sims: u32 = 800;
 
     for line in stdin.lock().lines() {
