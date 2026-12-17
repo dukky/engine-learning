@@ -60,7 +60,7 @@ jobs:
           for (mode, name), v in sorted(rows.items()):
               print(f"| {mode} | {name} | {statistics.median(v):.1f} | {len(v)} |")
           PY
-      - name: Reference: Stockfish go perft on the same runner
+      - name: "Reference, Stockfish go perft on the same runner"
         working-directory: experiments/chesscore
         run: |
           sudo apt-get install -y stockfish >/dev/null 2>&1 || true
