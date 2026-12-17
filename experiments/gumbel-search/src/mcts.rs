@@ -915,7 +915,7 @@ mod tests {
             sims += rep.edges.iter().map(|e| e.visits as u64).sum::<u64>();
         }
         let scalar = sims as f64 / t.elapsed().as_secs_f64();
-        let batch_eval = crate::policy::NetBatch { net: &net, value_scale_cp: 400.0 };
+        let batch_eval = crate::policy::NetBatch { net: &net, value_scale_cp: 400.0, qdepth: 0 };
         let t = std::time::Instant::now();
         let reps = search_lockstep(&cfg, &roots, &batch_eval);
         let batched_sims: u64 = reps.iter().map(|r| r.edges.iter().map(|e| e.visits as u64).sum::<u64>()).sum();
@@ -1013,7 +1013,7 @@ mod profile_driver {
         let t = Instant::now();
         let a = search_lockstep(&cfg, &roots, &Sequential(&se));
         let ta = t.elapsed().as_secs_f64();
-        let bev = crate::policy::NetBatch { net: &net, value_scale_cp: 400.0 };
+        let bev = crate::policy::NetBatch { net: &net, value_scale_cp: 400.0, qdepth: 0 };
         let t = Instant::now();
         let b = search_lockstep(&cfg, &roots, &bev);
         let tb = t.elapsed().as_secs_f64();

@@ -17,6 +17,8 @@ fn main() {
     // Default net from the environment (GUMBEL_NET), so match runners need no setoption.
     let mut net: Option<PolicyNet> = std::env::var("GUMBEL_NET").ok().and_then(|p| PolicyNet::load(p).ok());
     let mut sims: u32 = 800;
+    // Leaf value: static NNUE (0) or capture-only search of this many plies (GUMBEL_QDEPTH).
+    let qdepth: u32 = std::env::var("GUMBEL_QDEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
 
     for line in stdin.lock().lines() {
         let line = match line {
@@ -64,8 +66,10 @@ fn main() {
                 }
                 let best = match &net {
                     Some(net) => {
-                        let eval = NetEvaluator::new(net);
-                        let cfg = Config { simulations: n, max_considered: 16, seed: 1, ..Config::default() };
+                        let mut eval = NetEvaluator::new(net);
+                        eval.qdepth = qdepth;
+                        let vscale: f32 = std::env::var("GUMBEL_VSCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1);
+                        let cfg = Config { simulations: n, max_considered: 16, seed: 1, value_scale: vscale, ..Config::default() };
                         let rep = search_one(cfg, &pos, &eval);
                         writeln!(out, "info depth 1 nodes {} score cp {}", rep.leaf_evals, (rep.root_value * 100.0) as i32).ok();
                         rep.best_move

@@ -42,6 +42,21 @@ Timing note: at equal nodes the search costs far more per node than v0 (policy a
 NNUE per leaf), so node-matched is not time-matched. Measure with in-process timing
 (process start-up dominates the command-line timings).
 
+Ablations 2-3 (17 Dec, 40 games each vs v0 at 800 nodes; `GUMBEL_QDEPTH`, `GUMBEL_VSCALE`):
+- static NNUE leaves, value scale 0.1 (baseline): 1-5-34 (score 0.087)
+- quiescence leaves (capture-only, 8 plies), scale 0.1: 3-4-33 (0.125)
+- quiescence, scale 0.02: 0-0-40 (0.000)
+- quiescence, scale 0.5: 4-6-30 (0.175), the best of the sweep
+- quiescence, scale 1.0 and 2.0: 1-1-38 (0.037) both
+- best setting at 5000 nodes vs v0 at 5000 nodes, 20 games: 0-0-20
+
+Reading: quiescence and the value scale each move the score a little, but nothing
+gets near the 35% kill threshold. Per the advice, the question "can this search beat
+alpha-beta on CPU with these nets" is answered no for now. Not tested: equal wall time,
+the alpha-beta control with the same NNUE, a tactics suite, and check evasion in
+quiescence. Those would not change the answer unless one of them is dramatically
+different from what we have seen.
+
 ## Next steps, in order
 
 1. **Is the value any good for this search?** DONE (17 Dec). `match/value_check.py`

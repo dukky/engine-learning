@@ -239,6 +239,8 @@ fn read_f32_vec(data: &[u8], off: &mut usize, n: usize) -> Result<Vec<f32>, Stri
 pub struct NetEvaluator<'a> {
     pub net: &'a PolicyNet,
     pub value_scale_cp: f32,
+    /// See `NetBatch::qdepth`.
+    pub qdepth: u32,
 }
 
 impl<'a> NetEvaluator<'a> {
@@ -246,6 +248,7 @@ impl<'a> NetEvaluator<'a> {
         NetEvaluator {
             net,
             value_scale_cp: 400.0,
+            qdepth: 0,
         }
     }
 }
@@ -253,7 +256,11 @@ impl<'a> NetEvaluator<'a> {
 impl<'a> Evaluator for NetEvaluator<'a> {
     fn evaluate(&self, board: &Board, moves: &[Move]) -> EvalOut {
         let logits = self.net.move_scores(board, moves);
-        let cp = board.evaluate() as f32;
+        let cp = if self.qdepth == 0 {
+            board.evaluate()
+        } else {
+            quiesce(board, -30_000, 30_000, self.qdepth)
+        } as f32;
         EvalOut {
             logits,
             value: (cp / self.value_scale_cp).tanh(),
@@ -266,6 +273,56 @@ impl<'a> Evaluator for NetEvaluator<'a> {
 pub struct NetBatch<'a> {
     pub net: &'a PolicyNet,
     pub value_scale_cp: f32,
+    /// 0: the leaf value is the static NNUE evaluation. >0: the leaf value is a
+    /// capture-only search (quiescence) of this many plies, with the static
+    /// evaluation as stand-pat. Ablation: does tactical resolution at leaves help?
+    pub qdepth: u32,
+}
+
+/// Capture-only alpha-beta from the side to move (centipawns). Stand-pat is the
+/// NNUE static evaluation; captures are tried most-valuable-victim first. Not
+/// exact in check (no check evasions), which is a known limit of this ablation.
+pub fn quiesce(pos: &Board, mut alpha: i32, beta: i32, depth: u32) -> i32 {
+    let stand = pos.evaluate();
+    if depth == 0 || stand >= beta {
+        return stand;
+    }
+    if stand > alpha {
+        alpha = stand;
+    }
+    let board = pos.core().board();
+    let mut caps: Vec<(i32, Move)> = pos
+        .legal_moves()
+        .into_iter()
+        .filter(|mv| board.squares[mv.to() as usize].is_some() || mv.is_en_passant())
+        .map(|mv| {
+            let victim = board.squares[mv.to() as usize].map_or(100, |p| crate::policy::value_of(p.kind));
+            (victim, mv)
+        })
+        .collect();
+    caps.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, mv) in caps {
+        let child = pos.play(mv);
+        let score = -quiesce(&child, -beta, -alpha, depth - 1);
+        if score >= beta {
+            return score;
+        }
+        if score > alpha {
+            alpha = score;
+        }
+    }
+    alpha
+}
+
+fn value_of(kind: chesscore::PieceType) -> i32 {
+    match kind {
+        chesscore::PieceType::Pawn => 100,
+        chesscore::PieceType::Knight => 320,
+        chesscore::PieceType::Bishop => 330,
+        chesscore::PieceType::Rook => 500,
+        chesscore::PieceType::Queen => 900,
+        chesscore::PieceType::King => 0,
+    }
 }
 
 impl<'a> crate::mcts::BatchEvaluator for NetBatch<'a> {
@@ -279,7 +336,11 @@ impl<'a> crate::mcts::BatchEvaluator for NetBatch<'a> {
                     .iter()
                     .map(|mv| out[mv.from() as usize] + out[N_OUT_HALF + mv.to() as usize])
                     .collect();
-                let cp = board.evaluate() as f32;
+                let cp = if self.qdepth == 0 {
+                    board.evaluate()
+                } else {
+                    quiesce(board, -30_000, 30_000, self.qdepth)
+                } as f32;
                 crate::mcts::EvalOut {
                     logits,
                     value: (cp / self.value_scale_cp).tanh(),
