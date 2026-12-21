@@ -34,6 +34,25 @@ pub struct McNet {
     bv2: Vec<f32>,
 }
 
+/// Dot product with 8 independent partial sums (vectorises; a plain
+/// `sum()` is a serial dependency chain).
+#[inline]
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut acc = [0f32; 8];
+    let (ca, cb) = (a.chunks_exact(8), b.chunks_exact(8));
+    let (ra, rb) = (ca.remainder(), cb.remainder());
+    for (x, y) in ca.zip(cb) {
+        for k in 0..8 {
+            acc[k] += x[k] * y[k];
+        }
+    }
+    let mut s: f32 = acc.iter().sum();
+    for (x, y) in ra.iter().zip(rb) {
+        s += x * y;
+    }
+    s
+}
+
 pub struct NetOut {
     pub logits: Vec<f32>,
     pub wdl: [f32; 3],
@@ -157,7 +176,7 @@ impl McNet {
             .map(|&mv| {
                 let j = move_index(mv, black);
                 let row = &self.wp[j * self.h2..(j + 1) * self.h2];
-                self.bp[j] + row.iter().zip(&h).map(|(w, x)| w * x).sum::<f32>()
+                self.bp[j] + dot(row, &h)
             })
             .collect();
         let mut v = self.bv1.clone();

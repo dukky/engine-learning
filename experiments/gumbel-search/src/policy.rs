@@ -322,7 +322,11 @@ pub fn quiesce_fast(pos: &mut Board, alpha: i32, beta: i32, depth: u32) -> i32 {
     qf(pos, alpha, beta, depth, &mut bufs)
 }
 
+/// Quiescence nodes visited (profiling).
+pub static Q_NODES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn qf(pos: &mut Board, mut alpha: i32, beta: i32, depth: u32, bufs: &mut [Vec<Move>]) -> i32 {
+    Q_NODES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let stand = pos.evaluate();
     if depth == 0 || stand >= beta {
         return stand;

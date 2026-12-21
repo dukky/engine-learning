@@ -77,7 +77,8 @@ impl Engine {
             use std::sync::atomic::Ordering::Relaxed;
             let n = gumbel_search::mcnet::PROF_NET_NS.swap(0, Relaxed) as f64 / 1e6;
             let q = gumbel_search::mcnet::PROF_Q_NS.swap(0, Relaxed) as f64 / 1e6;
-            eprintln!("prof: total {ms:.0} ms, net {n:.0} ms, nnue+q {q:.0} ms, other {:.0} ms", ms - n - q);
+            let qn = gumbel_search::policy::Q_NODES.swap(0, Relaxed);
+            eprintln!("prof: total {ms:.0} ms, net {n:.0} ms, nnue+q {q:.0} ms, other {:.0} ms, q nodes {qn} ({:.1}/leaf)", ms - n - q, qn as f64 / sims as f64);
         }
         let info = format!("info depth 1 nodes {} time {} score cp {} nps {}", rep.leaf_evals, ms as u64, cp as i32, (rep.leaf_evals as f64 / ms.max(1.0) * 1000.0) as u64);
         (rep.best_move, info)
