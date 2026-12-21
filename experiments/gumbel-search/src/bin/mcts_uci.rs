@@ -79,8 +79,9 @@ impl Engine {
             eprintln!("  reused {reused} root visits");
         }
         let ms = t.elapsed().as_secs_f64() * 1000.0;
-        if sims >= 64 && ms > 1.0 {
-            let r = sims as f64 / ms;
+        // rate from simulations actually run (early stops run fewer)
+        if rep.leaf_evals >= 64 && ms > 1.0 {
+            let r = rep.leaf_evals as f64 / ms;
             self.rate = if self.rate <= 0.0 { r } else { 0.7 * self.rate + 0.3 * r };
         }
         if std::env::var("MCTS_DEBUG").is_ok() {

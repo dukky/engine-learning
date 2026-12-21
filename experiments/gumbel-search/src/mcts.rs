@@ -331,6 +331,36 @@ impl Tree {
         })
     }
 
+    /// Early stop for a PUCT root: true when the most visited root move can no
+    /// longer be overtaken in the simulations left (they would all have to go
+    /// to the runner-up).
+    pub fn decided(&self) -> bool {
+        if !self.cfg.root_puct || self.nodes.is_empty() || self.pending.is_some() {
+            return false;
+        }
+        let (mut a, mut b) = (0u32, 0u32);
+        for e in &self.nodes[0].edges {
+            if e.visits > a {
+                b = a;
+                a = e.visits;
+            } else if e.visits > b {
+                b = e.visits;
+            }
+        }
+        let left = (self.cfg.simulations as usize).saturating_sub(self.next_sim) as u32;
+        a > b + left
+    }
+
+    /// Stop the search now (`advance` returns false from here on).
+    pub fn stop(&mut self) {
+        self.finished = true;
+    }
+
+    /// Simulations run so far in this search.
+    pub fn sims_done(&self) -> usize {
+        self.next_sim
+    }
+
     /// Visits already at the root (reused trees start above zero).
     pub fn root_visits(&self) -> u32 {
         self.nodes.first().map_or(0, |n| n.visits)
@@ -820,12 +850,16 @@ pub fn search_reuse(cfg: Config, root: &Board, history: Vec<u64>, eval: &dyn Eva
         None => Tree::new(cfg, root),
     };
     tree.set_history(history);
+    let early = std::env::var("MCTS_EARLYSTOP").map(|v| v != "0").unwrap_or(true);
     while tree.advance() {
         let out = {
             let (b, m) = tree.request();
             eval.evaluate(b, m)
         };
         tree.supply(out);
+        if early && tree.sims_done() % 64 == 0 && tree.decided() {
+            tree.stop();
+        }
     }
     (tree.finish(), tree)
 }
