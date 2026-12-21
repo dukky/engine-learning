@@ -79,6 +79,11 @@ impl Position {
         self.pos.legal_moves_mut()
     }
 
+    /// Quiescence moves (captures and queen promotions), generated in place.
+    pub fn captures_into(&mut self, buf: &mut Vec<Move>) {
+        self.pos.captures_into(buf)
+    }
+
     pub fn legal_moves_into(&mut self, buf: &mut Vec<Move>) {
         self.pos.legal_moves_into(buf)
     }

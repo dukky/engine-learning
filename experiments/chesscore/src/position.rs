@@ -157,6 +157,13 @@ impl Position {
         self.board.generate_legal_moves(false, buf);
     }
 
+    /// Quiescence moves into `buf` (cleared first): captures (every promotion
+    /// piece) plus non-capturing queen promotions. No board copy.
+    pub fn captures_into(&mut self, buf: &mut Vec<Move>) {
+        buf.clear();
+        self.board.generate_legal_moves(true, buf);
+    }
+
     /// Make `mv` in place. Returns the undo record for `unmake`.
     #[inline]
     pub fn make(&mut self, mv: Move) -> Undo {

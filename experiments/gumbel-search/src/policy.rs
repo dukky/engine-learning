@@ -314,6 +314,45 @@ pub fn quiesce(pos: &Board, mut alpha: i32, beta: i32, depth: u32) -> i32 {
     alpha
 }
 
+/// Same value as [`quiesce`] (same move set, alpha-beta is order-independent
+/// at a full window), on make/unmake with captures-only generation: no
+/// position clones and no full legal-move lists.
+pub fn quiesce_fast(pos: &mut Board, alpha: i32, beta: i32, depth: u32) -> i32 {
+    let mut bufs: Vec<Vec<Move>> = (0..=depth).map(|_| Vec::with_capacity(32)).collect();
+    qf(pos, alpha, beta, depth, &mut bufs)
+}
+
+fn qf(pos: &mut Board, mut alpha: i32, beta: i32, depth: u32, bufs: &mut [Vec<Move>]) -> i32 {
+    let stand = pos.evaluate();
+    if depth == 0 || stand >= beta {
+        return stand;
+    }
+    if stand > alpha {
+        alpha = stand;
+    }
+    let (mine, rest) = bufs.split_first_mut().unwrap();
+    pos.captures_into(mine);
+    let board = pos.core().board();
+    let mut caps: Vec<(i32, Move)> = mine
+        .iter()
+        .filter(|mv| board.squares[mv.to() as usize].is_some() || mv.is_en_passant())
+        .map(|&mv| (board.squares[mv.to() as usize].map_or(100, |p| value_of(p.kind)), mv))
+        .collect();
+    caps.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, mv) in caps {
+        let undo = pos.make(mv);
+        let score = -qf(pos, -beta, -alpha, depth - 1, rest);
+        pos.unmake(mv, undo);
+        if score >= beta {
+            return score;
+        }
+        if score > alpha {
+            alpha = score;
+        }
+    }
+    alpha
+}
+
 fn value_of(kind: chesscore::PieceType) -> i32 {
     match kind {
         chesscore::PieceType::Pawn => 100,

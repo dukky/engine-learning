@@ -215,8 +215,8 @@ impl Evaluator for McNetEvaluator<'_> {
         } else {
             // Tree positions carry no NNUE state (cheap clones); attach a fresh
             // accumulator here, so the cost is one refresh per leaf.
-            let nb = Board::from_core(board.core().clone());
-            let cp = if self.qdepth == 0 { nb.evaluate() } else { crate::policy::quiesce(&nb, -30_000, 30_000, self.qdepth) };
+            let mut nb = Board::from_core(board.core().clone());
+            let cp = if self.qdepth == 0 { nb.evaluate() } else { crate::policy::quiesce_fast(&mut nb, -30_000, 30_000, self.qdepth) };
             PROF_Q_NS.fetch_add(t1.elapsed().as_nanos() as u64, Relaxed);
             let nv = (cp as f32 / self.nnue_scale).tanh();
             if self.value_mode == 1 { nv } else { 0.5 * (nv + netv) }
