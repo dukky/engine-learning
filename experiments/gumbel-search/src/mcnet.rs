@@ -198,9 +198,17 @@ impl<'a> McNetEvaluator<'a> {
     }
 }
 
+/// Profiling counters (ns spent in the net and in the NNUE/quiescence value; quiescence nodes).
+pub static PROF_NET_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static PROF_Q_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl Evaluator for McNetEvaluator<'_> {
     fn evaluate(&self, board: &Board, moves: &[Move]) -> EvalOut {
+        use std::sync::atomic::Ordering::Relaxed;
+        let t0 = std::time::Instant::now();
         let o = self.net.eval(board, moves);
+        let t1 = std::time::Instant::now();
+        PROF_NET_NS.fetch_add((t1 - t0).as_nanos() as u64, Relaxed);
         let netv = o.wdl[0] - o.wdl[2];
         let value = if self.value_mode == 0 {
             netv
@@ -209,6 +217,7 @@ impl Evaluator for McNetEvaluator<'_> {
             // accumulator here, so the cost is one refresh per leaf.
             let nb = Board::from_core(board.core().clone());
             let cp = if self.qdepth == 0 { nb.evaluate() } else { crate::policy::quiesce(&nb, -30_000, 30_000, self.qdepth) };
+            PROF_Q_NS.fetch_add(t1.elapsed().as_nanos() as u64, Relaxed);
             let nv = (cp as f32 / self.nnue_scale).tanh();
             if self.value_mode == 1 { nv } else { 0.5 * (nv + netv) }
         };

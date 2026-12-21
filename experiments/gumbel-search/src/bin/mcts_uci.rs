@@ -73,6 +73,12 @@ impl Engine {
         }
         let q = rep.edges.iter().max_by_key(|e| e.visits).map(|e| e.q_value).unwrap_or(rep.root_value);
         let cp = (q.clamp(-0.999, 0.999) as f64).atanh() * 250.0;
+        if std::env::var("MCTS_PROF").is_ok() {
+            use std::sync::atomic::Ordering::Relaxed;
+            let n = gumbel_search::mcnet::PROF_NET_NS.swap(0, Relaxed) as f64 / 1e6;
+            let q = gumbel_search::mcnet::PROF_Q_NS.swap(0, Relaxed) as f64 / 1e6;
+            eprintln!("prof: total {ms:.0} ms, net {n:.0} ms, nnue+q {q:.0} ms, other {:.0} ms", ms - n - q);
+        }
         let info = format!("info depth 1 nodes {} time {} score cp {} nps {}", rep.leaf_evals, ms as u64, cp as i32, (rep.leaf_evals as f64 / ms.max(1.0) * 1000.0) as u64);
         (rep.best_move, info)
     }
