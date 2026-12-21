@@ -11,9 +11,13 @@ A cool, playable alternative engine, not a Rustduck rival: a fully CPU-only,
 non-alpha-beta chess engine (Gumbel MCTS + small policy net + NNUE value,
 AVX2/AVX-512, no GPU), with an honest account of what CPU-only MCTS can do.
 
-- It does not need to approach Rustduck's 3692, and will not: the CPU-only
-  single-CPU ceiling is Leela Chess Zero, ~3008 CCRL Blitz (0.24.0) and
-  ~3323-3385 at CCRL 40/15 (0.28.x / 0.21.3), with nets trained at GPU scale.
+- It does not need to approach Rustduck's 3692. The CPU-only single-CPU
+  reference points (CCRL lists read 21 Dec 2026) are Jackal 2.0.0 64-bit, an
+  MCTS engine: 3462 +-15 CCRL Blitz (rank 137; Jackal 1.0.0 was 2949) and
+  3361 +-12 at 40/15; and Lc0 on 1 CPU: ~3008 Blitz, up to ~3385 at 40/15,
+  with nets trained at GPU scale. So ~3400+ on one CPU is shown to be
+  possible for MCTS; the older "~3008 ceiling" in this file was out of date.
+  (Published results only; no engine code read.)
 - "Real" = a UCI binary + docs: build/run, the Elo-vs-sims curve, what failed,
   sample games. Success is roughly **2400-2800 and playable**; ~3000 would be
   excellent. Beating v0 (~1820) is the entry gate, not the finish line.
