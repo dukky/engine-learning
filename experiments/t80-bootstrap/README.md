@@ -156,6 +156,7 @@ Toward v1 (CI, 200 games each at 10+0.1, openings 0-99 both colours):
 | cb1 | check-move prior bonus 1.0 (run 50893879742); now default | 0.260 [0.212, 0.308] | -182 [-228, -141] |
 | l1 | int16 layer 1 (speed, eval 5.4 -> 4.1 us) (run 50906535523) | 0.292 [0.241, 0.344] | -153 [-199, -112] |
 | tm | + MCTS_TMEXT=1 (one 1x extension on unstable roots), same run | 0.275 [0.228, 0.322] | -168: no gain, stays off |
+| size | r4: 1024/256 on the same 54M set, 60k steps (Metal, ~75 min at 75-90k pos/s). Held-out: top-1 37.8% (r3 36.2%), plies 20-79 35.6% (34.2%), logloss 0.742 (0.747), AUC 0.857 (0.856); int8 parity 96.8%. Eval 7.2 us vs r3 4.5 us (1.6x) | CI pending | |
 | data | r3: same 512/256 net on 54M positions (r1: 24M; 18 more July 2024 hours), externally shuffled, 60k steps x 4096 on Metal (~35 min). Held-out hour: top-1 36.2% (r1 34.7%), plies 20-79 34.2% (32.5%), value logloss 0.747 (0.754), AUC 0.856 (0.851). int8 parity 95.7% top-1 (run 50913487559) | 0.343 [0.292, 0.393] | -113 [-154, -76] |
 
 Desktop clock matches of earlier builds (finished/stopped 21 Dec evening, loaded desktop):
