@@ -3,3 +3,4 @@ __pycache__/
 *.t80p
 *.mcn
 *.pt
+!nets/*.mcn

@@ -87,11 +87,12 @@ def main():
     ap.add_argument("--pairs", type=int, default=100); ap.add_argument("--concurrency", type=int, default=2)
     ap.add_argument("--plies", type=int, default=400); ap.add_argument("--grace", type=float, default=0.2)
     ap.add_argument("--seed", type=int, default=1); ap.add_argument("--jsonl", default=None)
+    ap.add_argument("--skip", type=int, default=0, help="skip this many openings (for sharding)")
     args = ap.parse_args()
     base, inc = (float(x) for x in args.tc.split("+"))
     ops = load_openings(args.openings)
     random.Random(args.seed).shuffle(ops)
-    jobs = [(args.a, args.b, op, w, base, inc, args.plies, args.grace) for op in ops[: args.pairs] for w in (True, False)]
+    jobs = [(args.a, args.b, op, w, base, inc, args.plies, args.grace) for op in ops[args.skip: args.skip + args.pairs] for w in (True, False)]
     log = open(args.jsonl, "w") if args.jsonl else None
     w = d = l = 0
     with Pool(args.concurrency) as pool:

@@ -1,0 +1,76 @@
+name: mcts-match
+
+# Clock match: experiments/gumbel-search mcts_uci vs v0-engine, sharded over
+# runners (each runner plays its openings 2 games at a time). Manual only.
+on:
+  workflow_dispatch:
+    inputs:
+      tc:
+        description: "time control (base+inc seconds)"
+        default: "10+0.1"
+      pairs_per_shard:
+        description: "openings per shard (2 games each)"
+        default: "25"
+      env:
+        description: "env for mcts_uci, e.g. MCTS_QMODE=1"
+        default: ""
+      net:
+        description: "net path in the repo"
+        default: "experiments/t80-bootstrap/nets/r1.mcn"
+
+jobs:
+  games:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: NNUE value net (Rustduck c4d48286, the net chesscore-nnue was built with)
+        run: |
+          curl -sL -o experiments/chesscore-nnue/net/nnue.bin https://raw.githubusercontent.com/dukky/rustduck/c4d48286b90a31033ba9aa671cbacca7b1499fd3/net/nnue.bin
+          echo "f4c51e836044d3ae2186b06559ae5002  experiments/chesscore-nnue/net/nnue.bin" | md5sum -c
+      - name: Build
+        env:
+          RUSTFLAGS: "-C target-cpu=native"
+        run: |
+          cargo build --release --manifest-path v0-engine/Cargo.toml
+          cargo build --release --manifest-path experiments/gumbel-search/Cargo.toml --bin mcts_uci
+      - name: Speed
+        run: |
+          MCTS_NET=$GITHUB_WORKSPACE/${{ inputs.net }} ${{ inputs.env }} experiments/gumbel-search/target/release/mcts_uci bench 4000 | tail -1
+          nproc
+      - name: Games
+        working-directory: experiments/gumbel-search
+        run: |
+          pip install --quiet chess
+          python3 match/tc_match.py \
+            --a "env MCTS_NET=$GITHUB_WORKSPACE/${{ inputs.net }} ${{ inputs.env }} ./target/release/mcts_uci" \
+            --b "$GITHUB_WORKSPACE/v0-engine/target/release/v0-engine" \
+            --tc ${{ inputs.tc }} --openings ../t80-bootstrap/openings-t80.txt \
+            --pairs ${{ inputs.pairs_per_shard }} --skip $(( ${{ matrix.shard }} * ${{ inputs.pairs_per_shard }} )) \
+            --concurrency 2 --jsonl games-${{ matrix.shard }}.jsonl | tee log-${{ matrix.shard }}.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: games-${{ matrix.shard }}
+          path: experiments/gumbel-search/games-${{ matrix.shard }}.jsonl
+
+  summary:
+    needs: games
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+      - name: Combine
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import glob, json, math
+          rs = [json.loads(l)["res_a"] for f in glob.glob("games-*/*.jsonl") for l in open(f)]
+          n = len(rs); w = rs.count(1.0); d = rs.count(0.5); l = rs.count(0.0)
+          s = (w + 0.5 * d) / n
+          var = sum((r - s) ** 2 for r in rs) / n
+          lo, hi = s - 1.96 * math.sqrt(var / n), s + 1.96 * math.sqrt(var / n)
+          elo = lambda p: -400 * math.log10(1 / min(max(p, 1e-4), 1 - 1e-4) - 1)
+          print(f"## mcts vs v0: {n} games, +{w} ={d} -{l}, score {s:.3f} [{lo:.3f}, {hi:.3f}], Elo {elo(s):+.0f} [{elo(lo):+.0f}, {elo(hi):+.0f}]")
+          PY
