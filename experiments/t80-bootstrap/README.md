@@ -103,7 +103,37 @@ CPU MCTS with these nets is far from alpha-beta per unit time. Per the plan: par
   int8/int16 SIMD inference (~3-5x sims/s), more data (only 6 partial hours used), and a value
   trained on leaf-like positions are the levers. None closes a 400-Elo time gap quickly.
 
-## Where the running jobs are (21 Dec, ~20:40 UTC)
+## Iterating toward equal time (owner, 21 Dec evening: beat v0 at 10+0.1, >50% over 200 games)
+
+One change at a time; sims/s and score logged after each. Speed figures are mcts_uci with
+r1 (512/256) and the mixed value (net + NNUE after quiescence), 1 thread.
+
+| Step | Change | Speed | Score |
+|---|---|---|---|
+| base | PUCT interior default, c64, mixq8 | desktop mid ~8k sims/s, bench ~30k | 10+0.1 vs v0 (desktop, loaded): 39 g, 0.256 |
+| s2 | make/unmake capture-only quiescence (same values) | mid ~11k | - |
+| s3 | 8-accumulator policy dot | mid ~12k, bench 40k | - |
+| s4 | SEE < 0 skip + delta pruning in quiescence (q nodes/leaf 67 -> 14) | mid ~17-18k, bench 46k | 10+0.1 (desktop, loaded): 17 g, 0.353 (stopped, desktop overloaded) |
+| s5 | Zobrist-keyed eval cache (400k entries) | seq 39k -> 51k | - |
+| s6/l7 | NNUE state kept in tree positions | laptop single FEN 2.5x faster; desktop with game history 3x slower (root's stack replayed by every child); materialising the node accumulator first fixed half of it | dropped as default |
+| l8 | `reset_to` refreshes through the Finny table (exact; unit test vs fresh positions) | laptop prof 8000 sims: nnue+q 241 -> 178 ms | plain tree positions again by default |
+| QMODE | material-only capture search + NNUE at the quiet leaf (MCTS_QMODE=1) vs NNUE stand-pat q | same speed range | node-matched 3200 vs v0@800: q0 0.725, q1 0.740 (100 g each) |
+| l9 | PUCT at the root too (no sequential halving, most-visited move) | same | node-matched 3200 vs v0@800: 0.900 (+382 +-129), cpuct 2.5 also 0.900, vs 0.74 with the Gumbel root |
+| l10 | tree reuse across moves (PUCT root; subtree within two plies) + early stop when the best root move cannot be overtaken | seq run: 1.9k-4.5k root visits carried per move | 10+0.1 on the laptop: running |
+| - | i8 layer 2 (MCTS_QUANT=1, off) | trunk 8.3 -> 7.8 us only: layer 1 is 2 us, layer 2 dominates; scalar i8 without dot-product SIMD gains ~7% | needs NEON sdot / AVX2 maddubs to pay |
+
+Net inference cost (netbench, laptop): trunk 8.4 us, full eval 9.7 us per position; layer 2
+(512x256) is ~75% of it. Next speed lever: SIMD i8/i16 layer 2 (NEON on the laptop, AVX2 on CI
+and the desktop, runtime dispatch, scalar fallback, parity test vs float). Owner, 21 Dec: CPU
+inference/training rather than Metal unless Metal already works and is clearly faster.
+
+Equal-time matches now run on engine-learning CI (`.github/workflows/mcts-match.yml`, triggered
+by a push changing `ci-match.json` on an `mcts-*` branch; 4 shards per config, summary with a 95%
+interval) or on the laptop (2 games at a time). The desktop is closed to this work (overloaded).
+The r1 net is committed (`nets/r1.mcn`, 2.6 MB) so CI can use it; the NNUE value net comes from
+Rustduck commit c4d48286, md5-checked.
+
+## Where the running jobs were (21 Dec, ~20:40 UTC; finished or stopped)
 
 - Desktop `~/agent-runs/mcts/`: `nm-r1-mixq-c64-12800.log`, `nm-r1-mixq-c64-puct-12800.log`,
   `nm-r2-mixq-c64-puct-800.log` (1 thread each; `tail -n1` shows the running score, FINAL
