@@ -49,7 +49,7 @@ impl Engine {
             value_scale: self.vscale,
             gumbel_scale: self.gscale,
             seed: hist.len() as u64 + 1,
-            full_gumbel_interior: envf("MCTS_PUCT", 0.0) == 0.0,
+            full_gumbel_interior: envf("MCTS_PUCT", 1.0) == 0.0,
             cpuct: envf("MCTS_CPUCT", 1.5),
             ..Config::default()
         };
@@ -80,7 +80,7 @@ impl Engine {
 
 /// Positions carry NNUE state only when the value needs it (MCTS_VALUE 1 or 2).
 fn mkpos(fen: &str) -> Result<Position, String> {
-    if envf("MCTS_VALUE", 0.0) as u32 == 0 { Position::from_fen_plain(fen) } else { Position::from_fen(fen) }
+    if envf("MCTS_VALUE", 2.0) as u32 == 0 { Position::from_fen_plain(fen) } else { Position::from_fen(fen) }
 }
 
 /// Option defaults from the environment (match runners pass no setoption).
@@ -94,11 +94,11 @@ fn main() {
         net: std::env::var("MCTS_NET").ok().and_then(|p| McNet::load(p).map_err(|e| eprintln!("{e}")).ok()),
         sims: 800,
         vscale: envf("MCTS_VSCALE", 0.1),
-        considered: envf("MCTS_CONSIDERED", 16.0) as usize,
+        considered: envf("MCTS_CONSIDERED", 64.0) as usize,
         gscale: envf("MCTS_GUMBEL", 1.0),
         rate: 0.0,
-        value_mode: envf("MCTS_VALUE", 0.0) as u32,
-        qdepth: envf("MCTS_QDEPTH", 0.0) as u32,
+        value_mode: envf("MCTS_VALUE", 2.0) as u32,
+        qdepth: envf("MCTS_QDEPTH", 8.0) as u32,
     };
     if args.get(1).map(|s| s.as_str()) == Some("bench") {
         let sims: u32 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(4000);
