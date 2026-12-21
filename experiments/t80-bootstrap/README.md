@@ -123,7 +123,8 @@ r1 (512/256) and the mixed value (net + NNUE after quiescence), 1 thread.
 | l10 result | laptop 10+0.1, stopped at 29 games | - | 0W 25D 4L, 0.431. Of 12 draws checked, 10 were won endgames (often Q vs bare K, +9 or more) drawn by the 50-move rule: a saturated value gives visits no direction to mate |
 | l11 | conversion search for won reduced endgames (`src/endgame.rs`: alpha-beta, mate scores, repetitions as draws, material + pawn advance + mop-up eval; NNUE saturates there and was useless) when ahead >= 450 and the opponent has <= a rook of pieces | KQK, KRK, KRPK, KQK(corner) all mate vs v0 in 15-29 plies | 10+0.1 laptop + CI: running |
 | - | register-blocked f32 layer 2 (identical results) | trunk ~13% faster | - |
-| - | i8 layer 2 (MCTS_QUANT=1, off) | trunk 8.3 -> 7.8 us only: layer 1 is 2 us, layer 2 dominates; scalar i8 without dot-product SIMD gains ~7% | needs NEON sdot / AVX2 maddubs to pay |
+| l12 | int8 layer 2 by default: u8 activations (clip 2.0, p99.9 is 1.6) x i8 weights with per-output scales, `src/simd.rs` kernels NEON `sdot` (inline asm; the intrinsic is unstable) / AVX2 `maddubs` / scalar, runtime dispatch, kernel parity unit test (AVX2 checked in CI) | laptop trunk 9.7 -> 3.6 us, full eval 10.9 -> 5.4 us | parity vs float, 2043 game positions: top-1 policy 97.4%, mean abs value delta 0.003 (max 0.04); match pending |
+| - | (superseded) i16 layer 2 | trunk 8.3 -> 7.8 us only: layer 1 is 2 us, layer 2 dominates; scalar i8 without dot-product SIMD gains ~7% | needs NEON sdot / AVX2 maddubs to pay |
 
 Net inference cost (netbench, laptop): trunk 8.4 us, full eval 9.7 us per position; layer 2
 (512x256) is ~75% of it. Next speed lever: SIMD i8/i16 layer 2 (NEON on the laptop, AVX2 on CI
