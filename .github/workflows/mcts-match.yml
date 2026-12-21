@@ -1,6 +1,6 @@
 name: mcts-match
 
-# Clock match: experiments/gumbel-search mcts_uci vs v0-engine, sharded over
+# Clock match: experiments/gumbel-search mcts_uci vs v0/v1/v2-engine (config "opp", default v0), sharded over
 # runners (each plays its openings 2 games at a time). Triggered by a push that
 # changes experiments/t80-bootstrap/ci-match.json on an mcts-* branch:
 # {"tc": "10+0.1", "pairs_per_shard": 25, "shards": 4,
@@ -48,7 +48,7 @@ jobs:
         env:
           RUSTFLAGS: "-C target-cpu=native"
         run: |
-          cargo build --release --manifest-path v0-engine/Cargo.toml
+          cargo build --release --manifest-path ${{ matrix.opp || 'v0' }}-engine/Cargo.toml
           cargo build --release --manifest-path experiments/gumbel-search/Cargo.toml --bin mcts_uci
       - name: Speed
         run: |
@@ -60,7 +60,7 @@ jobs:
           pip install --quiet chess
           python3 match/tc_match.py \
             --a "env MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} ${{ matrix.env }} ./target/release/mcts_uci" \
-            --b "$GITHUB_WORKSPACE/v0-engine/target/release/v0-engine" \
+            --b "$GITHUB_WORKSPACE/${{ matrix.opp || 'v0' }}-engine/target/release/${{ matrix.opp || 'v0' }}-engine" \
             --tc ${{ needs.setup.outputs.tc }} --openings ../t80-bootstrap/openings-t80.txt \
             --pairs ${{ needs.setup.outputs.pairs }} --skip $(( ${{ matrix.shard }} * ${{ needs.setup.outputs.pairs }} )) \
             --concurrency 2 --jsonl games-${{ matrix.name }}-${{ matrix.shard }}.jsonl
@@ -83,7 +83,7 @@ jobs:
               name = f.split("/")[-1][len("games-"):].rsplit("-", 1)[0]
               by[name] += [json.loads(l)["res_a"] for l in open(f)]
           elo = lambda p: -400 * math.log10(1 / min(max(p, 1e-4), 1 - 1e-4) - 1)
-          print("## mcts vs v0")
+          print("## mcts matches (config name says the opponent)")
           for name, rs in sorted(by.items()):
               n = len(rs); w = rs.count(1.0); d = rs.count(0.5); l = rs.count(0.0)
               s = (w + 0.5 * d) / n
