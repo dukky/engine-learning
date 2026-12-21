@@ -69,29 +69,43 @@ class Data:
         return out
 
 
+_UPT = {}
+
+
+def _up_lut(device):
+    if device not in _UPT:
+        lut = torch.zeros(64, dtype=torch.long)
+        for (ff, tf), k in UP.items():
+            lut[ff * 8 + tf] = k
+        _UPT[device] = lut.to(device)
+    return _UPT[device]
+
+
 def decode(raw, device, lam):
-    B = len(raw)
-    nib = raw[:, :32]
-    sq = np.empty((B, 64), np.uint8)
-    sq[:, 0::2] = nib & 15
-    sq[:, 1::2] = nib >> 4
-    x = np.zeros((B, 772), np.float32)
-    b, s = np.nonzero(sq)
-    x[b, (sq[b, s].astype(np.int64) - 1) * 64 + s] = 1.0
-    c = raw[:, 32]
-    for i in range(4):
-        x[:, 768 + i] = (c >> i) & 1
-    fl = raw[:, 36:56].copy().view(np.float32)  # result_q, result_d, root_q, root_d, best_q
+    """Raw T80P rows (numpy uint8 [B,320]) -> tensors, decoded on the device."""
+    r = torch.from_numpy(raw).to(device)
+    B = r.shape[0]
+    nib = r[:, :32].long()
+    sq = torch.stack([nib & 15, nib >> 4], 2).reshape(B, 64)  # piece code per square
+    x = torch.zeros(B, 13 * 64, device=device)
+    x.scatter_(1, sq * 64 + torch.arange(64, device=device), 1.0)
+    c = r[:, 32].long()
+    cast = torch.stack([((c >> i) & 1).float() for i in range(4)], 1)
+    x = torch.cat([x[:, 64:], cast], 1)
+    fl = r[:, 36:56].contiguous().view(torch.float32)  # result_q, result_d, root_q, root_d, best_q
     def wdl(q, d):
-        return np.stack([(1 + q - d) / 2, d, (1 - q - d) / 2], 1).clip(0, 1)
+        return torch.stack([(1 + q - d) / 2, d, (1 - q - d) / 2], 1).clamp(0, 1)
     vt = lam * wdl(fl[:, 0], fl[:, 1]) + (1 - lam) * wdl(fl[:, 2], fl[:, 3])
-    codes = raw[:, 64:192].copy().view(np.uint16)
-    probs = raw[:, 192:320].copy().view(np.uint16).astype(np.float32) / 65535.0
-    head = code_to_head(codes)
+    codes = r[:, 64:192].contiguous().view(torch.int16).long() & 0xFFFF
+    probs = r[:, 192:320].contiguous().view(torch.int16).long() & 0xFFFF
+    probs = probs.float() / 65535.0
+    empty = codes == 0xFFFF
+    fr, to, pr = codes & 63, (codes >> 6) & 63, (codes >> 12) & 3
+    head = torch.where(pr > 0, 4096 + _up_lut(device)[(fr % 8) * 8 + (to % 8)] * 3 + (pr - 1), fr * 64 + to)
+    head = torch.where(empty, torch.full_like(head, -1), head)
     ply = raw[:, 58:60].copy().view(np.uint16)[:, 0].astype(np.int64)
-    res = fl[:, 0]
-    t = lambda a: torch.from_numpy(a).to(device)
-    return t(x), t(head), t(probs), t(vt.astype(np.float32)), ply, res
+    res = raw[:, 36:40].copy().view(np.float32)[:, 0]
+    return x, head, probs, vt, ply, res
 
 
 class Net(nn.Module):

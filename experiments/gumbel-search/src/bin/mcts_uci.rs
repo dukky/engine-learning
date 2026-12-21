@@ -15,6 +15,9 @@ use chesscore_nnue::Position;
 use gumbel_search::mcnet::{McNet, McNetEvaluator};
 use gumbel_search::mcts::{search_with_history, Config};
 
+/// Positions carry no NNUE state: the net does all evaluation, so moves stay cheap.
+const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
 const BENCH_FENS: [&str; 6] = [
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
     "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
@@ -54,6 +57,14 @@ impl Engine {
             let r = sims as f64 / ms;
             self.rate = if self.rate <= 0.0 { r } else { 0.7 * self.rate + 0.3 * r };
         }
+        if std::env::var("MCTS_DEBUG").is_ok() {
+            let mut e: Vec<_> = rep.edges.iter().collect();
+            e.sort_by(|a, b| b.visits.cmp(&a.visits));
+            for x in e.iter().take(8) {
+                eprintln!("  {} prior {:.3} visits {} q {:.3} improved {:.3}", Position::uci(x.mv), x.prior, x.visits, x.q_value, x.improved);
+            }
+            eprintln!("  root value {:.3}", rep.root_value);
+        }
         let q = rep.edges.iter().max_by_key(|e| e.visits).map(|e| e.q_value).unwrap_or(rep.root_value);
         let cp = (q.clamp(-0.999, 0.999) as f64).atanh() * 250.0;
         let info = format!("info depth 1 nodes {} time {} score cp {} nps {}", rep.leaf_evals, ms as u64, cp as i32, (rep.leaf_evals as f64 / ms.max(1.0) * 1000.0) as u64);
@@ -61,14 +72,19 @@ impl Engine {
     }
 }
 
+/// Option defaults from the environment (match runners pass no setoption).
+fn envf(k: &str, d: f32) -> f32 {
+    std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut eng = Engine {
         net: std::env::var("MCTS_NET").ok().and_then(|p| McNet::load(p).map_err(|e| eprintln!("{e}")).ok()),
         sims: 800,
-        vscale: 0.1,
-        considered: 16,
-        gscale: 1.0,
+        vscale: envf("MCTS_VSCALE", 0.1),
+        considered: envf("MCTS_CONSIDERED", 16.0) as usize,
+        gscale: envf("MCTS_GUMBEL", 1.0),
         rate: 0.0,
     };
     if args.get(1).map(|s| s.as_str()) == Some("bench") {
@@ -76,7 +92,7 @@ fn main() {
         let t = Instant::now();
         let mut total = 0u64;
         for f in BENCH_FENS {
-            let p = Position::from_fen(f).unwrap();
+            let p = Position::from_fen_plain(f).unwrap();
             let (mv, info) = eng.search(&p, &[], sims);
             println!("{f}: {} {info}", mv.map(Position::uci).unwrap_or_default());
             total += sims as u64;
@@ -86,7 +102,7 @@ fn main() {
     }
     let stdin = io::stdin();
     let mut out = io::stdout();
-    let mut pos = Position::startpos();
+    let mut pos = Position::from_fen_plain(START).unwrap();
     let mut hist: Vec<u64> = Vec::new();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -109,7 +125,7 @@ fn main() {
                 writeln!(out, "readyok").ok();
             }
             "ucinewgame" => {
-                pos = Position::startpos();
+                pos = Position::from_fen_plain(START).unwrap();
                 hist.clear();
             }
             "setoption" => {
@@ -170,14 +186,14 @@ fn parse_position(tokens: &[&str]) -> (Position, Vec<u64>) {
     let mut pos;
     let mut i;
     if tokens.first() == Some(&"startpos") {
-        pos = Position::startpos();
+        pos = Position::from_fen_plain(START).unwrap();
         i = 1;
     } else if tokens.first() == Some(&"fen") {
         let fen: Vec<&str> = tokens[1..].iter().take_while(|t| **t != "moves").copied().collect();
-        pos = Position::from_fen(&fen.join(" ")).unwrap_or_else(|_| Position::startpos());
+        pos = Position::from_fen_plain(&fen.join(" ")).unwrap_or_else(|_| Position::from_fen_plain(START).unwrap());
         i = 1 + fen.len();
     } else {
-        return (Position::startpos(), Vec::new());
+        return (Position::from_fen_plain(START).unwrap(), Vec::new());
     }
     let mut hist = Vec::new();
     if tokens.get(i) == Some(&"moves") {
