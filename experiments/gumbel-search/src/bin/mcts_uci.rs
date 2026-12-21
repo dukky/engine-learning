@@ -131,6 +131,36 @@ fn main() {
         cache: Default::default(),
         last: None,
     };
+    if args.get(1).map(|s| s.as_str()) == Some("parity") {
+        // float vs quantised net over FENs from stdin: top-1 policy agreement,
+        // mean |delta logit| (centred), mean and max |delta value|
+        let path = std::env::var("MCTS_NET").expect("MCTS_NET");
+        let mut f = gumbel_search::mcnet::McNet::load(&path).unwrap();
+        let mut q = gumbel_search::mcnet::McNet::load(&path).unwrap();
+        f.set_quant(false);
+        q.set_quant(true);
+        let (mut n, mut agree, mut dl, mut dv, mut dvmax) = (0usize, 0usize, 0f64, 0f64, 0f64);
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let Ok(p) = Position::from_fen_plain(line.trim()) else { continue };
+            let mv = p.legal_moves();
+            if mv.is_empty() {
+                continue;
+            }
+            let (a, b) = (f.eval(&p, &mv), q.eval(&p, &mv));
+            let am = |v: &[f32]| v.iter().enumerate().max_by(|x, y| x.1.partial_cmp(y.1).unwrap()).unwrap().0;
+            agree += (am(&a.logits) == am(&b.logits)) as usize;
+            let ma = a.logits.iter().sum::<f32>() / mv.len() as f32;
+            let mb = b.logits.iter().sum::<f32>() / mv.len() as f32;
+            dl += a.logits.iter().zip(&b.logits).map(|(x, y)| ((x - ma) - (y - mb)).abs() as f64).sum::<f64>() / mv.len() as f64;
+            let va = (a.wdl[0] - a.wdl[2]) as f64;
+            let vb = (b.wdl[0] - b.wdl[2]) as f64;
+            dv += (va - vb).abs();
+            dvmax = dvmax.max((va - vb).abs());
+            n += 1;
+        }
+        println!("positions {n} top1 agree {:.4} mean |dlogit| {:.4} mean |dvalue| {:.4} max {:.4}", agree as f64 / n as f64, dl / n as f64, dv / n as f64, dvmax);
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("actstats") {
         // layer-1 activation percentiles over positions read from stdin (one FEN per line)
         let net = eng.net.as_ref().expect("net");

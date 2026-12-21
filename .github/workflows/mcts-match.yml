@@ -50,8 +50,11 @@ jobs:
         run: |
           cargo build --release --manifest-path ${{ matrix.opp || 'v0' }}-engine/Cargo.toml
           cargo build --release --manifest-path experiments/gumbel-search/Cargo.toml --bin mcts_uci
-      - name: Speed
+      - name: SIMD kernel parity (AVX2 vs scalar) and speed
         run: |
+          cargo test --release --manifest-path experiments/gumbel-search/Cargo.toml --lib simd
+          MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} experiments/gumbel-search/target/release/mcts_uci netbench
+          MCTS_QUANT=0 MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} experiments/gumbel-search/target/release/mcts_uci netbench
           MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} ${{ matrix.env }} experiments/gumbel-search/target/release/mcts_uci bench 4000 | tail -1
           nproc
       - name: Games

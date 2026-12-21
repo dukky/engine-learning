@@ -34,10 +34,15 @@ pub struct McNet {
     bv2: Vec<f32>,
     /// Quantised layer 2 (MCTS_QUANT, default on): W2 as i8 with a scale per
     /// output column, layer-1 activations as i16 (clipped at `x_clip`), i32 sums.
-    w2q: Vec<i16>, // [h1][h2]
-    w2s: Vec<f32>, // per output column: dequantisation scale / x scale
+    /// Quantised layer 2 (MCTS_QUANT, see `load`): W2 transposed to
+    /// [h2][h1p] as i8 with a scale per output, layer-1 activations as u8 in
+    /// 0..=127 (x * x_scale, clipped), i32 sums through `simd::dot4`.
+    w2t: Vec<i8>,
+    w2s: Vec<f32>, // per output: 1 / (weight scale * x_scale)
+    h1p: usize,
     x_scale: f32,
     quant: bool,
+    kernel: crate::simd::Kernel,
 }
 
 /// Dot product with 8 independent partial sums (vectorises; a plain
@@ -147,27 +152,30 @@ impl McNet {
                 wp[j * h2 + i] = wp_in[i * N_POL + j];
             }
         }
-        // per-column i8 scales for W2
-        let mut colmax = vec![0f32; h2];
-        for i in 0..h1 {
-            for j in 0..h2 {
-                colmax[j] = colmax[j].max(w2[i * h2 + j].abs());
+        // per-output i8 scales for W2, transposed and padded to 32 inputs
+        let h1p = h1.div_ceil(32) * 32;
+        let mut w2t = vec![0i8; h2 * h1p];
+        let mut w2s = vec![0f32; h2];
+        let x_clip = std::env::var("MCTS_XCLIP").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0f32);
+        let x_scale = 127.0 / x_clip;
+        for j in 0..h2 {
+            let m = (0..h1).map(|i| w2[i * h2 + j].abs()).fold(1e-12f32, f32::max);
+            for i in 0..h1 {
+                w2t[j * h1p + i] = (w2[i * h2 + j] / m * 127.0).round().clamp(-127.0, 127.0) as i8;
             }
+            w2s[j] = m / 127.0 / x_scale;
         }
-        let w2q: Vec<i16> = (0..h1 * h2)
-            .map(|k| {
-                let m = colmax[k % h2].max(1e-12);
-                (w2[k] / m * 2047.0).round().clamp(-2047.0, 2047.0) as i16
-            })
-            .collect();
-        let x_clip = std::env::var("MCTS_XCLIP").ok().and_then(|v| v.parse().ok()).unwrap_or(16.0f32);
-        let x_scale = 1023.0 / x_clip; // |x| <= 1023 after the clip; 512 * 1023 * 2047 < 2^31
-        let w2s: Vec<f32> = colmax.iter().map(|m| m / 2047.0 / x_scale).collect();
-        let quant = std::env::var("MCTS_QUANT").map(|v| v != "0").unwrap_or(false);
-        Ok(McNet { h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2, w2q, w2s, x_scale, quant })
+        let quant = std::env::var("MCTS_QUANT").map(|v| v != "0").unwrap_or(true);
+        let kernel = crate::simd::detect();
+        Ok(McNet { h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2, w2t, w2s, h1p, x_scale, quant, kernel })
     }
 
     /// Hidden trunk output for a feature list.
+    /// Switch the quantised layer 2 on or off (parity tests).
+    pub fn set_quant(&mut self, on: bool) {
+        self.quant = on;
+    }
+
     /// Layer-1 activations (after ReLU), for calibrating quantisation.
     pub fn layer1(&self, feats: &[usize]) -> Vec<f32> {
         let mut a = self.b1.clone();
@@ -190,26 +198,23 @@ impl McNet {
         if std::env::var("MCTS_L1ONLY").is_ok() {
             return a;
         }
-        if self.quant && self.h2 % 32 == 0 {
-            // i16 x i16 -> i32 layer 2, 32 outputs per register block.
-            let mut act: Vec<(usize, i16)> = Vec::with_capacity(self.h1);
-            for (i, &x) in a.iter().enumerate() {
-                if x > 0.0 {
-                    act.push((i * self.h2, (x * self.x_scale + 0.5).min(1023.0) as i16));
-                }
+        if self.quant && self.h2 % 4 == 0 {
+            let mut xq = vec![0u8; self.h1p];
+            for (q, &x) in xq.iter_mut().zip(&a) {
+                *q = (x * self.x_scale + 0.5).clamp(0.0, 127.0) as u8;
             }
             let mut h = vec![0f32; self.h2];
-            for (o, out) in h.chunks_exact_mut(32).enumerate() {
-                let mut acc = [0i32; 32];
-                let off = o * 32;
-                for &(base, x) in &act {
-                    let row: &[i16; 32] = self.w2q[base + off..base + off + 32].try_into().unwrap();
-                    for k in 0..32 {
-                        acc[k] += x as i32 * row[k] as i32;
-                    }
-                }
-                for k in 0..32 {
-                    out[k] = (acc[k] as f32 * self.w2s[off + k] + self.b2[off + k]).max(0.0);
+            let n = self.h1p;
+            for j in (0..self.h2).step_by(4) {
+                let w = [
+                    &self.w2t[j * n..(j + 1) * n],
+                    &self.w2t[(j + 1) * n..(j + 2) * n],
+                    &self.w2t[(j + 2) * n..(j + 3) * n],
+                    &self.w2t[(j + 3) * n..(j + 4) * n],
+                ];
+                let d = crate::simd::dot4(self.kernel, &xq, w);
+                for k in 0..4 {
+                    h[j + k] = (d[k] as f32 * self.w2s[j + k] + self.b2[j + k]).max(0.0);
                 }
             }
             return h;
