@@ -37,6 +37,7 @@ struct Engine {
     value_mode: u32,
     qdepth: u32,
     cache: std::cell::RefCell<std::collections::HashMap<u64, gumbel_search::mcts::EvalOut>>,
+    last: Option<gumbel_search::mcts::Tree>,
 }
 
 impl Engine {
@@ -62,12 +63,21 @@ impl Engine {
         eval.qmode = envf("MCTS_QMODE", 0.0) as u32;
         let t = Instant::now();
         let cap = envf("MCTS_CACHE", 400000.0) as usize;
-        let rep = if cap > 0 {
+        let reuse = cfg.root_puct && envf("MCTS_REUSE", 1.0) != 0.0;
+        let prior = if reuse { self.last.take().and_then(|t| gumbel_search::mcts::Tree::reuse(t, cfg.clone(), pos.hash())) } else { None };
+        let reused = prior.as_ref().map_or(0, |t| t.root_visits());
+        let (rep, tree) = if cap > 0 {
             let cached = gumbel_search::mcnet::CachedEval { inner: &eval, cache: &self.cache, cap };
-            search_with_history(cfg, pos, hist.to_vec(), &cached)
+            gumbel_search::mcts::search_reuse(cfg, pos, hist.to_vec(), &cached, prior)
         } else {
-            search_with_history(cfg, pos, hist.to_vec(), &eval)
+            gumbel_search::mcts::search_reuse(cfg, pos, hist.to_vec(), &eval, prior)
         };
+        if reuse {
+            self.last = Some(tree);
+        }
+        if std::env::var("MCTS_DEBUG").is_ok() {
+            eprintln!("  reused {reused} root visits");
+        }
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         if sims >= 64 && ms > 1.0 {
             let r = sims as f64 / ms;
@@ -118,6 +128,7 @@ fn main() {
         value_mode: envf("MCTS_VALUE", 2.0) as u32,
         qdepth: envf("MCTS_QDEPTH", 8.0) as u32,
         cache: Default::default(),
+        last: None,
     };
     if args.get(1).map(|s| s.as_str()) == Some("netbench") {
         let net = eng.net.as_ref().expect("net");
@@ -181,6 +192,7 @@ fn main() {
             }
             "ucinewgame" => {
                 eng.cache.borrow_mut().clear();
+                eng.last = None;
                 pos = mkpos(START).unwrap();
                 hist.clear();
             }

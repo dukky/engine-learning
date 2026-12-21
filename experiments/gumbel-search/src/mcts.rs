@@ -264,6 +264,78 @@ impl Tree {
         tree
     }
 
+    /// Tree reuse (PUCT root only): the subtree of `old` rooted at the
+    /// evaluated node within two plies of its root whose position has key
+    /// `key` becomes a new tree (visits and values kept). `None` if absent.
+    pub fn reuse(mut old: Tree, cfg: Config, key: u64) -> Option<Tree> {
+        if !cfg.root_puct || old.nodes.is_empty() {
+            return None;
+        }
+        let mut found = None;
+        let mut frontier = vec![0usize];
+        for _ in 0..2 {
+            let mut next = Vec::new();
+            for &n in &frontier {
+                for &c in &old.nodes[n].children {
+                    if c != NO_CHILD {
+                        next.push(c);
+                    }
+                }
+            }
+            for &c in &next {
+                let nd = &old.nodes[c];
+                if found.is_none() && !nd.terminal && !nd.edges.is_empty() && nd.board.hash() == key {
+                    found = Some(c);
+                }
+            }
+            frontier = next;
+        }
+        let start = found?;
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut map: Vec<(usize, usize)> = vec![(start, 0)]; // (old, new)
+        let mut taken: Vec<Option<Node>> = old.nodes.drain(..).map(Some).collect();
+        let mut stack = vec![start];
+        let mut index = std::collections::HashMap::new();
+        index.insert(start, 0usize);
+        nodes.push(taken[start].take().unwrap());
+        while let Some(o) = stack.pop() {
+            let ni = index[&o];
+            let kids = nodes[ni].children.clone();
+            for (e, &c) in kids.iter().enumerate() {
+                if c == NO_CHILD {
+                    continue;
+                }
+                let Some(nd) = taken[c].take() else { continue };
+                let new_idx = nodes.len();
+                nodes.push(nd);
+                index.insert(c, new_idx);
+                map.push((c, new_idx));
+                nodes[ni].children[e] = new_idx;
+                stack.push(c);
+            }
+        }
+        let n_edges = nodes[0].edges.len();
+        Some(Tree {
+            rng: Rng::new(cfg.seed),
+            cfg,
+            nodes,
+            leaf_evals: 0,
+            start: Instant::now(),
+            gumbels: vec![0.0; n_edges],
+            considered_seq: Vec::new(),
+            next_sim: 0,
+            pending: None,
+            root_idx: 0,
+            finished: false,
+            history: Vec::new(),
+        })
+    }
+
+    /// Visits already at the root (reused trees start above zero).
+    pub fn root_visits(&self) -> u32 {
+        self.nodes.first().map_or(0, |n| n.visits)
+    }
+
     /// Set the game history (Zobrist keys of earlier positions) for repetition draws.
     pub fn set_history(&mut self, history: Vec<u64>) {
         self.history = history;
@@ -281,7 +353,7 @@ impl Tree {
             return false;
         }
         while self.next_sim < self.cfg.simulations as usize {
-            let considered_visit = self.considered_seq[self.next_sim];
+            let considered_visit = self.considered_seq.get(self.next_sim).copied().unwrap_or(0);
             if self.run_simulation(considered_visit) {
                 return true;
             }
@@ -738,6 +810,24 @@ pub fn search_with_history(cfg: Config, root: &Board, history: Vec<u64>, eval: &
         tree.supply(out);
     }
     tree.finish()
+}
+
+/// Like [`search_with_history`], starting from a reused tree if one is given
+/// (it must be rooted at `root`); returns the tree for the next move.
+pub fn search_reuse(cfg: Config, root: &Board, history: Vec<u64>, eval: &dyn Evaluator, prior: Option<Tree>) -> (SearchReport, Tree) {
+    let mut tree = match prior {
+        Some(t) => t,
+        None => Tree::new(cfg, root),
+    };
+    tree.set_history(history);
+    while tree.advance() {
+        let out = {
+            let (b, m) = tree.request();
+            eval.evaluate(b, m)
+        };
+        tree.supply(out);
+    }
+    (tree.finish(), tree)
 }
 
 /// Single-root search through the same state machine.
