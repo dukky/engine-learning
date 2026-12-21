@@ -211,11 +211,13 @@ pub struct McNetEvaluator<'a> {
     pub nnue_scale: f32,
     /// SEE + delta pruning in the quiescence search.
     pub qprune: bool,
+    /// 0: NNUE at every quiescence node; 1: NNUE(leaf) + material-only capture gain.
+    pub qmode: u32,
 }
 
 impl<'a> McNetEvaluator<'a> {
     pub fn new(net: &'a McNet) -> Self {
-        McNetEvaluator { net, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false }
+        McNetEvaluator { net, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0 }
     }
 }
 
@@ -236,8 +238,15 @@ impl Evaluator for McNetEvaluator<'_> {
         } else {
             // Tree positions carry no NNUE state (cheap clones); attach a fresh
             // accumulator here, so the cost is one refresh per leaf.
+            let cp = if self.qmode == 1 {
+                let mut core = board.core().clone();
+                let mut bufs: Vec<Vec<Move>> = (0..=self.qdepth).map(|_| Vec::with_capacity(32)).collect();
+                let g = crate::policy::material_q(&mut core, 0, 30_000, self.qdepth, &mut bufs);
+                Board::from_core(board.core().clone()).evaluate() + g
+            } else {
             let mut nb = Board::from_core(board.core().clone());
-            let cp = if self.qdepth == 0 { nb.evaluate() } else { if self.qprune { crate::policy::quiesce_pruned(&mut nb, -30_000, 30_000, self.qdepth) } else { crate::policy::quiesce_fast(&mut nb, -30_000, 30_000, self.qdepth) } };
+            if self.qdepth == 0 { nb.evaluate() } else if self.qprune { crate::policy::quiesce_pruned(&mut nb, -30_000, 30_000, self.qdepth) } else { crate::policy::quiesce_fast(&mut nb, -30_000, 30_000, self.qdepth) }
+            };
             PROF_Q_NS.fetch_add(t1.elapsed().as_nanos() as u64, Relaxed);
             let nv = (cp as f32 / self.nnue_scale).tanh();
             if self.value_mode == 1 { nv } else { 0.5 * (nv + netv) }

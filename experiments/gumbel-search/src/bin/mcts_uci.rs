@@ -58,6 +58,7 @@ impl Engine {
         eval.value_mode = self.value_mode;
         eval.qdepth = self.qdepth;
         eval.qprune = envf("MCTS_QPRUNE", 1.0) != 0.0;
+        eval.qmode = envf("MCTS_QMODE", 0.0) as u32;
         let t = Instant::now();
         let cap = envf("MCTS_CACHE", 400000.0) as usize;
         let rep = if cap > 0 {
