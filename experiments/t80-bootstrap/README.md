@@ -120,6 +120,9 @@ r1 (512/256) and the mixed value (net + NNUE after quiescence), 1 thread.
 | QMODE | material-only capture search + NNUE at the quiet leaf (MCTS_QMODE=1) vs NNUE stand-pat q | same speed range | node-matched 3200 vs v0@800: q0 0.725, q1 0.740 (100 g each) |
 | l9 | PUCT at the root too (no sequential halving, most-visited move) | same | node-matched 3200 vs v0@800: 0.900 (+382 +-129), cpuct 2.5 also 0.900, vs 0.74 with the Gumbel root |
 | l10 | tree reuse across moves (PUCT root; subtree within two plies) + early stop when the best root move cannot be overtaken | seq run: 1.9k-4.5k root visits carried per move | 10+0.1 on the laptop: running |
+| l10 result | laptop 10+0.1, stopped at 29 games | - | 0W 25D 4L, 0.431. Of 12 draws checked, 10 were won endgames (often Q vs bare K, +9 or more) drawn by the 50-move rule: a saturated value gives visits no direction to mate |
+| l11 | conversion search for won reduced endgames (`src/endgame.rs`: alpha-beta, mate scores, repetitions as draws, material + pawn advance + mop-up eval; NNUE saturates there and was useless) when ahead >= 450 and the opponent has <= a rook of pieces | KQK, KRK, KRPK, KQK(corner) all mate vs v0 in 15-29 plies | 10+0.1 laptop + CI: running |
+| - | register-blocked f32 layer 2 (identical results) | trunk ~13% faster | - |
 | - | i8 layer 2 (MCTS_QUANT=1, off) | trunk 8.3 -> 7.8 us only: layer 1 is 2 us, layer 2 dominates; scalar i8 without dot-product SIMD gains ~7% | needs NEON sdot / AVX2 maddubs to pay |
 
 Net inference cost (netbench, laptop): trunk 8.4 us, full eval 9.7 us per position; layer 2
