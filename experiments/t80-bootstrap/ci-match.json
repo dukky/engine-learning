@@ -1,4 +1,4 @@
-{"tc": "10+0.1", "pairs_per_shard": 25, "shards": 4,
+{"tc": "10+0.1", "pairs_per_shard": 25 , "shards": 4,
  "configs": [
   {"name": "q1-puctroot-reuse-convert", "env": "MCTS_QMODE=1 MCTS_ROOTPUCT=1", "net": "experiments/t80-bootstrap/nets/r1.mcn"}
  ]}
