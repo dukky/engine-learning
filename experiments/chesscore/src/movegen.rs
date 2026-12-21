@@ -849,6 +849,12 @@ pub(crate) fn in_bounds(file: i8, rank: i8) -> bool {
 /// Static exchange evaluation of a capture (centipawns, from the mover's view):
 /// the swap-list sequence of least-valuable recaptures on the target square,
 /// x-rays through the moved pieces. Pins and checks are ignored.
+/// For each legal move of the side to move: does it give check?
+pub fn checking_flags(board: &Board, moves: &[Move]) -> Vec<bool> {
+    let info = CheckInfo::new(board);
+    moves.iter().map(|&mv| info.gives_check(board, mv)).collect()
+}
+
 pub fn see(board: &Board, mv: Move) -> i32 {
     use crate::bitboard::{bishop_attacks, rook_attacks, KING_ATTACKS, KNIGHT_ATTACKS, PAWN_ATTACKERS};
     const VAL: [i32; 6] = [100, 320, 330, 500, 900, 20000];

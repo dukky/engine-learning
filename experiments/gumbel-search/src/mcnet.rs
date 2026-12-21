@@ -364,8 +364,24 @@ impl Evaluator for McNetEvaluator<'_> {
             let nv = (cp as f32 / self.nnue_scale).tanh();
             if self.value_mode == 1 { nv } else { 0.5 * (nv + netv) }
         };
-        EvalOut { logits: o.logits, value }
+        let mut logits = o.logits;
+        let cb = check_bonus();
+        if cb != 0.0 {
+            for (l, c) in logits.iter_mut().zip(chesscore::checking_flags(board.core().board(), moves)) {
+                if c {
+                    *l += cb;
+                }
+            }
+        }
+        EvalOut { logits, value }
     }
+}
+
+/// Policy logit bonus for checking moves (MCTS_CHECKBONUS, default 0): the
+/// policy rarely explores quiet-looking checks that start forced mates.
+fn check_bonus() -> f32 {
+    static B: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *B.get_or_init(|| std::env::var("MCTS_CHECKBONUS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0))
 }
 
 impl crate::mcts::BatchEvaluator for McNetEvaluator<'_> {
