@@ -52,6 +52,8 @@ pub struct Config {
     /// Ablation: PUCT at the root too (no sequential halving); the played move
     /// is then the most visited.
     pub root_puct: bool,
+    /// MCTS-solver: propagate proven mates and steer selection by them.
+    pub solver: bool,
 }
 
 impl Default for Config {
@@ -68,6 +70,7 @@ impl Default for Config {
             full_gumbel_interior: true,
             cpuct: 1.5,
             root_puct: false,
+            solver: false,
         }
     }
 }
@@ -173,6 +176,11 @@ struct Node {
     value: f32,
     visits: u32,
     terminal: bool,
+    /// MCTS-solver state from this node's side to move: 1 proven win (a move
+    /// to a proven loss exists), -1 proven loss (checkmated, or every move
+    /// leads to a proven win), 0 unknown. Draws are never proven (repetitions
+    /// depend on the path).
+    proven: i8,
 }
 
 const NO_CHILD: usize = usize::MAX;
@@ -340,6 +348,9 @@ impl Tree {
         if !self.cfg.root_puct || self.nodes.is_empty() || self.pending.is_some() {
             return false;
         }
+        if self.nodes[0].proven != 0 {
+            return true;
+        }
         let (mut a, mut b) = (0u32, 0u32);
         for e in &self.nodes[0].edges {
             if e.visits > a {
@@ -472,6 +483,20 @@ impl Tree {
                 best = Some(i);
             }
         }
+        if self.cfg.solver && self.cfg.root_puct && !self.nodes[root_idx].edges.is_empty() {
+            let r = &self.nodes[root_idx];
+            let pv = |i: usize| {
+                let c = r.children[i];
+                if c == NO_CHILD { 0 } else { self.nodes[c].proven }
+            };
+            if let Some(i) = (0..r.edges.len()).find(|&i| pv(i) == -1) {
+                best = Some(i);
+            } else if best.map_or(false, |i| pv(i) == 1) {
+                if let Some(i) = (0..r.edges.len()).filter(|&i| pv(i) != 1).max_by_key(|&i| r.edges[i].visits) {
+                    best = Some(i);
+                }
+            }
+        }
         let best_move = best.map(|i| self.nodes[root_idx].edges[i].mv);
         let policy_move = improved
             .iter()
@@ -545,6 +570,7 @@ impl Tree {
                     children: Vec::new(),
                     visits: 0,
                     terminal: true,
+                    proven: 0,
                 },
                 false,
             )
@@ -558,6 +584,7 @@ impl Tree {
                     children: Vec::new(),
                     visits: 0,
                     terminal: true,
+                    proven: 0,
                 },
                 false,
             )
@@ -571,10 +598,13 @@ impl Tree {
                     children: Vec::new(),
                     visits: 0,
                     terminal: false,
+                    proven: 0,
                 },
                 true,
             )
         };
+        let mut node = node;
+        node.proven = if node.terminal && node.value <= -1.0 { -1 } else { 0 };
         self.nodes.push(node);
         needs_eval
     }
@@ -591,6 +621,24 @@ impl Tree {
             let edge = &mut node.edges[e];
             edge.visits += 1;
             edge.value_sum += v;
+        }
+        if self.cfg.solver {
+            for &(n, e) in path.iter().rev() {
+                if self.nodes[n].proven != 0 {
+                    break;
+                }
+                let c = self.nodes[n].children[e];
+                let cp = if c == NO_CHILD { 0 } else { self.nodes[c].proven };
+                if cp == -1 {
+                    self.nodes[n].proven = 1;
+                } else if cp == 1
+                    && self.nodes[n].children.iter().all(|&k| k != NO_CHILD && self.nodes[k].proven == 1)
+                {
+                    self.nodes[n].proven = -1;
+                } else {
+                    break;
+                }
+            }
         }
     }
 
@@ -697,7 +745,17 @@ impl Tree {
         for (i, e) in node.edges.iter().enumerate() {
             let q = e.q(node.value);
             let u = self.cfg.cpuct * e.prior * sqrt_sum / (1.0 + e.visits as f32);
-            let score = q + u;
+            let mut score = q + u;
+            if self.cfg.solver {
+                let c = node.children[i];
+                if c != NO_CHILD {
+                    match self.nodes[c].proven {
+                        -1 => return i,
+                        1 => score = -1e9 + score,
+                        _ => {}
+                    }
+                }
+            }
             if score > best_score {
                 best_score = score;
                 best = i;

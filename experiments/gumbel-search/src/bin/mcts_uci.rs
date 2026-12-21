@@ -54,6 +54,7 @@ impl Engine {
             full_gumbel_interior: envf("MCTS_PUCT", 1.0) == 0.0,
             cpuct: envf("MCTS_CPUCT", 1.5),
             root_puct: envf("MCTS_ROOTPUCT", 0.0) != 0.0,
+            solver: envf("MCTS_SOLVER", 1.0) != 0.0,
             ..Config::default()
         };
         let mut eval = McNetEvaluator::new(net);
