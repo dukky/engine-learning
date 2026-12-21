@@ -1,0 +1,201 @@
+//! Policy + W/D/L value net trained for search on Lc0 test80 games
+//! (`experiments/t80-bootstrap`; our design, see its PLAN.md and train.py).
+//!
+//! Inputs: 768 piece-square bits in the side-to-move frame (the side to move
+//! is "us"; when Black moves, squares are mirrored vertically, sq ^ 56) plus
+//! 4 castling bits (our O-O, our O-O-O, their O-O, their O-O-O).
+//! Trunk 772 -> H1 -> H2 (ReLU). Policy logit per move: row of Wp for
+//! from*64+to (queen promotion included) or 4096 + pair*3 + {N,R,B}
+//! for under-promotions. Value: H2 -> 32 -> 3 (win/draw/loss), value = W - L.
+
+use std::fs;
+use std::path::Path;
+
+use chesscore::{Color, Move, PieceType};
+use chesscore_nnue::Position as Board;
+
+use crate::mcts::{EvalOut, Evaluator};
+
+pub const N_IN: usize = 772;
+pub const N_POL: usize = 4096 + 66;
+
+pub struct McNet {
+    pub h1: usize,
+    pub h2: usize,
+    w1: Vec<f32>, // [772][h1] feature-major
+    b1: Vec<f32>,
+    w2: Vec<f32>, // [h1][h2]
+    b2: Vec<f32>,
+    wp: Vec<f32>, // [N_POL][h2] (transposed at load: one row per move)
+    bp: Vec<f32>,
+    wv1: Vec<f32>, // [h2][32]
+    bv1: Vec<f32>,
+    wv2: Vec<f32>, // [32][3]
+    bv2: Vec<f32>,
+}
+
+pub struct NetOut {
+    pub logits: Vec<f32>,
+    pub wdl: [f32; 3],
+}
+
+fn up_pair(from_file: i32, to_file: i32) -> usize {
+    // 22 (from-file, to-file) pairs ordered by from then to
+    let mut k = 0usize;
+    for ff in 0..8i32 {
+        for tf in [ff - 1, ff, ff + 1] {
+            if (0..8).contains(&tf) {
+                if ff == from_file && tf == to_file {
+                    return k;
+                }
+                k += 1;
+            }
+        }
+    }
+    0
+}
+
+/// Policy head row for a move, in the side-to-move frame.
+pub fn move_index(mv: Move, black: bool) -> usize {
+    let flip = if black { 56 } else { 0 };
+    let (f, t) = ((mv.from() ^ flip) as usize, (mv.to() ^ flip) as usize);
+    match mv.promotion() {
+        Some(PieceType::Knight) => 4096 + up_pair((f % 8) as i32, (t % 8) as i32) * 3,
+        Some(PieceType::Rook) => 4096 + up_pair((f % 8) as i32, (t % 8) as i32) * 3 + 1,
+        Some(PieceType::Bishop) => 4096 + up_pair((f % 8) as i32, (t % 8) as i32) * 3 + 2,
+        _ => f * 64 + t,
+    }
+}
+
+/// Active input features for a position (side-to-move frame).
+pub fn features(board: &Board) -> Vec<usize> {
+    let black = board.side_to_move() == Color::Black;
+    let flip = if black { 56u8 } else { 0 };
+    let mut v: Vec<usize> = board
+        .pieces()
+        .map(|(sq, color, kind)| {
+            let them = (color == Color::Black) != black;
+            (them as usize * 6 + chesscore::position::kind_index(kind)) * 64 + (sq ^ flip) as usize
+        })
+        .collect();
+    let c = board.core().board().castling_rights();
+    let (us_oo, us_ooo, th_oo, th_ooo) = if black { (4, 8, 1, 2) } else { (1, 2, 4, 8) };
+    for (i, bit) in [us_oo, us_ooo, th_oo, th_ooo].iter().enumerate() {
+        if c & bit != 0 {
+            v.push(768 + i);
+        }
+    }
+    v
+}
+
+impl McNet {
+    pub fn load<P: AsRef<Path>>(path: P) -> Result<McNet, String> {
+        let data = fs::read(path.as_ref()).map_err(|e| format!("{}: {e}", path.as_ref().display()))?;
+        if data.len() < 16 || &data[..8] != b"MCNET1\0\0" {
+            return Err("not an MCNET1 file".into());
+        }
+        let h1 = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
+        let h2 = u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize;
+        let mut off = 16;
+        let mut take = |n: usize| -> Result<Vec<f32>, String> {
+            let end = off + 4 * n;
+            if end > data.len() {
+                return Err("truncated net".into());
+            }
+            let v = data[off..end].chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+            off = end;
+            Ok(v)
+        };
+        let w1 = take(N_IN * h1)?;
+        let b1 = take(h1)?;
+        let w2 = take(h1 * h2)?;
+        let b2 = take(h2)?;
+        let wp_in = take(h2 * N_POL)?; // [h2][N_POL]
+        let bp = take(N_POL)?;
+        let wv1 = take(h2 * 32)?;
+        let bv1 = take(32)?;
+        let wv2 = take(32 * 3)?;
+        let bv2 = take(3)?;
+        let mut wp = vec![0f32; N_POL * h2];
+        for i in 0..h2 {
+            for j in 0..N_POL {
+                wp[j * h2 + i] = wp_in[i * N_POL + j];
+            }
+        }
+        Ok(McNet { h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2 })
+    }
+
+    /// Hidden trunk output for a feature list.
+    fn trunk(&self, feats: &[usize]) -> Vec<f32> {
+        let mut a = self.b1.clone();
+        for &f in feats {
+            let row = &self.w1[f * self.h1..(f + 1) * self.h1];
+            for (x, w) in a.iter_mut().zip(row) {
+                *x += *w;
+            }
+        }
+        let mut h = self.b2.clone();
+        for (i, &x) in a.iter().enumerate() {
+            if x > 0.0 {
+                let row = &self.w2[i * self.h2..(i + 1) * self.h2];
+                for (y, w) in h.iter_mut().zip(row) {
+                    *y += x * *w;
+                }
+            }
+        }
+        for y in h.iter_mut() {
+            *y = y.max(0.0);
+        }
+        h
+    }
+
+    pub fn eval(&self, board: &Board, moves: &[Move]) -> NetOut {
+        let h = self.trunk(&features(board));
+        let black = board.side_to_move() == Color::Black;
+        let logits = moves
+            .iter()
+            .map(|&mv| {
+                let j = move_index(mv, black);
+                let row = &self.wp[j * self.h2..(j + 1) * self.h2];
+                self.bp[j] + row.iter().zip(&h).map(|(w, x)| w * x).sum::<f32>()
+            })
+            .collect();
+        let mut v = self.bv1.clone();
+        for (i, &x) in h.iter().enumerate() {
+            if x > 0.0 {
+                for (y, w) in v.iter_mut().zip(&self.wv1[i * 32..(i + 1) * 32]) {
+                    *y += x * *w;
+                }
+            }
+        }
+        let mut o = [self.bv2[0], self.bv2[1], self.bv2[2]];
+        for (i, &x) in v.iter().enumerate() {
+            let x = x.max(0.0);
+            for k in 0..3 {
+                o[k] += x * self.wv2[i * 3 + k];
+            }
+        }
+        let m = o[0].max(o[1]).max(o[2]);
+        let e = [(o[0] - m).exp(), (o[1] - m).exp(), (o[2] - m).exp()];
+        let s = e[0] + e[1] + e[2];
+        NetOut { logits, wdl: [e[0] / s, e[1] / s, e[2] / s] }
+    }
+}
+
+/// Evaluator for the search: priors and value both from the net.
+pub struct McNetEvaluator<'a> {
+    pub net: &'a McNet,
+}
+
+impl Evaluator for McNetEvaluator<'_> {
+    fn evaluate(&self, board: &Board, moves: &[Move]) -> EvalOut {
+        let o = self.net.eval(board, moves);
+        EvalOut { logits: o.logits, value: o.wdl[0] - o.wdl[2] }
+    }
+}
+
+impl crate::mcts::BatchEvaluator for McNetEvaluator<'_> {
+    fn evaluate_batch(&self, reqs: &[(&Board, &[Move])]) -> Vec<EvalOut> {
+        reqs.iter().map(|(b, m)| self.evaluate(b, m)).collect()
+    }
+}

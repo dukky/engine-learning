@@ -279,6 +279,11 @@ impl PartialEq for Board {
 }
 
 impl Board {
+    /// Castling rights: 1 = K, 2 = Q, 4 = k, 8 = q.
+    pub fn castling_rights(&self) -> u8 {
+        self.castling
+    }
+
     pub fn new() -> Self {
         let mut b = Self {
             squares: [None; 64],

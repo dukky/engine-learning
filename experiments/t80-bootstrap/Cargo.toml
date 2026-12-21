@@ -1,0 +1,16 @@
+[package]
+name = "t80-bootstrap"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Convert Lc0 test80 v6 training records to our T80P format, verified against our move generator"
+
+[dependencies]
+chesscore = { path = "../chesscore" }
+
+[profile.release]
+opt-level = 3
+
+[[bin]]
+name = "convert"
+path = "src/main.rs"

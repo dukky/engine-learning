@@ -1,0 +1,199 @@
+//! UCI engine: Gumbel MCTS with the T80-trained policy + value net (`.mcn`).
+//!
+//! Net: `EvalFile` option or the MCTS_NET environment variable.
+//! `go nodes N` = N simulations; `go movetime T` / `go wtime .. btime ..` set a
+//! simulation budget from the measured simulation rate (the Gumbel schedule
+//! needs its budget up front). Repetitions of game positions count as draws
+//! inside the tree. Options: Sims (default budget without a clock),
+//! ValueScale, MaxConsidered, GumbelScale.
+//! `mcts_uci bench [sims]` prints simulations per second on fixed positions.
+
+use std::io::{self, BufRead, Write};
+use std::time::Instant;
+
+use chesscore_nnue::Position;
+use gumbel_search::mcnet::{McNet, McNetEvaluator};
+use gumbel_search::mcts::{search_with_history, Config};
+
+const BENCH_FENS: [&str; 6] = [
+    "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+    "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+    "r2q1rk1/pp2bppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R2Q1RK1 w - - 0 10",
+    "2r2rk1/1bqnbppp/pp1ppn2/8/2PNP3/1PN1BP2/P2Q2PP/2RR1BK1 w - - 0 15",
+    "8/5pk1/6p1/3P4/1p3P2/1P4P1/5K2/8 w - - 0 40",
+    "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1",
+];
+
+struct Engine {
+    net: Option<McNet>,
+    sims: u32,
+    vscale: f32,
+    considered: usize,
+    gscale: f32,
+    rate: f64, // simulations per ms, running estimate
+}
+
+impl Engine {
+    fn search(&mut self, pos: &Position, hist: &[u64], sims: u32) -> (Option<chesscore::Move>, String) {
+        let Some(net) = &self.net else {
+            return (pos.legal_moves().first().copied(), String::new());
+        };
+        let cfg = Config {
+            simulations: sims.max(1),
+            max_considered: self.considered,
+            value_scale: self.vscale,
+            gumbel_scale: self.gscale,
+            seed: hist.len() as u64 + 1,
+            ..Config::default()
+        };
+        let eval = McNetEvaluator { net };
+        let t = Instant::now();
+        let rep = search_with_history(cfg, pos, hist.to_vec(), &eval);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        if sims >= 64 && ms > 1.0 {
+            let r = sims as f64 / ms;
+            self.rate = if self.rate <= 0.0 { r } else { 0.7 * self.rate + 0.3 * r };
+        }
+        let q = rep.edges.iter().max_by_key(|e| e.visits).map(|e| e.q_value).unwrap_or(rep.root_value);
+        let cp = (q.clamp(-0.999, 0.999) as f64).atanh() * 250.0;
+        let info = format!("info depth 1 nodes {} time {} score cp {} nps {}", rep.leaf_evals, ms as u64, cp as i32, (rep.leaf_evals as f64 / ms.max(1.0) * 1000.0) as u64);
+        (rep.best_move, info)
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut eng = Engine {
+        net: std::env::var("MCTS_NET").ok().and_then(|p| McNet::load(p).map_err(|e| eprintln!("{e}")).ok()),
+        sims: 800,
+        vscale: 0.1,
+        considered: 16,
+        gscale: 1.0,
+        rate: 0.0,
+    };
+    if args.get(1).map(|s| s.as_str()) == Some("bench") {
+        let sims: u32 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(4000);
+        let t = Instant::now();
+        let mut total = 0u64;
+        for f in BENCH_FENS {
+            let p = Position::from_fen(f).unwrap();
+            let (mv, info) = eng.search(&p, &[], sims);
+            println!("{f}: {} {info}", mv.map(Position::uci).unwrap_or_default());
+            total += sims as u64;
+        }
+        println!("bench: {total} sims in {:.0} ms = {:.0} sims/s", t.elapsed().as_secs_f64() * 1000.0, total as f64 / t.elapsed().as_secs_f64());
+        return;
+    }
+    let stdin = io::stdin();
+    let mut out = io::stdout();
+    let mut pos = Position::startpos();
+    let mut hist: Vec<u64> = Vec::new();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let Some(&cmd) = tokens.first() else { continue };
+        match cmd {
+            "uci" => {
+                writeln!(out, "id name mcts-t80").ok();
+                writeln!(out, "id author engine-learning").ok();
+                writeln!(out, "option name EvalFile type string default").ok();
+                writeln!(out, "option name Sims type spin default 800 min 1 max 10000000").ok();
+                writeln!(out, "option name ValueScale type string default 0.1").ok();
+                writeln!(out, "option name MaxConsidered type spin default 16 min 1 max 256").ok();
+                writeln!(out, "option name GumbelScale type string default 1.0").ok();
+                writeln!(out, "option name Hash type spin default 16 min 1 max 65536").ok();
+                writeln!(out, "option name Threads type spin default 1 min 1 max 1").ok();
+                writeln!(out, "uciok").ok();
+            }
+            "isready" => {
+                writeln!(out, "readyok").ok();
+            }
+            "ucinewgame" => {
+                pos = Position::startpos();
+                hist.clear();
+            }
+            "setoption" => {
+                let name = line.split(" name ").nth(1).and_then(|r| r.split(" value ").next()).unwrap_or("").trim().to_string();
+                let v = line.split(" value ").nth(1).unwrap_or("").trim().to_string();
+                match name.as_str() {
+                    "EvalFile" => eng.net = McNet::load(&v).map_err(|e| eprintln!("{e}")).ok(),
+                    "Sims" => eng.sims = v.parse().unwrap_or(eng.sims),
+                    "ValueScale" => eng.vscale = v.parse().unwrap_or(eng.vscale),
+                    "MaxConsidered" => eng.considered = v.parse().unwrap_or(eng.considered),
+                    "GumbelScale" => eng.gscale = v.parse().unwrap_or(eng.gscale),
+                    _ => {}
+                }
+            }
+            "position" => {
+                let (p, h) = parse_position(&tokens[1..]);
+                pos = p;
+                hist = h;
+            }
+            "go" => {
+                let num = |k: &str| tokens.iter().position(|&t| t == k).and_then(|i| tokens.get(i + 1)).and_then(|v| v.parse::<f64>().ok());
+                let white = pos.side_to_move() == chesscore::Color::White;
+                let budget_ms = if let Some(mt) = num("movetime") {
+                    Some((mt - 15.0).max(1.0))
+                } else if let Some(t) = num(if white { "wtime" } else { "btime" }) {
+                    let inc = num(if white { "winc" } else { "binc" }).unwrap_or(0.0);
+                    Some((t / 25.0 + 0.8 * inc).min(t / 5.0).max(1.0) - 10.0)
+                } else {
+                    None
+                };
+                let sims = if let Some(n) = num("nodes") {
+                    n as u32
+                } else if let Some(ms) = budget_ms {
+                    if eng.rate <= 0.0 {
+                        // calibrate on a small search of this position
+                        let _ = eng.search(&pos, &hist, 256);
+                    }
+                    ((ms.max(1.0) * eng.rate) as u32).max(16)
+                } else {
+                    eng.sims
+                };
+                let (best, info) = eng.search(&pos, &hist, sims);
+                writeln!(out, "{info}").ok();
+                match best {
+                    Some(mv) => writeln!(out, "bestmove {}", Position::uci(mv)).ok(),
+                    None => writeln!(out, "bestmove 0000").ok(),
+                };
+            }
+            "quit" => break,
+            _ => {}
+        }
+        out.flush().ok();
+    }
+}
+
+/// Position and the keys of earlier positions since the last irreversible move.
+fn parse_position(tokens: &[&str]) -> (Position, Vec<u64>) {
+    let mut pos;
+    let mut i;
+    if tokens.first() == Some(&"startpos") {
+        pos = Position::startpos();
+        i = 1;
+    } else if tokens.first() == Some(&"fen") {
+        let fen: Vec<&str> = tokens[1..].iter().take_while(|t| **t != "moves").copied().collect();
+        pos = Position::from_fen(&fen.join(" ")).unwrap_or_else(|_| Position::startpos());
+        i = 1 + fen.len();
+    } else {
+        return (Position::startpos(), Vec::new());
+    }
+    let mut hist = Vec::new();
+    if tokens.get(i) == Some(&"moves") {
+        i += 1;
+        for text in &tokens[i..] {
+            match pos.parse_uci(text) {
+                Some(mv) => {
+                    hist.push(pos.hash());
+                    pos = pos.play(mv);
+                    if pos.halfmove_clock() == 0 {
+                        hist.clear();
+                    }
+                }
+                None => break,
+            }
+        }
+    }
+    (pos, hist)
+}

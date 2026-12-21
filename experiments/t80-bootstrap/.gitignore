@@ -1,0 +1,5 @@
+target/
+__pycache__/
+*.t80p
+*.mcn
+*.pt

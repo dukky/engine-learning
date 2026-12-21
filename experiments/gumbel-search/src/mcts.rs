@@ -219,6 +219,10 @@ pub struct Tree {
     pending: Option<Pending>,
     root_idx: usize,
     finished: bool,
+    /// Zobrist keys of earlier game positions (since the last irreversible
+    /// move); a tree position that repeats one of them, or a position on its
+    /// own path, is scored as a draw.
+    history: Vec<u64>,
 }
 
 enum Pending {
@@ -245,6 +249,7 @@ impl Tree {
             pending: None,
             root_idx: 0,
             finished: false,
+            history: Vec::new(),
         };
         if tree.begin_node(root.clone()) {
             tree.root_idx = tree.nodes.len() - 1;
@@ -253,6 +258,11 @@ impl Tree {
             tree.finished = true;
         }
         tree
+    }
+
+    /// Set the game history (Zobrist keys of earlier positions) for repetition draws.
+    pub fn set_history(&mut self, history: Vec<u64>) {
+        self.history = history;
     }
 
     /// Run simulations until one needs an evaluation (`true`; read it with
@@ -413,9 +423,13 @@ impl Tree {
 
     /// Create a node. Returns `true` if it needs an evaluation (the caller must
     /// `fill_node` it); terminal and draw nodes are complete immediately.
-    fn begin_node(&mut self, mut board: Board) -> bool {
+    fn begin_node(&mut self, board: Board) -> bool {
+        self.begin_node_rep(board, false)
+    }
+
+    fn begin_node_rep(&mut self, mut board: Board, repeated: bool) -> bool {
         let legal: Vec<Move> = board.legal_moves_mut();
-        let draw_by_rule = board.halfmove_clock() >= 100 || board.insufficient_material();
+        let draw_by_rule = !legal.is_empty() && (repeated || board.halfmove_clock() >= 100 || board.insufficient_material());
         let (node, needs_eval) = if legal.is_empty() {
             (
                 Node {
@@ -506,7 +520,10 @@ impl Tree {
             // Expand the child node; its evaluation comes back through `supply`.
             let mv = self.nodes[node_idx].edges[edge_idx].mv;
             let child_board = self.nodes[node_idx].board.play(mv);
-            let needs_eval = self.begin_node(child_board);
+            let key = child_board.hash();
+            let repeated = self.history.contains(&key)
+                || path.iter().any(|&(n, _)| self.nodes[n].board.hash() == key);
+            let needs_eval = self.begin_node_rep(child_board, repeated);
             let child_idx = self.nodes.len() - 1;
             self.nodes[node_idx].children[edge_idx] = child_idx;
             if needs_eval {
@@ -701,6 +718,20 @@ pub fn search_lockstep(cfg: &Config, roots: &[Board], eval: &dyn BatchEvaluator)
         }
     }
     reports.into_iter().map(|r| r.expect("every tree finishes")).collect()
+}
+
+/// Single-root search with the game history (repetition draws in the tree).
+pub fn search_with_history(cfg: Config, root: &Board, history: Vec<u64>, eval: &dyn Evaluator) -> SearchReport {
+    let mut tree = Tree::new(cfg, root);
+    tree.set_history(history);
+    while tree.advance() {
+        let out = {
+            let (b, m) = tree.request();
+            eval.evaluate(b, m)
+        };
+        tree.supply(out);
+    }
+    tree.finish()
 }
 
 /// Single-root search through the same state machine.
