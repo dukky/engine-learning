@@ -146,6 +146,8 @@ impl SearchReport {
 struct Edge {
     mv: Move,
     logit: f32,
+    /// softmax of the node's logits (cached for PUCT selection)
+    prior: f32,
     visits: u32,
     /// Sum of action values from the node's side-to-move perspective.
     value_sum: f32,
@@ -512,16 +514,13 @@ impl Tree {
     fn fill_node(&mut self, idx: usize, eval: EvalOut) {
         self.leaf_evals += 1;
         let node = &mut self.nodes[idx];
+        let logits: Vec<f32> = (0..node.legal.len()).map(|i| eval.logits.get(i).copied().unwrap_or(0.0)).collect();
+        let priors = softmax_shifted(&logits);
         node.edges = node
             .legal
             .iter()
             .enumerate()
-            .map(|(i, &mv)| Edge {
-                mv,
-                logit: eval.logits.get(i).copied().unwrap_or(0.0),
-                visits: 0,
-                value_sum: 0.0,
-            })
+            .map(|(i, &mv)| Edge { mv, logit: logits[i], prior: priors[i], visits: 0, value_sum: 0.0 })
             .collect();
         node.children = vec![NO_CHILD; node.legal.len()];
         node.value = eval.value.clamp(-1.0, 1.0);
@@ -693,13 +692,11 @@ impl Tree {
         let node = &self.nodes[node_idx];
         let sum_visits: u32 = node.edges.iter().map(|e| e.visits).sum();
         let sqrt_sum = (sum_visits as f32).sqrt();
-        let logits: Vec<f32> = node.edges.iter().map(|e| e.logit).collect();
-        let probs = softmax_shifted(&logits);
         let mut best = 0usize;
         let mut best_score = f32::NEG_INFINITY;
         for (i, e) in node.edges.iter().enumerate() {
             let q = e.q(node.value);
-            let u = self.cfg.cpuct * probs[i] * sqrt_sum / (1.0 + e.visits as f32);
+            let u = self.cfg.cpuct * e.prior * sqrt_sum / (1.0 + e.visits as f32);
             let score = q + u;
             if score > best_score {
                 best_score = score;
