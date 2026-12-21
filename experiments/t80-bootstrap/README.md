@@ -130,7 +130,7 @@ inference/training rather than Metal unless Metal already works and is clearly f
 Equal-time matches now run on engine-learning CI (`.github/workflows/mcts-match.yml`, triggered
 by a push changing `ci-match.json` on an `mcts-*` branch; 4 shards per config, summary with a 95%
 interval) or on the laptop (2 games at a time). The desktop is closed to this work (overloaded).
-The r1 net is committed (`nets/r1.mcn`, 2.6 MB) so CI can use it; the NNUE value net comes from
+The r1 net is committed (`nets/r1.mcn`, 6.4 MB) so CI can use it; the NNUE value net comes from
 Rustduck commit c4d48286, md5-checked.
 
 ## Where the running jobs were (21 Dec, ~20:40 UTC; finished or stopped)
