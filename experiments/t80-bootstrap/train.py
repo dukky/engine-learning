@@ -192,6 +192,7 @@ def main():
     ap.add_argument("--device", default="mps")
     ap.add_argument("--threads", type=int, default=2)
     ap.add_argument("--eval-every", type=int, default=2000)
+    ap.add_argument("--ckpt-min", type=float, default=0, help="checkpoint (net + optimiser + step) every N minutes")
     ap.add_argument("--seq", action="store_true", help="train file is pre-shuffled (shuffle.py): read batches in order")
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
@@ -204,13 +205,17 @@ def main():
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 500) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / args.steps))))
     t0 = time.time()
     pls = vls = 0.0
+    tload = 0.0
+    tck = time.time()
     for step in range(1, args.steps + 1):
+        ta = time.time()
         if args.seq:
             # pre-shuffled single file: contiguous batches (sequential reads)
             s0 = ((step - 1) * args.batch) % max(1, tr.n - args.batch)
             raw = np.array(tr.arrs[0][s0:s0 + args.batch])
         else:
             raw = tr.rows(rng.integers(0, tr.n, args.batch))
+        tload += time.time() - ta
         x, head, probs, vt, _, _ = decode(raw, args.device, args.lam)
         ploss, vloss, _, _ = losses(net, x, head, probs, vt)
         loss = ploss + args.vweight * vloss
@@ -219,8 +224,12 @@ def main():
         opt.step(); sched.step()
         pls += ploss.item(); vls += vloss.item()
         if step % 200 == 0:
-            print(f"step {step} ploss {pls/200:.4f} vloss {vls/200:.4f} {200*args.batch/(time.time()-t0):.0f} pos/s", flush=True)
-            pls = vls = 0.0; t0 = time.time()
+            dt = time.time() - t0
+            print(f"step {step} ploss {pls/200:.4f} vloss {vls/200:.4f} {200*args.batch/dt:.0f} pos/s load {tload/dt:.0%}", flush=True)
+            pls = vls = 0.0; t0 = time.time(); tload = 0.0
+        if args.ckpt_min > 0 and time.time() - tck > 60 * args.ckpt_min:
+            torch.save({"net": net.state_dict(), "opt": opt.state_dict(), "step": step}, args.out + ".ckpt")
+            tck = time.time()
         if step % args.eval_every == 0 or step == args.steps:
             print("eval", step, {k: round(float(v), 4) for k, v in evaluate(net, val, args.device, args.lam).items()}, flush=True)
             torch.save(net.state_dict(), args.out + ".pt")
