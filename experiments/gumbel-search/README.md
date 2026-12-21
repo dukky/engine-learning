@@ -118,3 +118,10 @@ GUMBEL_NET=../policy-net/out/p579k-e6.rdpol \
   --a "./target/release/gumbel_uci" --b "../../v0-engine/target/release/v0-engine" \
   --nodes-a 5000 --nodes-b 5000 --pairs 10 --openings ../../tools/openings.txt
 ```
+
+## 21 Dec 2026: restarted with a net trained on Lc0 test80 games
+
+See `../t80-bootstrap/README.md`: policy top-1 vs the T80 move 33-34% in the middlegame
+(old policy 15% on the same data), new `mcts_uci` (net value or net + NNUE-q value, PUCT
+interior option, repetition draws, clock budget). Node-matched it now beats v0 at 800 nodes
+(+115 +-73 at 800 sims with PUCT) and scales with sims; at 10+0.1 it still loses 0-15-85.
