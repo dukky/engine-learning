@@ -128,6 +128,10 @@ r1 (512/256) and the mixed value (net + NNUE after quiescence), 1 thread.
 | - | MCTS-solver (proven mates propagate; selection and root choice use them) and a policy logit bonus for checking moves (MCTS_CHECKBONUS, default 0) | - | bonus 1-2 finds Legal's mate (Nf6+, mate in 2) in 90-1300 sims, without it not in 8000; match test pending |
 | - | (superseded) i16 layer 2 | trunk 8.3 -> 7.8 us only: layer 1 is 2 us, layer 2 dominates; scalar i8 without dot-product SIMD gains ~7% | needs NEON sdot / AVX2 maddubs to pay |
 
+**Gate met (CI, 21 Dec 19:27-20:05 UTC, run 50878633472, l11-equivalent build, ubuntu runners,
+openings 0-99 both colours): 200 games vs v0 at 10+0.1, 153W 15D 32L, score 0.802
+[0.751, 0.854], Elo +244 [+191, +307].** Bench on the runner: 91k sims/s (24000 sims, 4000 x 6 positions).
+
 Desktop clock matches of earlier builds (finished/stopped 21 Dec evening, loaded desktop):
 PUCT base 200 games 8W 118D 74L 0.335; s4 (SEE-pruned q) 165 games 9W 129D 27L 0.445. Both
 pre-conversion: mostly drawn won endgames.
