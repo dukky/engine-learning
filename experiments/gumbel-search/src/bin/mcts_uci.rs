@@ -78,9 +78,9 @@ impl Engine {
     }
 }
 
-/// Positions carry NNUE state only when the value needs it (MCTS_VALUE 1 or 2).
+/// Positions never carry NNUE state (the evaluator attaches it per leaf).
 fn mkpos(fen: &str) -> Result<Position, String> {
-    if envf("MCTS_VALUE", 2.0) as u32 == 0 { Position::from_fen_plain(fen) } else { Position::from_fen(fen) }
+    Position::from_fen_plain(fen)
 }
 
 /// Option defaults from the environment (match runners pass no setoption).

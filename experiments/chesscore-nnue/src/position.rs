@@ -40,6 +40,12 @@ impl Position {
         Ok(Position { pos: chesscore::Position::from_fen(fen)?, nnue: None })
     }
 
+    /// A position with the embedded net attached, built from a core position
+    /// (fresh accumulator: one full refresh, no history stack).
+    pub fn from_core(pos: chesscore::Position) -> Self {
+        Self::with_net(pos)
+    }
+
     fn with_net(pos: chesscore::Position) -> Self {
         let nnue = NnueState::new(default_net(), pos.board());
         Position { pos, nnue: Some(Box::new(nnue)) }
