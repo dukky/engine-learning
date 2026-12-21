@@ -213,11 +213,13 @@ pub struct McNetEvaluator<'a> {
     pub qprune: bool,
     /// 0: NNUE at every quiescence node; 1: NNUE(leaf) + material-only capture gain.
     pub qmode: u32,
+    /// Reused NNUE position for leaf evaluation (no per-leaf allocation).
+    pub scratch: std::cell::RefCell<Option<Board>>,
 }
 
 impl<'a> McNetEvaluator<'a> {
     pub fn new(net: &'a McNet) -> Self {
-        McNetEvaluator { net, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0 }
+        McNetEvaluator { net, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, scratch: Default::default() }
     }
 }
 
@@ -242,10 +244,28 @@ impl Evaluator for McNetEvaluator<'_> {
                 let mut core = board.core().clone();
                 let mut bufs: Vec<Vec<Move>> = (0..=self.qdepth).map(|_| Vec::with_capacity(32)).collect();
                 let g = crate::policy::material_q(&mut core, 0, 30_000, self.qdepth, &mut bufs);
-                Board::from_core(board.core().clone()).evaluate() + g
+                if board.has_net() {
+                    board.evaluate() + g
+                } else {
+                    let mut sb = self.scratch.borrow_mut();
+                    let nb = sb.get_or_insert_with(|| Board::from_core(board.core().clone()));
+                    nb.reset_to(board.core());
+                    nb.evaluate() + g
+                }
             } else {
-            let mut nb = Board::from_core(board.core().clone());
-            if self.qdepth == 0 { nb.evaluate() } else if self.qprune { crate::policy::quiesce_pruned(&mut nb, -30_000, 30_000, self.qdepth) } else { crate::policy::quiesce_fast(&mut nb, -30_000, 30_000, self.qdepth) }
+            // Tree positions with a net attached evaluate incrementally from the
+            // parent's accumulator (cheap); plain ones get a full refresh.
+            let mut own;
+            let mut sb = self.scratch.borrow_mut();
+            let nb: &mut Board = if board.has_net() {
+                own = board.clone();
+                &mut own
+            } else {
+                let nb = sb.get_or_insert_with(|| Board::from_core(board.core().clone()));
+                nb.reset_to(board.core());
+                nb
+            };
+            if self.qdepth == 0 { nb.evaluate() } else if self.qprune { crate::policy::quiesce_pruned(nb, -30_000, 30_000, self.qdepth) } else { crate::policy::quiesce_fast(nb, -30_000, 30_000, self.qdepth) }
             };
             PROF_Q_NS.fetch_add(t1.elapsed().as_nanos() as u64, Relaxed);
             let nv = (cp as f32 / self.nnue_scale).tanh();

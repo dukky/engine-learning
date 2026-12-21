@@ -46,6 +46,22 @@ impl Position {
         Self::with_net(pos)
     }
 
+    /// Whether a net is attached (positions from `from_fen_plain` have none).
+    pub fn has_net(&self) -> bool {
+        self.nnue.is_some()
+    }
+
+    /// Become `core` with a full accumulator refresh, reusing this position's
+    /// net state and caches (no allocation): for evaluating many unrelated
+    /// positions, e.g. MCTS leaves.
+    pub fn reset_to(&mut self, core: &chesscore::Position) {
+        self.pos = core.clone();
+        match self.nnue.as_mut() {
+            Some(st) => st.refresh(self.pos.board()),
+            None => *self = Self::with_net(core.clone()),
+        }
+    }
+
     fn with_net(pos: chesscore::Position) -> Self {
         let nnue = NnueState::new(default_net(), pos.board());
         Position { pos, nnue: Some(Box::new(nnue)) }
