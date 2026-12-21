@@ -131,6 +131,22 @@ fn main() {
         cache: Default::default(),
         last: None,
     };
+    if args.get(1).map(|s| s.as_str()) == Some("actstats") {
+        // layer-1 activation percentiles over positions read from stdin (one FEN per line)
+        let net = eng.net.as_ref().expect("net");
+        let mut v: Vec<f32> = Vec::new();
+        let mut wmax = 0f32;
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            if let Ok(p) = Position::from_fen_plain(line.trim()) {
+                v.extend(net.layer1(&gumbel_search::mcnet::features(&p)).into_iter().filter(|&x| x > 0.0));
+            }
+        }
+        let _ = &mut wmax;
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let q = |p: f64| v[((v.len() as f64 - 1.0) * p) as usize];
+        println!("n {} p50 {:.3} p90 {:.3} p99 {:.3} p99.9 {:.3} max {:.3}", v.len(), q(0.5), q(0.9), q(0.99), q(0.999), q(1.0));
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("netbench") {
         let net = eng.net.as_ref().expect("net");
         let ps: Vec<Position> = BENCH_FENS.iter().map(|f| Position::from_fen_plain(f).unwrap()).collect();

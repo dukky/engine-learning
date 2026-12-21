@@ -179,8 +179,6 @@ fn search(pos: &mut Board, depth: i32, ply: i32, mut alpha: i32, beta: i32, cx: 
         }
     }
     cx.path.pop();
-        eprintln!("all -MATE at ply {ply} depth {depth} a {alpha} b {beta} fen {}", pos.to_fen());
-    }
     best
 }
 

@@ -168,6 +168,17 @@ impl McNet {
     }
 
     /// Hidden trunk output for a feature list.
+    /// Layer-1 activations (after ReLU), for calibrating quantisation.
+    pub fn layer1(&self, feats: &[usize]) -> Vec<f32> {
+        let mut a = self.b1.clone();
+        for &f in feats {
+            for (x, w) in a.iter_mut().zip(&self.w1[f * self.h1..(f + 1) * self.h1]) {
+                *x += *w;
+            }
+        }
+        a.iter().map(|x| x.max(0.0)).collect()
+    }
+
     pub fn trunk(&self, feats: &[usize]) -> Vec<f32> {
         let mut a = self.b1.clone();
         for &f in feats {
