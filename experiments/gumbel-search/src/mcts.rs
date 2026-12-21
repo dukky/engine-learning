@@ -364,6 +364,33 @@ impl Tree {
         a > b + left
     }
 
+    /// Root instability (PUCT root): the most visited move has under `ratio`
+    /// times the visits of the runner-up, or another move with at least a
+    /// quarter of its visits has a better mean value.
+    pub fn unstable(&self, ratio: f32) -> bool {
+        if !self.cfg.root_puct || self.nodes.is_empty() || self.nodes[0].proven != 0 {
+            return false;
+        }
+        let e = &self.nodes[0].edges;
+        if e.len() < 2 {
+            return false;
+        }
+        let mut idx: Vec<usize> = (0..e.len()).collect();
+        idx.sort_by(|&a, &b| e[b].visits.cmp(&e[a].visits));
+        let (a, b) = (&e[idx[0]], &e[idx[1]]);
+        if (a.visits as f32) < ratio * b.visits as f32 {
+            return true;
+        }
+        let qa = if a.visits > 0 { a.value_sum / a.visits as f32 } else { 0.0 };
+        e.iter().any(|x| x.visits * 4 >= a.visits && x.visits > 0 && x.value_sum / x.visits as f32 > qa + 0.02 && !std::ptr::eq(x, a))
+    }
+
+    /// Allow `extra` more simulations after a finished search.
+    pub fn extend(&mut self, extra: u32) {
+        self.cfg.simulations += extra;
+        self.finished = false;
+    }
+
     /// Stop the search now (`advance` returns false from here on).
     pub fn stop(&mut self) {
         self.finished = true;
@@ -914,6 +941,18 @@ pub fn search_reuse(cfg: Config, root: &Board, history: Vec<u64>, eval: &dyn Eva
         tree.supply(out);
         if early && tree.sims_done() % 64 == 0 && tree.decided() {
             tree.stop();
+        }
+    }
+    // Time management: one extension when the root is unstable.
+    let ext: f32 = std::env::var("MCTS_TMEXT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    if ext > 0.0 && tree.sims_done() >= tree.cfg.simulations as usize && tree.unstable(1.5) {
+        tree.extend((tree.cfg.simulations as f32 * ext) as u32);
+        while tree.advance() {
+            let out = {
+                let (b, m) = tree.request();
+                eval.evaluate(b, m)
+            };
+            tree.supply(out);
         }
     }
     (tree.finish(), tree)
