@@ -154,8 +154,9 @@ Toward v1 (CI, 200 games each at 10+0.1, openings 0-99 both colours):
 |---|---|---|---|
 | base | int8 layer 2 + solver (run 50886706600) | 0.220 [0.176, 0.264] | -220 |
 | cb1 | check-move prior bonus 1.0 (run 50893879742); now default | 0.260 [0.212, 0.308] | -182 [-228, -141] |
-| next | int16 layer 1 (speed, eval 5.4 -> 4.1 us); time-management extension MCTS_TMEXT=1 | queued | |
-| data | r3: same 512/256 net on 54M positions (r1: 24M; 18 more July 2024 hours), externally shuffled, 60k steps x 4096 on Metal (~35 min). Held-out hour: top-1 36.2% (r1 34.7%), plies 20-79 34.2% (32.5%), value logloss 0.747 (0.754), AUC 0.856 (0.851). int8 parity 95.7% top-1 | match queued after the TM run | |
+| l1 | int16 layer 1 (speed, eval 5.4 -> 4.1 us) (run 50906535523) | 0.292 [0.241, 0.344] | -153 [-199, -112] |
+| tm | + MCTS_TMEXT=1 (one 1x extension on unstable roots), same run | 0.275 [0.228, 0.322] | -168: no gain, stays off |
+| data | r3: same 512/256 net on 54M positions (r1: 24M; 18 more July 2024 hours), externally shuffled, 60k steps x 4096 on Metal (~35 min). Held-out hour: top-1 36.2% (r1 34.7%), plies 20-79 34.2% (32.5%), value logloss 0.747 (0.754), AUC 0.856 (0.851). int8 parity 95.7% top-1 | queued | |
 
 Desktop clock matches of earlier builds (finished/stopped 21 Dec evening, loaded desktop):
 PUCT base 200 games 8W 118D 74L 0.335; s4 (SEE-pruned q) 165 games 9W 129D 27L 0.445. Both
