@@ -43,6 +43,11 @@ pub struct McNet {
     x_scale: f32,
     quant: bool,
     kernel: crate::simd::Kernel,
+    /// Quantised layer 1 (with `quant`): W1 and b1 as i16 at scale `s1`
+    /// (chosen so 32 active features cannot overflow).
+    w1q: Vec<i16>,
+    b1q: Vec<i16>,
+    s1: f32,
 }
 
 /// Dot product with 8 independent partial sums (vectorises; a plain
@@ -167,10 +172,34 @@ impl McNet {
         }
         let quant = std::env::var("MCTS_QUANT").map(|v| v != "0").unwrap_or(true);
         let kernel = crate::simd::detect();
-        Ok(McNet { h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2, w2t, w2s, h1p, x_scale, quant, kernel })
+        let mw = w1.iter().fold(0f32, |m, &x| m.max(x.abs()));
+        let mb = b1.iter().fold(0f32, |m, &x| m.max(x.abs()));
+        let s1 = (32000.0 / (mb + 32.0 * mw).max(1e-6)).min(1024.0);
+        let w1q: Vec<i16> = w1.iter().map(|&x| (x * s1).round() as i16).collect();
+        let b1q: Vec<i16> = b1.iter().map(|&x| (x * s1).round() as i16).collect();
+        Ok(McNet { h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2, w2t, w2s, h1p, x_scale, quant, kernel, w1q, b1q, s1 })
     }
 
     /// Hidden trunk output for a feature list.
+    /// Quantised layer 2 from u8 activations.
+    fn layer2_q(&self, xq: &[u8]) -> Vec<f32> {
+        let mut h = vec![0f32; self.h2];
+        let n = self.h1p;
+        for j in (0..self.h2).step_by(4) {
+            let w = [
+                &self.w2t[j * n..(j + 1) * n],
+                &self.w2t[(j + 1) * n..(j + 2) * n],
+                &self.w2t[(j + 2) * n..(j + 3) * n],
+                &self.w2t[(j + 3) * n..(j + 4) * n],
+            ];
+            let d = crate::simd::dot4(self.kernel, xq, w);
+            for k in 0..4 {
+                h[j + k] = (d[k] as f32 * self.w2s[j + k] + self.b2[j + k]).max(0.0);
+            }
+        }
+        h
+    }
+
     /// Switch the quantised layer 2 on or off (parity tests).
     pub fn set_quant(&mut self, on: bool) {
         self.quant = on;
@@ -188,6 +217,20 @@ impl McNet {
     }
 
     pub fn trunk(&self, feats: &[usize]) -> Vec<f32> {
+        if self.quant && self.h2 % 4 == 0 && feats.len() <= 32 {
+            let mut acc = self.b1q.clone();
+            for &f in feats {
+                for (x, w) in acc.iter_mut().zip(&self.w1q[f * self.h1..(f + 1) * self.h1]) {
+                    *x = x.wrapping_add(*w);
+                }
+            }
+            let k = self.x_scale / self.s1;
+            let mut xq = vec![0u8; self.h1p];
+            for (q, &x) in xq.iter_mut().zip(&acc) {
+                *q = (x as f32 * k + 0.5).clamp(0.0, 127.0) as u8;
+            }
+            return self.layer2_q(&xq);
+        }
         let mut a = self.b1.clone();
         for &f in feats {
             let row = &self.w1[f * self.h1..(f + 1) * self.h1];
@@ -195,29 +238,12 @@ impl McNet {
                 *x += *w;
             }
         }
-        if std::env::var("MCTS_L1ONLY").is_ok() {
-            return a;
-        }
         if self.quant && self.h2 % 4 == 0 {
             let mut xq = vec![0u8; self.h1p];
             for (q, &x) in xq.iter_mut().zip(&a) {
                 *q = (x * self.x_scale + 0.5).clamp(0.0, 127.0) as u8;
             }
-            let mut h = vec![0f32; self.h2];
-            let n = self.h1p;
-            for j in (0..self.h2).step_by(4) {
-                let w = [
-                    &self.w2t[j * n..(j + 1) * n],
-                    &self.w2t[(j + 1) * n..(j + 2) * n],
-                    &self.w2t[(j + 2) * n..(j + 3) * n],
-                    &self.w2t[(j + 3) * n..(j + 4) * n],
-                ];
-                let d = crate::simd::dot4(self.kernel, &xq, w);
-                for k in 0..4 {
-                    h[j + k] = (d[k] as f32 * self.w2s[j + k] + self.b2[j + k]).max(0.0);
-                }
-            }
-            return h;
+            return self.layer2_q(&xq);
         }
         // Register-blocked layer 2: active inputs gathered once, then each
         // 32-wide block of outputs accumulates over them in registers.
