@@ -121,12 +121,22 @@ r1 (512/256) and the mixed value (net + NNUE after quiescence), 1 thread.
 | l9 | PUCT at the root too (no sequential halving, most-visited move) | same | node-matched 3200 vs v0@800: 0.900 (+382 +-129), cpuct 2.5 also 0.900, vs 0.74 with the Gumbel root |
 | l10 | tree reuse across moves (PUCT root; subtree within two plies) + early stop when the best root move cannot be overtaken | seq run: 1.9k-4.5k root visits carried per move | 10+0.1 on the laptop: running |
 | l10 result | laptop 10+0.1, stopped at 29 games | - | 0W 25D 4L, 0.431. Of 12 draws checked, 10 were won endgames (often Q vs bare K, +9 or more) drawn by the 50-move rule: a saturated value gives visits no direction to mate |
-| l11 | conversion search for won reduced endgames (`src/endgame.rs`: alpha-beta, mate scores, repetitions as draws, material + pawn advance + mop-up eval; NNUE saturates there and was useless) when ahead >= 450 and the opponent has <= a rook of pieces | KQK, KRK, KRPK, KQK(corner) all mate vs v0 in 15-29 plies | **10+0.1 vs v0, laptop, openings 0-49 both colours: 100 games, 83W 5D 12L, 0.855 (+308 +-104)**. Second 100 (openings 50-99) running; CI copy queued (GitHub runner queue stalled account-wide, 21 Dec evening) |
+| l11 | conversion search for won reduced endgames (`src/endgame.rs`: alpha-beta, mate scores, repetitions as draws, material + pawn advance + mop-up eval; NNUE saturates there and was useless) when ahead >= 450 and the opponent has <= a rook of pieces | KQK, KRK, KRPK, KQK(corner) all mate vs v0 in 15-29 plies | **10+0.1 vs v0, laptop, openings 0-49 both colours: 100 games, 83W 5D 12L, 0.855 (+308 +-104)**. Second 100 (openings 50-99) stopped at 32 games, 26W 3D 3L (laptop load rose: other agents); CI copy queued (GitHub runner queue stalled account-wide, 21 Dec evening) |
 | - | register-blocked f32 layer 2 (identical results) | trunk ~13% faster | - |
 | l12 | int8 layer 2 by default: u8 activations (clip 2.0, p99.9 is 1.6) x i8 weights with per-output scales, `src/simd.rs` kernels NEON `sdot` (inline asm; the intrinsic is unstable) / AVX2 `maddubs` / scalar, runtime dispatch, kernel parity unit test (AVX2 checked in CI) | laptop trunk 9.7 -> 3.6 us, full eval 10.9 -> 5.4 us | parity vs float, 2043 game positions: top-1 policy 97.4%, mean abs value delta 0.003 (max 0.04); match pending |
 | - | cached softmax priors in edges (no allocation in PUCT selection; identical moves) | with int8: 8000 sims at a middlegame 129-138 -> 91-96 ms (1.4x vs l11) | - |
 | - | MCTS-solver (proven mates propagate; selection and root choice use them) and a policy logit bonus for checking moves (MCTS_CHECKBONUS, default 0) | - | bonus 1-2 finds Legal's mate (Nf6+, mate in 2) in 90-1300 sims, without it not in 8000; match test pending |
 | - | (superseded) i16 layer 2 | trunk 8.3 -> 7.8 us only: layer 1 is 2 us, layer 2 dominates; scalar i8 without dot-product SIMD gains ~7% | needs NEON sdot / AVX2 maddubs to pay |
+
+Desktop clock matches of earlier builds (finished/stopped 21 Dec evening, loaded desktop):
+PUCT base 200 games 8W 118D 74L 0.335; s4 (SEE-pruned q) 165 games 9W 129D 27L 0.445. Both
+pre-conversion: mostly drawn won endgames.
+
+Calibration vs v1 (~2810 anchor, ~2705 CI-matched), l11, laptop 10+0.1, stopped at 38 games
+(load rising): 8W 8D 22L, 0.316 (about -130 Elo; very wide interval). Note the vs-v0 score
+implies roughly 2130 on v0's scale, so v1 at -130 is not transitive with the anchor ratings:
+the ratings were measured at 50 ms/move, and v0's scale may not hold at 10+0.1. CI repeats
+both before anything counts.
 
 Net inference cost (netbench, laptop): trunk 8.4 us, full eval 9.7 us per position; layer 2
 (512x256) is ~75% of it. Next speed lever: SIMD i8/i16 layer 2 (NEON on the laptop, AVX2 on CI
