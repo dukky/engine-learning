@@ -132,6 +132,22 @@ r1 (512/256) and the mixed value (net + NNUE after quiescence), 1 thread.
 openings 0-99 both colours): 200 games vs v0 at 10+0.1, 153W 15D 32L, score 0.802
 [0.751, 0.854], Elo +244 [+191, +307].** Bench on the runner: 91k sims/s (24000 sims, 4000 x 6 positions).
 
+**Calibration vs v1 (CI, run 50886706600, int8 + solver build, 10+0.1, openings 0-99 both colours):
+200 games, 16W 56D 128L, score 0.220 [0.176, 0.264], Elo -220 [-268, -178].** The laptop's 0.316
+over 38 games was optimistic. v0 -> MCTS -> v1 on CI: +244, then -220.
+
+Levers toward v1, ranked by expected Elo per hour of work (estimates, before measurement):
+
+| Rank | Lever | Expected | Cost | Notes |
+|---|---|---|---|---|
+| 1 | Tactical exploration: check-move prior bonus (built, MCTS_CHECKBONUS) with the solver | +20-60 | CI only | losses are mostly middlegame tactics (material drops, mating attacks); first CI test queued |
+| 2 | More T80 data: r1 saw 24M positions (6 partial hours); 3-5x more, same net | +30-80 | ~3-5 h download/convert (light), 1-2 h Metal training | the policy/value are the engine; r2 (bigger) on the same data was flat, so data before size |
+| 3 | Time management: spend more on unstable roots (best-move changes, low visit margin), less on forced/clear moves; early stop exists | +15-40 | 1-2 h, CI tests | cheap; MCTS uses t/25 + 0.8 inc flat |
+| 4 | Net size vs speed: a smaller trunk (256/128) at ~2x sims vs r1 | -20..+40 | 1 h training per point | only after data (2); scaling at 800->12800 sims was +200, so speed matters |
+| 5 | Value head trained on leaf-like positions (positions the tree evaluates, labelled by deeper search or game result) | +30-100, uncertain | a day: data generation on CI or idle machines, then training | mixed value (net + NNUE q) beat both alone; a better net value lets us drop NNUE (~40% of time) |
+| 6 | Remaining SIMD: layer 1 int16 / incremental from the parent, int8 policy head | +10-25 | 2-4 h | layer 2 int8 done (1.4x sims) |
+| 7 | Conversion search beyond reduced endgames | +0-15 | 1 h | remaining draws are mostly balanced endgames |
+
 Desktop clock matches of earlier builds (finished/stopped 21 Dec evening, loaded desktop):
 PUCT base 200 games 8W 118D 74L 0.335; s4 (SEE-pruned q) 165 games 9W 129D 27L 0.445. Both
 pre-conversion: mostly drawn won endgames.
