@@ -1005,6 +1005,34 @@ impl<L: Layout> NnueState<L> {
         s
     }
 
+    /// Rebuild through the Finny table (diff against the cached accumulator of
+    /// each perspective's king context) and reset the stack to one entry.
+    /// Exact like `refresh`; much cheaper for a stream of similar positions.
+    pub(crate) fn refresh_finny(&mut self, board: &Board) {
+        if !L::REFRESH {
+            return self.refresh(board);
+        }
+        self.top = 0;
+        self.computed.set(0);
+        let bb = board.bb.pieces;
+        let ctx = [board_ctx::<L>(board, Color::White), board_ctx::<L>(board, Color::Black)];
+        let net = &self.net;
+        let mut c = self.cache.borrow_mut();
+        let stack = self.stack.get_mut();
+        for (pi, persp) in [Color::White, Color::Black].into_iter().enumerate() {
+            let k = ctx[pi];
+            let e = &mut c[pi * 2 * L::KB + k.slot()];
+            let out = &mut stack[0].acc.v[pi];
+            match net.ft_kind() {
+                ROW_I8 => refresh_cached::<[i8; H]>(net, e, persp, k, &bb, out),
+                ROW_I8X4 => refresh_cached::<I8x4>(net, e, persp, k, &bb, out),
+                ROW_I10 => refresh_cached::<I10>(net, e, persp, k, &bb, out),
+                _ => refresh_cached::<[i16; H]>(net, e, persp, k, &bb, out),
+            }
+        }
+        stack[0].ctx = ctx;
+    }
+
     /// Rebuild from scratch and reset the stack to one entry.
     pub(crate) fn refresh(&mut self, board: &Board) {
         self.top = 0;

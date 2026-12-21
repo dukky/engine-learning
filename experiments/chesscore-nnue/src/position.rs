@@ -57,7 +57,7 @@ impl Position {
     pub fn reset_to(&mut self, core: &chesscore::Position) {
         self.pos = core.clone();
         match self.nnue.as_mut() {
-            Some(st) => st.refresh(self.pos.board()),
+            Some(st) => st.refresh_finny(self.pos.board()),
             None => *self = Self::with_net(core.clone()),
         }
     }
@@ -218,6 +218,34 @@ mod tests {
             let fresh = Position::from_fen(&p.to_fen()).unwrap();
             assert_eq!(p.evaluate(), fresh.evaluate(), "after {}", Position::uci(mv));
             p.unmake(mv, u);
+        }
+    }
+}
+
+#[cfg(test)]
+mod reset_tests {
+    use super::Position;
+
+    /// `reset_to` (Finny-table refresh) evaluates exactly like a fresh position,
+    /// over a stream of related positions (a random walk).
+    #[test]
+    fn reset_to_matches_fresh() {
+        let mut scratch = Position::startpos();
+        let mut walk = chesscore::Position::startpos();
+        let mut seed = 0x2545F4914F6CDD1Du64;
+        for _ in 0..400 {
+            let moves = walk.legal_moves();
+            if moves.is_empty() {
+                walk = chesscore::Position::startpos();
+                continue;
+            }
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            walk = walk.play(moves[(seed % moves.len() as u64) as usize]);
+            scratch.reset_to(&walk);
+            let fresh = Position::from_core(walk.clone());
+            assert_eq!(scratch.evaluate(), fresh.evaluate());
         }
     }
 }

@@ -97,7 +97,7 @@ impl Engine {
 /// Tree positions carry NNUE state when the value uses it (incremental per child;
 /// MCTS_NNUE_TREE=0: plain positions and a full refresh per leaf).
 fn mkpos(fen: &str) -> Result<Position, String> {
-    if envf("MCTS_NNUE_TREE", 1.0) != 0.0 && envf("MCTS_VALUE", 2.0) != 0.0 { Position::from_fen(fen) } else { Position::from_fen_plain(fen) }
+    if envf("MCTS_NNUE_TREE", 0.0) != 0.0 && envf("MCTS_VALUE", 2.0) != 0.0 { Position::from_fen(fen) } else { Position::from_fen_plain(fen) }
 }
 
 /// Option defaults from the environment (match runners pass no setoption).
