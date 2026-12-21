@@ -34,7 +34,7 @@ pub struct McNet {
     bv2: Vec<f32>,
     /// Quantised layer 2 (MCTS_QUANT, default on): W2 as i8 with a scale per
     /// output column, layer-1 activations as i16 (clipped at `x_clip`), i32 sums.
-    w2q: Vec<i8>, // [h1][h2]
+    w2q: Vec<i16>, // [h1][h2]
     w2s: Vec<f32>, // per output column: dequantisation scale / x scale
     x_scale: f32,
     quant: bool,
@@ -154,15 +154,15 @@ impl McNet {
                 colmax[j] = colmax[j].max(w2[i * h2 + j].abs());
             }
         }
-        let w2q: Vec<i8> = (0..h1 * h2)
+        let w2q: Vec<i16> = (0..h1 * h2)
             .map(|k| {
                 let m = colmax[k % h2].max(1e-12);
-                (w2[k] / m * 127.0).round().clamp(-127.0, 127.0) as i8
+                (w2[k] / m * 2047.0).round().clamp(-2047.0, 2047.0) as i16
             })
             .collect();
         let x_clip = std::env::var("MCTS_XCLIP").ok().and_then(|v| v.parse().ok()).unwrap_or(16.0f32);
-        let x_scale = 32767.0 / x_clip / 64.0; // headroom: up to ~64 * 127 * 512 fits i32
-        let w2s: Vec<f32> = colmax.iter().map(|m| m / 127.0 / x_scale).collect();
+        let x_scale = 1023.0 / x_clip; // |x| <= 1023 after the clip; 512 * 1023 * 2047 < 2^31
+        let w2s: Vec<f32> = colmax.iter().map(|m| m / 2047.0 / x_scale).collect();
         let quant = std::env::var("MCTS_QUANT").map(|v| v != "0").unwrap_or(false);
         Ok(McNet { h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2, w2q, w2s, x_scale, quant })
     }
@@ -179,31 +179,61 @@ impl McNet {
         if std::env::var("MCTS_L1ONLY").is_ok() {
             return a;
         }
-        if self.quant {
-            let mut acc = vec![0i32; self.h2];
+        if self.quant && self.h2 % 32 == 0 {
+            // i16 x i16 -> i32 layer 2, 32 outputs per register block.
+            let mut act: Vec<(usize, i16)> = Vec::with_capacity(self.h1);
             for (i, &x) in a.iter().enumerate() {
                 if x > 0.0 {
-                    let xq = (x * self.x_scale).min(32767.0) as i32;
-                    let row = &self.w2q[i * self.h2..(i + 1) * self.h2];
-                    for (y, &w) in acc.iter_mut().zip(row) {
-                        *y += xq * w as i32;
-                    }
+                    act.push((i * self.h2, (x * self.x_scale + 0.5).min(1023.0) as i16));
                 }
             }
-            return acc
-                .iter()
-                .zip(&self.w2s)
-                .zip(&self.b2)
-                .map(|((&v, &sc), &b)| (v as f32 * sc + b).max(0.0))
-                .collect();
+            let mut h = vec![0f32; self.h2];
+            for (o, out) in h.chunks_exact_mut(32).enumerate() {
+                let mut acc = [0i32; 32];
+                let off = o * 32;
+                for &(base, x) in &act {
+                    let row: &[i16; 32] = self.w2q[base + off..base + off + 32].try_into().unwrap();
+                    for k in 0..32 {
+                        acc[k] += x as i32 * row[k] as i32;
+                    }
+                }
+                for k in 0..32 {
+                    out[k] = (acc[k] as f32 * self.w2s[off + k] + self.b2[off + k]).max(0.0);
+                }
+            }
+            return h;
         }
-        let mut h = self.b2.clone();
+        // Register-blocked layer 2: active inputs gathered once, then each
+        // 32-wide block of outputs accumulates over them in registers.
+        let mut act: Vec<(usize, f32)> = Vec::with_capacity(self.h1);
         for (i, &x) in a.iter().enumerate() {
             if x > 0.0 {
-                let row = &self.w2[i * self.h2..(i + 1) * self.h2];
-                for (y, w) in h.iter_mut().zip(row) {
-                    *y += x * *w;
+                act.push((i * self.h2, x));
+            }
+        }
+        let mut h = self.b2.clone();
+        const B: usize = 32;
+        if self.h2 % B == 0 && std::env::var("MCTS_L2PLAIN").is_err() {
+            for (o, out) in h.chunks_exact_mut(B).enumerate() {
+                let mut acc = [0f32; B];
+                acc.copy_from_slice(out);
+                let off = o * B;
+                for &(base, x) in &act {
+                    let row: &[f32; B] = self.w2[base + off..base + off + B].try_into().unwrap();
+                    for k in 0..B {
+                        acc[k] += x * row[k];
+                    }
                 }
+                for k in 0..B {
+                    out[k] = acc[k].max(0.0);
+                }
+            }
+            return h;
+        }
+        for &(base, x) in &act {
+            let row = &self.w2[base..base + self.h2];
+            for (y, w) in h.iter_mut().zip(row) {
+                *y += x * *w;
             }
         }
         for y in h.iter_mut() {
