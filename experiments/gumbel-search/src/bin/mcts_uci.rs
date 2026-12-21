@@ -225,6 +225,20 @@ fn main() {
                 } else {
                     None
                 };
+                if envf("MCTS_CONVERT", 1.0) != 0.0 {
+                    let mut cp = Position::from_core(pos.core().clone());
+                    if gumbel_search::endgame::should_convert(&cp) {
+                        let ms = budget_ms.unwrap_or(100.0).max(5.0);
+                        let t0 = std::time::Instant::now();
+                        let dl = t0 + std::time::Duration::from_micros((ms * 1000.0) as u64);
+                        if let Some((mv, sc, d)) = gumbel_search::endgame::convert(&mut cp, dl, &hist) {
+                            writeln!(out, "info depth {d} score cp {sc} time {} string convert", t0.elapsed().as_millis()).ok();
+                            writeln!(out, "bestmove {}", Position::uci(mv)).ok();
+                            out.flush().ok();
+                            continue;
+                        }
+                    }
+                }
                 let sims = if let Some(n) = num("nodes") {
                     n as u32
                 } else if let Some(ms) = budget_ms {
