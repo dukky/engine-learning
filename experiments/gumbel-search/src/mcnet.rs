@@ -245,7 +245,7 @@ impl Evaluator for McNetEvaluator<'_> {
                 let mut bufs: Vec<Vec<Move>> = (0..=self.qdepth).map(|_| Vec::with_capacity(32)).collect();
                 let g = crate::policy::material_q(&mut core, 0, 30_000, self.qdepth, &mut bufs);
                 if board.has_net() {
-                    board.evaluate() + g
+                    board.evaluate() + g // materialises the node's accumulator too
                 } else {
                     let mut sb = self.scratch.borrow_mut();
                     let nb = sb.get_or_insert_with(|| Board::from_core(board.core().clone()));
@@ -258,6 +258,9 @@ impl Evaluator for McNetEvaluator<'_> {
             let mut own;
             let mut sb = self.scratch.borrow_mut();
             let nb: &mut Board = if board.has_net() {
+                // materialise the node's own accumulator first, so its children
+                // (cloned from it) start from a computed entry, not the root's
+                let _ = board.evaluate();
                 own = board.clone();
                 &mut own
             } else {
