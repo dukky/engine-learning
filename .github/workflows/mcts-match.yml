@@ -35,7 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 4  # Rustduck CI shares the account's concurrent-job limit
+      max-parallel: 8  # coordinator cap (Rustduck CI shares the account limit)
       matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4

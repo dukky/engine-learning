@@ -158,7 +158,8 @@ Toward v1 (CI, 200 games each at 10+0.1, openings 0-99 both colours):
 | tm | + MCTS_TMEXT=1 (one 1x extension on unstable roots), same run | 0.275 [0.228, 0.322] | -168: no gain, stays off |
 | vmix | r3, net weight 0.7 in the mixed value (run 50916477581) | 0.242 [0.198, 0.287] | -198: much worse; the NNUE half matters |
 | cpuct | r3, CPUCT 2.5 (same run) | 0.362 [0.314, 0.411] | -98 [-136, -62]: +19 vs 1.5, within noise |
-| size | r4: 1024/256 on the same 54M set, 60k steps (Metal, ~75 min at 75-90k pos/s). Held-out: top-1 37.8% (r3 36.2%), plies 20-79 35.6% (34.2%), logloss 0.742 (0.747), AUC 0.857 (0.856); int8 parity 96.8%. Eval 7.2 us vs r3 4.5 us (1.6x) | CI pending | |
+| size | r4: 1024/256 on the same 54M set, 60k steps (Metal, ~75 min at 75-90k pos/s). Held-out: top-1 37.8% (r3 36.2%), plies 20-79 35.6% (34.2%), logloss 0.742 (0.747), AUC 0.857 (0.856); int8 parity 96.8%. Eval 7.2 us vs r3 4.5 us (1.6x) (run 50921914711) | 0.300 [0.252, 0.348] | -147: worse than r3 (0.343); the 1.6x eval cost outweighs +1.4 points top-1 |
+| vmix | r3, net weight 0.3 (same run) | 0.300 [0.251, 0.349] | -147: worse; 0.5 stays |
 | data | r3: same 512/256 net on 54M positions (r1: 24M; 18 more July 2024 hours), externally shuffled, 60k steps x 4096 on Metal (~35 min). Held-out hour: top-1 36.2% (r1 34.7%), plies 20-79 34.2% (32.5%), value logloss 0.747 (0.754), AUC 0.856 (0.851). int8 parity 95.7% top-1 (run 50913487559) | 0.343 [0.292, 0.393] | -113 [-154, -76] |
 
 Desktop clock matches of earlier builds (finished/stopped 21 Dec evening, loaded desktop):
