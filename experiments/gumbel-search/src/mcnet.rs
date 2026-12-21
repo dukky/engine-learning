@@ -403,11 +403,11 @@ impl Evaluator for McNetEvaluator<'_> {
     }
 }
 
-/// Policy logit bonus for checking moves (MCTS_CHECKBONUS, default 0): the
+/// Policy logit bonus for checking moves (MCTS_CHECKBONUS, default 1: +38 Elo vs v1 on CI, 0.260 vs 0.220 over 200 games each): the
 /// policy rarely explores quiet-looking checks that start forced mates.
 fn check_bonus() -> f32 {
     static B: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *B.get_or_init(|| std::env::var("MCTS_CHECKBONUS").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0))
+    *B.get_or_init(|| std::env::var("MCTS_CHECKBONUS").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0))
 }
 
 impl crate::mcts::BatchEvaluator for McNetEvaluator<'_> {

@@ -148,6 +148,15 @@ Levers toward v1, ranked by expected Elo per hour of work (estimates, before mea
 | 6 | Remaining SIMD: layer 1 int16 / incremental from the parent, int8 policy head | +10-25 | 2-4 h | layer 2 int8 done (1.4x sims) |
 | 7 | Conversion search beyond reduced endgames | +0-15 | 1 h | remaining draws are mostly balanced endgames |
 
+Toward v1 (CI, 200 games each at 10+0.1, openings 0-99 both colours):
+
+| Step | Change | Score vs v1 | Elo |
+|---|---|---|---|
+| base | int8 layer 2 + solver (run 50886706600) | 0.220 [0.176, 0.264] | -220 |
+| cb1 | check-move prior bonus 1.0 (run 50893879742); now default | 0.260 [0.212, 0.308] | -182 [-228, -141] |
+| next | int16 layer 1 (speed, eval 5.4 -> 4.1 us); time-management extension MCTS_TMEXT=1 | queued | |
+| data | r3: same 512/256 net on 54M positions (r1: 24M), externally shuffled, trained at 165k pos/s on Metal | training | |
+
 Desktop clock matches of earlier builds (finished/stopped 21 Dec evening, loaded desktop):
 PUCT base 200 games 8W 118D 74L 0.335; s4 (SEE-pruned q) 165 games 9W 129D 27L 0.445. Both
 pre-conversion: mostly drawn won endgames.
