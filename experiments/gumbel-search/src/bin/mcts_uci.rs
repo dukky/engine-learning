@@ -36,6 +36,7 @@ struct Engine {
     rate: f64, // simulations per ms, running estimate
     value_mode: u32,
     qdepth: u32,
+    cache: std::cell::RefCell<std::collections::HashMap<u64, gumbel_search::mcts::EvalOut>>,
 }
 
 impl Engine {
@@ -58,7 +59,13 @@ impl Engine {
         eval.qdepth = self.qdepth;
         eval.qprune = envf("MCTS_QPRUNE", 1.0) != 0.0;
         let t = Instant::now();
-        let rep = search_with_history(cfg, pos, hist.to_vec(), &eval);
+        let cap = envf("MCTS_CACHE", 400000.0) as usize;
+        let rep = if cap > 0 {
+            let cached = gumbel_search::mcnet::CachedEval { inner: &eval, cache: &self.cache, cap };
+            search_with_history(cfg, pos, hist.to_vec(), &cached)
+        } else {
+            search_with_history(cfg, pos, hist.to_vec(), &eval)
+        };
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         if sims >= 64 && ms > 1.0 {
             let r = sims as f64 / ms;
@@ -107,6 +114,7 @@ fn main() {
         rate: 0.0,
         value_mode: envf("MCTS_VALUE", 2.0) as u32,
         qdepth: envf("MCTS_QDEPTH", 8.0) as u32,
+        cache: Default::default(),
     };
     if args.get(1).map(|s| s.as_str()) == Some("bench") {
         let sims: u32 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(4000);
@@ -146,6 +154,7 @@ fn main() {
                 writeln!(out, "readyok").ok();
             }
             "ucinewgame" => {
+                eng.cache.borrow_mut().clear();
                 pos = mkpos(START).unwrap();
                 hist.clear();
             }

@@ -251,3 +251,30 @@ impl crate::mcts::BatchEvaluator for McNetEvaluator<'_> {
         reqs.iter().map(|(b, m)| self.evaluate(b, m)).collect()
     }
 }
+
+/// Evaluation cache keyed by the Zobrist key, kept across moves of a game:
+/// the subtree of the move played is evaluated again next move, and
+/// transpositions inside one tree are evaluated once. Cleared when full.
+pub struct CachedEval<'a> {
+    pub inner: &'a dyn Evaluator,
+    pub cache: &'a std::cell::RefCell<std::collections::HashMap<u64, EvalOut>>,
+    pub cap: usize,
+}
+
+impl Evaluator for CachedEval<'_> {
+    fn evaluate(&self, board: &Board, moves: &[Move]) -> EvalOut {
+        let key = board.hash();
+        if let Some(e) = self.cache.borrow().get(&key) {
+            if e.logits.len() == moves.len() {
+                return e.clone();
+            }
+        }
+        let e = self.inner.evaluate(board, moves);
+        let mut c = self.cache.borrow_mut();
+        if c.len() >= self.cap {
+            c.clear();
+        }
+        c.insert(key, e.clone());
+        e
+    }
+}
