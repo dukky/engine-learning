@@ -1,0 +1,113 @@
+"""Clock match between two UCI engines (e.g. 10+0.1), games in parallel.
+
+Each opening is played twice with colours swapped. Rules from python-chess
+(mate, stalemate, insufficient material, 50-move, threefold, ply cap); a
+flag (time used > clock + grace) or an illegal move loses. Engine options go
+in the command's environment (e.g. MCTS_NET=..), so no setoption is sent.
+
+usage: tc_match.py --a CMD --b CMD --tc 10+0.1 --openings FILE --pairs 100 --concurrency 2 --jsonl out
+"""
+import argparse, json, math, random, shlex, subprocess, time
+from multiprocessing import Pool
+
+import chess
+
+from match import load_openings, elo
+
+
+class Uci:
+    def __init__(self, cmd):
+        self.p = subprocess.Popen(shlex.split(cmd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, text=True, bufsize=1)
+        self.send("uci"); self.wait("uciok"); self.send("isready"); self.wait("readyok")
+
+    def send(self, line):
+        self.p.stdin.write(line + "\n"); self.p.stdin.flush()
+
+    def wait(self, prefix):
+        for line in self.p.stdout:
+            if line.startswith(prefix):
+                return line
+        raise RuntimeError("engine exited")
+
+    def close(self):
+        try:
+            self.send("quit"); self.p.wait(timeout=5)
+        except Exception:
+            self.p.kill()
+
+
+def play(job):
+    a_cmd, b_cmd, op, a_white, base, inc, plies, grace = job
+    ea, eb = Uci(a_cmd), Uci(b_cmd)
+    start, op_moves = op
+    board = chess.Board() if start == "startpos" else chess.Board(start[4:])
+    moves = list(op_moves)
+    for m in op_moves:
+        board.push_uci(m)
+    clock = {chess.WHITE: base, chess.BLACK: base}
+    eng = {chess.WHITE: ea if a_white else eb, chess.BLACK: eb if a_white else ea}
+    for e in (ea, eb):
+        e.send("ucinewgame")
+    res_w, reason = None, None
+    while res_w is None:
+        if board.is_checkmate():
+            res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), "checkmate"; break
+        if board.is_stalemate() or board.is_insufficient_material() or board.can_claim_draw() or board.halfmove_clock >= 100:
+            res_w, reason = 0.5, "draw"; break
+        if len(moves) >= plies:
+            res_w, reason = 0.5, "ply cap"; break
+        e = eng[board.turn]
+        e.send("position " + start + (" moves " + " ".join(moves) if moves else ""))
+        t0 = time.perf_counter()
+        e.send(f"go wtime {int(clock[chess.WHITE]*1000)} btime {int(clock[chess.BLACK]*1000)} winc {int(inc*1000)} binc {int(inc*1000)}")
+        line = e.wait("bestmove")
+        used = time.perf_counter() - t0
+        clock[board.turn] -= used
+        if clock[board.turn] < -grace:
+            res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), "time"; break
+        clock[board.turn] = max(clock[board.turn], 0.0) + inc
+        bm = line.split()[1]
+        try:
+            mv = chess.Move.from_uci(bm)
+        except ValueError:
+            mv = None
+        if mv is None or mv not in board.legal_moves:
+            res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), f"illegal {bm}"; break
+        board.push(mv); moves.append(bm)
+    ea.close(); eb.close()
+    res_a = res_w if a_white else 1.0 - res_w
+    return {"start": start, "a_white": a_white, "res_a": res_a, "reason": reason, "plies": len(moves), "moves": moves}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--a", required=True); ap.add_argument("--b", required=True)
+    ap.add_argument("--tc", default="10+0.1"); ap.add_argument("--openings", required=True)
+    ap.add_argument("--pairs", type=int, default=100); ap.add_argument("--concurrency", type=int, default=2)
+    ap.add_argument("--plies", type=int, default=400); ap.add_argument("--grace", type=float, default=0.2)
+    ap.add_argument("--seed", type=int, default=1); ap.add_argument("--jsonl", default=None)
+    args = ap.parse_args()
+    base, inc = (float(x) for x in args.tc.split("+"))
+    ops = load_openings(args.openings)
+    random.Random(args.seed).shuffle(ops)
+    jobs = [(args.a, args.b, op, w, base, inc, args.plies, args.grace) for op in ops[: args.pairs] for w in (True, False)]
+    log = open(args.jsonl, "w") if args.jsonl else None
+    w = d = l = 0
+    with Pool(args.concurrency) as pool:
+        for r in pool.imap_unordered(play, jobs):
+            w += r["res_a"] == 1.0; d += r["res_a"] == 0.5; l += r["res_a"] == 0.0
+            if log:
+                log.write(json.dumps(r) + "\n"); log.flush()
+            n = w + d + l
+            s = (w + 0.5 * d) / n
+            de, h = elo(s, n)
+            print(f"{n:4d} games  A {w}W {d}D {l}L  score {s:.3f}  Elo {de:+.0f} +- {h:.0f}  ({r['reason']})", flush=True)
+    n = w + d + l
+    s = (w + 0.5 * d) / n
+    de, h = elo(s, n)
+    print(f"FINAL {n} games: A {w}W {d}D {l}L, score {s:.3f}, Elo A-B {de:+.1f} +- {h:.1f}")
+
+
+if __name__ == "__main__":
+    main()

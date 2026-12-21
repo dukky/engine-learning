@@ -34,6 +34,8 @@ struct Engine {
     considered: usize,
     gscale: f32,
     rate: f64, // simulations per ms, running estimate
+    value_mode: u32,
+    qdepth: u32,
 }
 
 impl Engine {
@@ -49,7 +51,9 @@ impl Engine {
             seed: hist.len() as u64 + 1,
             ..Config::default()
         };
-        let eval = McNetEvaluator { net };
+        let mut eval = McNetEvaluator::new(net);
+        eval.value_mode = self.value_mode;
+        eval.qdepth = self.qdepth;
         let t = Instant::now();
         let rep = search_with_history(cfg, pos, hist.to_vec(), &eval);
         let ms = t.elapsed().as_secs_f64() * 1000.0;
@@ -72,6 +76,11 @@ impl Engine {
     }
 }
 
+/// Positions carry NNUE state only when the value needs it (MCTS_VALUE 1 or 2).
+fn mkpos(fen: &str) -> Result<Position, String> {
+    if envf("MCTS_VALUE", 0.0) as u32 == 0 { Position::from_fen_plain(fen) } else { Position::from_fen(fen) }
+}
+
 /// Option defaults from the environment (match runners pass no setoption).
 fn envf(k: &str, d: f32) -> f32 {
     std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
@@ -86,13 +95,15 @@ fn main() {
         considered: envf("MCTS_CONSIDERED", 16.0) as usize,
         gscale: envf("MCTS_GUMBEL", 1.0),
         rate: 0.0,
+        value_mode: envf("MCTS_VALUE", 0.0) as u32,
+        qdepth: envf("MCTS_QDEPTH", 0.0) as u32,
     };
     if args.get(1).map(|s| s.as_str()) == Some("bench") {
         let sims: u32 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(4000);
         let t = Instant::now();
         let mut total = 0u64;
         for f in BENCH_FENS {
-            let p = Position::from_fen_plain(f).unwrap();
+            let p = mkpos(f).unwrap();
             let (mv, info) = eng.search(&p, &[], sims);
             println!("{f}: {} {info}", mv.map(Position::uci).unwrap_or_default());
             total += sims as u64;
@@ -102,7 +113,7 @@ fn main() {
     }
     let stdin = io::stdin();
     let mut out = io::stdout();
-    let mut pos = Position::from_fen_plain(START).unwrap();
+    let mut pos = mkpos(START).unwrap();
     let mut hist: Vec<u64> = Vec::new();
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
@@ -125,7 +136,7 @@ fn main() {
                 writeln!(out, "readyok").ok();
             }
             "ucinewgame" => {
-                pos = Position::from_fen_plain(START).unwrap();
+                pos = mkpos(START).unwrap();
                 hist.clear();
             }
             "setoption" => {
@@ -186,14 +197,14 @@ fn parse_position(tokens: &[&str]) -> (Position, Vec<u64>) {
     let mut pos;
     let mut i;
     if tokens.first() == Some(&"startpos") {
-        pos = Position::from_fen_plain(START).unwrap();
+        pos = mkpos(START).unwrap();
         i = 1;
     } else if tokens.first() == Some(&"fen") {
         let fen: Vec<&str> = tokens[1..].iter().take_while(|t| **t != "moves").copied().collect();
-        pos = Position::from_fen_plain(&fen.join(" ")).unwrap_or_else(|_| Position::from_fen_plain(START).unwrap());
+        pos = mkpos(&fen.join(" ")).unwrap_or_else(|_| mkpos(START).unwrap());
         i = 1 + fen.len();
     } else {
-        return (Position::from_fen_plain(START).unwrap(), Vec::new());
+        return (mkpos(START).unwrap(), Vec::new());
     }
     let mut hist = Vec::new();
     if tokens.get(i) == Some(&"moves") {

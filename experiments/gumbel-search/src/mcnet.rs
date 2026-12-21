@@ -182,15 +182,34 @@ impl McNet {
     }
 }
 
-/// Evaluator for the search: priors and value both from the net.
+/// Evaluator for the search: priors from the net; value from the net, or
+/// (ablation) from the NNUE with an optional capture-only search, or a mix.
 pub struct McNetEvaluator<'a> {
     pub net: &'a McNet,
+    /// 0 = net value; 1 = NNUE (+ quiescence of `qdepth` plies), tanh(cp / nnue_scale); 2 = mean of both.
+    pub value_mode: u32,
+    pub qdepth: u32,
+    pub nnue_scale: f32,
+}
+
+impl<'a> McNetEvaluator<'a> {
+    pub fn new(net: &'a McNet) -> Self {
+        McNetEvaluator { net, value_mode: 0, qdepth: 0, nnue_scale: 300.0 }
+    }
 }
 
 impl Evaluator for McNetEvaluator<'_> {
     fn evaluate(&self, board: &Board, moves: &[Move]) -> EvalOut {
         let o = self.net.eval(board, moves);
-        EvalOut { logits: o.logits, value: o.wdl[0] - o.wdl[2] }
+        let netv = o.wdl[0] - o.wdl[2];
+        let value = if self.value_mode == 0 {
+            netv
+        } else {
+            let cp = if self.qdepth == 0 { board.evaluate() } else { crate::policy::quiesce(board, -30_000, 30_000, self.qdepth) };
+            let nv = (cp as f32 / self.nnue_scale).tanh();
+            if self.value_mode == 1 { nv } else { 0.5 * (nv + netv) }
+        };
+        EvalOut { logits: o.logits, value }
     }
 }
 
