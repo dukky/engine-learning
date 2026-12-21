@@ -388,7 +388,7 @@ impl Evaluator for McNetEvaluator<'_> {
             };
             PROF_Q_NS.fetch_add(t1.elapsed().as_nanos() as u64, Relaxed);
             let nv = (cp as f32 / self.nnue_scale).tanh();
-            if self.value_mode == 1 { nv } else { 0.5 * (nv + netv) }
+            if self.value_mode == 1 { nv } else { let w = vmix(); w * netv + (1.0 - w) * nv }
         };
         let mut logits = o.logits;
         let cb = check_bonus();
@@ -401,6 +401,12 @@ impl Evaluator for McNetEvaluator<'_> {
         }
         EvalOut { logits, value }
     }
+}
+
+/// Weight of the net value in the mixed value (MCTS_VMIX, default 0.5).
+fn vmix() -> f32 {
+    static W: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *W.get_or_init(|| std::env::var("MCTS_VMIX").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5))
 }
 
 /// Policy logit bonus for checking moves (MCTS_CHECKBONUS, default 1: +38 Elo vs v1 on CI, 0.260 vs 0.220 over 200 games each): the

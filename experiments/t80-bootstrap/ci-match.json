@@ -1,4 +1,5 @@
 {"tc": "10+0.1", "pairs_per_shard": 25, "shards": 4,
  "configs": [
-  {"name": "v1-r3", "opp": "v1", "env": "MCTS_QMODE=1 MCTS_ROOTPUCT=1", "net": "experiments/t80-bootstrap/nets/r3.mcn"}
+  {"name": "v1-r3-vmix07", "opp": "v1", "env": "MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_VMIX=0.7", "net": "experiments/t80-bootstrap/nets/r3.mcn"},
+  {"name": "v1-r3-cpuct25", "opp": "v1", "env": "MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_CPUCT=2.5", "net": "experiments/t80-bootstrap/nets/r3.mcn"}
  ]}
