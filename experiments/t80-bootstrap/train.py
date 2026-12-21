@@ -192,6 +192,7 @@ def main():
     ap.add_argument("--device", default="mps")
     ap.add_argument("--threads", type=int, default=2)
     ap.add_argument("--eval-every", type=int, default=2000)
+    ap.add_argument("--seq", action="store_true", help="train file is pre-shuffled (shuffle.py): read batches in order")
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
     torch.manual_seed(1)
@@ -204,7 +205,12 @@ def main():
     t0 = time.time()
     pls = vls = 0.0
     for step in range(1, args.steps + 1):
-        raw = tr.rows(rng.integers(0, tr.n, args.batch))
+        if args.seq:
+            # pre-shuffled single file: contiguous batches (sequential reads)
+            s0 = ((step - 1) * args.batch) % max(1, tr.n - args.batch)
+            raw = np.array(tr.arrs[0][s0:s0 + args.batch])
+        else:
+            raw = tr.rows(rng.integers(0, tr.n, args.batch))
         x, head, probs, vt, _, _ = decode(raw, args.device, args.lam)
         ploss, vloss, _, _ = losses(net, x, head, probs, vt)
         loss = ploss + args.vweight * vloss
