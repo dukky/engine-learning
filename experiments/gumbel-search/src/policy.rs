@@ -319,13 +319,21 @@ pub fn quiesce(pos: &Board, mut alpha: i32, beta: i32, depth: u32) -> i32 {
 /// position clones and no full legal-move lists.
 pub fn quiesce_fast(pos: &mut Board, alpha: i32, beta: i32, depth: u32) -> i32 {
     let mut bufs: Vec<Vec<Move>> = (0..=depth).map(|_| Vec::with_capacity(32)).collect();
-    qf(pos, alpha, beta, depth, &mut bufs)
+    qf(pos, alpha, beta, depth, &mut bufs, false)
+}
+
+/// [`quiesce_fast`] with pruning: captures that lose material by static
+/// exchange (SEE < 0) are skipped, and so are captures that cannot lift the
+/// score to alpha even if they win their SEE plus a 200 cp margin (delta).
+pub fn quiesce_pruned(pos: &mut Board, alpha: i32, beta: i32, depth: u32) -> i32 {
+    let mut bufs: Vec<Vec<Move>> = (0..=depth).map(|_| Vec::with_capacity(32)).collect();
+    qf(pos, alpha, beta, depth, &mut bufs, true)
 }
 
 /// Quiescence nodes visited (profiling).
 pub static Q_NODES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn qf(pos: &mut Board, mut alpha: i32, beta: i32, depth: u32, bufs: &mut [Vec<Move>]) -> i32 {
+fn qf(pos: &mut Board, mut alpha: i32, beta: i32, depth: u32, bufs: &mut [Vec<Move>], prune: bool) -> i32 {
     Q_NODES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let stand = pos.evaluate();
     if depth == 0 || stand >= beta {
@@ -341,11 +349,18 @@ fn qf(pos: &mut Board, mut alpha: i32, beta: i32, depth: u32, bufs: &mut [Vec<Mo
         .iter()
         .filter(|mv| board.squares[mv.to() as usize].is_some() || mv.is_en_passant())
         .map(|&mv| (board.squares[mv.to() as usize].map_or(100, |p| value_of(p.kind)), mv))
+        .filter(|&(_, mv)| {
+            if !prune {
+                return true;
+            }
+            let g = chesscore::see(board, mv);
+            g >= 0 && stand + g + 200 > alpha
+        })
         .collect();
     caps.sort_by(|a, b| b.0.cmp(&a.0));
     for (_, mv) in caps {
         let undo = pos.make(mv);
-        let score = -qf(pos, -beta, -alpha, depth - 1, rest);
+        let score = -qf(pos, -beta, -alpha, depth - 1, rest, prune);
         pos.unmake(mv, undo);
         if score >= beta {
             return score;

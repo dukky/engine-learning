@@ -5,6 +5,7 @@
 pub mod bitboard;
 pub mod hugemem;
 pub mod movegen;
+pub use movegen::see;
 pub mod tt;
 
 pub mod position;

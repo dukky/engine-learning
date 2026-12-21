@@ -56,6 +56,7 @@ impl Engine {
         let mut eval = McNetEvaluator::new(net);
         eval.value_mode = self.value_mode;
         eval.qdepth = self.qdepth;
+        eval.qprune = envf("MCTS_QPRUNE", 1.0) != 0.0;
         let t = Instant::now();
         let rep = search_with_history(cfg, pos, hist.to_vec(), &eval);
         let ms = t.elapsed().as_secs_f64() * 1000.0;

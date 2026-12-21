@@ -845,3 +845,87 @@ pub(crate) fn square_to_string(sq: u8) -> String {
 pub(crate) fn in_bounds(file: i8, rank: i8) -> bool {
     file >= 0 && file < 8 && rank >= 0 && rank < 8
 }
+
+/// Static exchange evaluation of a capture (centipawns, from the mover's view):
+/// the swap-list sequence of least-valuable recaptures on the target square,
+/// x-rays through the moved pieces. Pins and checks are ignored.
+pub fn see(board: &Board, mv: Move) -> i32 {
+    use crate::bitboard::{bishop_attacks, rook_attacks, KING_ATTACKS, KNIGHT_ATTACKS, PAWN_ATTACKERS};
+    const VAL: [i32; 6] = [100, 320, 330, 500, 900, 20000];
+    let to = mv.to() as usize;
+    let from = mv.from() as usize;
+    let bb = &board.bb;
+    let Some(mover) = board.squares[from] else { return 0 };
+    let mut gain = [0i32; 32];
+    gain[0] = if mv.is_en_passant() { 100 } else { board.squares[to].map_or(0, |p| VAL[crate::bitboard::kind_index(p.kind)]) };
+    if let Some(p) = mv.promotion() {
+        gain[0] += VAL[crate::bitboard::kind_index(p)] - 100;
+    }
+    let mut occ = bb.occ_all() ^ (1u64 << from);
+    if mv.is_en_passant() {
+        let cap = if mover.color == Color::White { to - 8 } else { to + 8 };
+        occ ^= 1u64 << cap;
+    }
+    let mut on_square = mv.promotion().map_or(VAL[crate::bitboard::kind_index(mover.kind)], |p| VAL[crate::bitboard::kind_index(p)]);
+    let mut side = 1 - color_index(mover.color);
+    let mut d = 0usize;
+    loop {
+        let attackers = |c: usize, occ: u64| -> [u64; 6] {
+            [
+                PAWN_ATTACKERS[c][to] & bb.pieces[c][0] & occ,
+                KNIGHT_ATTACKS[to] & bb.pieces[c][1] & occ,
+                bishop_attacks(to, occ) & bb.pieces[c][2] & occ,
+                rook_attacks(to, occ) & bb.pieces[c][3] & occ,
+                (bishop_attacks(to, occ) | rook_attacks(to, occ)) & bb.pieces[c][4] & occ,
+                KING_ATTACKS[to] & bb.pieces[c][5] & occ,
+            ]
+        };
+        let att = attackers(side, occ);
+        let Some(k) = (0..6).find(|&k| att[k] != 0) else { break };
+        d += 1;
+        if d >= 31 {
+            break;
+        }
+        gain[d] = on_square - gain[d - 1];
+        on_square = VAL[k];
+        let bit = att[k] & att[k].wrapping_neg();
+        occ ^= bit;
+        side = 1 - side;
+        if k == 5 {
+            // a king capture is only legal if the square is not defended
+            let opp = attackers(side, occ);
+            if opp.iter().any(|&b| b != 0) {
+                d -= 1;
+            }
+            break;
+        }
+    }
+    while d > 0 {
+        gain[d - 1] = -(-gain[d - 1]).max(gain[d]);
+        d -= 1;
+    }
+    gain[0]
+}
+
+#[cfg(test)]
+mod see_tests {
+    use crate::Position;
+
+    fn see_of(fen: &str, uci: &str) -> i32 {
+        let p = Position::from_fen(fen).unwrap();
+        let mv = p.parse_uci(uci).unwrap();
+        super::see(p.board(), mv)
+    }
+
+    #[test]
+    fn see_basic() {
+        // pawn takes a knight defended by a pawn: +320 - 100
+        assert_eq!(see_of("4k3/8/2p5/3n4/4P3/8/8/4K3 w - - 0 1", "e4d5"), 220);
+        // queen takes a pawn defended by a pawn: -800
+        assert_eq!(see_of("4k3/8/2p5/3p4/8/8/3Q4/4K3 w - - 0 1", "d2d5"), -800);
+        // rook takes an undefended knight
+        assert_eq!(see_of("4k3/8/8/3n4/8/8/8/3RK3 w - - 0 1", "d1d5"), 320);
+        // x-ray: R takes p defended by r, backed by our second rook: 100 - 500 + 500 = +100
+        assert_eq!(see_of("3rk3/8/8/3p4/8/8/3R4/3RK3 w - - 0 1", "d2d5"), 100);
+    }
+}
