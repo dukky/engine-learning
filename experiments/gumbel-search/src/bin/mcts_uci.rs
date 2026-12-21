@@ -118,6 +118,29 @@ fn main() {
         qdepth: envf("MCTS_QDEPTH", 8.0) as u32,
         cache: Default::default(),
     };
+    if args.get(1).map(|s| s.as_str()) == Some("netbench") {
+        let net = eng.net.as_ref().expect("net");
+        let ps: Vec<Position> = BENCH_FENS.iter().map(|f| Position::from_fen_plain(f).unwrap()).collect();
+        let n = 20000;
+        let t = Instant::now();
+        let mut sink = 0f32;
+        for i in 0..n {
+            let p = &ps[i % ps.len()];
+            sink += net.trunk(&gumbel_search::mcnet::features(p))[0];
+        }
+        let tt = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+        println!("trunk {tt:.2} us");
+        if std::env::var("MCTS_L1ONLY").is_ok() { return; }
+        let mv: Vec<Vec<chesscore::Move>> = ps.iter().map(|p| p.legal_moves()).collect();
+        let t = Instant::now();
+        for i in 0..n {
+            let k = i % ps.len();
+            sink += net.eval(&ps[k], &mv[k]).wdl[0];
+        }
+        let te = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+        println!("trunk {tt:.2} us, full eval {te:.2} us (sink {sink})");
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("bench") {
         let sims: u32 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(4000);
         let t = Instant::now();

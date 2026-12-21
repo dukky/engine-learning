@@ -32,6 +32,12 @@ pub struct McNet {
     bv1: Vec<f32>,
     wv2: Vec<f32>, // [32][3]
     bv2: Vec<f32>,
+    /// Quantised layer 2 (MCTS_QUANT, default on): W2 as i8 with a scale per
+    /// output column, layer-1 activations as i16 (clipped at `x_clip`), i32 sums.
+    w2q: Vec<i8>, // [h1][h2]
+    w2s: Vec<f32>, // per output column: dequantisation scale / x scale
+    x_scale: f32,
+    quant: bool,
 }
 
 /// Dot product with 8 independent partial sums (vectorises; a plain
@@ -141,17 +147,55 @@ impl McNet {
                 wp[j * h2 + i] = wp_in[i * N_POL + j];
             }
         }
-        Ok(McNet { h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2 })
+        // per-column i8 scales for W2
+        let mut colmax = vec![0f32; h2];
+        for i in 0..h1 {
+            for j in 0..h2 {
+                colmax[j] = colmax[j].max(w2[i * h2 + j].abs());
+            }
+        }
+        let w2q: Vec<i8> = (0..h1 * h2)
+            .map(|k| {
+                let m = colmax[k % h2].max(1e-12);
+                (w2[k] / m * 127.0).round().clamp(-127.0, 127.0) as i8
+            })
+            .collect();
+        let x_clip = std::env::var("MCTS_XCLIP").ok().and_then(|v| v.parse().ok()).unwrap_or(16.0f32);
+        let x_scale = 32767.0 / x_clip / 64.0; // headroom: up to ~64 * 127 * 512 fits i32
+        let w2s: Vec<f32> = colmax.iter().map(|m| m / 127.0 / x_scale).collect();
+        let quant = std::env::var("MCTS_QUANT").map(|v| v != "0").unwrap_or(false);
+        Ok(McNet { h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2, w2q, w2s, x_scale, quant })
     }
 
     /// Hidden trunk output for a feature list.
-    fn trunk(&self, feats: &[usize]) -> Vec<f32> {
+    pub fn trunk(&self, feats: &[usize]) -> Vec<f32> {
         let mut a = self.b1.clone();
         for &f in feats {
             let row = &self.w1[f * self.h1..(f + 1) * self.h1];
             for (x, w) in a.iter_mut().zip(row) {
                 *x += *w;
             }
+        }
+        if std::env::var("MCTS_L1ONLY").is_ok() {
+            return a;
+        }
+        if self.quant {
+            let mut acc = vec![0i32; self.h2];
+            for (i, &x) in a.iter().enumerate() {
+                if x > 0.0 {
+                    let xq = (x * self.x_scale).min(32767.0) as i32;
+                    let row = &self.w2q[i * self.h2..(i + 1) * self.h2];
+                    for (y, &w) in acc.iter_mut().zip(row) {
+                        *y += xq * w as i32;
+                    }
+                }
+            }
+            return acc
+                .iter()
+                .zip(&self.w2s)
+                .zip(&self.b2)
+                .map(|((&v, &sc), &b)| (v as f32 * sc + b).max(0.0))
+                .collect();
         }
         let mut h = self.b2.clone();
         for (i, &x) in a.iter().enumerate() {
