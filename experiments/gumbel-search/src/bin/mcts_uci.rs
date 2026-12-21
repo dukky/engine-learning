@@ -48,10 +48,11 @@ impl Engine {
             simulations: sims.max(1),
             max_considered: self.considered,
             value_scale: self.vscale,
-            gumbel_scale: self.gscale,
+            gumbel_scale: if envf("MCTS_ROOTPUCT", 0.0) != 0.0 { 0.0 } else { self.gscale },
             seed: hist.len() as u64 + 1,
             full_gumbel_interior: envf("MCTS_PUCT", 1.0) == 0.0,
             cpuct: envf("MCTS_CPUCT", 1.5),
+            root_puct: envf("MCTS_ROOTPUCT", 0.0) != 0.0,
             ..Config::default()
         };
         let mut eval = McNetEvaluator::new(net);

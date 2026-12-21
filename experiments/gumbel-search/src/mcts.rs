@@ -49,6 +49,9 @@ pub struct Config {
     pub full_gumbel_interior: bool,
     /// PUCT exploration constant, only used when `full_gumbel_interior == false`.
     pub cpuct: f32,
+    /// Ablation: PUCT at the root too (no sequential halving); the played move
+    /// is then the most visited.
+    pub root_puct: bool,
 }
 
 impl Default for Config {
@@ -64,6 +67,7 @@ impl Default for Config {
             seed: 1,
             full_gumbel_interior: true,
             cpuct: 1.5,
+            root_puct: false,
         }
     }
 }
@@ -497,7 +501,9 @@ impl Tree {
         let mut node_idx = 0usize;
         loop {
             let gumbels = &self.gumbels;
-            let edge_idx = if node_idx == 0 {
+            let edge_idx = if node_idx == 0 && self.cfg.root_puct {
+                self.pick_puct_edge(0)
+            } else if node_idx == 0 {
                 self.pick_root_edge(gumbels, considered_visit)
             } else if self.cfg.full_gumbel_interior {
                 self.pick_interior_edge(node_idx)
