@@ -234,8 +234,6 @@ impl Edge {
 /// `Node` so that descending the tree touches one cache line per node.
 struct Cold {
     board: Board,
-    /// Legal moves, kept until the node gets its edges.
-    legal: Vec<Move>,
 }
 
 struct Node {
@@ -326,6 +324,12 @@ pub struct Tree {
     nodes: Vec<Node>,
     /// Parallel to `nodes`.
     cold: Vec<Cold>,
+    /// Legal moves of the position that awaits a policy (`load_legal`). Empty
+    /// while a leaf awaits its value from a lazy evaluator: about half the
+    /// leaves are never visited again, so their moves are never generated.
+    legal: Vec<Move>,
+    /// The evaluator gives leaves a value only (seen at the root).
+    lazy: bool,
     rng: Rng,
     leaf_evals: u32,
     start: Instant,
@@ -368,6 +372,8 @@ impl Tree {
             cfg,
             nodes: Vec::new(),
             cold: Vec::new(),
+            legal: Vec::new(),
+            lazy: false,
             rng,
             leaf_evals: 0,
             start: Instant::now(),
@@ -385,6 +391,7 @@ impl Tree {
         };
         if tree.begin_node(root.clone()) {
             tree.root_idx = tree.nodes.len() - 1;
+            tree.load_legal(tree.root_idx);
             tree.pending = Some(Pending::Root);
         } else {
             tree.finished = true;
@@ -453,12 +460,14 @@ impl Tree {
                 }
             }
         }
-        let n_edges = nodes[0].edges.len().max(cold[0].legal.len());
+        let n_edges = if nodes[0].edges.is_empty() { cold[0].board.core().legal_list().len() } else { nodes[0].edges.len() };
         Some(Tree {
             rng: Rng::new(cfg.seed),
             cfg,
             nodes,
             cold,
+            legal: Vec::new(),
+            lazy: old.lazy,
             leaf_evals: 0,
             start: Instant::now(),
             gumbels: vec![0.0; n_edges],
@@ -616,7 +625,8 @@ impl Tree {
         false
     }
 
-    /// The outstanding request: the position and its legal moves.
+    /// The outstanding request: the position and its legal moves (none for the
+    /// value of a leaf under a lazy evaluator).
     pub fn request(&self) -> (&Board, &[Move]) {
         let idx = match &self.pending {
             Some(Pending::Root) => self.root_idx,
@@ -624,7 +634,7 @@ impl Tree {
             Some(Pending::Policy { node, .. }) => *node,
             None => panic!("request without a pending evaluation"),
         };
-        (&self.cold[idx].board, &self.cold[idx].legal)
+        (&self.cold[idx].board, &self.legal)
     }
 
     /// Is the outstanding request for a policy only (answer with `supply_policy`)?
@@ -644,8 +654,9 @@ impl Tree {
         match self.pending.take().expect("supply without a pending request") {
             Pending::Root => {
                 let root = self.root_idx;
+                self.lazy = eval.logits.is_empty();
+                let num_actions = self.legal.len();
                 self.fill_node(root, eval);
-                let num_actions = self.nodes[root].edges.len().max(self.cold[root].legal.len());
                 self.gumbels = (0..num_actions)
                     .map(|_| self.cfg.gumbel_scale * self.rng.gumbel())
                     .collect();
@@ -784,6 +795,9 @@ impl Tree {
         let node = &mut self.nodes[idx];
         node.value = eval.value.clamp(-1.0, 1.0);
         if !eval.logits.is_empty() {
+            if self.legal.is_empty() {
+                self.load_legal(idx); // a cached policy came with the value
+            }
             self.expand(idx, &eval.logits);
         }
     }
@@ -791,9 +805,9 @@ impl Tree {
     /// Create the edges of an evaluated node from its policy logits.
     fn expand(&mut self, idx: usize, logits: &[f32]) {
         if self.cfg.mate1 {
-            let c = &mut self.cold[idx];
-            let checks = chesscore::checking_flags(c.board.core().board(), &c.legal);
-            let mate = (0..c.legal.len()).find(|&i| checks[i] && c.board.play(c.legal[i]).legal_moves_mut().is_empty());
+            let core = self.cold[idx].board.core();
+            let checks = chesscore::checking_flags(core.board(), &self.legal);
+            let mate = (0..self.legal.len()).find(|&i| checks[i] && !core.play(self.legal[i]).has_legal_move());
             if let Some(i) = mate {
                 let mut only = vec![-30.0; logits.len()];
                 only[i] = 0.0;
@@ -808,11 +822,18 @@ impl Tree {
         let temp = self.cfg.ptemp;
         let node = &mut self.nodes[idx];
         let priors = if temp == 1.0 { softmax_shifted(logits) } else { softmax_shifted(&logits.iter().map(|l| l / temp).collect::<Vec<_>>()) };
-        node.edges = std::mem::take(&mut self.cold[idx].legal)
-            .into_iter()
+        node.edges = self
+            .legal
+            .drain(..)
             .zip(priors)
             .map(|(mv, prior)| Edge { mv, prior, visits: 0, value_sum: 0.0, mean: 0.0, pu: prior, child: NO_CHILD, proven: 0 })
             .collect();
+    }
+
+    /// Generate the legal moves of node `idx` for its policy.
+    fn load_legal(&mut self, idx: usize) {
+        self.legal.clear();
+        self.legal.extend_from_slice(&self.cold[idx].board.core().legal_list());
     }
 
     /// Create a node. Returns `true` if it needs an evaluation (the caller must
@@ -821,13 +842,14 @@ impl Tree {
         self.begin_node_rep(board, false)
     }
 
-    fn begin_node_rep(&mut self, mut board: Board, repeated: bool) -> bool {
-        let legal: Vec<Move> = board.legal_moves_mut();
+    fn begin_node_rep(&mut self, board: Board, repeated: bool) -> bool {
+        // mate or stalemate, decided before the draw rules
+        let stuck = !board.core().has_legal_move();
         // The root is searched even if the game could be claimed drawn: a move is
         // still owed when the other side (or the runner) plays on.
-        let draw_by_rule = !legal.is_empty() && !self.nodes.is_empty() && (repeated || board.halfmove_clock() >= 100 || board.insufficient_material());
-        let terminal = legal.is_empty() || draw_by_rule;
-        let value = if legal.is_empty() { terminal_value(&board) } else { 0.0 };
+        let draw_by_rule = !stuck && !self.nodes.is_empty() && (repeated || board.halfmove_clock() >= 100 || board.insufficient_material());
+        let terminal = stuck || draw_by_rule;
+        let value = if stuck { terminal_value(&board) } else { 0.0 };
         self.nodes.push(Node {
             key: board.hash(),
             edges: Vec::new(),
@@ -843,7 +865,7 @@ impl Tree {
             best: 0,
             proven: if terminal && value <= -1.0 { -1 } else { 0 },
         });
-        self.cold.push(Cold { board, legal: if terminal { Vec::new() } else { legal } });
+        self.cold.push(Cold { board });
         !terminal
     }
 
@@ -926,6 +948,7 @@ impl Tree {
         loop {
             if self.nodes[node_idx].edges.is_empty() {
                 // a lazily evaluated node, visited again: it needs its policy now
+                self.load_legal(node_idx);
                 self.pending = Some(Pending::Policy { path, node: node_idx });
                 return true;
             }
@@ -1008,6 +1031,11 @@ impl Tree {
             let child_idx = self.nodes.len() - 1;
             self.nodes[node_idx].edges[edge_idx].child = child_idx as u32;
             if needs_eval {
+                if self.lazy {
+                    self.legal.clear();
+                } else {
+                    self.load_legal(child_idx);
+                }
                 self.pending = Some(Pending::Leaf { path, child: child_idx });
                 return true;
             }
