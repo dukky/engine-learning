@@ -118,6 +118,7 @@ impl Sink {
 /// convert unpack DIR SEED EPOCHS [wide]  packed buckets -> shuffled T80P stream on stdout
 ///                             (wide: 352 bytes, + threat-state nibbles)
 /// convert widen IN.t80p N     first N records with the threat nibbles, on stdout
+/// convert unquiet SIZE < IN   one byte per record: 1 in check, 2 has a winning capture (SIZE 320 or 352)
 /// convert packtest IN.t80p N  round-trip check on the first N records
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -125,6 +126,7 @@ fn main() {
         Some("repack") => return pack::repack(&args[2], &args[3], args[4].parse().unwrap()),
         Some("unpack") => return pack::unpack(&args[2], args[3].parse().unwrap(), args[4].parse().unwrap(), args.get(5).map(|s| s == "wide").unwrap_or(false)),
         Some("widen") => return pack::widen(&args[2], args[3].parse().unwrap()),
+        Some("unquiet") => return pack::unquiet(args[2].parse().unwrap()),
         Some("packtest") => return pack::packtest(&args[2], args[3].parse().unwrap()),
         _ => {}
     }

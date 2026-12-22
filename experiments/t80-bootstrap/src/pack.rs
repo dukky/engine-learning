@@ -238,6 +238,25 @@ pub fn repack(inp: &str, dir: &str, seed: u64) {
     b.close();
 }
 
+/// One byte per record (stdin, `size` bytes each): bit 0 the side to move is in check,
+/// bit 1 it has a capture or promotion that wins material (static exchange > 0).
+pub fn unquiet(size: usize) {
+    let mut f = std::io::BufReader::with_capacity(1 << 22, std::io::stdin().lock());
+    let mut out = BufWriter::with_capacity(1 << 16, std::io::stdout().lock());
+    let mut rec = vec![0u8; size];
+    while f.read_exact(&mut rec).is_ok() {
+        let p = position(&board_of(&rec), rec[32], rec[33]).expect("position");
+        let b = p.board();
+        let wins = p.legal_moves().into_iter().any(|m| {
+            let takes = b.squares[m.to() as usize].is_some() || m.is_en_passant() || m.promotion().is_some();
+            // castling moves the king to an empty square or onto its own rook, never a capture
+            let own = b.squares[m.to() as usize].map_or(false, |q| Some(q.color) == b.squares[m.from() as usize].map(|x| x.color));
+            takes && !own && chesscore::see(b, m) > 0
+        });
+        out.write_all(&[p.is_in_check() as u8 | (wins as u8) << 1]).unwrap();
+    }
+}
+
 /// Add the threat bytes to the first `n` records of a T80P file (stdout).
 pub fn widen(inp: &str, n: usize) {
     let mut f = std::io::BufReader::with_capacity(1 << 22, File::open(inp).unwrap());

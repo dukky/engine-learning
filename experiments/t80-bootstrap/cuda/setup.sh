@@ -7,7 +7,7 @@ free(){ df --output=avail -BG "$PY_DIR" | tail -1 | tr -dc 0-9; }
 [ "$(free)" -ge $((MIN + 5)) ] || { echo "only $(free) GB free, need $((MIN + 5))"; exit 1; }
 get(){ nice -n 19 python3 -m pip install -q --no-cache-dir --no-deps --target "$PY_DIR" --upgrade --index-url https://download.pytorch.org/whl/cu126 "$@"; }
 get torch==2.7.1
-get nvidia-cudnn-cu12==9.5.1.17 nvidia-nccl-cu12==2.26.2 nvidia-cusparselt-cu12==0.6.3 nvidia-cufile-cu12==1.11.1.6
+get nvidia-cuda-cupti-cu12==12.6.80 nvidia-cudnn-cu12==9.5.1.17 nvidia-nccl-cu12==2.26.2 nvidia-cusparselt-cu12==0.6.3 nvidia-cufile-cu12==1.11.1.6
 get numpy sympy mpmath typing_extensions filelock fsspec Jinja2 MarkupSafe networkx setuptools==78.1.0
 rmdir "$PY_DIR.tmp" || true
 PYTHONPATH="$PY_DIR" LD_LIBRARY_PATH="$CUDA_LIB" python3 -c "
