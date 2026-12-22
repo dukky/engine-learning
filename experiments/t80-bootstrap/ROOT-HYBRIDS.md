@@ -34,6 +34,26 @@ Any apparent gain needs a larger paired run with fresh openings. A winning
 policy or MCTS nominee also needs a direct comparison with plain Rustduck
 and a test under the normal game clock before making a strength claim.
 
+### Pilot result
+
+[Run 51103178951](https://github.com/dukky/engine-learning/actions/runs/51103178951)
+completed all four comparisons (eight paired openings each). There were no
+time or illegal-move losses. The observed p95 was 80–82 ms across the arms.
+
+| Candidate vs. control | Wins–draws–losses | Score |
+|---|---:|---:|
+| Rustduck runner-up vs. plain Rustduck | 1–15–0 | 53.1% |
+| Policy challenger vs. Rustduck runner-up | 1–13–2 | 46.9% |
+| MCTS challenger vs. Rustduck runner-up | 0–14–2 | 43.8% |
+| MCTS with Rustduck verification vs. plain MCTS | 11–5–0 | 84.4% |
+
+The three Rustduck-side paired intervals include 50%. The reciprocal arm
+improves on the pilot's MCTS control with search-tree reuse, conversion and
+the internal probe disabled. To establish what MCTS contributes, compare
+the reciprocal arm directly with full-budget Rustduck and the all-Rustduck
+shortlist in fresh games. Also repeat against the ordinary MCTS configuration
+under its normal clock before extrapolating the gain to that engine.
+
 ## Model first, then limited search
 
 Start with p1b as the searchless baseline. Rank all legal moves, play the
