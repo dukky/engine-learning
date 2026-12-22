@@ -254,6 +254,7 @@ pub fn widen(inp: &str, n: usize) {
 }
 
 pub fn unpack(dir: &str, seed: u64, epochs: u64, wide: bool) {
+    let threads = std::env::var("UNPACK_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(1usize).max(1);
     let mut out = BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
     for ep in 0..epochs {
         let mut rng = Rng::new(seed + 1000 * ep);
@@ -277,12 +278,35 @@ pub fn unpack(dir: &str, seed: u64, epochs: u64, wide: bool) {
             for i in (1..offs.len()).rev() {
                 offs.swap(i, rng.below(i + 1));
             }
-            let mut rec = [0u8; 320];
-            for o in offs {
-                let o = o as usize;
-                let p = expand(&data[o + 1..o + 1 + data[o] as usize], &mut rec);
-                if out.write_all(&rec).is_err() || (wide && out.write_all(&threat_nibbles(&p)).is_err()) {
-                    return; // the reader has closed the pipe
+            // expand in parallel, write in order: the stream is the same for any thread count
+            let size = if wide { 352 } else { 320 };
+            for group in offs.chunks(4096 * threads) {
+                let parts: Vec<Vec<u8>> = std::thread::scope(|s| {
+                    let work: Vec<_> = group
+                        .chunks(4096)
+                        .map(|c| {
+                            let data = &data;
+                            s.spawn(move || {
+                                let mut v = Vec::with_capacity(c.len() * size);
+                                let mut rec = [0u8; 320];
+                                for &o in c {
+                                    let o = o as usize;
+                                    let p = expand(&data[o + 1..o + 1 + data[o] as usize], &mut rec);
+                                    v.extend_from_slice(&rec);
+                                    if wide {
+                                        v.extend_from_slice(&threat_nibbles(&p));
+                                    }
+                                }
+                                v
+                            })
+                        })
+                        .collect();
+                    work.into_iter().map(|h| h.join().unwrap()).collect()
+                });
+                for v in parts {
+                    if out.write_all(&v).is_err() {
+                        return; // the reader has closed the pipe
+                    }
                 }
             }
         }
