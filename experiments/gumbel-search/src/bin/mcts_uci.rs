@@ -208,13 +208,14 @@ fn main() {
     }
     if args.get(1).map(|s| s.as_str()) == Some("netbench") {
         let net = eng.net.as_ref().expect("net");
-        let ps: Vec<Position> = BENCH_FENS.iter().map(|f| Position::from_fen_plain(f).unwrap()).collect();
+        // random walks: the trunk keeps recent positions, so a few repeated ones would cost nothing
+        let ps: Vec<Position> = gumbel_search::mcnet::sample_positions(4000);
         let n = 20000;
         let t = Instant::now();
         let mut sink = 0f32;
         for i in 0..n {
             let p = &ps[i % ps.len()];
-            sink += net.trunk(&gumbel_search::mcnet::features(p))[0];
+            sink += net.trunk_first(p);
         }
         let tt = t.elapsed().as_secs_f64() * 1e6 / n as f64;
         println!("trunk {tt:.2} us");

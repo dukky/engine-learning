@@ -8,13 +8,17 @@
 //! from*64+to (queen promotion included) or 4096 + pair*3 + {N,R,B}
 //! for under-promotions. Value: H2 -> 32 -> 3 (win/draw/loss), value = W - L.
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chesscore::{Color, Move, PieceType};
 use chesscore_nnue::Position as Board;
 
+use crate::buf::Buf;
 use crate::mcts::{EvalOut, Evaluator};
+use crate::simd::{self, Codes, Kernel};
 
 pub const N_IN: usize = 772;
 /// Threat inputs: 6 states x 768 piece-squares + 4 castling bits.
@@ -40,22 +44,127 @@ pub struct McNet {
     bv1: Vec<f32>,
     wv2: Vec<f32>, // [32][3]
     bv2: Vec<f32>,
-    /// Quantised layer 2 (MCTS_QUANT, default on): W2 as i8 with a scale per
-    /// output column, layer-1 activations as i16 (clipped at `x_clip`), i32 sums.
-    /// Quantised layer 2 (MCTS_QUANT, see `load`): W2 transposed to
-    /// [h2][h1p] as i8 with a scale per output, layer-1 activations as u8 in
-    /// 0..=127 (x * x_scale, clipped), i32 sums through `simd::dot4`.
-    w2t: Vec<i8>,
-    w2s: Vec<f32>, // per output: 1 / (weight scale * x_scale)
-    h1p: usize,
-    x_scale: f32,
+    /// Quantised trunk (MCTS_QUANT, default on): layer 1 as i16 at scale `s1`
+    /// (chosen so that `max_active` inputs cannot overflow), activations as u8
+    /// in 0..=127 (x * x_scale, clipped), W2 as i8 with a scale per output.
+    /// Hidden units are reordered (`group_units`) and padded to `h1p`; the
+    /// order changes no result.
     quant: bool,
-    kernel: crate::simd::Kernel,
-    /// Quantised layer 1 (with `quant`): W1 and b1 as i16 at scale `s1`
-    /// (chosen so 32 active features cannot overflow).
-    w1q: Vec<i16>,
-    b1q: Vec<i16>,
-    s1: f32,
+    kernel: Kernel,
+    /// Key of this net's scratch space in each thread.
+    id: u64,
+    h1p: usize,
+    h2p: usize,
+    w1q: Buf<i16>, // [input][h1p]
+    b1q: Buf<i16>,
+    /// x_scale / s1: layer-1 sums to activations.
+    k1: f32,
+    /// [group of 4 units][h2p][4], see `simd::layer2`.
+    w2q: Buf<i8>,
+    w2s: Vec<f32>, // per output: 1 / (weight scale * x_scale)
+    b2p: Vec<f32>,
+}
+
+/// Recently evaluated positions kept with their layer-1 sums (per net and
+/// thread). Leaves of one search differ by a few moves, so the nearest of
+/// them is on average 9 changed rows away, a fresh sum 22 (p1, 22 Dec 2026).
+const CACHE: usize = 64;
+
+struct Scratch {
+    codes: Vec<Codes>,
+    occ: Vec<u64>,
+    castling: [u8; CACHE],
+    /// Layer-1 sums of the entries, and one spare row: the next result.
+    acc: Buf<i16>,
+    /// Row of `acc` of each entry; the last one is the spare.
+    row: [usize; CACHE + 1],
+    next: usize,
+    x: Buf<u8>,
+    nnz: Vec<u32>,
+    h: Buf<f32>,
+}
+
+impl Scratch {
+    /// Every entry starts as the empty board: no inputs, sums = bias.
+    fn new(net: &McNet) -> Self {
+        let mut acc = Buf::zeroed((CACHE + 1) * net.h1p);
+        for r in acc.chunks_exact_mut(net.h1p) {
+            r.copy_from_slice(&net.b1q);
+        }
+        Scratch {
+            codes: vec![Codes([0; 64]); CACHE],
+            occ: vec![0; CACHE],
+            castling: [0; CACHE],
+            acc,
+            row: std::array::from_fn(|i| i),
+            next: 0,
+            x: Buf::zeroed(net.h1p),
+            nnz: vec![0; net.h1p / 4 + 16],
+            h: Buf::zeroed(net.h2p),
+        }
+    }
+}
+
+thread_local! {
+    static SCRATCH: RefCell<Vec<(u64, Box<Scratch>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// An order of the hidden units that puts units active together into the same
+/// group of four, so that fewer groups are nonzero. `on[u]` = the sample
+/// positions in which unit u is active, as bits. Greedy: from the most active
+/// unit down, each group takes the three units that widen it least.
+fn group_units(on: &[Vec<u64>]) -> Vec<usize> {
+    let count = |v: &[u64]| v.iter().map(|x| x.count_ones()).sum::<u32>() as i32;
+    let n: Vec<i32> = on.iter().map(|v| count(v)).collect();
+    let mut left: Vec<usize> = (0..on.len()).collect();
+    left.sort_by_key(|&u| std::cmp::Reverse(n[u]));
+    let mut order = Vec::with_capacity(on.len());
+    while !left.is_empty() {
+        let first = left.remove(0);
+        order.push(first);
+        let mut any = on[first].clone();
+        for _ in 0..3.min(left.len()) {
+            let cost = |u: usize| 2 * any.iter().zip(&on[u]).map(|(a, b)| (!a & b).count_ones()).sum::<u32>() as i32 - n[u];
+            let (i, _) = left.iter().enumerate().map(|(i, &u)| (i, cost(u))).min_by_key(|&(_, c)| c).unwrap();
+            let u = left.remove(i);
+            order.push(u);
+            any.iter_mut().zip(&on[u]).for_each(|(a, b)| *a |= b);
+        }
+    }
+    order
+}
+
+/// Positions for `group_units`: random games from a few openings and
+/// middlegames (search leaves are full of such random moves).
+pub fn sample_positions(n: usize) -> Vec<Board> {
+    const FROM: [&str; 6] = [
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4",
+        "r2q1rk1/pp2bppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R2Q1RK1 w - - 0 10",
+        "2r2rk1/1bqnbppp/pp1ppn2/8/2PNP3/1PN1BP2/P2Q2PP/2RR1BK1 w - - 0 15",
+        "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10",
+        "4rrk1/pp1n3p/3q2pQ/2p1pb2/2PP4/2P3N1/P2B2PP/4RRK1 b - - 7 19",
+    ];
+    let mut s = 0x9E3779B97F4A7C15u64;
+    let mut out = Vec::with_capacity(n);
+    let mut game = 0;
+    while out.len() < n {
+        let mut p = Board::from_fen_plain(FROM[game % FROM.len()]).expect("sample position");
+        game += 1;
+        for _ in 0..8 {
+            let moves = p.legal_moves();
+            if moves.is_empty() {
+                break;
+            }
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            p = p.play(moves[(s % moves.len() as u64) as usize]);
+            out.push(p.clone());
+        }
+    }
+    out.truncate(n);
+    out
 }
 
 /// Dot product with 8 independent partial sums (vectorises; a plain
@@ -147,14 +256,113 @@ impl McNet {
         if self.threat { threat_features(board) } else { features(board) }
     }
 
+    /// The position as codes for the quantised trunk: 1 + input / 64 on each
+    /// occupied square of the side-to-move frame, and the castling inputs as
+    /// four bits.
+    fn codes(&self, board: &Board) -> (Codes, u8) {
+        let b = board.core().board();
+        let black = board.side_to_move() == Color::Black;
+        let flip = if black { 56 } else { 0 };
+        let st = if self.threat { chesscore::threat_states(b) } else { [0; 64] };
+        let mut c = Codes([0; 64]);
+        for (side, kinds) in b.bb.pieces.iter().enumerate() {
+            let them = (side == 1) != black;
+            for (kind, &bits) in kinds.iter().enumerate() {
+                let base = 1 + (them as usize * 6 + kind) as u8;
+                let mut m = bits;
+                while m != 0 {
+                    let s = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    c.0[s ^ flip] = base + 12 * st[s];
+                }
+            }
+        }
+        let r = b.castling_rights();
+        (c, if black { r >> 2 | (r & 3) << 2 } else { r })
+    }
+
+    /// Run `f` on the trunk output of `board`.
+    fn with_trunk<T>(&self, board: &Board, f: impl FnOnce(&[f32]) -> T) -> T {
+        if !self.quant {
+            return f(&self.trunk(&self.inputs(board)));
+        }
+        let (codes, castling) = self.codes(board);
+        let occ = board.core().board().bb.occ_all();
+        let occ = if board.side_to_move() == Color::Black { occ.swap_bytes() } else { occ };
+        if (occ.count_ones() + castling.count_ones()) as usize > self.max_active {
+            // the layer-1 sums could overflow
+            return f(&self.trunk(&self.inputs(board)));
+        }
+        SCRATCH.with_borrow_mut(|all| {
+            let i = all.iter().position(|(id, _)| *id == self.id).unwrap_or_else(|| {
+                all.push((self.id, Box::new(Scratch::new(self))));
+                all.len() - 1
+            });
+            let s = &mut *all[i].1;
+            self.trunk_cached(s, &codes, occ, castling);
+            f(&s.h[..self.h2])
+        })
+    }
+
+    /// Quantised trunk from the nearest cached position; the result replaces
+    /// the oldest entry. Output in `s.h`.
+    fn trunk_cached(&self, s: &mut Scratch, codes: &Codes, occ: u64, castling: u8) {
+        let (near, mut diff) = simd::nearest(self.kernel, codes, occ, &s.codes, &s.occ);
+        let (mut adds, mut subs) = ([0u16; 68], [0u16; 68]);
+        let (mut na, mut ns) = (0, 0);
+        let old = &s.codes[near];
+        while diff != 0 {
+            let sq = diff.trailing_zeros() as usize;
+            diff &= diff - 1;
+            // an empty square (code 0) writes a value that is not counted
+            adds[na] = (codes.0[sq] as u16).wrapping_sub(1).wrapping_mul(64).wrapping_add(sq as u16);
+            na += (codes.0[sq] != 0) as usize;
+            subs[ns] = (old.0[sq] as u16).wrapping_sub(1).wrapping_mul(64).wrapping_add(sq as u16);
+            ns += (old.0[sq] != 0) as usize;
+        }
+        let first = if self.threat { N_IN_THREAT } else { N_IN } as u16 - 4;
+        let was = s.castling[near];
+        for i in 0..4 {
+            if (castling & !was) >> i & 1 != 0 {
+                adds[na] = first + i;
+                na += 1;
+            }
+            if (was & !castling) >> i & 1 != 0 {
+                subs[ns] = first + i;
+                ns += 1;
+            }
+        }
+        let n = self.h1p;
+        let (from, to) = (s.row[near], s.row[CACHE]);
+        debug_assert!(from != to);
+        let (lo, hi) = s.acc.split_at_mut(from.max(to) * n);
+        let (src, dst) = if from < to { (&lo[from * n..][..n], &mut hi[..n]) } else { (&hi[..n], &mut lo[to * n..][..n]) };
+        let c = simd::update(self.kernel, dst, src, &self.w1q, &adds[..na], &subs[..ns], self.k1, &mut s.x, &mut s.nnz);
+        simd::layer2(self.kernel, &s.x, &s.nnz[..c], &self.w2q, &self.w2s, &self.b2p, &mut s.h);
+        let e = s.next;
+        s.next = (e + 1) % CACHE;
+        s.row.swap(e, CACHE);
+        (s.codes[e], s.occ[e], s.castling[e]) = (*codes, occ, castling);
+    }
+
+    /// First output of the trunk (timing).
+    pub fn trunk_first(&self, board: &Board) -> f32 {
+        self.with_trunk(board, |h| h[0])
+    }
+
     /// Policy logits only (`moves` order).
     pub fn policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
-        self.policy_head(&self.trunk(&self.inputs(board)), board, moves)
+        self.with_trunk(board, |h| self.policy_head(h, board, moves))
+    }
+
+    /// Win, draw and loss probabilities.
+    pub fn wdl(&self, board: &Board) -> [f32; 3] {
+        self.with_trunk(board, |h| self.value_head(h))
     }
 
     /// Value only: W - L.
     pub fn value(&self, board: &Board) -> f32 {
-        let w = self.value_head(&self.trunk(&self.inputs(board)));
+        let w = self.wdl(board);
         w[0] - w[2]
     }
 
@@ -208,47 +416,85 @@ impl McNet {
                 wp[j * h2 + i] = wp_in[i * npol + j];
             }
         }
-        // per-output i8 scales for W2, transposed and padded to 32 inputs
-        let h1p = h1.div_ceil(32) * 32;
-        let mut w2t = vec![0i8; h2 * h1p];
-        let mut w2s = vec![0f32; h2];
         let x_clip = std::env::var("MCTS_XCLIP").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0f32);
-        let x_scale = 127.0 / x_clip;
-        for j in 0..h2 {
-            let m = (0..h1).map(|i| w2[i * h2 + j].abs()).fold(1e-12f32, f32::max);
-            for i in 0..h1 {
-                w2t[j * h1p + i] = (w2[i * h2 + j] / m * 127.0).round().clamp(-127.0, 127.0) as i8;
-            }
-            w2s[j] = m / 127.0 / x_scale;
-        }
-        let quant = std::env::var("MCTS_QUANT").map(|v| v != "0").unwrap_or(true);
-        let kernel = crate::simd::detect();
-        let mw = w1.iter().fold(0f32, |m, &x| m.max(x.abs()));
-        let mb = b1.iter().fold(0f32, |m, &x| m.max(x.abs()));
-        let s1 = (32000.0 / (mb + max_active as f32 * mw).max(1e-6)).min(1024.0);
-        let w1q: Vec<i16> = w1.iter().map(|&x| (x * s1).round() as i16).collect();
-        let b1q: Vec<i16> = b1.iter().map(|&x| (x * s1).round() as i16).collect();
-        Ok(McNet { threat, has_policy, has_value, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2, w2t, w2s, h1p, x_scale, quant, kernel, w1q, b1q, s1 })
+        let mut net = McNet {
+            threat, has_policy, has_value, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
+            quant: std::env::var("MCTS_QUANT").map(|v| v != "0").unwrap_or(true),
+            kernel: simd::detect(),
+            id: 0,
+            h1p: h1.div_ceil(64) * 64,
+            h2p: h2.div_ceil(16) * 16,
+            w1q: Buf::zeroed(0),
+            b1q: Buf::zeroed(0),
+            k1: 0.0,
+            w2q: Buf::zeroed(0),
+            w2s: Vec::new(),
+            b2p: Vec::new(),
+        };
+        net.quantise(127.0 / x_clip);
+        Ok(net)
     }
 
-    /// Hidden trunk output for a feature list.
-    /// Quantised layer 2 from u8 activations.
-    fn layer2_q(&self, xq: &[u8]) -> Vec<f32> {
-        let mut h = vec![0f32; self.h2];
-        let n = self.h1p;
-        for j in (0..self.h2).step_by(4) {
-            let w = [
-                &self.w2t[j * n..(j + 1) * n],
-                &self.w2t[(j + 1) * n..(j + 2) * n],
-                &self.w2t[(j + 2) * n..(j + 3) * n],
-                &self.w2t[(j + 3) * n..(j + 4) * n],
-            ];
-            let d = crate::simd::dot4(self.kernel, xq, w);
-            for k in 0..4 {
-                h[j + k] = (d[k] as f32 * self.w2s[j + k] + self.b2[j + k]).max(0.0);
+    /// Build the quantised trunk from the float weights.
+    fn quantise(&mut self, x_scale: f32) {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let (h1, h2, n, m) = (self.h1, self.h2, self.h1p, self.h2p);
+        let samples = sample_positions(if self.quant { 512 } else { 0 });
+        let mut on = vec![vec![0u64; samples.len().div_ceil(64)]; h1];
+        for (i, p) in samples.iter().enumerate() {
+            for (u, x) in self.layer1(&self.inputs(p)).iter().enumerate() {
+                on[u][i / 64] |= ((*x * x_scale >= 0.5) as u64) << (i % 64);
             }
         }
-        h
+        let order = group_units(&on);
+        let top = |v: &[f32]| v.iter().fold(0f32, |m, &x| m.max(x.abs()));
+        let s1 = (32000.0 / (top(&self.b1) + self.max_active as f32 * top(&self.w1)).max(1e-6)).min(1024.0);
+        self.k1 = x_scale / s1;
+        self.w1q = Buf::zeroed(self.w1.len() / h1 * n);
+        self.b1q = Buf::zeroed(n);
+        for (to, &u) in order.iter().enumerate() {
+            self.b1q[to] = (self.b1[u] * s1).round() as i16;
+        }
+        for (row, src) in self.w1q.chunks_exact_mut(n).zip(self.w1.chunks_exact(h1)) {
+            for (to, &u) in order.iter().enumerate() {
+                row[to] = (src[u] * s1).round() as i16;
+            }
+        }
+        self.w2q = Buf::zeroed(n * m);
+        self.w2s = vec![0.0; m];
+        self.b2p = self.b2.clone();
+        self.b2p.resize(m, 0.0);
+        for j in 0..h2 {
+            let top = (0..h1).map(|i| self.w2[i * h2 + j].abs()).fold(1e-12f32, f32::max);
+            for (to, &u) in order.iter().enumerate() {
+                self.w2q[(to / 4 * m + j) * 4 + to % 4] = (self.w2[u * h2 + j] / top * 127.0).round().clamp(-127.0, 127.0) as i8;
+            }
+            self.w2s[j] = top / 127.0 / x_scale;
+        }
+    }
+
+    /// Use kernel `k` from now on (tests).
+    pub fn set_kernel(&mut self, k: Kernel) {
+        self.kernel = k;
+    }
+
+    /// `trunk` with the quantised weights, in plain code and from scratch:
+    /// what the kernels and the cache must reproduce exactly.
+    pub fn trunk_reference(&self, feats: &[usize]) -> Vec<f32> {
+        let n = self.h1p;
+        let x: Vec<i32> = (0..n)
+            .map(|i| {
+                let a = feats.iter().fold(self.b1q[i], |a, &f| a.wrapping_add(self.w1q[f * n + i]));
+                (a as f32 * self.k1 + 0.5).clamp(0.0, 127.0) as i32
+            })
+            .collect();
+        (0..self.h2)
+            .map(|j| {
+                let s: i32 = (0..n).map(|i| x[i] * self.w2q[(i / 4 * self.h2p + j) * 4 + i % 4] as i32).sum();
+                (s as f32 * self.w2s[j] + self.b2[j]).max(0.0)
+            })
+            .collect()
     }
 
     /// Switch the quantised layer 2 on or off (parity tests).
@@ -267,41 +513,14 @@ impl McNet {
         a.iter().map(|x| x.max(0.0)).collect()
     }
 
+    /// Hidden trunk output for a feature list, in f32.
     pub fn trunk(&self, feats: &[usize]) -> Vec<f32> {
-        if self.quant && self.h2 % 4 == 0 && feats.len() <= self.max_active {
-            thread_local! {
-                static BUF: std::cell::RefCell<(Vec<i16>, Vec<u8>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
-            }
-            return BUF.with_borrow_mut(|(acc, xq)| {
-            acc.clear();
-            acc.extend_from_slice(&self.b1q);
-            for &f in feats {
-                for (x, w) in acc.iter_mut().zip(&self.w1q[f * self.h1..(f + 1) * self.h1]) {
-                    *x = x.wrapping_add(*w);
-                }
-            }
-            let k = self.x_scale / self.s1;
-            xq.clear();
-            xq.resize(self.h1p, 0);
-            for (q, &x) in xq.iter_mut().zip(acc.iter()) {
-                *q = (x as f32 * k + 0.5).clamp(0.0, 127.0) as u8;
-            }
-            self.layer2_q(xq)
-            });
-        }
         let mut a = self.b1.clone();
         for &f in feats {
             let row = &self.w1[f * self.h1..(f + 1) * self.h1];
             for (x, w) in a.iter_mut().zip(row) {
                 *x += *w;
             }
-        }
-        if self.quant && self.h2 % 4 == 0 {
-            let mut xq = vec![0u8; self.h1p];
-            for (q, &x) in xq.iter_mut().zip(&a) {
-                *q = (x * self.x_scale + 0.5).clamp(0.0, 127.0) as u8;
-            }
-            return self.layer2_q(&xq);
         }
         // Register-blocked layer 2: active inputs gathered once, then each
         // 32-wide block of outputs accumulates over them in registers.
@@ -343,10 +562,10 @@ impl McNet {
     }
 
     pub fn eval(&self, board: &Board, moves: &[Move]) -> NetOut {
-        let h = self.trunk(&self.inputs(board));
-        let logits = if self.has_policy { self.policy_head(&h, board, moves) } else { vec![0.0; moves.len()] };
-        let wdl = if self.has_value { self.value_head(&h) } else { [0.0, 1.0, 0.0] };
-        NetOut { logits, wdl }
+        self.with_trunk(board, |h| NetOut {
+            logits: if self.has_policy { self.policy_head(h, board, moves) } else { vec![0.0; moves.len()] },
+            wdl: if self.has_value { self.value_head(h) } else { [0.0, 1.0, 0.0] },
+        })
     }
 
     fn value_head(&self, h: &[f32]) -> [f32; 3] {
@@ -407,7 +626,7 @@ impl Evaluator for McNetEvaluator<'_> {
         use std::sync::atomic::Ordering::Relaxed;
         let t0 = std::time::Instant::now();
         let o = match self.vnet {
-            Some(v) => NetOut { logits: Vec::new(), wdl: v.value_head(&v.trunk(&v.inputs(board))) },
+            Some(v) => NetOut { logits: Vec::new(), wdl: v.wdl(board) },
             None => self.net.eval(board, moves),
         };
         let t1 = std::time::Instant::now();
@@ -573,5 +792,66 @@ impl Evaluator for CachedEval<'_> {
             e.logits = l.clone();
         }
         l
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A net file with random weights of realistic size.
+    fn random_net(threat: bool, h1: usize, h2: usize) -> McNet {
+        let mut s = 0x2545F4914F6CDD1Du64;
+        let mut rnd = |scale: f32| {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            ((s % 20001) as f32 / 10000.0 - 1.0) * scale
+        };
+        let mut d = b"MCNET2\0\0".to_vec();
+        for v in [threat as u32, 3, h1 as u32, h2 as u32] {
+            d.extend(v.to_le_bytes());
+        }
+        let n_in = if threat { N_IN_THREAT } else { N_IN };
+        for (n, scale) in [(n_in * h1, 0.2), (h1, 0.3), (h1 * h2, 0.1), (h2, 0.2), (h2 * N_POL, 0.1), (N_POL, 0.1), (h2 * 32, 0.1), (32, 0.1), (96, 0.3), (3, 0.1)] {
+            for _ in 0..n {
+                d.extend(rnd(scale).to_le_bytes());
+            }
+        }
+        let p = std::env::temp_dir().join(format!("mcnet-test-{}-{threat}-{h1}-{h2}.mcn", std::process::id()));
+        std::fs::write(&p, d).unwrap();
+        let net = McNet::load(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        net
+    }
+
+    /// The cached trunk equals a plain computation from scratch, bit for bit,
+    /// for every kernel, over random games (with castling, promotions, both
+    /// sides to move) and jumps between them.
+    #[test]
+    fn cached_trunk_matches_reference() {
+        for (threat, h1, h2) in [(true, 256, 32), (false, 192, 64), (true, 100, 40)] {
+            let mut net = random_net(threat, h1, h2);
+            for k in simd::available() {
+                net.set_kernel(k);
+                // a fresh id: this kernel starts from an empty cache
+                net.id += 1000;
+                let mut some_on = 0;
+                for (i, p) in sample_positions(600).iter().enumerate() {
+                    let feats = net.inputs(p);
+                    let (codes, castling) = net.codes(p);
+                    let mut from_codes: Vec<usize> = (0..64).filter(|&s| codes.0[s] != 0).map(|s| (codes.0[s] as usize - 1) * 64 + s).collect();
+                    from_codes.extend((0..4).filter(|b| castling >> b & 1 != 0).map(|b| if threat { N_IN_THREAT } else { N_IN } - 4 + b));
+                    let mut sorted = feats.clone();
+                    sorted.sort();
+                    from_codes.sort();
+                    assert_eq!(sorted, from_codes);
+                    let want = net.trunk_reference(&feats);
+                    some_on += want.iter().filter(|x| **x > 0.0).count();
+                    net.with_trunk(p, |h| assert!(h == &want[..], "{k:?} {threat} {h1}/{h2} position {i}"));
+                }
+                assert!(some_on > 1000);
+            }
+        }
     }
 }
