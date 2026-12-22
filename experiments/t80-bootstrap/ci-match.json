@@ -3,29 +3,88 @@
  "pairs_per_shard": 25,
  "configs": [
   {
-   "opp": "mcts",
+   "name": "q13-mcts-reckless-0.4.0",
+   "opp": "anchor",
+   "anchor": "reckless-0.4.0",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309",
    "net": "experiments/t80-bootstrap/nets/p1b.mcn",
-   "b_net": "experiments/t80-bootstrap/nets/p1b.mcn",
-   "openings": "openings-c.txt",
    "a_nnue": "cc39ca13",
-   "name": "q11-probe",
-   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_PROBE=0.5",
-   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309",
    "b_nnue": "cc39ca13",
-   "shards": 24,
-   "skip": 2100
+   "shards": 2,
+   "skip": 1600,
+   "openings": "openings-b.txt"
   },
   {
-   "opp": "mcts",
-   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
-   "b_net": "experiments/t80-bootstrap/nets/p1b.mcn",
-   "openings": "openings-c.txt",
-   "a_nnue": "cc39ca13",
-   "name": "q12-newnnue-resolved",
+   "name": "q13-mcts-inanis-1.4.0",
+   "opp": "anchor",
+   "anchor": "inanis-1.4.0",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309",
-   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1",
-   "shards": 22,
-   "skip": 2700
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
+   "a_nnue": "cc39ca13",
+   "b_nnue": "cc39ca13",
+   "shards": 2,
+   "skip": 1600,
+   "openings": "openings-b.txt"
+  },
+  {
+   "name": "q13-mcts-viridithas-4.0.0",
+   "opp": "anchor",
+   "anchor": "viridithas-4.0.0",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
+   "a_nnue": "cc39ca13",
+   "b_nnue": "cc39ca13",
+   "shards": 2,
+   "skip": 1600,
+   "openings": "openings-b.txt"
+  },
+  {
+   "name": "q13-mcts-stash-28.0",
+   "opp": "anchor",
+   "anchor": "stash-28.0",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
+   "a_nnue": "cc39ca13",
+   "b_nnue": "cc39ca13",
+   "shards": 2,
+   "skip": 1600,
+   "openings": "openings-b.txt"
+  },
+  {
+   "name": "q13-mcts-stash-30.0",
+   "opp": "anchor",
+   "anchor": "stash-30.0",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
+   "a_nnue": "cc39ca13",
+   "b_nnue": "cc39ca13",
+   "shards": 2,
+   "skip": 1600,
+   "openings": "openings-b.txt"
+  },
+  {
+   "name": "q13-mcts-stash-31.0",
+   "opp": "anchor",
+   "anchor": "stash-31.0",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
+   "a_nnue": "cc39ca13",
+   "b_nnue": "cc39ca13",
+   "shards": 2,
+   "skip": 1600,
+   "openings": "openings-b.txt"
+  },
+  {
+   "name": "q13-mcts-stash-33.0",
+   "opp": "anchor",
+   "anchor": "stash-33.0",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
+   "a_nnue": "cc39ca13",
+   "b_nnue": "cc39ca13",
+   "shards": 2,
+   "skip": 1600,
+   "openings": "openings-b.txt"
   }
  ]
 }

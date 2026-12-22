@@ -26,7 +26,8 @@ cost; question 3). The numbers below were measured with p1. Read them with their
   Rustduck NNUE file, which makes up 65% of our leaf value.
 
 Adopted since that rating, each at 10+0.1 on fresh openings: Rustduck's newer NNUE cc39ca13 (+15 [+6, +25], question 5) and the NNUE judging
-the position after the best capture line (`MCTS_NRESOLVE=1`, +17 [+7, +27], question 8). Whether the two add up: question 12.
+the position after the best capture line (`MCTS_NRESOLVE=1`, +17 [+7, +27], question 8). Together the newer NNUE is worth +8 [-2, +17] (question 12), so do not
+add the two figures; the rating of question 13 gives the total.
 
 Run it with `MCTS_NET=nets/p1b.mcn MCTS_VNET=nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 mcts_uci`, built with
 `chesscore-nnue/net/nnue.bin` from Rustduck cc39ca13 (md5 3eb4bf08f6136d78f61c6a3077b9324e; the scale belongs to that net).
@@ -39,8 +40,8 @@ merged), and the plan for our own main evaluation net, to replace Rustduck's NNU
 
 Parked, one line each on how to resume (branches of this repository):
 
-- **Tactical probe** (`mcts-probe`, 9c5a12b, `MCTS_PROBE`; `MCTS_PROBEEVAL` picks its evaluation): a small alpha-beta beside the tree; 945a173: on 61 held-out
-  positions from lost games 2 -> 24 good moves; needs Rustduck's NNUE; overruns its time target by ~14 ms. Resume: fix the time, review, then 1,200 games.
+- **Tactical probe** (`MCTS_PROBE`, branch `mcts-probe`): closed. +5 Elo [-6, +15] over 1,200 timed games (question 11). It will be removed from the code. First
+  thing to try if it is ever resumed: resetting the priors it raises at every move.
 - **Mate in one at expansion** (`mcts-search`, `MCTS_MATE1`): correct on 18,400 hits and 19,558 non-hits. Resume: measure its cost on the
   desktop; take it if under 1%.
 - **Loss ledger** (done, `mcts-probe`, `match/ledger/`): of 100 lost games 55 value errors, 19 too few simulations, 11 policy misses, 15 other; an alpha-beta sees
