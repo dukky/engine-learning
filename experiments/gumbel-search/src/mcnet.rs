@@ -1133,6 +1133,51 @@ mod tests {
         assert_eq!(value("k3r3/8/8/8/8/8/5PPP/4R1K1 b - - 0 1"), 1.0, "the same for Black");
     }
 
+    /// Review tool: RV_FENS (one FEN a line) in, RV_OUT out: a line of
+    /// `fen | captures | gain | end fen | resolved | leaf | leaf+gain | mix | today's mix`.
+    /// One evaluator and one cache serve all positions; the resolved value must
+    /// equal an NNUE built from the end position's FEN.
+    #[test]
+    #[ignore]
+    fn review_resolved_lines() {
+        use std::io::Write;
+        let nets = std::env::var("RV_NETS").unwrap();
+        let (p, v) = (McNet::load(format!("{nets}/p1b.mcn")).unwrap(), McNet::load(format!("{nets}/v1.mcn")).unwrap());
+        let mk = |mode, on| {
+            let mut e = McNetEvaluator::new(&p);
+            (e.vnet, e.qdepth, e.qmode, e.value_mode, e.nresolve) = (Some(&v), 8, 1, mode, on);
+            e
+        };
+        let (alone, mix, old, old_mix) = (mk(1, true), mk(2, true), mk(1, false), mk(2, false));
+        let cache = RefCell::new(EvalCache::default());
+        let cached = CachedEval { inner: &mix, cache: &cache, cap: 5000 };
+        let mut out = std::io::BufWriter::new(fs::File::create(std::env::var("RV_OUT").unwrap()).unwrap());
+        for fen in fs::read_to_string(std::env::var("RV_FENS").unwrap()).unwrap().lines() {
+            let b = Board::from_fen_plain(fen).unwrap();
+            let moves = b.legal_moves();
+            let (gain, line) = crate::policy::material_line(b.core(), 8);
+            let end = line.iter().fold(*b.core(), |q, &mv| q.play(mv));
+            let end = Board::from_core_plain(end).to_fen();
+            let mut fresh = Board::from_fen(&end).unwrap();
+            let cp = fresh.evaluate();
+            let sign = if line.len() % 2 == 1 { -1.0 } else { 1.0 };
+            let r = alone.evaluate(&b, &moves).value;
+            // only a line can end the game: a leaf that is over is never evaluated
+            if line.is_empty() || exact_value(fresh.core()).is_none() {
+                assert_eq!(r, sign * (cp as f32 / 300.0).tanh(), "{fen}");
+            }
+            let m = mix.evaluate(&b, &moves).value;
+            let w = v.wdl(&b);
+            assert!((m - (0.35 * (w[0] - w[2]) + 0.65 * r)).abs() < 1e-6, "{fen}");
+            for _ in 0..2 {
+                assert_eq!(cached.evaluate(&b, &moves).value, m, "{fen}");
+            }
+            let leaf = (Board::from_fen(fen).unwrap().evaluate() as f32 / 300.0).tanh();
+            let caps: Vec<String> = line.iter().map(|&mv| Board::uci(mv)).collect();
+            writeln!(out, "{fen}|{}|{gain}|{end}|{r}|{leaf}|{}|{m}|{}", caps.join(" "), old.evaluate(&b, &moves).value, old_mix.evaluate(&b, &moves).value).unwrap();
+        }
+    }
+
     /// The cached trunk equals a plain computation from scratch, bit for bit,
     /// for every kernel, over random games (with castling, promotions, both
     /// sides to move) and jumps between them.
