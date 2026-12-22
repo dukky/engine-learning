@@ -6,5 +6,4 @@ pub mod endgame;
 pub mod mcnet;
 pub mod mcts;
 pub mod policy;
-pub mod probe;
 pub mod simd;

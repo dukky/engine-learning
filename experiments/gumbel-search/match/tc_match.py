@@ -7,7 +7,7 @@ in the command's environment (e.g. MCTS_NET=..), so no setoption is sent.
 
 usage: tc_match.py --a CMD --b CMD --tc 10+0.1 --openings FILE --pairs 100 --concurrency 2 --jsonl out
 """
-import argparse, json, math, random, shlex, subprocess, time
+import argparse, json, math, random, shlex, subprocess, threading, time
 from multiprocessing import Pool
 
 import chess
@@ -19,18 +19,36 @@ class Uci:
     def __init__(self, cmd):
         self.p = subprocess.Popen(shlex.split(cmd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, text=True, bufsize=1)
+        self.hung = False
         self.send("uci"); self.wait("uciok"); self.send("isready"); self.wait("readyok")
 
     def send(self, line):
         self.p.stdin.write(line + "\n"); self.p.stdin.flush()
 
-    def wait(self, prefix):
-        for line in self.p.stdout:
-            if line.startswith(prefix):
-                return line
-        raise RuntimeError("engine exited")
+    def wait(self, prefix, limit=120):
+        """The line that starts with `prefix`, or None if the engine is silent for `limit` seconds (it is killed then)."""
+        timer = threading.Timer(limit, self.kill_hung)
+        timer.start()
+        try:
+            for line in self.p.stdout:
+                if "works with one thread only" in line:
+                    raise RuntimeError(f"not the threads asked for: {line.strip()}")
+                if line.startswith(prefix):
+                    return line
+        finally:
+            timer.cancel()
+        if self.hung and prefix == "bestmove":
+            return None
+        raise RuntimeError(f"no {prefix}: engine " + ("hung" if self.hung else "exited"))
+
+    def kill_hung(self):
+        self.hung = True
+        self.p.kill()
 
     def close(self):
+        if self.hung:  # killed already
+            self.p.wait()
+            return
         try:
             self.send("quit"); self.p.wait(timeout=5)
         except Exception:
@@ -66,7 +84,11 @@ def play(job):
             e.send(f"go nodes {nodes if e is ea else nodes_b}")
         else:
             e.send(f"go wtime {int(clock[chess.WHITE]*1000)} btime {int(clock[chess.BLACK]*1000)} winc {int(inc*1000)} binc {int(inc*1000)}")
-        line = e.wait("bestmove")
+        # a hung engine loses the game: with a clock 30 s after its flag, with fixed nodes after 10 minutes
+        line = e.wait("bestmove", 600 if nodes else clock[board.turn] + grace + 30)
+        if line is None:
+            print(f"HUNG: {'A' if e is ea else 'B'} after {len(moves)} plies: position {start} moves {' '.join(moves)}", flush=True)
+            res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), "hung"; break
         used = time.perf_counter() - t0
         ms.append(round(used * 1000))
         clock[board.turn] -= 0 if nodes else used

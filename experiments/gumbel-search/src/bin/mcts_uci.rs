@@ -115,11 +115,6 @@ impl Engine {
             mate1: envf("MCTS_MATE1", 0.0) != 0.0,
             graph: envf("MCTS_GRAPH", 0.0) != 0.0,
             graph_eps: envf("MCTS_GRAPHEPS", 0.02),
-            probe_nodes: envf("MCTS_PROBE", 0.0),
-            probe_count: envf("MCTS_PROBEN", 8.0) as u32,
-            probe_prior: envf("MCTS_PROBEP", 0.3),
-            probe_eval: envf("MCTS_PROBEEVAL", 0.0) as u32,
-            probe_mix: envf("MCTS_PROBEL", 0.5),
             lcb: envf("MCTS_LCB", 0.0),
             solver: envf("MCTS_SOLVER", 1.0) != 0.0,
             deadline: limit.0,
@@ -504,10 +499,9 @@ fn main() {
                     n as u32
                 } else if let Some(ms) = budget_ms {
                     if eng.rate <= 0.0 {
-                        // calibrate on a small search of this position; with the probe
-                        // on, one large enough (400) for it to run and be timed too
-                        let n = if envf("MCTS_PROBE", 0.0) > 0.0 { 800 } else { 256 };
-                        let _ = eng.search(&pos, &hist, if eng.threads > 1 { 512 * eng.threads as u32 } else { n }, (None, true));
+                        // calibrate on a small search of this position
+                        let n = if eng.threads > 1 { 512 * eng.threads as u32 } else { 256 };
+                        let _ = eng.search(&pos, &hist, n, (None, true));
                     }
                     ((ms.max(1.0) * eng.rate) as u32).max(16)
                 } else {

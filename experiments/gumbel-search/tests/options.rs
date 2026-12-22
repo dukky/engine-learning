@@ -55,11 +55,6 @@ const OPTIONS: &[(&str, &str, Kind)] = &[
     ("MCTS_OVERHEAD", "5", Outside("clock, before the search")),
     ("MCTS_PAR", "1", Outside("the shared tree itself")),
     ("MCTS_PARSTAT", "1", Outside("output only")),
-    ("MCTS_PROBE", "0.5", Refused),
-    ("MCTS_PROBEEVAL", "2", NoEffect), // these four need MCTS_PROBE
-    ("MCTS_PROBEL", "0.2", NoEffect),
-    ("MCTS_PROBEN", "4", NoEffect),
-    ("MCTS_PROBEP", "0.1", NoEffect),
     ("MCTS_PROF", "1", Outside("output only")),
     ("MCTS_PTEMP", "1.5", Same),
     ("MCTS_PUCT", "0", Refused),

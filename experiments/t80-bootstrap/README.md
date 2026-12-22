@@ -41,20 +41,19 @@ merged), and the plan for our own main evaluation net, to replace Rustduck's NNU
 
 Parked, one line each on how to resume (branches of this repository):
 
-- **Tactical probe** (`MCTS_PROBE`, branch `mcts-probe`): closed. +5 Elo [-6, +15] over 1,200 timed games (question 11). It will be removed from the code. First
+- **Tactical probe** (`MCTS_PROBE`, branch `mcts-probe`): closed. +5 Elo [-6, +15] over 1,200 timed games (question 11). Removed from the code; last in 6897e05. First
   thing to try if it is ever resumed: resetting the priors it raises at every move.
 - **Mate in one at expansion** (`mcts-search`, `MCTS_MATE1`): correct on 18,400 hits and 19,558 non-hits. Resume: measure its cost on the
   desktop; take it if under 1%.
 - **Loss ledger** (done, `mcts-probe`, `match/ledger/`): of 100 lost games 55 value errors, 19 too few simulations, 11 policy misses, 15 other; an alpha-beta sees
   39 of the 55 within depth 10.
 - **Transposition graph** (`MCTS_GRAPH`): closed; 9-10% of visits go to second copies up to ply 80, and equal time showed nothing.
-- **Exploration by value spread or visits** (`MCTS_VSPREAD`, `MCTS_CGROW`, `MCTS_BEST`, `MCTS_LCB`): built, never tested. Resume: at 40,000 simulations
-  or real time, one switch per question.
+- **Exploration by value spread or visits** (`MCTS_VSPREAD`, `MCTS_CGROW`): question 16. Never tested: `MCTS_BEST`, `MCTS_LCB`.
 - **Root hybrid with Rustduck** (`hybrid-parked`): dropped, not to be resumed: Rustduck would make the final choice, and the engine is meant to be its own thing.
 - **GPU search** (`mcts-gpu`, branch to be pushed): with today's nets about 1.3x the simulations on Metal against a batching cost of about the same size; the CPU half is the
   limit. Resume only with a policy net 10x larger or more (4096/1024 ran at 153k positions/s).
-- **Multi-threaded search** (`mcts-threads`, `par.rs`): shared tree with virtual loss, one thread unchanged. Resume: equal total simulations for 1, 2, 4 and
-  6 threads, then speed, then timed games.
+- **Multi-threaded search** (`MCTS_THREADS`, `par.rs`): merged 22 Dec after an independent review with a race detector. A shared tree with virtual loss; one
+  thread by default and unchanged. An option the shared tree cannot do is refused with a message. Next: its rating (question 15).
 - **Policy net 2048 wide**: loss 2.350 against 2.379 in short runs, 15-21% slower search. Resume after policy-18, on the same inputs.
 - **Value net trained on quiet positions** (`nets-cuda`): prepared, not run; may be replaced by the main-net plan.
 - **int8 policy head** (`mcts-simd-head`): no gain that a match could show. Resume only if the policy head grows.
@@ -354,7 +353,7 @@ Data, rules (written before classifying) and tools: `../gumbel-search/match/ledg
 7 gradual, 4 not reproduced, 4 selection. Value errors are early: 36 before ply 40, 16 in plies 40-79, 3 later. Alpha-beta
 (v2-engine) sees 100 cp by depth 4 in 15 of the 55, by depth 10 in 39. Time trouble could not be judged (no clock times).
 
-**Tactical probe** (`MCTS_PROBE=0.5`, off; `src/probe.rs`): a small alpha-beta beside the tree; its score is mixed into
+**Tactical probe** (`MCTS_PROBE=0.5`; removed after question 11, last in 6897e05): a small alpha-beta beside the tree; its score is mixed into
 the root moves it examined. Raising priors alone cured 1 of 19 value errors, so the score has to count.
 - Lost positions not used for its design (61): good moves 2 -> 24; control change 2; twice the simulations 2; VRESOLVE 10.
 - 2,000 general positions at equal time (35,700 against 40,000 simulations), judged change in expected score per move:

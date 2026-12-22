@@ -7,7 +7,7 @@
 //! The rules are those of [`super::Tree`] with a PUCT root. With one
 //! simulation in flight the two searches make the same choices (see the tests).
 //! Not supported (see `unsupported`): Gumbel selection, the graph, `vspread`,
-//! `best_mix`, `lcb`, the tactical probe.
+//! `best_mix`, `lcb`.
 
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::cell::UnsafeCell;
@@ -855,13 +855,13 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
     // below or listed as one this file follows (or that only matters with a refused one).
     #[rustfmt::skip]
     let Config {
-        root_puct, full_gumbel_interior, graph, vspread, best_mix, lcb, probe_nodes,
+        root_puct, full_gumbel_interior, graph, vspread, best_mix, lcb,
         // followed
         simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, ptemp: _, solver: _, mate1: _, deadline: _, early_stop: _,
         // Gumbel selection, and the summary of the root (`Tree::finish`)
         max_considered: _, maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, gumbel_scale: _, seed: _,
         // details of refused settings
-        vref: _, best_k: _, graph_eps: _, probe_count: _, probe_prior: _, probe_mix: _, probe_eval: _,
+        vref: _, best_k: _, graph_eps: _,
     } = *cfg;
     [
         (!root_puct || full_gumbel_interior, "Gumbel selection"),
@@ -869,7 +869,6 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
         (vspread != 0.0, "vspread"),
         (best_mix != 0.0, "best_mix"),
         (lcb != 0.0, "lcb"),
-        (probe_nodes > 0.0, "the tactical probe"),
     ]
     .iter()
     .find(|x| x.0)

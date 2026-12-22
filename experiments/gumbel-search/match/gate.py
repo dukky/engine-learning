@@ -22,7 +22,6 @@ SETTINGS = {
     "both resolved": {"MCTS_VRESOLVE": "1", "MCTS_NRESOLVE": "1"},
     "nnue alone resolved": {"MCTS_NRESOLVE": "1", "MCTS_VALUE": "1"},
     "clip 3": {"MCTS_XCLIP": "3"},
-    "probe": {"MCTS_NRESOLVE": "1", "MCTS_PROBE": "0.5"},
 }
 def searches(uci, nets, extra):
     lines, want = ["uci", "isready"], 0
