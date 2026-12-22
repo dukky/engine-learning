@@ -1,12 +1,12 @@
 """Cycles per simulation of value-net shapes in the real search (Linux, x86-64). Rules: t80-bootstrap/vnet-RULES.md.
 
-usage: shape_time.py avx512|avx2 M1024 M512 NETS SHAPES ROUNDS [SIMS]
+usage: shape_time.py avx512|avx2 M1024 M512 NETS SHAPES ROUNDS [SIMS [RAW.json]]
 M1024, M512: mcts_uci built with own-net at 1024 / 512 (native build for avx512, x86-64-v3 for avx2);
 SHAPES: folder of shape_nets.py. Every run is a new process; user cycles are read around the searches only, in random
 order within a round. A shape's cost is the extra cost of evaluating it at every leaf of an unchanged tree
 (MCTS_VSHADOW), minus the same for a second copy of v1.
 """
-import ctypes, os, random, statistics, struct, subprocess, sys
+import ctypes, json, os, random, statistics, struct, subprocess, sys
 
 path, m1024, m512, nets, shapes, rounds = sys.argv[1:6] + [int(sys.argv[6])]
 sims = int(sys.argv[7]) if len(sys.argv) > 7 else 12000
@@ -83,19 +83,26 @@ for r in range(rounds):
 
 
 def est(f):
-    """Median over rounds and a 95% bootstrap interval; f(index of rounds) -> number."""
+    """All rounds and a 95% bootstrap interval; f(index of rounds) -> number."""
     all_r = list(range(rounds))
     b = sorted(f([random.choice(all_r) for _ in all_r]) for _ in range(2000))
     return f"{f(all_r):.3f} [{b[50]:.3f}, {b[1949]:.3f}]"
 
 
-cyc = lambda c, idx: statistics.median(data[c][i][0] for i in idx)
+def cyc(c, idx):
+    """Mean of the faster half of the runs: other load only ever adds cycles. "today" pools its two copies."""
+    x = sorted(data[k][i][0] for k in (["today", "today again"] if c == "today*" else [c]) for i in idx)
+    return statistics.mean(x[:(len(x) + 1) // 2])
+
+
+if len(sys.argv) > 8:
+    json.dump(data, open(sys.argv[8], "w"))
 print(f"{path}: {rounds} rounds, {len(FENS)} positions x {sims} simulations")
 for c in CONF:
     print(f"  {c:12s} {cyc(c, range(rounds)):8.0f} cycles, {statistics.median(x[1] for x in data[c]):8.0f} instructions, {statistics.median(x[2] for x in data[c]):8.1f} 512-bit ops per simulation")
 print("simulations/s against today:")
 print("  control (today again)", est(lambda i: cyc("today", i) / cyc("today again", i)))
-print("  v1 alone             ", est(lambda i: cyc("today", i) / cyc("alone", i)))
+print("  v1 alone             ", est(lambda i: cyc("today*", i) / cyc("alone", i)))
 for n in list(FILES)[1:]:
-    print(f"  {n:5s} in the mix {est(lambda i: cyc('today', i) / (cyc('today', i) + cyc('mix+' + n, i) - cyc('mix+v1', i)))}"
-          f"   alone {est(lambda i: cyc('today', i) / (cyc('alone', i) + cyc('alone+' + n, i) - cyc('alone+v1', i)))}")
+    print(f"  {n:5s} in the mix {est(lambda i: cyc('today*', i) / (cyc('today*', i) + cyc('mix+' + n, i) - cyc('mix+v1', i)))}"
+          f"   alone {est(lambda i: cyc('today*', i) / (cyc('alone', i) + cyc('alone+' + n, i) - cyc('alone+v1', i)))}")
