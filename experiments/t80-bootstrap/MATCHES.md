@@ -15,6 +15,7 @@ Scores are per opening pair (`match/pairs.py`), 95% intervals.
 | 5 | Rustduck's newer NNUE (cc39ca13, `MCTS_NNUE_SCALE=309`, fitted on positions beforehand) instead of c4d48286? | 3450-3999 | 10+0.1, 1,100 games, p1 + v1 on both sides, same code | adopt if the lower bound is above 0.500; drop if the score is below 0.500; else keep the old net and repeat once on a new block only if the score is 0.515 or more | |
 | 6 | Value net after the captures are resolved (`MCTS_VRESOLVE=1`): (b) in the mix with net weight 0.65, (c) alone, without the NNUE (`MCTS_VALUE=0`) | 2250-2849, both arms | 10+0.1, 1,200 games each against today's engine | (b) as in 5. (c) adopt over (b) only if its lower bound is above 0.500; if its interval includes 0.500 it still counts as "the NNUE can go", to be decided with the coordinator | |
 | 7 | Spend the clock faster: `MCTS_TMDIV=6` instead of 8 | 2850-3449 | 10+0.1, 1,200 games against today's engine, same build and nets | adopt if the lower bound is above 0.500, else keep 8; any time loss by our side is a failure whatever the score. One value, no second try with another divisor on this block | |
+| 8 | The NNUE too at the end of the capture line (`MCTS_NRESOLVE=1`), not leaf + gain: (a) alone (`MCTS_VALUE=1`), (b) both nets resolved, half and half (`MCTS_VRESOLVE=1 MCTS_VMIX=0.5`) | `openings-c.txt` 0-499, both arms | 16k simulations, 1,000 games each against today's engine; an arm whose lower bound is above 0.500 is then played timed, 1,200 games on `openings-c.txt` 500-1099 | fixed simulations only decide what is timed. Timed: adopt if the lower bound is above 0.500; if several of 6b, 6c, 8a, 8b pass, the best two meet on a new block before one is adopted | |
 | G1 | mcts-gpu: Elo cost of batching, 8, 32, 128, 512 leaves in flight | 2000-2199 | 16k simulations, on the servers, run by mcts-gpu | none, a measurement | |
 
 Notes
@@ -48,8 +49,12 @@ Notes
   chosen: most of that spread is "drop the NNUE", which is not a training step. What to train is decided with the coordinator, openly
   against the rule if so.
 - p1b replaces p1 as the policy net from here on (same shape and cost; +23 above). Questions 4 to 7 use p1b + v1 as "today's
-  engine", changed on 22 Dec, 12:15 UTC, before any of their games.
+  engine", changed on 22 Dec, 12:10 UTC, before any of their games.
 - `openings-c.txt` (22 Dec): 6000 further openings from the same held-out hour, none in the two earlier files. Nothing has used
   them yet. New questions take their blocks from here (`"openings": "openings-c.txt"` in `ci-match.json`); reserve a block in
   the table before using it.
 - G2 (mcts-gpu, batched search at the simulations a GPU would get, against 40k) uses 1650-1849 of `openings-b.txt`.
+- Question 8 was added on 22 Dec, 12:27 UTC, before its games and before any game of question 6. Reason (vnet-own, offline): cross-entropy
+  of softmax(value/T) over all legal moves against Lc0's visit shares, lower is better: today's mix 2.384, NNUE + gain 2.425,
+  v1 2.634, v1 resolved 2.468, v1 resolved at 0.65 + NNUE 2.351, NNUE resolved alone 2.360, both resolved half and half 2.338. It ranks
+  question 3 correctly. Its forecast for question 6, given before the games: 6b better than today's mix, 6c worse.
