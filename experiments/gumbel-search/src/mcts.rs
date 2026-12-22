@@ -1960,6 +1960,33 @@ mod tree_rules {
         check_solver(&t);
     }
 
+    /// Sample for an independent check of `mate1` (python-chess): random games,
+    /// one line per position, the move the check chose or `-`.
+    /// `MATE_OUT=file cargo test --release --lib mate_sample -- --ignored`
+    #[test]
+    #[ignore]
+    fn mate_sample() {
+        use std::io::Write;
+        let Ok(path) = std::env::var("MATE_OUT") else { return };
+        let mut out = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+        let mut rng = Rng::new(7);
+        let (mut b, mut ply) = (Board::from_fen_plain(MID).unwrap(), 0);
+        for _ in 0..1_000_000 {
+            let moves = b.legal_moves();
+            if moves.is_empty() || ply > 200 || b.insufficient_material() {
+                b = Board::from_fen_plain(MID).unwrap();
+                ply = 0;
+                continue;
+            }
+            let mut t = Tree::new(Config { mate1: true, ..cfg(1) }, &b);
+            t.supply(EvalOut { logits: vec![0.0; moves.len()], value: 0.0 });
+            let hit = t.nodes[0].edges.iter().find(|e| t.mates > 0 && e.prior > 0.5).map(|e| Board::uci(e.mv));
+            writeln!(out, "{}\t{}", b.to_fen(), hit.unwrap_or("-".into())).unwrap();
+            b = b.play(moves[(rng.next_u64() % moves.len() as u64) as usize]);
+            ply += 1;
+        }
+    }
+
     /// Graph mode: with values that depend only on the position, one node per
     /// position, no cycle on a path, and the same choices reachable after reuse.
     #[test]
