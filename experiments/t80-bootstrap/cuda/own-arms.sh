@@ -40,6 +40,7 @@ stage() { # name of the stage, name of the net it starts from ("" = scratch), tr
     --king-buckets kb16m-s4 --factorise --head pairwise --batch "${BATCH:-16384}" --threads 2 --lambda 0.5 --half \
     --seed "${SEED:-1}" "$@" ${start[@]+"${start[@]}"} >> "${net%.bin}.log" 2>&1
   grep " val" "${net%.bin}.log" | tail -1
+  grep '^epoch' "${net%.bin}.log" | tail -1 | grep -qE ' val 0\.0[2-5][0-9]* \(quantized 0\.0[2-5]' || { echo "$net FAILED: loss out of range"; exit 1; }
   touch "$net.done"; rm -f "${net%.bin}".e[0-9]*.bin "${net%.bin}.ckpt"
 }
 M=${MILLION:-1000000}

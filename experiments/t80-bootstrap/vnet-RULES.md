@@ -36,6 +36,8 @@ Bold: passes on both. A passes in the mix, B in both roles, C in neither: droppe
 
 ## Games for the nets (fixed before any training)
 
+A and B differ only in width. A-direct also starts at learning rate 1e-3 instead of 2e-4, so its result credits both changes together. A run whose last loss is NaN or out of range fails (own-arms.sh).
+
 A, A-direct and B each replace v1 in the head (question 8b with the newer NNUE), weight 0.35, 1,000 games at 16,000 simulations. The best
 goes on if it scores at least +10 Elo (A is about 5% slower, worth 6 to 10); then 1,200 games at 10+0.1 on fresh openings, adopted if the 95%
 interval is above 0. If none reaches +10, stop and change the data or the labels, not the width.
