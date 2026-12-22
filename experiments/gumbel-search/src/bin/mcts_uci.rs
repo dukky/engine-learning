@@ -43,7 +43,9 @@ struct Engine {
 }
 
 impl Engine {
-    fn search(&mut self, pos: &Position, hist: &[u64], sims: u32) -> (Option<chesscore::Move>, String) {
+    /// `limit`: a deadline (then `sims` is only a node cap) and whether the
+    /// search may stop early once the move is decided.
+    fn search(&mut self, pos: &Position, hist: &[u64], sims: u32, limit: (Option<Instant>, bool)) -> (Option<chesscore::Move>, String) {
         let Some(net) = &self.net else {
             return (pos.legal_moves().first().copied(), String::new());
         };
@@ -59,6 +61,8 @@ impl Engine {
             ptemp: envf("MCTS_PTEMP", 1.0),
             fpu: envf("MCTS_FPU", 0.3),
             solver: envf("MCTS_SOLVER", 1.0) != 0.0,
+            deadline: limit.0,
+            early_stop: limit.1,
             ..Config::default()
         };
         let mut eval = McNetEvaluator::new(net);
@@ -231,7 +235,7 @@ fn main() {
         let mut total = 0u64;
         for f in BENCH_FENS {
             let p = mkpos(f).unwrap();
-            let (mv, info) = eng.search(&p, &[], sims);
+            let (mv, info) = eng.search(&p, &[], sims, (None, true));
             println!("{f}: {} {info}", mv.map(Position::uci).unwrap_or_default());
             total += sims as u64;
         }
@@ -260,6 +264,11 @@ fn main() {
                 writeln!(out, "uciok").ok();
             }
             "isready" => {
+                // load the nets into memory before the first clock starts
+                let _ = eng.search(&mkpos(START).unwrap(), &[], 64, (None, true));
+                eng.cache.borrow_mut().clear();
+                eng.last = None;
+                eng.rate = 0.0;
                 writeln!(out, "readyok").ok();
             }
             "ucinewgame" => {
@@ -286,10 +295,12 @@ fn main() {
                 hist = h;
             }
             "go" => {
+                let t_go = Instant::now();
                 let num = |k: &str| tokens.iter().position(|&t| t == k).and_then(|i| tokens.get(i + 1)).and_then(|v| v.parse::<f64>().ok());
                 let white = pos.side_to_move() == chesscore::Color::White;
+                let fixed = num("movetime").is_some();
                 let budget_ms = if let Some(mt) = num("movetime") {
-                    Some((mt - 15.0).max(1.0))
+                    Some((mt - envf("MCTS_OVERHEAD", 3.0) as f64).max(1.0))
                 } else if let Some(t) = num(if white { "wtime" } else { "btime" }) {
                     let inc = num(if white { "winc" } else { "binc" }).unwrap_or(0.0);
                     Some((t / envf("MCTS_TMDIV", 8.0) as f64 + 0.8 * inc).min(t / 5.0).max(1.0) - 10.0)
@@ -310,18 +321,27 @@ fn main() {
                         }
                     }
                 }
-                let sims = if let Some(n) = num("nodes") {
+                // A fixed time per move runs to its deadline; on a clock that is
+                // an option (MCTS_TIMED), else the budget is a simulation count.
+                let timed = envf("MCTS_ROOTPUCT", 0.0) != 0.0 && num("nodes").is_none() && (fixed || envf("MCTS_TIMED", 0.0) != 0.0);
+                let limit = match budget_ms {
+                    Some(ms) if timed => (Some(t_go + std::time::Duration::from_micros((ms * 1000.0) as u64)), !fixed),
+                    _ => (None, true),
+                };
+                let sims = if limit.0.is_some() {
+                    4_000_000 // memory cap
+                } else if let Some(n) = num("nodes") {
                     n as u32
                 } else if let Some(ms) = budget_ms {
                     if eng.rate <= 0.0 {
                         // calibrate on a small search of this position
-                        let _ = eng.search(&pos, &hist, 256);
+                        let _ = eng.search(&pos, &hist, 256, (None, true));
                     }
                     ((ms.max(1.0) * eng.rate) as u32).max(16)
                 } else {
                     eng.sims
                 };
-                let (best, info) = eng.search(&pos, &hist, sims);
+                let (best, info) = eng.search(&pos, &hist, sims, limit);
                 writeln!(out, "{info}").ok();
                 match best {
                     Some(mv) => writeln!(out, "bestmove {}", Position::uci(mv)).ok(),

@@ -1,4 +1,4 @@
-name: anchored Elo (v1 or v2)
+name: anchored Elo (v1, v2 or mcts)
 
 # Plays one engine (v1 or v2; v2 on the ubuntu-latest x86-64 runner gets the
 # AVX-512/VNNI kernel) against the CCRL-rated anchors in tools/anchors.json at a
@@ -11,8 +11,11 @@ on:
       engine:
         description: "Engine to measure"
         type: choice
-        options: [v2, v1]
+        options: [v2, v1, mcts]
         default: "v2"
+      mcts_env:
+        description: "mcts only: space-separated settings; nets are paths from the repository root"
+        default: "MCTS_NET=experiments/t80-bootstrap/nets/r5.mcn MCTS_VNET=experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1"
       games_per_anchor:
         description: "Games per anchor (even: each opening is played with colours swapped)"
         default: "32"
@@ -50,6 +53,7 @@ jobs:
       ENGINE: ${{ inputs.engine }}
       GAMES: ${{ inputs.games_per_anchor }}
       MOVETIME: ${{ inputs.movetime_ms }}
+      MCTS_ENV: ${{ inputs.mcts_env }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -62,10 +66,25 @@ jobs:
         if: inputs.engine == 'v1'
         run: cargo build --release --manifest-path v1-engine/Cargo.toml
 
+      # A wrapper sets the MCTS engine's nets and options (it takes them from the environment).
+      - name: Build mcts_uci (experiments/gumbel-search)
+        if: inputs.engine == 'mcts'
+        env:
+          RUSTFLAGS: "-C target-cpu=native"
+        run: |
+          curl -sL -o experiments/chesscore-nnue/net/nnue.bin https://raw.githubusercontent.com/dukky/rustduck/c4d48286b90a31033ba9aa671cbacca7b1499fd3/net/nnue.bin
+          echo "f4c51e836044d3ae2186b06559ae5002  experiments/chesscore-nnue/net/nnue.bin" | md5sum -c
+          cargo build --release --manifest-path experiments/gumbel-search/Cargo.toml --bin mcts_uci
+          printf '#!/bin/bash\ncd "%s"\nexec env %s ./experiments/gumbel-search/target/release/mcts_uci "$@"\n' "$GITHUB_WORKSPACE" "$MCTS_ENV" > mcts-engine
+          chmod +x mcts-engine; cat mcts-engine
+          ./mcts-engine bench 4000 | tail -1
+
       - name: Record the engine's SIMD kernel set
         run: |
           if [ "$ENGINE" = v2 ]; then
             kernel=$(printf 'simd\nquit\n' | ./v2-engine/target/release/v2-engine | tail -1)
+          elif [ "$ENGINE" = mcts ]; then
+            kernel="$(./mcts-engine netbench | tail -1); $MCTS_ENV"
           else
             kernel="scalar (v1 has no SIMD kernel set)"
           fi
@@ -105,6 +124,7 @@ jobs:
           GAUNTLET_REFEREE: ${{ github.workspace }}/v2-engine/target/release/v2-engine
         run: |
           if [ "$ENGINE" = v2 ]; then ENGINE_BIN="$GITHUB_WORKSPACE/v2-engine/target/release/v2-engine"
+          elif [ "$ENGINE" = mcts ]; then ENGINE_BIN="$GITHUB_WORKSPACE/mcts-engine"
           else ENGINE_BIN="$GITHUB_WORKSPACE/v1-engine/target/release/v1-engine"; fi
           python3 tools/gauntlet.py \
             --engine-a "$ENGINE_BIN" --engine-a-name "$ENGINE" \

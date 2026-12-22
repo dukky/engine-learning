@@ -58,6 +58,10 @@ pub struct Config {
     pub fpu: f32,
     /// Policy temperature: priors are softmax(logits / temp).
     pub ptemp: f32,
+    /// Stop at this time instead of after `simulations` (PUCT root only).
+    pub deadline: Option<Instant>,
+    /// Stop once the most visited root move cannot be overtaken.
+    pub early_stop: bool,
 }
 
 impl Default for Config {
@@ -77,6 +81,8 @@ impl Default for Config {
             solver: false,
             fpu: 0.0,
             ptemp: 1.0,
+            deadline: None,
+            early_stop: true,
         }
     }
 }
@@ -407,7 +413,15 @@ impl Tree {
                 b = e.visits;
             }
         }
-        let left = (self.cfg.simulations as usize).saturating_sub(self.next_sim) as u32;
+        let left = match self.cfg.deadline {
+            // simulations that still fit, at the rate of this search so far
+            Some(d) => {
+                let now = Instant::now();
+                let done = now.duration_since(self.start).as_secs_f64().max(1e-6);
+                (self.next_sim as f64 / done * d.saturating_duration_since(now).as_secs_f64()) as u32
+            }
+            None => (self.cfg.simulations as usize).saturating_sub(self.next_sim) as u32,
+        };
         a > b + left
     }
 
@@ -477,6 +491,13 @@ impl Tree {
             return false;
         }
         while self.next_sim < self.cfg.simulations as usize {
+            // Simulations that end in known results never reach the caller, so
+            // the deadline and a solved root are checked here as well.
+            if let Some(d) = self.cfg.deadline {
+                if self.next_sim % 64 == 63 && (Instant::now() >= d || self.nodes[0].proven != 0) {
+                    break;
+                }
+            }
             let considered_visit = self.considered_seq.get(self.next_sim).copied().unwrap_or(0);
             if self.run_simulation(considered_visit) {
                 return true;
@@ -520,10 +541,12 @@ impl Tree {
                 self.gumbels = (0..num_actions)
                     .map(|_| self.cfg.gumbel_scale * self.rng.gumbel())
                     .collect();
-                self.considered_seq = considered_visit_sequence(
-                    self.cfg.max_considered.min(num_actions).max(1),
-                    self.cfg.simulations as usize,
-                );
+                if !self.cfg.root_puct {
+                    self.considered_seq = considered_visit_sequence(
+                        self.cfg.max_considered.min(num_actions).max(1),
+                        self.cfg.simulations as usize,
+                    );
+                }
             }
             Pending::Policy { .. } => panic!("a policy request needs supply_policy"),
             Pending::Leaf { path, child } => {
@@ -1001,7 +1024,9 @@ pub fn search_reuse(cfg: Config, root: &Board, history: Vec<u64>, eval: &dyn Eva
         None => Tree::new(cfg, root),
     };
     tree.set_history(history);
-    let early = std::env::var("MCTS_EARLYSTOP").map(|v| v != "0").unwrap_or(true);
+    let early = tree.cfg.early_stop && std::env::var("MCTS_EARLYSTOP").map(|v| v != "0").unwrap_or(true);
+    let deadline = tree.cfg.deadline;
+    let mut evals = 0u32;
     while tree.advance() {
         if tree.wants_policy() {
             let logits = {
@@ -1016,6 +1041,11 @@ pub fn search_reuse(cfg: Config, root: &Board, history: Vec<u64>, eval: &dyn Eva
             eval.evaluate(b, m)
         };
         tree.supply(out);
+        evals += 1;
+        if evals % 16 == 0 && deadline.is_some_and(|d| Instant::now() >= d) {
+            tree.stop();
+            continue;
+        }
         if early && tree.sims_done() % 64 == 0 && tree.decided() {
             tree.stop();
         }
