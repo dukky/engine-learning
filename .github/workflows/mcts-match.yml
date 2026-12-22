@@ -102,7 +102,7 @@ jobs:
           for k in avx2 best avx2 best; do
             echo "kernel $k: $(MCTS_SIMD=$k MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} ${{ matrix.env }} experiments/gumbel-search/mcts_a bench 20000 | tail -1)"
           done
-          nproc; grep -m1 'model name' /proc/cpuinfo; grep -c avx512_vnni /proc/cpuinfo || true
+          nproc; lscpu -e; grep -m1 'model name' /proc/cpuinfo; grep -c avx512_vnni /proc/cpuinfo || true
       # The kernels are chosen at run time, whatever the build flags. No game is played on a runner
       # whose results differ from its own run without AVX-512, or from the stored reference of a
       # machine that has none (searches), or from the known perft counts.
