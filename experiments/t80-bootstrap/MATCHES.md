@@ -12,6 +12,7 @@ Scores are per opening pair (`match/pairs.py`), 95% intervals.
 | 2 | What are twice the simulations worth? p1 + v1 against itself: 32k vs 16k, 64k vs 32k, 128k vs 64k | 600-1099 | fixed simulations, 1,000 games each (same block for the three) | none, a measurement: Elo per doubling, prices all speed work | |
 | 3 | Policy or value first? Policies r5, p1b x values NNUE only, our net only, mix 0.35; each against p1 + v1 mix | 1100-1599 | 16k simulations, 1,000 games each, then the same timed | the factor with the larger spread between its levels gets the GPU; "no decision" if the intervals of the two spreads overlap | |
 | 4 | Rating at 10+0.1 | 1600-1649 per anchor | 7 anchors 2932..3273, normal draw rules, 100 games each, for p1 + v1 and v2-engine | none, a measurement | |
+| G1 | What does collecting many leaves at once cost at equal simulations? p1 + v1 with `MCTS_BATCH` 8, 32, 128, 512 (visits counted only, `MCTS_VLOSS=0`) and 512 with `MCTS_VLOSS=0.3`, each against the sequential search | 2000-2199 | 16k simulations, 400 games each, same block (agent servers, not CI) | none, a measurement: the price of a batch for the GPU question | |
 
 Notes
 - Requested together on 22 Dec, ~09:05 UTC, before any of these games was played. The timed half of question 3

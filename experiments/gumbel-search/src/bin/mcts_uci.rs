@@ -87,7 +87,24 @@ impl Engine {
         let prior = if reuse { self.last.take().and_then(|t| gumbel_search::mcts::Tree::reuse(t, cfg.clone(), pos.hash())) } else { None };
         let reuse_ms = t.elapsed().as_secs_f64() * 1000.0;
         let reused = prior.as_ref().map_or(0, |t| t.root_visits());
-        let (rep, tree) = if cap > 0 {
+        let batch = envf("MCTS_BATCH", 0.0) as usize;
+        let (rep, tree) = if batch > 0 {
+            use gumbel_search::mcts::batch::{search_batched, BatchConfig, CpuBackend};
+            let bc = BatchConfig {
+                batch,
+                depth: envf("MCTS_BDEPTH", 1.0) as usize,
+                vloss: envf("MCTS_VLOSS", 0.0),
+                collisions: envf("MCTS_COLL", batch as f32) as usize,
+                ramp: envf("MCTS_BRAMP", 0.0) as u32,
+            };
+            let cached = gumbel_search::mcnet::CachedEval { inner: &eval, cache: &self.cache, cap: cap.max(1) };
+            let mut be = CpuBackend { eval: &cached, done: Default::default() };
+            let (rep, tree, st) = search_batched(cfg, bc, pos, hist.to_vec(), &mut be, prior);
+            if std::env::var("MCTS_DEBUG").is_ok() {
+                eprintln!("  {st:?} mean batch {:.1}", st.leaves as f64 / st.batches.max(1) as f64);
+            }
+            (rep, tree)
+        } else if cap > 0 {
             let cached = gumbel_search::mcnet::CachedEval { inner: &eval, cache: &self.cache, cap };
             gumbel_search::mcts::search_reuse(cfg, pos, hist.to_vec(), &cached, prior)
         } else {

@@ -27,6 +27,10 @@ use std::time::Instant;
 use chesscore_nnue::Position as Board;
 use chesscore::Move;
 
+/// Several outstanding leaves in one tree.
+#[path = "batch.rs"]
+pub mod batch;
+
 const EPSILON: f32 = 1e-8;
 const LOW_LOGIT: f32 = -1e9;
 
@@ -214,6 +218,8 @@ struct Edge {
     child: u32,
     /// The child's `proven` state, copied here so selection reads no child node.
     proven: i8,
+    /// Outstanding simulations through this edge (`batch`).
+    vl: u32,
 }
 
 impl Edge {
@@ -263,6 +269,8 @@ struct Node {
     /// leads to a proven win), 0 unknown. Draws are never proven (repetitions
     /// depend on the path).
     proven: i8,
+    /// Outstanding simulations through its edges (`batch`).
+    vl: u32,
 }
 
 const NO_CHILD: u32 = u32::MAX;
@@ -811,7 +819,7 @@ impl Tree {
         node.edges = std::mem::take(&mut self.cold[idx].legal)
             .into_iter()
             .zip(priors)
-            .map(|(mv, prior)| Edge { mv, prior, visits: 0, value_sum: 0.0, mean: 0.0, pu: prior, child: NO_CHILD, proven: 0 })
+            .map(|(mv, prior)| Edge { mv, prior, visits: 0, value_sum: 0.0, mean: 0.0, pu: prior, child: NO_CHILD, proven: 0, vl: 0 })
             .collect();
     }
 
@@ -842,6 +850,7 @@ impl Tree {
             vsq: 0.0,
             best: 0,
             proven: if terminal && value <= -1.0 { -1 } else { 0 },
+            vl: 0,
         });
         self.cold.push(Cold { board, legal: if terminal { Vec::new() } else { legal } });
         !terminal
@@ -874,7 +883,7 @@ impl Tree {
             node.vsum += v;
             node.vsq += v * v;
             let edge = &mut node.edges[e];
-            if edge.visits == 0 {
+            if edge.visits == 0 && edge.vl == 0 {
                 node.seen += 1;
                 node.seen_prior += edge.prior;
             }
@@ -1645,7 +1654,7 @@ mod tree_rules {
     use super::*;
 
     /// Values and logits from closures; `lazy` hides the logits from `evaluate`.
-    struct Fake<V, L> {
+    pub(super) struct Fake<V, L> {
         value: V,
         logit: L,
         lazy: bool,
@@ -1674,11 +1683,11 @@ mod tree_rules {
     }
 
     /// Unrelated values in [-0.6, 0.6] and logits in [0, 3], fixed per position.
-    fn noise(lazy: bool) -> Fake<impl Fn(&Board) -> f32, impl Fn(&Board, Move) -> f32> {
+    pub(super) fn noise(lazy: bool) -> Fake<impl Fn(&Board) -> f32, impl Fn(&Board, Move) -> f32> {
         Fake { value: |b: &Board| 1.2 * mix(b.hash()) - 0.6, logit: |b: &Board, m| 3.0 * mix(b.hash() ^ mv_id(m).wrapping_mul(0x9E37_79B9)), lazy }
     }
 
-    fn cfg(sims: u32) -> Config {
+    pub(super) fn cfg(sims: u32) -> Config {
         Config { simulations: sims, root_puct: true, full_gumbel_interior: false, gumbel_scale: 0.0, solver: true, cpuct: 1.8, fpu: 0.3, early_stop: false, ..Config::default() }
     }
 
@@ -1695,16 +1704,16 @@ mod tree_rules {
         t
     }
 
-    fn run(fen: &str, c: Config, hist: Vec<u64>, ev: &dyn Evaluator) -> Tree {
+    pub(super) fn run(fen: &str, c: Config, hist: Vec<u64>, ev: &dyn Evaluator) -> Tree {
         let mut t = Tree::new(c, &Board::from_fen_plain(fen).unwrap());
         t.set_history(hist);
         drive(t, ev)
     }
 
-    const MID: &str = "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4";
+    pub(super) const MID: &str = "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4";
 
     /// Counts and sums agree between edges, children and nodes.
-    fn check_counts(t: &Tree) {
+    pub(super) fn check_counts(t: &Tree) {
         for (i, n) in t.nodes.iter().enumerate() {
             let s: u32 = n.edges.iter().map(|e| e.visits).sum();
             assert_eq!(s, n.edge_visits, "node {i}");
