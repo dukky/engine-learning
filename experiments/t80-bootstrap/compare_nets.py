@@ -16,7 +16,7 @@ from train2 import REC, Net, decode
 def load(path, device):
     sd = torch.load(path, map_location=device)
     heads = ("pol.weight" in sd) + 2 * ("v1.weight" in sd)
-    net = Net("threat" if "thr" in sd else "plain", heads, sd["base"].shape[1], sd["l2.weight"].shape[0]).to(device)
+    net = Net({0: "plain", 4608: "threat", 13824: "fine", 27648: "finepin"}[len(sd["thr"]) if "thr" in sd else 0], heads, sd["base"].shape[1], sd["l2.weight"].shape[0]).to(device)
     net.load_state_dict(sd)
     return net.eval()
 

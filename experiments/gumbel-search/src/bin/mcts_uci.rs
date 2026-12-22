@@ -206,6 +206,22 @@ fn main() {
         println!("n {} p50 {:.3} p90 {:.3} p99 {:.3} p99.9 {:.3} max {:.3}", v.len(), q(0.5), q(0.9), q(0.99), q(0.999), q(1.0));
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("inputs") {
+        // for comparison with the trainer: FENs on stdin -> `fen \t sorted input rows \t policy output:logit of every legal move`
+        let net = eng.net.as_ref().expect("net");
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let p = Position::from_fen_plain(line.trim()).expect("fen");
+            let mut rows = if net.states > 0 { gumbel_search::mcnet::threat_features(&p, net.states) } else { gumbel_search::mcnet::features(&p) };
+            rows.sort_unstable();
+            let mv = p.legal_moves();
+            let black = p.side_to_move() == chesscore::Color::Black;
+            let l = net.policy(&p, &mv);
+            let rows: Vec<String> = rows.iter().map(|r| r.to_string()).collect();
+            let out: Vec<String> = mv.iter().zip(l).map(|(&m, l)| format!("{}:{l}", gumbel_search::mcnet::move_index(m, black))).collect();
+            println!("{}\t{}\t{}", line.trim(), rows.join(" "), out.join(" "));
+        }
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("netbench") {
         let net = eng.net.as_ref().expect("net");
         let ps: Vec<Position> = BENCH_FENS.iter().map(|f| Position::from_fen_plain(f).unwrap()).collect();

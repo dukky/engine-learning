@@ -18,12 +18,11 @@ use crate::mcts::{EvalOut, Evaluator};
 
 pub const N_IN: usize = 772;
 /// Threat inputs: 6 states x 768 piece-squares + 4 castling bits.
-pub const N_IN_THREAT: usize = 6 * 768 + 4;
 pub const N_POL: usize = 4096 + 66;
 
 pub struct McNet {
-    /// Inputs carry the threat state of each piece (`threat_features`).
-    pub threat: bool,
+    /// Threat states per piece in the inputs (`threat_features`): 0 (plain), 6 or 18.
+    pub states: usize,
     pub has_policy: bool,
     pub has_value: bool,
     /// Most active inputs the i16 layer 1 is scaled for.
@@ -131,20 +130,22 @@ pub fn features(board: &Board) -> Vec<usize> {
     v
 }
 
-/// Active inputs with the threat state of each piece (`chesscore::threat_states`).
-pub fn threat_features(board: &Board) -> Vec<usize> {
-    let st = chesscore::threat_states(board.core().board());
+/// Active inputs with the threat state of each piece: `chesscore::threat_states` (6 states)
+/// or `threat_states_fine` without its pin (18 states).
+pub fn threat_features(board: &Board, states: usize) -> Vec<usize> {
+    let mut st = if states == 18 { chesscore::threat_states_fine(board.core().board()) } else { chesscore::threat_states(board.core().board()) };
+    st.iter_mut().for_each(|s| *s %= states as u8);
     let flip = if board.side_to_move() == Color::Black { 56 } else { 0 };
     let mut v = features(board);
     for f in v.iter_mut() {
-        *f += if *f < 768 { 768 * st[(*f % 64) ^ flip] as usize } else { 5 * 768 };
+        *f += if *f < 768 { 768 * st[(*f % 64) ^ flip] as usize } else { (states - 1) * 768 };
     }
     v
 }
 
 impl McNet {
     fn inputs(&self, board: &Board) -> Vec<usize> {
-        if self.threat { threat_features(board) } else { features(board) }
+        if self.states > 0 { threat_features(board, self.states) } else { features(board) }
     }
 
     /// Policy logits only (`moves` order).
@@ -173,13 +174,13 @@ impl McNet {
         let data = fs::read(path.as_ref()).map_err(|e| format!("{}: {e}", path.as_ref().display()))?;
         let word = |i: usize| u32::from_le_bytes(data[8 + 4 * i..12 + 4 * i].try_into().unwrap()) as usize;
         // MCNET1: plain inputs, both heads. MCNET2 (train2.py): inputs, heads, H1, H2.
-        let (threat, heads, h1, h2, mut off) = match data.get(..24).map(|h| &h[..8]) {
-            Some(b"MCNET1\0\0") => (false, 3, word(0), word(1), 16),
-            Some(b"MCNET2\0\0") if word(0) > 1 => return Err(format!("input kind {} is not supported by this engine", word(0))),
-            Some(b"MCNET2\0\0") => (word(0) == 1, word(1), word(2), word(3), 24),
+        let (states, heads, h1, h2, mut off) = match data.get(..24).map(|h| &h[..8]) {
+            Some(b"MCNET1\0\0") => (0, 3, word(0), word(1), 16),
+            Some(b"MCNET2\0\0") if word(0) > 2 => return Err(format!("input kind {} is not supported by this engine", word(0))),
+            Some(b"MCNET2\0\0") => ([0, 6, 18][word(0)], word(1), word(2), word(3), 24),
             _ => return Err("not an MCNET file".into()),
         };
-        let n_in = if threat { N_IN_THREAT } else { N_IN };
+        let n_in = states.max(1) * 768 + 4;
         let max_active = if off == 16 { 32 } else { 36 };
         let (has_policy, has_value) = (heads & 1 != 0, heads & 2 != 0);
         let npol = if has_policy { N_POL } else { 0 };
@@ -229,7 +230,7 @@ impl McNet {
         let s1 = (32000.0 / (mb + max_active as f32 * mw).max(1e-6)).min(1024.0);
         let w1q: Vec<i16> = w1.iter().map(|&x| (x * s1).round() as i16).collect();
         let b1q: Vec<i16> = b1.iter().map(|&x| (x * s1).round() as i16).collect();
-        Ok(McNet { threat, has_policy, has_value, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2, w2t, w2s, h1p, x_scale, quant, kernel, w1q, b1q, s1 })
+        Ok(McNet { states, has_policy, has_value, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2, w2t, w2s, h1p, x_scale, quant, kernel, w1q, b1q, s1 })
     }
 
     /// Hidden trunk output for a feature list.
