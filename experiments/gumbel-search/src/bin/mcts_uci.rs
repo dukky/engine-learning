@@ -123,6 +123,12 @@ impl Engine {
         eval.qdepth = self.qdepth;
         eval.qprune = envf("MCTS_QPRUNE", 1.0) != 0.0;
         eval.qmode = envf("MCTS_QMODE", 0.0) as u32;
+        if envf("MCTS_NRESOLVE", 0.0) != 0.0 && eval.qmode != 1 {
+            // resolving the NNUE is defined for the one-evaluation leaf only
+            static TOLD: std::sync::Once = std::sync::Once::new();
+            TOLD.call_once(|| eprintln!("MCTS_NRESOLVE needs MCTS_QMODE=1: switched on with it"));
+            eval.qmode = 1;
+        }
         eval.vresolve = envf("MCTS_VRESOLVE", 0.0) != 0.0;
         eval.nresolve = envf("MCTS_NRESOLVE", 0.0) != 0.0;
         eval.nnue_scale = envf("MCTS_NNUE_SCALE", 300.0);
@@ -397,8 +403,10 @@ fn main() {
                     n as u32
                 } else if let Some(ms) = budget_ms {
                     if eng.rate <= 0.0 {
-                        // calibrate on a small search of this position
-                        let _ = eng.search(&pos, &hist, 256, (None, true));
+                        // calibrate on a small search of this position; with the probe
+                        // on, one large enough (400) for it to run and be timed too
+                        let n = if envf("MCTS_PROBE", 0.0) > 0.0 { 800 } else { 256 };
+                        let _ = eng.search(&pos, &hist, n, (None, true));
                     }
                     ((ms.max(1.0) * eng.rate) as u32).max(16)
                 } else {
