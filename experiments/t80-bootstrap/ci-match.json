@@ -1,5 +1,6 @@
 {"tc": "10+0.1", "pairs_per_shard": 25, "shards": 8,
  "configs": [
-  {"name": "v1-r3-cb2-400", "opp": "v1", "env": "MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_CPUCT=1.5 MCTS_CHECKBONUS=2", "net": "experiments/t80-bootstrap/nets/r3.mcn"},
-  {"name": "r4-vs-r3-3200sims-400", "opp": "mcts", "nodes": 3200, "env": "MCTS_QMODE=1 MCTS_ROOTPUCT=1", "net": "experiments/t80-bootstrap/nets/r4.mcn", "b_net": "experiments/t80-bootstrap/nets/r3.mcn", "b_env": "MCTS_QMODE=1 MCTS_ROOTPUCT=1"}
+  {"name": "v1-r3-nnueq-only-400", "opp": "v1", "env": "MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_VALUE=1", "net": "experiments/t80-bootstrap/nets/r3.mcn"},
+  {"name": "r4-vs-r3-3200sims-400", "opp": "mcts", "nodes": 3200, "env": "MCTS_QMODE=1 MCTS_ROOTPUCT=1", "net": "experiments/t80-bootstrap/nets/r4.mcn", "b_net": "experiments/t80-bootstrap/nets/r3.mcn", "b_env": "MCTS_QMODE=1 MCTS_ROOTPUCT=1"},
+  {"name": "v1-r3-cb2-400", "opp": "v1", "env": "MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_CPUCT=1.5 MCTS_CHECKBONUS=2", "net": "experiments/t80-bootstrap/nets/r3.mcn"}
  ]}
