@@ -191,7 +191,8 @@ both colours) unless noted. Equal simulations, so speed does not count; CI at 10
 
 **v2, first reading (CI, 10+0.1, run 50953588224; r5, net weight still 0.5): 400 games, 75W 174D 151L,
 0.405 [0.369, 0.441], Elo -67 [-93, -41].** Net weight 0.35 (run 50956304776): 0.417 [0.382, 0.453],
--58 [-84, -33], the same within noise.
+-58 [-84, -33], the same within noise. More clock per move (run 50958625953): t/12 0.419 [0.386, 0.452], -57;
+**t/8 0.472 [0.437, 0.508], -19 [-44, +5]**, no time losses.
 
 **v1 beaten at equal time (CI, 10+0.1, run 50950866033): r5, both fixes, CPUCT 1.8 (now the
 default): 400 games, 148W 163D 89L, 0.574 [0.537, 0.611], Elo +52 [+26, +78].** All decisive games
