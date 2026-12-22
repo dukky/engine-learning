@@ -91,6 +91,15 @@ pub struct EvalOut {
 
 pub trait Evaluator {
     fn evaluate(&self, board: &Board, moves: &[Move]) -> EvalOut;
+
+    /// Lazy evaluators return no logits from `evaluate`; the search asks for
+    /// them with `policy` when it first selects a move at the node.
+    fn lazy(&self) -> bool {
+        false
+    }
+    fn policy(&self, _board: &Board, moves: &[Move]) -> Vec<f32> {
+        vec![0.0; moves.len()]
+    }
 }
 
 /// Uniform policy logits (all zero) and the handcrafted evaluation as value:
@@ -243,6 +252,8 @@ pub struct Tree {
     considered_seq: Vec<u32>,
     next_sim: usize,
     pending: Option<Pending>,
+    /// A simulation to continue from a node that has just got its policy.
+    resume: Option<(Vec<(usize, usize)>, usize)>,
     root_idx: usize,
     finished: bool,
     /// Zobrist keys of earlier game positions (since the last irreversible
@@ -254,6 +265,8 @@ pub struct Tree {
 enum Pending {
     /// The root itself awaits its evaluation.
     Root,
+    /// A simulation stands at `node`, which has a value but no policy yet.
+    Policy { path: Vec<(usize, usize)>, node: usize },
     /// A simulation awaits the evaluation of the new leaf `child`.
     Leaf { path: Vec<(usize, usize)>, child: usize },
 }
@@ -273,6 +286,7 @@ impl Tree {
             considered_seq: Vec::new(),
             next_sim: 0,
             pending: None,
+            resume: None,
             root_idx: 0,
             finished: false,
             history: Vec::new(),
@@ -306,7 +320,7 @@ impl Tree {
             }
             for &c in &next {
                 let nd = &old.nodes[c];
-                if found.is_none() && !nd.terminal && !nd.edges.is_empty() && nd.board.hash() == key {
+                if found.is_none() && !nd.terminal && nd.board.hash() == key {
                     found = Some(c);
                 }
             }
@@ -329,7 +343,7 @@ impl Tree {
             }
             ni += 1;
         }
-        let n_edges = nodes[0].edges.len();
+        let n_edges = nodes[0].edges.len().max(nodes[0].legal.len());
         Some(Tree {
             rng: Rng::new(cfg.seed),
             cfg,
@@ -340,6 +354,7 @@ impl Tree {
             considered_seq: Vec::new(),
             next_sim: 0,
             pending: None,
+            resume: None,
             root_idx: 0,
             finished: false,
             history: Vec::new(),
@@ -404,7 +419,7 @@ impl Tree {
     /// (evaluated nodes, nodes visited again after their evaluation): the
     /// second count is how many policies a lazy policy net would compute.
     pub fn expansion_stats(&self) -> (usize, usize) {
-        let ev = self.nodes.iter().filter(|n| !n.edges.is_empty());
+        let ev = self.nodes.iter().filter(|n| !n.terminal);
         (ev.clone().count(), ev.filter(|n| n.edges.iter().any(|e| e.visits > 0)).count())
     }
 
@@ -450,9 +465,22 @@ impl Tree {
         let idx = match &self.pending {
             Some(Pending::Root) => self.root_idx,
             Some(Pending::Leaf { child, .. }) => *child,
+            Some(Pending::Policy { node, .. }) => *node,
             None => panic!("request without a pending evaluation"),
         };
         (&self.nodes[idx].board, &self.nodes[idx].legal)
+    }
+
+    /// Is the outstanding request for a policy only (answer with `supply_policy`)?
+    pub fn wants_policy(&self) -> bool {
+        matches!(self.pending, Some(Pending::Policy { .. }))
+    }
+
+    /// Give a node its policy; the simulation goes on from it.
+    pub fn supply_policy(&mut self, logits: &[f32]) {
+        let Some(Pending::Policy { path, node }) = self.pending.take() else { panic!("no policy request") };
+        self.expand(node, logits);
+        self.resume = Some((path, node));
     }
 
     /// Give the evaluation for the outstanding request back to the tree.
@@ -461,7 +489,7 @@ impl Tree {
             Pending::Root => {
                 let root = self.root_idx;
                 self.fill_node(root, eval);
-                let num_actions = self.nodes[root].edges.len();
+                let num_actions = self.nodes[root].edges.len().max(self.nodes[root].legal.len());
                 self.gumbels = (0..num_actions)
                     .map(|_| self.cfg.gumbel_scale * self.rng.gumbel())
                     .collect();
@@ -470,6 +498,7 @@ impl Tree {
                     self.cfg.simulations as usize,
                 );
             }
+            Pending::Policy { .. } => panic!("a policy request needs supply_policy"),
             Pending::Leaf { path, child } => {
                 self.fill_node(child, eval);
                 let leaf_value = self.nodes[child].value;
@@ -577,16 +606,21 @@ impl Tree {
     fn fill_node(&mut self, idx: usize, eval: EvalOut) {
         self.leaf_evals += 1;
         let node = &mut self.nodes[idx];
-        let logits: Vec<f32> = (0..node.legal.len()).map(|i| eval.logits.get(i).copied().unwrap_or(0.0)).collect();
-        let priors = softmax_shifted(&logits);
-        node.edges = node
-            .legal
-            .iter()
-            .enumerate()
-            .map(|(i, &mv)| Edge { mv, prior: priors[i], visits: 0, value_sum: 0.0, child: NO_CHILD, proven: 0 })
-            .collect();
-        node.legal = Vec::new();
         node.value = eval.value.clamp(-1.0, 1.0);
+        if !eval.logits.is_empty() {
+            self.expand(idx, &eval.logits);
+        }
+    }
+
+    /// Create the edges of an evaluated node from its policy logits.
+    fn expand(&mut self, idx: usize, logits: &[f32]) {
+        let node = &mut self.nodes[idx];
+        let priors = softmax_shifted(logits);
+        node.edges = std::mem::take(&mut node.legal)
+            .into_iter()
+            .zip(priors)
+            .map(|(mv, prior)| Edge { mv, prior, visits: 0, value_sum: 0.0, child: NO_CHILD, proven: 0 })
+            .collect();
     }
 
     /// Create a node. Returns `true` if it needs an evaluation (the caller must
@@ -684,9 +718,13 @@ impl Tree {
     /// Returns a request when the simulation reaches an unevaluated leaf; the
     /// backup then happens in `supply`.
     fn run_simulation(&mut self, considered_visit: u32) -> bool {
-        let mut path: Vec<(usize, usize)> = Vec::new();
-        let mut node_idx = 0usize;
+        let (mut path, mut node_idx) = self.resume.take().unwrap_or_default();
         loop {
+            if self.nodes[node_idx].edges.is_empty() {
+                // a lazily evaluated node, visited again: it needs its policy now
+                self.pending = Some(Pending::Policy { path, node: node_idx });
+                return true;
+            }
             let gumbels = &self.gumbels;
             let edge_idx = if node_idx == 0 && self.cfg.root_puct {
                 self.pick_puct_edge(0)
@@ -969,6 +1007,14 @@ pub fn search_reuse(cfg: Config, root: &Board, history: Vec<u64>, eval: &dyn Eva
     tree.set_history(history);
     let early = std::env::var("MCTS_EARLYSTOP").map(|v| v != "0").unwrap_or(true);
     while tree.advance() {
+        if tree.wants_policy() {
+            let logits = {
+                let (b, m) = tree.request();
+                eval.policy(b, m)
+            };
+            tree.supply_policy(&logits);
+            continue;
+        }
         let out = {
             let (b, m) = tree.request();
             eval.evaluate(b, m)
@@ -983,6 +1029,14 @@ pub fn search_reuse(cfg: Config, root: &Board, history: Vec<u64>, eval: &dyn Eva
     if ext > 0.0 && tree.sims_done() >= tree.cfg.simulations as usize && tree.unstable(1.5) {
         tree.extend((tree.cfg.simulations as f32 * ext) as u32);
         while tree.advance() {
+            if tree.wants_policy() {
+                let logits = {
+                    let (b, m) = tree.request();
+                    eval.policy(b, m)
+                };
+                tree.supply_policy(&logits);
+                continue;
+            }
             let out = {
                 let (b, m) = tree.request();
                 eval.evaluate(b, m)

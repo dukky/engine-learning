@@ -29,6 +29,8 @@ const BENCH_FENS: [&str; 6] = [
 
 struct Engine {
     net: Option<McNet>,
+    /// MCTS_VNET: a value net for every leaf; `net` then only gives policies.
+    vnet: Option<McNet>,
     sims: u32,
     vscale: f32,
     considered: usize,
@@ -59,6 +61,7 @@ impl Engine {
             ..Config::default()
         };
         let mut eval = McNetEvaluator::new(net);
+        eval.vnet = self.vnet.as_ref();
         eval.value_mode = self.value_mode;
         eval.qdepth = self.qdepth;
         eval.qprune = envf("MCTS_QPRUNE", 1.0) != 0.0;
@@ -105,7 +108,8 @@ impl Engine {
             let n = gumbel_search::mcnet::PROF_NET_NS.swap(0, Relaxed) as f64 / 1e6;
             let q = gumbel_search::mcnet::PROF_Q_NS.swap(0, Relaxed) as f64 / 1e6;
             let qn = gumbel_search::policy::Q_NODES.swap(0, Relaxed);
-            eprintln!("prof: total {ms:.0} ms, net {n:.0} ms, nnue+q {q:.0} ms, other {:.0} ms, q nodes {qn} ({:.1}/leaf)", ms - n - q, qn as f64 / sims as f64);
+            let p = gumbel_search::mcnet::PROF_P_NS.swap(0, Relaxed) as f64 / 1e6;
+            eprintln!("prof: total {ms:.0} ms, net {n:.0} ms, lazy policy {p:.0} ms, nnue+q {q:.0} ms, other {:.0} ms, q nodes {qn} ({:.1}/leaf)", ms - n - p - q, qn as f64 / sims as f64);
         }
         let info = format!("info depth 1 nodes {} time {} score cp {} nps {}", rep.leaf_evals, ms as u64, cp as i32, (rep.leaf_evals as f64 / ms.max(1.0) * 1000.0) as u64);
         (rep.best_move, info)
@@ -127,6 +131,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut eng = Engine {
         net: std::env::var("MCTS_NET").ok().and_then(|p| McNet::load(p).map_err(|e| eprintln!("{e}")).ok()),
+        vnet: std::env::var("MCTS_VNET").ok().map(|p| McNet::load(p).expect("MCTS_VNET")),
         sims: 800,
         vscale: envf("MCTS_VSCALE", 0.1),
         considered: envf("MCTS_CONSIDERED", 64.0) as usize,
@@ -165,6 +170,19 @@ fn main() {
             n += 1;
         }
         println!("positions {n} top1 agree {:.4} mean |dlogit| {:.4} mean |dvalue| {:.4} max {:.4}", agree as f64 / n as f64, dl / n as f64, dv / n as f64, dvmax);
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("evalfens") {
+        // value (W - L) and best log-prior of each FEN on stdin (checks against Python)
+        let net = eng.net.as_ref().expect("net");
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let p = Position::from_fen_plain(line.trim()).expect("fen");
+            let mv = p.legal_moves();
+            let o = net.eval(&p, &mv);
+            let m = o.logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let s: f32 = o.logits.iter().map(|l| (l - m).exp()).sum();
+            println!("{:.4} {:.4}", o.wdl[0] - o.wdl[2], -s.ln());
+        }
         return;
     }
     if args.get(1).map(|s| s.as_str()) == Some("actstats") {

@@ -1,0 +1,214 @@
+"""Train a policy net, a value net or both on packed T80 buckets (stage 1: separate nets).
+
+Input (--inputs threat): per piece (threat state 0..5, piece 12, square 64), side-to-move
+frame, + 4 castling bits = 4612, at most 36 active. State: 0 not attacked, 1 attacked,
+2 attacked by a lesser piece; +3 if defended (chesscore::threat_states). --inputs plain:
+the 768 + 4 of train.py. In training each threat weight is a shared piece-square weight
+plus a per-state one; the export holds the sums.
+Net: inputs -> H1 -> H2 (ReLU); policy head H2 -> 4162 (move indexing of train.py),
+value head H2 -> 32 -> 3 (W/D/L).
+
+Export (.mcn): b"MCNET2\\0\\0", u32 inputs (0 plain, 1 threat), u32 heads (1 policy, 2 value,
+3 both), u32 H1, H2, then f32 W1[in,H1] b1 W2[H1,H2] b2, [Wp[H2,4162] bp], [Wv1[H2,32] bv1
+Wv2[32,3] bv2].
+"""
+import argparse, math, os, struct, subprocess, time
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from train import NPOL, _up_lut, auc
+
+REC = 352
+MAXF = 36
+
+
+class Stream:
+    def __init__(self, pack_dir, seed):
+        exe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "target/release/convert")
+        self.p = subprocess.Popen([exe, "unpack", pack_dir, str(seed), "1000", "wide"], stdout=subprocess.PIPE, bufsize=0)
+
+    def batch(self, b):
+        buf = bytearray(b * REC)
+        v, o = memoryview(buf), 0
+        while o < len(buf):
+            k = self.p.stdout.readinto(v[o:])
+            if not k:
+                raise RuntimeError("unpack ended")
+            o += k
+        return np.frombuffer(buf, dtype=np.uint8).reshape(b, REC)
+
+
+def decode(raw, device, lam, want_policy=True):
+    r = torch.from_numpy(raw).to(device)
+    B = r.shape[0]
+    nib = r[:, :32].long()
+    pc = torch.stack([nib & 15, nib >> 4], 2).reshape(B, 64)
+    tn = r[:, 320:352].long()
+    st = torch.stack([tn & 15, tn >> 4], 2).reshape(B, 64)
+    sq = torch.arange(64, device=device)
+    base = torch.where(pc > 0, (pc - 1) * 64 + sq, torch.full_like(pc, 772))  # 772 = padding
+    # occupied squares first, at most 32
+    order = torch.argsort((pc == 0).to(torch.int32) * 64 + sq.to(torch.int32), dim=1)[:, :32]
+    base = torch.gather(base, 1, order)
+    st = torch.gather(st, 1, order)
+    c = r[:, 32].long()
+    cast = torch.stack([torch.where((c >> i) & 1 > 0, 768 + i, 772) for i in range(4)], 1)
+    base = torch.cat([base, cast], 1)
+    # state index: threat rows 0..4607, castling and padding -> 4608
+    thr = torch.where(base[:, :32] < 768, st * 768 + base[:, :32], torch.full_like(st, 4608))
+    fl = r[:, 36:52].contiguous().view(torch.float32)
+    def wdl(q, d):
+        return torch.stack([(1 + q - d) / 2, d, (1 - q - d) / 2], 1).clamp(0, 1)
+    vt = lam * wdl(fl[:, 0], fl[:, 1]) + (1 - lam) * wdl(fl[:, 2], fl[:, 3])
+    head = probs = None
+    if want_policy:
+        codes = r[:, 64:192].contiguous().view(torch.int16).long() & 0xFFFF
+        probs = (r[:, 192:320].contiguous().view(torch.int16).long() & 0xFFFF).float() / 65535.0
+        fr, to, pr = codes & 63, (codes >> 6) & 63, (codes >> 12) & 3
+        head = torch.where(pr > 0, 4096 + _up_lut(device)[(fr % 8) * 8 + (to % 8)] * 3 + (pr - 1), fr * 64 + to)
+        head = torch.where(codes == 0xFFFF, torch.full_like(head, -1), head)
+    return base, thr, head, probs, vt
+
+
+class Net(nn.Module):
+    def __init__(self, inputs, heads, h1, h2):
+        super().__init__()
+        self.inputs, self.heads, self.h1, self.h2 = inputs, heads, h1, h2
+        s = 1 / math.sqrt(772)
+        self.base = nn.Parameter(torch.empty(772, h1).uniform_(-s, s))
+        self.b1 = nn.Parameter(torch.empty(h1).uniform_(-s, s))
+        if inputs == "threat":
+            self.thr = nn.Parameter(torch.zeros(4608, h1))
+        self.l2 = nn.Linear(h1, h2)
+        if heads & 1:
+            self.pol = nn.Linear(h2, NPOL)
+        if heads & 2:
+            self.v1 = nn.Linear(h2, 32)
+            self.v2 = nn.Linear(32, 3)
+
+    def forward(self, base, thr):
+        # multi-hot x weights: scatter the active inputs, then one matmul
+        B = base.shape[0]
+        x = torch.zeros(B, 773, device=base.device).scatter_(1, base, 1.0)[:, :772]
+        a = x @ self.base + self.b1
+        if self.inputs == "threat":
+            t = torch.zeros(B, 4609, device=base.device).scatter_(1, thr, 1.0)[:, :4608]
+            a = a + t @ self.thr
+        h = F.relu(self.l2(F.relu(a)))
+        p = self.pol(h) if self.heads & 1 else None
+        v = self.v2(F.relu(self.v1(h))) if self.heads & 2 else None
+        return p, v
+
+
+def losses(net, base, thr, head, probs, vt):
+    pl, vl = net(base, thr)
+    ploss = vloss = torch.zeros((), device=base.device)
+    g = None
+    if pl is not None:
+        valid = head >= 0
+        g = torch.gather(pl, 1, head.clamp(min=0)).masked_fill(~valid, -1e9)
+        pt = probs * valid
+        pt = pt / pt.sum(1, keepdim=True).clamp(min=1e-9)
+        ploss = -(pt * F.log_softmax(g, 1)).sum(1).mean()
+    if vl is not None:
+        vloss = -(vt * F.log_softmax(vl, 1)).sum(1).mean()
+    return ploss, vloss, g, vl
+
+
+@torch.no_grad()
+def evaluate(net, val, device):
+    net.eval()
+    tops, sc, vlos, pls = [], [], [], []
+    for i in range(0, len(val), 8192):
+        raw = np.array(val[i:i + 8192])
+        d = decode(raw, device, 1.0, net.heads & 1)
+        ploss, _, g, vl = losses(net, *d)
+        if g is not None:
+            tops.append((g.argmax(1) == 0).float().cpu().numpy()); pls.append(ploss.item() * len(raw))
+        if vl is not None:
+            p = F.softmax(vl, 1).cpu().numpy()
+            sc.append(p[:, 0] + 0.5 * p[:, 1])
+            vlos.append(-(d[4].cpu().numpy() * np.log(p + 1e-9)).sum(1))
+    ply = np.array(val[:, 58:60]).copy().view(np.uint16)[:, 0]
+    res = np.array(val[:, 36:40]).copy().view(np.float32)[:, 0]
+    out = {}
+    if tops:
+        t = np.concatenate(tops)
+        out.update(top1=t.mean(), top1_20_80=t[(ply >= 20) & (ply < 80)].mean(), ploss=sum(pls) / len(val))
+    if sc:
+        s, dec = np.concatenate(sc), res != 0
+        out.update(v_logloss=np.concatenate(vlos).mean(), v_auc=auc(s[dec], (res[dec] > 0).astype(int)))
+    net.train()
+    return {k: round(float(v), 4) for k, v in out.items()}
+
+
+def export(net, path):
+    n = lambda t: t.detach().cpu().float().numpy().astype("<f4").tobytes()
+    with open(path + ".tmp", "wb") as f:
+        thr = net.inputs == "threat"
+        f.write(b"MCNET2\0\0" + struct.pack("<IIII", int(thr), net.heads, net.h1, net.h2))
+        if thr:
+            w = net.base[:768].repeat(6, 1) + net.thr
+            f.write(n(torch.cat([w, net.base[768:]])))
+        else:
+            f.write(n(net.base))
+        f.write(n(net.b1))
+        for name in ["l2"] + ["pol"] * (net.heads & 1) + ["v1", "v2"] * (net.heads >> 1):
+            l = getattr(net, name)
+            f.write(n(l.weight.T.contiguous())); f.write(n(l.bias))
+    os.replace(path + ".tmp", path)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--pack", required=True)
+    ap.add_argument("--val", required=True, help="wide records (convert widen)")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--inputs", choices=["plain", "threat"], default="threat")
+    ap.add_argument("--heads", type=int, default=3)
+    ap.add_argument("--h1", type=int, default=512)
+    ap.add_argument("--h2", type=int, default=256)
+    ap.add_argument("--batch", type=int, default=4096)
+    ap.add_argument("--steps", type=int, required=True)
+    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--lam", type=float, default=0.5)
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--device", default="mps")
+    ap.add_argument("--eval-every", type=int, default=10000)
+    args = ap.parse_args()
+    torch.set_num_threads(2)
+    torch.manual_seed(args.seed)
+    val = np.memmap(args.val, dtype=np.uint8, mode="r").reshape(-1, REC)
+    tr = Stream(args.pack, args.seed)
+    net = Net(args.inputs, args.heads, args.h1, args.h2).to(args.device)
+    opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-5)
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 500) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / args.steps))))
+    print(vars(args), "params", sum(p.numel() for p in net.parameters()), flush=True)
+    t0, tl, tot = time.time(), 0.0, None
+    for step in range(1, args.steps + 1):
+        ta = time.time()
+        raw = tr.batch(args.batch)
+        tl += time.time() - ta
+        ploss, vloss, _, _ = losses(net, *decode(raw, args.device, args.lam, net.heads & 1))
+        opt.zero_grad(set_to_none=True)
+        (ploss + vloss).backward()
+        opt.step(); sched.step()
+        cur = torch.stack([ploss.detach(), vloss.detach()])
+        tot = cur if tot is None else tot + cur
+        if step % 500 == 0:
+            a, b = (tot / 500).tolist()
+            dt = time.time() - t0
+            print(f"step {step} ploss {a:.4f} vloss {b:.4f} {500*args.batch/dt:.0f} pos/s load {tl/dt:.0%}", flush=True)
+            t0, tl, tot = time.time(), 0.0, None
+        if step % args.eval_every == 0 or step == args.steps:
+            print("eval", step, evaluate(net, val, args.device), flush=True)
+            torch.save(net.state_dict(), args.out + ".pt")
+            export(net, args.out)
+            t0 = time.time()
+    tr.p.kill()
+    print("done", flush=True)
+
+
+if __name__ == "__main__":
+    main()

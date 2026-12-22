@@ -17,9 +17,17 @@ use chesscore_nnue::Position as Board;
 use crate::mcts::{EvalOut, Evaluator};
 
 pub const N_IN: usize = 772;
+/// Threat inputs: 6 states x 768 piece-squares + 4 castling bits.
+pub const N_IN_THREAT: usize = 6 * 768 + 4;
 pub const N_POL: usize = 4096 + 66;
 
 pub struct McNet {
+    /// Inputs carry the threat state of each piece (`threat_features`).
+    pub threat: bool,
+    pub has_policy: bool,
+    pub has_value: bool,
+    /// Most active inputs the i16 layer 1 is scaled for.
+    max_active: usize,
     pub h1: usize,
     pub h2: usize,
     w1: Vec<f32>, // [772][h1] feature-major
@@ -123,15 +131,58 @@ pub fn features(board: &Board) -> Vec<usize> {
     v
 }
 
+/// Active inputs with the threat state of each piece (`chesscore::threat_states`).
+pub fn threat_features(board: &Board) -> Vec<usize> {
+    let st = chesscore::threat_states(board.core().board());
+    let flip = if board.side_to_move() == Color::Black { 56 } else { 0 };
+    let mut v = features(board);
+    for f in v.iter_mut() {
+        *f += if *f < 768 { 768 * st[(*f % 64) ^ flip] as usize } else { 5 * 768 };
+    }
+    v
+}
+
 impl McNet {
+    fn inputs(&self, board: &Board) -> Vec<usize> {
+        if self.threat { threat_features(board) } else { features(board) }
+    }
+
+    /// Policy logits only (`moves` order).
+    pub fn policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
+        self.policy_head(&self.trunk(&self.inputs(board)), board, moves)
+    }
+
+    /// Value only: W - L.
+    pub fn value(&self, board: &Board) -> f32 {
+        let w = self.value_head(&self.trunk(&self.inputs(board)));
+        w[0] - w[2]
+    }
+
+    fn policy_head(&self, h: &[f32], board: &Board, moves: &[Move]) -> Vec<f32> {
+        let black = board.side_to_move() == Color::Black;
+        moves
+            .iter()
+            .map(|&mv| {
+                let j = move_index(mv, black);
+                self.bp[j] + dot(&self.wp[j * self.h2..(j + 1) * self.h2], h)
+            })
+            .collect()
+    }
+
     pub fn load<P: AsRef<Path>>(path: P) -> Result<McNet, String> {
         let data = fs::read(path.as_ref()).map_err(|e| format!("{}: {e}", path.as_ref().display()))?;
-        if data.len() < 16 || &data[..8] != b"MCNET1\0\0" {
-            return Err("not an MCNET1 file".into());
-        }
-        let h1 = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
-        let h2 = u32::from_le_bytes(data[12..16].try_into().unwrap()) as usize;
-        let mut off = 16;
+        let word = |i: usize| u32::from_le_bytes(data[8 + 4 * i..12 + 4 * i].try_into().unwrap()) as usize;
+        // MCNET1: plain inputs, both heads. MCNET2 (train2.py): inputs, heads, H1, H2.
+        let (threat, heads, h1, h2, mut off) = match data.get(..24).map(|h| &h[..8]) {
+            Some(b"MCNET1\0\0") => (false, 3, word(0), word(1), 16),
+            Some(b"MCNET2\0\0") => (word(0) == 1, word(1), word(2), word(3), 24),
+            _ => return Err("not an MCNET file".into()),
+        };
+        let n_in = if threat { N_IN_THREAT } else { N_IN };
+        let max_active = if off == 16 { 32 } else { 36 };
+        let (has_policy, has_value) = (heads & 1 != 0, heads & 2 != 0);
+        let npol = if has_policy { N_POL } else { 0 };
+        let nv = has_value as usize;
         let mut take = |n: usize| -> Result<Vec<f32>, String> {
             let end = off + 4 * n;
             if end > data.len() {
@@ -141,20 +192,20 @@ impl McNet {
             off = end;
             Ok(v)
         };
-        let w1 = take(N_IN * h1)?;
+        let w1 = take(n_in * h1)?;
         let b1 = take(h1)?;
         let w2 = take(h1 * h2)?;
         let b2 = take(h2)?;
-        let wp_in = take(h2 * N_POL)?; // [h2][N_POL]
-        let bp = take(N_POL)?;
-        let wv1 = take(h2 * 32)?;
-        let bv1 = take(32)?;
-        let wv2 = take(32 * 3)?;
-        let bv2 = take(3)?;
-        let mut wp = vec![0f32; N_POL * h2];
+        let wp_in = take(h2 * npol)?; // [h2][N_POL]
+        let bp = take(npol)?;
+        let wv1 = take(nv * h2 * 32)?;
+        let bv1 = take(nv * 32)?;
+        let wv2 = take(nv * 32 * 3)?;
+        let bv2 = take(nv * 3)?;
+        let mut wp = vec![0f32; npol * h2];
         for i in 0..h2 {
-            for j in 0..N_POL {
-                wp[j * h2 + i] = wp_in[i * N_POL + j];
+            for j in 0..npol {
+                wp[j * h2 + i] = wp_in[i * npol + j];
             }
         }
         // per-output i8 scales for W2, transposed and padded to 32 inputs
@@ -174,10 +225,10 @@ impl McNet {
         let kernel = crate::simd::detect();
         let mw = w1.iter().fold(0f32, |m, &x| m.max(x.abs()));
         let mb = b1.iter().fold(0f32, |m, &x| m.max(x.abs()));
-        let s1 = (32000.0 / (mb + 32.0 * mw).max(1e-6)).min(1024.0);
+        let s1 = (32000.0 / (mb + max_active as f32 * mw).max(1e-6)).min(1024.0);
         let w1q: Vec<i16> = w1.iter().map(|&x| (x * s1).round() as i16).collect();
         let b1q: Vec<i16> = b1.iter().map(|&x| (x * s1).round() as i16).collect();
-        Ok(McNet { h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2, w2t, w2s, h1p, x_scale, quant, kernel, w1q, b1q, s1 })
+        Ok(McNet { threat, has_policy, has_value, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2, w2t, w2s, h1p, x_scale, quant, kernel, w1q, b1q, s1 })
     }
 
     /// Hidden trunk output for a feature list.
@@ -217,7 +268,7 @@ impl McNet {
     }
 
     pub fn trunk(&self, feats: &[usize]) -> Vec<f32> {
-        if self.quant && self.h2 % 4 == 0 && feats.len() <= 32 {
+        if self.quant && self.h2 % 4 == 0 && feats.len() <= self.max_active {
             let mut acc = self.b1q.clone();
             for &f in feats {
                 for (x, w) in acc.iter_mut().zip(&self.w1q[f * self.h1..(f + 1) * self.h1]) {
@@ -285,16 +336,13 @@ impl McNet {
     }
 
     pub fn eval(&self, board: &Board, moves: &[Move]) -> NetOut {
-        let h = self.trunk(&features(board));
-        let black = board.side_to_move() == Color::Black;
-        let logits = moves
-            .iter()
-            .map(|&mv| {
-                let j = move_index(mv, black);
-                let row = &self.wp[j * self.h2..(j + 1) * self.h2];
-                self.bp[j] + dot(row, &h)
-            })
-            .collect();
+        let h = self.trunk(&self.inputs(board));
+        let logits = if self.has_policy { self.policy_head(&h, board, moves) } else { vec![0.0; moves.len()] };
+        let wdl = if self.has_value { self.value_head(&h) } else { [0.0, 1.0, 0.0] };
+        NetOut { logits, wdl }
+    }
+
+    fn value_head(&self, h: &[f32]) -> [f32; 3] {
         let mut v = self.bv1.clone();
         for (i, &x) in h.iter().enumerate() {
             if x > 0.0 {
@@ -313,7 +361,7 @@ impl McNet {
         let m = o[0].max(o[1]).max(o[2]);
         let e = [(o[0] - m).exp(), (o[1] - m).exp(), (o[2] - m).exp()];
         let s = e[0] + e[1] + e[2];
-        NetOut { logits, wdl: [e[0] / s, e[1] / s, e[2] / s] }
+        [e[0] / s, e[1] / s, e[2] / s]
     }
 }
 
@@ -321,6 +369,9 @@ impl McNet {
 /// (ablation) from the NNUE with an optional capture-only search, or a mix.
 pub struct McNetEvaluator<'a> {
     pub net: &'a McNet,
+    /// Separate value net: `net` is then the policy net and runs only when a
+    /// node is visited again (lazy expansion); this one runs at every leaf.
+    pub vnet: Option<&'a McNet>,
     /// 0 = net value; 1 = NNUE (+ quiescence of `qdepth` plies), tanh(cp / nnue_scale); 2 = mean of both.
     pub value_mode: u32,
     pub qdepth: u32,
@@ -335,19 +386,23 @@ pub struct McNetEvaluator<'a> {
 
 impl<'a> McNetEvaluator<'a> {
     pub fn new(net: &'a McNet) -> Self {
-        McNetEvaluator { net, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, scratch: Default::default() }
+        McNetEvaluator { net, vnet: None, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, scratch: Default::default() }
     }
 }
 
 /// Profiling counters (ns spent in the net and in the NNUE/quiescence value; quiescence nodes).
 pub static PROF_NET_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static PROF_P_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static PROF_Q_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl Evaluator for McNetEvaluator<'_> {
     fn evaluate(&self, board: &Board, moves: &[Move]) -> EvalOut {
         use std::sync::atomic::Ordering::Relaxed;
         let t0 = std::time::Instant::now();
-        let o = self.net.eval(board, moves);
+        let o = match self.vnet {
+            Some(v) => NetOut { logits: Vec::new(), wdl: v.value_head(&v.trunk(&v.inputs(board))) },
+            None => self.net.eval(board, moves),
+        };
         let t1 = std::time::Instant::now();
         PROF_NET_NS.fetch_add((t1 - t0).as_nanos() as u64, Relaxed);
         let netv = o.wdl[0] - o.wdl[2];
@@ -392,15 +447,33 @@ impl Evaluator for McNetEvaluator<'_> {
             if self.value_mode == 1 { nv } else { let w = vmix(); w * netv + (1.0 - w) * nv }
         };
         let mut logits = o.logits;
-        let cb = check_bonus();
-        if cb != 0.0 {
-            for (l, c) in logits.iter_mut().zip(chesscore::checking_flags(board.core().board(), moves)) {
-                if c {
-                    *l += cb;
-                }
-            }
+        if !logits.is_empty() {
+            add_check_bonus(&mut logits, board, moves);
         }
         EvalOut { logits, value }
+    }
+
+    fn lazy(&self) -> bool {
+        self.vnet.is_some()
+    }
+
+    fn policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
+        let t0 = std::time::Instant::now();
+        let mut l = self.net.policy(board, moves);
+        add_check_bonus(&mut l, board, moves);
+        PROF_P_NS.fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        l
+    }
+}
+
+fn add_check_bonus(logits: &mut [f32], board: &Board, moves: &[Move]) {
+    let cb = check_bonus();
+    if cb != 0.0 {
+        for (l, c) in logits.iter_mut().zip(chesscore::checking_flags(board.core().board(), moves)) {
+            if c {
+                *l += cb;
+            }
+        }
     }
 }
 
@@ -463,7 +536,7 @@ impl Evaluator for CachedEval<'_> {
     fn evaluate(&self, board: &Board, moves: &[Move]) -> EvalOut {
         let key = board.hash();
         if let Some(e) = self.cache.borrow().get(&key) {
-            if e.logits.len() == moves.len() {
+            if e.logits.len() == moves.len() || self.inner.lazy() {
                 return e.clone();
             }
         }
@@ -474,5 +547,24 @@ impl Evaluator for CachedEval<'_> {
         }
         c.insert(key, e.clone());
         e
+    }
+
+    fn lazy(&self) -> bool {
+        self.inner.lazy()
+    }
+
+    /// The policy joins the position's cache entry (which holds its value).
+    fn policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
+        let key = board.hash();
+        if let Some(e) = self.cache.borrow().get(&key) {
+            if e.logits.len() == moves.len() {
+                return e.logits.clone();
+            }
+        }
+        let l = self.inner.policy(board, moves);
+        if let Some(e) = self.cache.borrow_mut().get_mut(&key) {
+            e.logits = l.clone();
+        }
+        l
     }
 }

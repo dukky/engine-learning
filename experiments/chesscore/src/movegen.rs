@@ -855,6 +855,27 @@ pub fn checking_flags(board: &Board, moves: &[Move]) -> Vec<bool> {
     moves.iter().map(|&mv| info.gives_check(board, mv)).collect()
 }
 
+/// Threat state of every occupied square: 0 not attacked, 1 attacked by the
+/// other side, 2 attacked by one of its lesser pieces; +3 if defended.
+pub fn threat_states(board: &Board) -> [u8; 64] {
+    let m = [threat_maps(board, Color::White), threat_maps(board, Color::Black)];
+    let mut out = [0u8; 64];
+    let mut o = board.bb.occ_all();
+    while o != 0 {
+        let s = o.trailing_zeros() as usize;
+        o &= o - 1;
+        let Some(p) = board.squares[s] else { continue };
+        let (us, bit) = (color_index(p.color), 1u64 << s);
+        let att = if m[1 - us].by_lesser(p.kind) & bit != 0 {
+            2
+        } else {
+            (m[1 - us].all & bit != 0) as u8
+        };
+        out[s] = att + 3 * (m[us].all & bit != 0) as u8;
+    }
+    out
+}
+
 pub fn see(board: &Board, mv: Move) -> i32 {
     use crate::bitboard::{bishop_attacks, rook_attacks, KING_ATTACKS, KNIGHT_ATTACKS, PAWN_ATTACKERS};
     const VAL: [i32; 6] = [100, 320, 330, 500, 900, 20000];

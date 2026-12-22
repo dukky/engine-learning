@@ -38,7 +38,7 @@ impl Rng {
     }
 }
 
-fn legal_codes(board: &[u8; 64], castle: u8, r50: u8) -> Option<Vec<u16>> {
+fn position(board: &[u8; 64], castle: u8, r50: u8) -> Option<Position> {
     const CH: &[u8] = b"PNBRQKpnbrqk";
     let mut fen = String::with_capacity(90);
     for r in (0..8).rev() {
@@ -72,9 +72,28 @@ fn legal_codes(board: &[u8; 64], castle: u8, r50: u8) -> Option<Vec<u16>> {
         }
     }
     fen.push_str(&format!(" - {r50} 1"));
-    let mut v: Vec<u16> = Position::from_fen(&fen).ok()?.legal_moves().into_iter().map(crate::code_from_move).collect();
+    Position::from_fen(&fen).ok()
+}
+
+fn legal_codes(board: &[u8; 64], castle: u8, r50: u8) -> Option<Vec<u16>> {
+    codes_of(&position(board, castle, r50)?).into()
+}
+
+fn codes_of(p: &Position) -> Vec<u16> {
+    let mut v: Vec<u16> = p.legal_moves().into_iter().map(crate::code_from_move).collect();
     v.sort_unstable();
-    Some(v)
+    v
+}
+
+/// The 32 bytes that make a T80P record "wide" (352 bytes): threat-state
+/// nibbles per square (`chesscore::threat_states`), side-to-move frame.
+fn threat_nibbles(p: &Position) -> [u8; 32] {
+    let st = chesscore::threat_states(p.board());
+    let mut o = [0u8; 32];
+    for s in 0..64 {
+        o[s / 2] |= st[s] << (4 * (s % 2));
+    }
+    o
 }
 
 fn board_of(rec: &[u8]) -> [u8; 64] {
@@ -132,7 +151,7 @@ pub fn pack(rec: &[u8; 320], out: &mut Vec<u8>) -> bool {
 
 /// Expand one packed record (without its length byte) to T80P. The played
 /// and best-Q fields are not kept (0); the best move is the most visited.
-fn expand(b: &[u8], rec: &mut [u8; 320]) {
+fn expand(b: &[u8], rec: &mut [u8; 320]) -> Position {
     *rec = [0u8; 320];
     let occ = u64::from_le_bytes(b[..8].try_into().unwrap());
     let mut board = [0u8; 64];
@@ -155,7 +174,8 @@ fn expand(b: &[u8], rec: &mut [u8; 320]) {
         rec[36 + 4 * k..40 + 4 * k].copy_from_slice(&v.to_le_bytes());
     }
     rec[56..60].copy_from_slice(&t[7..11]);
-    let codes = legal_codes(&board, rec[32], rec[33]).expect("packed position");
+    let pos = position(&board, rec[32], rec[33]).expect("packed position");
+    let codes = codes_of(&pos);
     let ps = &t[11..];
     assert_eq!(ps.len(), codes.len(), "legal-move count");
     rec[34] = codes.len() as u8;
@@ -168,6 +188,7 @@ fn expand(b: &[u8], rec: &mut [u8; 320]) {
         let x = p as f32 / 255.0;
         rec[192 + 2 * k..194 + 2 * k].copy_from_slice(&((x * x * 65535.0).round() as u16).to_le_bytes());
     }
+    pos
 }
 
 pub struct Buckets {
@@ -217,7 +238,22 @@ pub fn repack(inp: &str, dir: &str, seed: u64) {
     b.close();
 }
 
-pub fn unpack(dir: &str, seed: u64, epochs: u64) {
+/// Add the threat bytes to the first `n` records of a T80P file (stdout).
+pub fn widen(inp: &str, n: usize) {
+    let mut f = std::io::BufReader::with_capacity(1 << 22, File::open(inp).unwrap());
+    let mut out = BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
+    let mut rec = [0u8; 320];
+    for _ in 0..n {
+        if f.read_exact(&mut rec).is_err() {
+            break;
+        }
+        let p = position(&board_of(&rec), rec[32], rec[33]).expect("position");
+        out.write_all(&rec).unwrap();
+        out.write_all(&threat_nibbles(&p)).unwrap();
+    }
+}
+
+pub fn unpack(dir: &str, seed: u64, epochs: u64, wide: bool) {
     let mut out = BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
     for ep in 0..epochs {
         let mut rng = Rng::new(seed + 1000 * ep);
@@ -238,8 +274,8 @@ pub fn unpack(dir: &str, seed: u64, epochs: u64) {
             let mut rec = [0u8; 320];
             for o in offs {
                 let o = o as usize;
-                expand(&data[o + 1..o + 1 + data[o] as usize], &mut rec);
-                if out.write_all(&rec).is_err() {
+                let p = expand(&data[o + 1..o + 1 + data[o] as usize], &mut rec);
+                if out.write_all(&rec).is_err() || (wide && out.write_all(&threat_nibbles(&p)).is_err()) {
                     return; // the reader has closed the pipe
                 }
             }
