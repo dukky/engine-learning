@@ -163,8 +163,39 @@ Toward v1 (CI, 200 games each at 10+0.1, openings 0-99 both colours):
 | value | r3 with NNUE + capture search alone as the value (same run, 400 games) | 0.225 [0.192, 0.258] | -215: far worse than the mix (0.320 at CPUCT 1.5), although NNUE+q ranks leaves better against Rustduck labels. The leaf-label metric does not predict playing strength: the game-trained net value carries something the search needs |
 | size | r4: 1024/256 on the same 54M set, 60k steps (Metal, ~75 min at 75-90k pos/s). Held-out: top-1 37.8% (r3 36.2%), plies 20-79 35.6% (34.2%), logloss 0.742 (0.747), AUC 0.857 (0.856); int8 parity 96.8%. Eval 7.2 us vs r3 4.5 us (1.6x) (run 50921914711) | 0.300 [0.252, 0.348] | -147: worse than r3 (0.343); the 1.6x eval cost outweighs +1.4 points top-1 |
 | vmix | r3, net weight 0.3 (same run) | 0.300 [0.251, 0.349] | -147: worse; 0.5 stays |
-| long | r5: r3 shape, 120k steps instead of 60k (Metal, ~2 h with other load). Held-out: top-1 37.1% (r3 36.2%), plies 20-79 34.9% (34.2%), logloss 0.743 (0.747); same speed as r3; int8 parity 95.6% | queued (400 games, CPUCT 1.5 and 2.5) | |
-| data | r3: same 512/256 net on 54M positions (r1: 24M; 18 more July 2024 hours), externally shuffled, 60k steps x 4096 on Metal (~35 min). Held-out hour: top-1 36.2% (r1 34.7%), plies 20-79 34.2% (32.5%), value logloss 0.747 (0.754), AUC 0.856 (0.851). int8 parity 95.7% top-1 (run 50913487559) | 0.343 [0.292, 0.393] | -113 [-154, -76] |
+| long | r5: r3 shape, 120k steps instead of 60k (Metal, ~2 h with other load). Held-out: top-1 37.1% (r3 36.2%), plies 20-79 34.9% (34.2%), logloss 0.743 (0.747); same speed as r3; int8 parity 95.6% | see r5 below | |
+| data | r3: same 512/256 net on 54M positions (r1: 24M; more July 2024 hours), externally shuffled, 60k steps x 4096 on Metal (~35 min). Held-out hour: top-1 36.2% (r1 34.7%), plies 20-79 34.2% (32.5%), value logloss 0.747 (0.754), AUC 0.856 (0.851). int8 parity 95.7% top-1 (run 50913487559) | 0.343 [0.292, 0.393] | -113 [-154, -76] |
+| cb2 | r3, check bonus 2 at CPUCT 1.5, 400 games (run 50937637544) | 0.329 [0.294, 0.364] | -124: same as bonus 1 (0.320); stays 1 |
+| r5 | r5 at CPUCT 1.5, 400 games (run 50943636307; old selection) | 0.336 [0.301, 0.372] | -118: r3 had 0.320, a difference within noise |
+
+## Selection fixes (22 Dec, night): self-play at equal simulations
+
+Laptop, `selfm.sh`-style: both sides net r3, 3200 simulations a move, 400 games (200 openings,
+both colours) unless noted. Equal simulations, so speed does not count; CI at 10+0.1 decides.
+
+| Change | Score vs the version before it | Elo |
+|---|---|---|
+| **First selection follows the prior.** With no visited move the exploration term sqrt(sum N) was 0, all moves tied and the first *generated* move was searched: a wasted evaluation at nearly every expanded node | 0.664 | **+118 +-36** |
+| First-play reduction 0.3: unvisited moves start at node value - 0.3 sqrt(prior mass visited), not at the node value | 0.631 | **+93 +-35** |
+| first-play reduction 0.6 vs 0.3 | 0.459 | -29 +-34 (no) |
+| CPUCT 1.8 vs 2.5, both with 0.3 | 0.585 | +60 +-35 |
+
+Earlier search constants in this file (CPUCT, VMIX, check bonus, net sizes) were measured with the
+broken first selection, so they may not hold any more.
+
+## Stage 1: separate nets (measured before building)
+
+- With first-play reduction 46-51% of the evaluated leaves are visited again (34-40% without);
+  only those need a policy (`MCTS_PROF=1`).
+- Time per evaluated leaf (laptop, 30k simulations): net ~45%, NNUE + captures ~20%, tree ~35%.
+- Inference (laptop, loaded): r3 7.2 us, value-only 512/32 1.7 us, policy-only 512/256 5.8 us,
+  1024/256 10.6 us, 1024/512 16.4 us, 2048/256 17.2 us. So value 512/32 + policy 1024/256 at half the
+  leaves costs about what r3 costs now.
+- Built: `MCTS_VNET` (value net at every leaf, `MCTS_NET` then gives only policies, computed when a
+  node is visited again), format MCNET2, threat inputs (6 states per piece: attacked, attacked by a
+  lesser piece, x defended; same number of active inputs), `train2.py` (`--heads 1` policy, `2` value).
+- Data: packed buckets (`src/pack.rs`, 57.6 B per position; `convert repack`, `--pack`, `unpack`),
+  hours spread over April-December 2024 (never March, never 26 July).
 
 Lever 5, value from the positions the search evaluates (22 Dec, night). Leaves: 1% of the
 leaves the r3 MCTS evaluated in self-play at 800 sims (`MCTS_DUMP`), split by game (every
