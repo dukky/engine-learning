@@ -219,7 +219,8 @@ broken first selection, so they may not hold any more.
 - **v1 (value net, threat inputs, 512/32, 30k steps x 4096 on 60-100M positions):** held-out log loss
   0.727, AUC 0.864 (r3: 0.747, 0.856) at 1.7 us against 7.2. With r5 as the policy net the search runs
   1.145x as many simulations. int8 parity: mean value difference 0.004, max 0.025. Self-play at 3200 sims vs r5
-  alone: 0.539, +27 +-34 (400 games), before counting the speed; net weight 0.55 vs 0.35 with it: 0.466 (no).
+  alone: 0.539, +27 +-34 (400 games), before counting the speed. CI vs v2 at t/12 (run 50960715728): 0.459 [0.423, 0.494], -29, against
+  0.419 for r5 alone. Net weight 0.55 vs 0.35 with it: 0.466 (no).
 - p1 (policy net, threat inputs, 1024/256, 50k steps): training.
 - Clock use: with t/25 a move the engine kept 7-8 of its 10 s after 40 moves (decided searches stop
   early); with t/12 about 5 s. `MCTS_TMDIV`, CI test of 12 and 8 vs v2 queued.
