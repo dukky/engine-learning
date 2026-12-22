@@ -79,7 +79,8 @@ struct Node {
 struct Cold {
     key: u64,
     board: Option<Board>,
-    /// Legal moves; in the order of the edges once there are edges.
+    /// Legal moves, from the time the policy is asked for (most leaves are
+    /// never visited again); in the order of the edges once there are edges.
     moves: Vec<Move>,
 }
 
@@ -356,7 +357,17 @@ impl Search<'_> {
         unsafe { &*n.cold.get() }
     }
 
-    /// The position and moves the simulation wants evaluated.
+    /// Generate the moves of the node that `s`, and no other simulation, works on.
+    fn load_moves(&self, s: &Sim) {
+        // SAFETY: `s` set the node to WAITS_VALUE or WAITS_POLICY, so it alone
+        // uses `moves` until it publishes the node with a Release store.
+        let cold = unsafe { &mut *self.node(s.at).cold.get() };
+        cold.moves.clear();
+        cold.moves.extend_from_slice(&cold.board.as_ref().expect("a node in use has a board").core().legal_list());
+    }
+
+    /// The position the simulation wants evaluated, and its moves (none yet
+    /// for `Step::Value`, unless `load_moves` came first).
     pub fn position(&self, s: &Sim) -> (&Board, &[Move]) {
         let c = self.cold(self.node(s.at));
         (c.board.as_ref().expect("a node in use has a board"), &c.moves)
@@ -380,6 +391,7 @@ impl Search<'_> {
                 }
                 HAS_VALUE => {
                     if node.state.compare_exchange(HAS_VALUE, WAITS_POLICY, AcqRel, Relaxed).is_ok() {
+                        self.load_moves(s);
                         return Step::Policy;
                     }
                     continue;
@@ -487,6 +499,9 @@ impl Search<'_> {
         if eval.logits.is_empty() {
             node.state.store(HAS_VALUE, Release);
         } else {
+            if self.position(s).1.is_empty() {
+                self.load_moves(s); // a cached policy came with the value
+            }
             self.open(s.at, &eval.logits, store);
         }
         self.backup(s, v);
@@ -653,13 +668,12 @@ impl Search<'_> {
 
 /// Fill the fresh node `c`, which nobody else can reach yet. True if it needs
 /// an evaluation. The root is searched even if it could be claimed drawn.
-fn create(arena: &Arena, c: u32, mut board: Board, repeated: bool, root: bool) -> bool {
+fn create(arena: &Arena, c: u32, board: Board, repeated: bool, root: bool) -> bool {
     let node = arena.get(c);
     // SAFETY: the index came from a Store and is not linked into the tree yet.
     let cold = unsafe { &mut *node.cold.get() };
     cold.moves.clear();
-    board.legal_moves_into(&mut cold.moves);
-    let mated = cold.moves.is_empty();
+    let mated = !board.core().has_legal_move(); // or stalemated
     let draw = !mated && !root && (repeated || board.halfmove_clock() >= 100 || board.insufficient_material());
     let value = if mated { terminal_value(&board) } else { 0.0 };
     let terminal = mated || draw;
@@ -929,6 +943,7 @@ impl Search<'_> {
         let root = self.node(self.tree.root);
         if first && root.state.load(Acquire) == WAITS_VALUE {
             let mut s = Sim { at: self.tree.root, running: true, ..Sim::default() };
+            self.load_moves(&s);
             let out = { let (b, m) = self.position(&s); eval.evaluate(b, m) };
             self.give_value(&mut s, &out, store);
             st.evals += 1;
@@ -961,6 +976,9 @@ impl Search<'_> {
             loop {
                 match step {
                     Step::Value => {
+                        if !eval.lazy() {
+                            self.load_moves(&s);
+                        }
                         let out = { let (b, m) = self.position(&s); eval.evaluate(b, m) };
                         self.give_value(&mut s, &out, store);
                         st.evals += 1;
