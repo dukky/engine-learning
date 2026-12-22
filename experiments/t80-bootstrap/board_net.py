@@ -71,7 +71,7 @@ def main():
     for a in ("--pack", "--val", "--out"):
         ap.add_argument(a, required=True)
     ap.add_argument("--arch", choices=["att", "conv", "mlp"], required=True)
-    for a, d in (("--d", 64), ("--layers", 2), ("--h1", 4096), ("--h2", 1024), ("--batch", 4096), ("--steps", 10000), ("--seed", 1), ("--eval-every", 5000)):
+    for a, d in (("--d", 64), ("--layers", 2), ("--h1", 4096), ("--h2", 1024), ("--batch", 4096), ("--micro", 1024), ("--steps", 10000), ("--seed", 1), ("--eval-every", 5000)):
         ap.add_argument(a, type=int, default=d)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--device", default="mps")
@@ -84,17 +84,21 @@ def main():
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-5)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 500) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / args.steps))))
     print(vars(args), "params", sum(p.numel() for p in net.parameters()), flush=True)
-    t0, tot = time.time(), 0.0
+    t0, tot, n = time.time(), 0.0, 0
     for step in range(1, args.steps + 1):
-        loss = losses(net, *decode(tr.batch(args.batch), args.device, 0.5))[0]
         opt.zero_grad(set_to_none=True)
-        loss.backward()
+        raw, loss = tr.batch(args.batch), 0.0
+        for i in range(0, args.batch, args.micro):  # same gradient, less memory
+            part = losses(net, *decode(raw[i:i + args.micro], args.device, 0.5))[0] * args.micro / args.batch
+            part.backward()
+            loss = loss + part.detach()
         nn.utils.clip_grad_norm_(net.parameters(), 1.0)
         opt.step(); sched.step()
-        tot = tot + loss.detach()
-        if step % 500 == 0:
-            print(f"step {step} ploss {float(tot) / 500:.4f} {500 * args.batch / (time.time() - t0):.0f} pos/s", flush=True)
-            t0, tot = time.time(), 0.0
+        tot = tot + loss
+        n += 1
+        if step % 500 == 0 or step == 50:
+            print(f"step {step} ploss {float(tot) / n:.4f} {n * args.batch / (time.time() - t0):.0f} pos/s", flush=True)
+            t0, tot, n = time.time(), 0.0, 0
         if step % args.eval_every == 0 or step == args.steps:
             print("eval", step, evaluate(net, val, args.device), flush=True)
             torch.save(net.state_dict(), args.out + ".pt")
