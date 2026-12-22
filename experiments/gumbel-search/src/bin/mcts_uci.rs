@@ -52,7 +52,7 @@ impl Engine {
             gumbel_scale: if envf("MCTS_ROOTPUCT", 0.0) != 0.0 { 0.0 } else { self.gscale },
             seed: hist.len() as u64 + 1,
             full_gumbel_interior: envf("MCTS_PUCT", 1.0) == 0.0,
-            cpuct: envf("MCTS_CPUCT", 1.5),
+            cpuct: envf("MCTS_CPUCT", 2.5),
             root_puct: envf("MCTS_ROOTPUCT", 0.0) != 0.0,
             solver: envf("MCTS_SOLVER", 1.0) != 0.0,
             ..Config::default()

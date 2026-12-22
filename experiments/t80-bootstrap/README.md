@@ -158,6 +158,9 @@ Toward v1 (CI, 200 games each at 10+0.1, openings 0-99 both colours):
 | tm | + MCTS_TMEXT=1 (one 1x extension on unstable roots), same run | 0.275 [0.228, 0.322] | -168: no gain, stays off |
 | vmix | r3, net weight 0.7 in the mixed value (run 50916477581) | 0.242 [0.198, 0.287] | -198: much worse; the NNUE half matters |
 | cpuct | r3, CPUCT 2.5 (same run) | 0.362 [0.314, 0.411] | -98 [-136, -62]: +19 vs 1.5, within noise |
+| cpuct400 | r3, CPUCT 1.5 vs 2.5, 400 games each (run 50927755202) | 0.320 [0.285, 0.355] vs **0.375 [0.338, 0.412]** | -131 vs **-89**: CPUCT 2.5 is now the default |
+| eqsims | r4 vs r3 at equal simulations (3200/move, 400 games, run 50937637544) | 0.531 [0.491, 0.572] | +22 [-6, +50]: r4 is a little better per simulation, not enough to pay its 1.6x eval cost |
+| value | r3 with NNUE + capture search alone as the value (same run, 400 games) | 0.225 [0.192, 0.258] | -215: far worse than the mix (0.320 at CPUCT 1.5), although NNUE+q ranks leaves better against Rustduck labels. The leaf-label metric does not predict playing strength: the game-trained net value carries something the search needs |
 | size | r4: 1024/256 on the same 54M set, 60k steps (Metal, ~75 min at 75-90k pos/s). Held-out: top-1 37.8% (r3 36.2%), plies 20-79 35.6% (34.2%), logloss 0.742 (0.747), AUC 0.857 (0.856); int8 parity 96.8%. Eval 7.2 us vs r3 4.5 us (1.6x) (run 50921914711) | 0.300 [0.252, 0.348] | -147: worse than r3 (0.343); the 1.6x eval cost outweighs +1.4 points top-1 |
 | vmix | r3, net weight 0.3 (same run) | 0.300 [0.251, 0.349] | -147: worse; 0.5 stays |
 | long | r5: r3 shape, 120k steps instead of 60k (Metal, ~2 h with other load). Held-out: top-1 37.1% (r3 36.2%), plies 20-79 34.9% (34.2%), logloss 0.743 (0.747); same speed as r3; int8 parity 95.6% | queued (400 games, CPUCT 1.5 and 2.5) | |
@@ -184,8 +187,9 @@ value, and the mix is worse than NNUE alone on leaves. Retraining our value on l
 closes only a small part of the gap and the data curve is flat from 64k to 179k: the shared
 512-wide policy trunk on 772 piece-square inputs does not see tactics the way the NNUE (king
 buckets, trained on billions of positions) plus a capture search does. Dropping the NNUE is
-not in reach this way; the next test is the other direction, NNUE + q alone as the value
-(CI, 400 games, queued).
+not in reach this way. The other direction failed too: NNUE + q alone as the value scored
+0.225 vs v1 against 0.320 for the mix (400 games each), so the leaf-label metric is not a
+usable gate for value changes; games are.
 
 Desktop clock matches of earlier builds (finished/stopped 21 Dec evening, loaded desktop):
 PUCT base 200 games 8W 118D 74L 0.335; s4 (SEE-pruned q) 165 games 9W 129D 27L 0.445. Both
