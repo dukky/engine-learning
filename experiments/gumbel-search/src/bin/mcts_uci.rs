@@ -43,6 +43,31 @@ struct Engine {
 }
 
 impl Engine {
+    fn new(net: Option<McNet>, vnet: Option<McNet>) -> Engine {
+        Engine {
+            net,
+            vnet,
+            sims: 800,
+            vscale: envf("MCTS_VSCALE", 0.1),
+            considered: envf("MCTS_CONSIDERED", 64.0) as usize,
+            gscale: envf("MCTS_GUMBEL", 1.0),
+            rate: 0.0,
+            value_mode: envf("MCTS_VALUE", 2.0) as u32,
+            qdepth: envf("MCTS_QDEPTH", 8.0) as u32,
+            cache: Default::default(),
+            last: None,
+        }
+    }
+
+    /// Use another net from now on. Evaluations, tree and speed estimate
+    /// belong to the old one.
+    fn set_net(&mut self, net: Option<McNet>) {
+        self.net = net;
+        self.cache.borrow_mut().clear();
+        self.last = None;
+        self.rate = 0.0;
+    }
+
     /// `limit`: a deadline (then `sims` is only a node cap) and whether the
     /// search may stop early once the move is decided.
     fn search(&mut self, pos: &Position, hist: &[u64], sims: u32, limit: (Option<Instant>, bool)) -> (Option<chesscore::Move>, String) {
@@ -151,19 +176,10 @@ fn envf(k: &str, d: f32) -> f32 {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let mut eng = Engine {
-        net: std::env::var("MCTS_NET").ok().and_then(|p| McNet::load(p).map_err(|e| eprintln!("{e}")).ok()),
-        vnet: std::env::var("MCTS_VNET").ok().map(|p| McNet::load(p).expect("MCTS_VNET")),
-        sims: 800,
-        vscale: envf("MCTS_VSCALE", 0.1),
-        considered: envf("MCTS_CONSIDERED", 64.0) as usize,
-        gscale: envf("MCTS_GUMBEL", 1.0),
-        rate: 0.0,
-        value_mode: envf("MCTS_VALUE", 2.0) as u32,
-        qdepth: envf("MCTS_QDEPTH", 8.0) as u32,
-        cache: Default::default(),
-        last: None,
-    };
+    let mut eng = Engine::new(
+        std::env::var("MCTS_NET").ok().and_then(|p| McNet::load(p).map_err(|e| eprintln!("{e}")).ok()),
+        std::env::var("MCTS_VNET").ok().map(|p| McNet::load(p).expect("MCTS_VNET")),
+    );
     if args.get(1).map(|s| s.as_str()) == Some("parity") {
         // float vs quantised net over FENs from stdin: top-1 policy agreement,
         // mean |delta logit| (centred), mean and max |delta value|
@@ -299,7 +315,7 @@ fn main() {
                 let name = line.split(" name ").nth(1).and_then(|r| r.split(" value ").next()).unwrap_or("").trim().to_string();
                 let v = line.split(" value ").nth(1).unwrap_or("").trim().to_string();
                 match name.as_str() {
-                    "EvalFile" => eng.net = McNet::load(&v).map_err(|e| eprintln!("{e}")).ok(),
+                    "EvalFile" => eng.set_net(McNet::load(&v).map_err(|e| eprintln!("{e}")).ok()),
                     "Sims" => eng.sims = v.parse().unwrap_or(eng.sims),
                     "ValueScale" => eng.vscale = v.parse().unwrap_or(eng.vscale),
                     "MaxConsidered" => eng.considered = v.parse().unwrap_or(eng.considered),
@@ -404,4 +420,31 @@ fn parse_position(tokens: &[&str]) -> (Position, Vec<u64>) {
         }
     }
     (pos, hist)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// After EvalFile the engine answers as one that never had the old net:
+    /// no evaluation and no tree of it survives.
+    #[test]
+    fn a_new_net_starts_clean() {
+        let nets = concat!(env!("CARGO_MANIFEST_DIR"), "/../t80-bootstrap/nets/");
+        let load = |n: &str| Some(McNet::load(format!("{nets}{n}")).unwrap());
+        let pos = Position::from_fen_plain(BENCH_FENS[2]).unwrap();
+        // PUCT root as in play, so that the tree would be reused
+        std::env::set_var("MCTS_ROOTPUCT", "1");
+        let ask = |e: &mut Engine| {
+            let (mv, info) = e.search(&pos, &[], 400, (None, true));
+            (mv.map(Position::uci), info.split(" time").next().unwrap().to_string(), info.split("score ").nth(1).unwrap().split(" nps").next().unwrap().to_string())
+        };
+        let fresh = ask(&mut Engine::new(load("r3.mcn"), None));
+        let mut e = Engine::new(load("r1.mcn"), None);
+        let old = ask(&mut e);
+        assert!(!e.cache.borrow().is_empty() && e.last.is_some());
+        e.set_net(load("r3.mcn"));
+        assert_eq!(ask(&mut e), fresh);
+        assert_ne!(old, fresh);
+    }
 }

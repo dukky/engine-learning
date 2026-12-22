@@ -57,6 +57,9 @@ pub struct McNet {
     h2p: usize,
     w1q: Buf<i16>, // [input][h1p]
     b1q: Buf<i16>,
+    /// Unit order of the quantised trunk, and activations per f32 unit.
+    order: Vec<usize>,
+    x_scale: f32,
     /// x_scale / s1: layer-1 sums to activations.
     k1: f32,
     /// [group of 4 units][h2p][4], see `simd::layer2`.
@@ -290,8 +293,8 @@ impl McNet {
         let occ = board.core().board().bb.occ_all();
         let occ = if board.side_to_move() == Color::Black { occ.swap_bytes() } else { occ };
         if (occ.count_ones() + castling.count_ones()) as usize > self.max_active {
-            // the layer-1 sums could overflow
-            return f(&self.trunk(&self.inputs(board)));
+            // the i16 layer-1 sums could overflow
+            return f(&self.trunk_float1(&self.inputs(board)));
         }
         SCRATCH.with_borrow_mut(|all| {
             let i = all.iter().position(|(id, _)| *id == self.id).unwrap_or_else(|| {
@@ -302,6 +305,21 @@ impl McNet {
             self.trunk_cached(s, &codes, occ, castling);
             f(&s.h[..self.h2])
         })
+    }
+
+    /// Trunk with layer 1 in f32 and the quantised layer 2: for more active
+    /// inputs than the i16 sums allow (old nets with over 32 inputs).
+    fn trunk_float1(&self, feats: &[usize]) -> Vec<f32> {
+        let a = self.layer1(feats);
+        let mut x = vec![0u8; self.h1p];
+        for (q, &u) in x.iter_mut().zip(&self.order) {
+            *q = (a[u] * self.x_scale + 0.5).clamp(0.0, 127.0) as u8;
+        }
+        let nnz: Vec<u32> = (0..self.h1p / 4).filter(|&g| x[4 * g..4 * g + 4] != [0; 4]).map(|g| g as u32).collect();
+        let mut h = vec![0f32; self.h2p];
+        simd::layer2(self.kernel, &x, &nnz, &self.w2q, &self.w2s, &self.b2p, &mut h);
+        h.truncate(self.h2);
+        h
     }
 
     /// Quantised trunk from the nearest cached position; the result replaces
@@ -426,6 +444,8 @@ impl McNet {
             h2p: h2.div_ceil(16) * 16,
             w1q: Buf::zeroed(0),
             b1q: Buf::zeroed(0),
+            order: Vec::new(),
+            x_scale: 0.0,
             k1: 0.0,
             w2q: Buf::zeroed(0),
             w2s: Vec::new(),
@@ -472,6 +492,8 @@ impl McNet {
             }
             self.w2s[j] = top / 127.0 / x_scale;
         }
+        self.order = order;
+        self.x_scale = x_scale;
     }
 
     /// Use kernel `k` from now on (tests).
@@ -1038,6 +1060,31 @@ mod tests {
         assert_eq!(value("k3r3/8/8/8/8/8/5PPP/4R1K1 b - - 0 1"), 1.0, "the same for Black");
         assert_eq!(value("7k/5Q2/8/8/8/8/8/Kn6 w - - 0 1"), 0.0, "Kxb1 stalemates");
         assert_eq!(value("k7/8/8/8/8/8/1q6/K7 w - - 0 1"), 0.0, "Kxb2 leaves bare kings");
+    }
+
+    /// Above `max_active` inputs layer 1 runs in f32 but layer 2 stays
+    /// quantised: close to the all-quantised trunk, the same for every kernel.
+    #[test]
+    fn many_inputs_keep_the_quantised_layer_2() {
+        let mut net = random_net(false, 192, 64);
+        let start = &sample_positions(1)[0];
+        let feats = net.inputs(start);
+        assert!(feats.len() > 32);
+        let quantised = net.trunk_reference(&feats);
+        net.max_active = 32;
+        let mut first: Option<Vec<f32>> = None;
+        for k in simd::available() {
+            net.set_kernel(k);
+            let got = net.with_trunk(start, |h| h.to_vec());
+            assert_eq!(got, net.trunk_float1(&feats));
+            let first = first.get_or_insert_with(|| got.clone());
+            assert_eq!(&got, first, "{k:?}");
+        }
+        let (got, float) = (first.unwrap(), net.trunk(&feats));
+        let off = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0f32, f32::max);
+        // i8 weights in layer 2: near the quantised trunk, not equal to the f32 one
+        assert!(off(&got, &quantised) < 0.1, "{}", off(&got, &quantised));
+        assert!(got != float);
     }
 
     /// The cached trunk equals a plain computation from scratch, bit for bit,
