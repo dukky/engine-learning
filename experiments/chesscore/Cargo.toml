@@ -4,10 +4,6 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 
-[features]
-# Scalar move writing only (no AVX-512 / NEON kernels), for A/B measurement.
-scalar = []
-
 [profile.release]
 lto = true
 codegen-units = 1

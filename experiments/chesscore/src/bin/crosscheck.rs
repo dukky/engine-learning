@@ -3,7 +3,7 @@
 //! there, `diff` the output) or with another engine (`crosscheck.py`).
 //!
 //! `crosscheck <games> <seed> [fen]`: fen | legal moves, * = gives check |
-//! captures with SEE | perft 2 | key | in check, dead draw | threat states
+//! captures with SEE (both in generation order) | perft 2 | key | in check, dead draw | threat states
 
 use chesscore::{checking_flags, see, threat_states, Position};
 
@@ -24,16 +24,16 @@ fn line(p: &mut Position) -> (String, Vec<String>) {
     let moves = p.legal_moves();
     let checks = checking_flags(p.board(), &moves);
     let mut legal: Vec<String> = moves.iter().zip(&checks).map(|(&m, &c)| Position::uci(m) + if c { "*" } else { "" }).collect();
+    let in_order = legal.join(" ");
     legal.sort();
     let mut caps = Vec::new();
     p.captures_into(&mut caps);
-    let mut caps: Vec<String> = caps.iter().map(|&m| format!("{}={}", Position::uci(m), see(p.board(), m))).collect();
-    caps.sort();
+    let caps: Vec<String> = caps.iter().map(|&m| format!("{}={}", Position::uci(m), see(p.board(), m))).collect();
     let threats: String = threat_states(p.board()).iter().map(|&t| (b'0' + t) as char).collect();
     let text = format!(
         "{}|{}|{}|{}|{:016x}|{}{}|{}",
         p.to_fen(),
-        legal.join(" "),
+        in_order,
         caps.join(" "),
         p.perft(2),
         p.hash(),
