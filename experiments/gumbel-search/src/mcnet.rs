@@ -21,13 +21,13 @@ use crate::mcts::{EvalOut, Evaluator};
 use crate::simd::{self, Codes, Kernel};
 
 pub const N_IN: usize = 772;
-/// Threat inputs: 6 states x 768 piece-squares + 4 castling bits.
-pub const N_IN_THREAT: usize = 6 * 768 + 4;
 pub const N_POL: usize = 4096 + 66;
 
 pub struct McNet {
-    /// Inputs carry the threat state of each piece (`threat_features`).
-    pub threat: bool,
+    /// Threat states per piece-square input: 1 (plain), 6
+    /// (`chesscore::threat_states`) or 18 (`threat_states_fine`, no pins).
+    /// `768 * states` inputs, then 4 castling bits.
+    pub states: usize,
     pub has_policy: bool,
     pub has_value: bool,
     /// Most active inputs the i16 layer 1 is scaled for.
@@ -243,20 +243,22 @@ pub fn features(board: &Board) -> Vec<usize> {
     v
 }
 
-/// Active inputs with the threat state of each piece (`chesscore::threat_states`).
-pub fn threat_features(board: &Board) -> Vec<usize> {
-    let st = chesscore::threat_states(board.core().board());
+/// Active inputs with the threat state of each piece, 6 or 18 `states`.
+pub fn threat_features(board: &Board, states: usize) -> Vec<usize> {
+    let core = board.core().board();
+    let st = if states == 18 { chesscore::threat_states_fine(core).map(|s| s % 18) } else { chesscore::threat_states(core) };
     let flip = if board.side_to_move() == Color::Black { 56 } else { 0 };
     let mut v = features(board);
     for f in v.iter_mut() {
-        *f += if *f < 768 { 768 * st[(*f % 64) ^ flip] as usize } else { 5 * 768 };
+        *f += if *f < 768 { 768 * st[(*f % 64) ^ flip] as usize } else { (states - 1) * 768 };
     }
     v
 }
 
 impl McNet {
-    fn inputs(&self, board: &Board) -> Vec<usize> {
-        if self.threat { threat_features(board) } else { features(board) }
+    /// Active input rows of a position, in no particular order.
+    pub fn inputs(&self, board: &Board) -> Vec<usize> {
+        if self.states > 1 { threat_features(board, self.states) } else { features(board) }
     }
 
     /// The position as codes for the quantised trunk: 1 + input / 64 on each
@@ -266,7 +268,11 @@ impl McNet {
         let b = board.core().board();
         let black = board.side_to_move() == Color::Black;
         let mut c = Codes([0; 64]);
-        chesscore::piece_codes(b, self.threat, &mut c.0);
+        if self.states == 18 {
+            chesscore::piece_codes_fine(b, &mut c.0);
+        } else {
+            chesscore::piece_codes(b, self.states == 6, &mut c.0);
+        }
         let r = b.castling_rights();
         (c, if black { r >> 2 | (r & 3) << 2 } else { r })
     }
@@ -325,7 +331,7 @@ impl McNet {
             subs[ns] = (old.0[sq] as u16).wrapping_sub(1).wrapping_mul(64).wrapping_add(sq as u16);
             ns += (old.0[sq] != 0) as usize;
         }
-        let first = if self.threat { N_IN_THREAT } else { N_IN } as u16 - 4;
+        let first = 768 * self.states as u16;
         let was = s.castling[near];
         for i in 0..4 {
             if (castling & !was) >> i & 1 != 0 {
@@ -385,13 +391,16 @@ impl McNet {
     pub fn load<P: AsRef<Path>>(path: P) -> Result<McNet, String> {
         let data = fs::read(path.as_ref()).map_err(|e| format!("{}: {e}", path.as_ref().display()))?;
         let word = |i: usize| u32::from_le_bytes(data[8 + 4 * i..12 + 4 * i].try_into().unwrap()) as usize;
-        // MCNET1: plain inputs, both heads. MCNET2 (train2.py): inputs, heads, H1, H2.
-        let (threat, heads, h1, h2, mut off) = match data.get(..24).map(|h| &h[..8]) {
-            Some(b"MCNET1\0\0") => (false, 3, word(0), word(1), 16),
-            Some(b"MCNET2\0\0") => (word(0) == 1, word(1), word(2), word(3), 24),
+        // MCNET1: plain inputs, both heads. MCNET2 (train2.py): input kind, heads, H1, H2.
+        let (states, heads, h1, h2, mut off) = match data.get(..24).map(|h| &h[..8]) {
+            Some(b"MCNET1\0\0") => (1, 3, word(0), word(1), 16),
+            Some(b"MCNET2\0\0") => {
+                let states = *[1, 6, 18].get(word(0)).ok_or(format!("input kind {} is not supported by this engine", word(0)))?;
+                (states, word(1), word(2), word(3), 24)
+            }
             _ => return Err("not an MCNET file".into()),
         };
-        let n_in = if threat { N_IN_THREAT } else { N_IN };
+        let n_in = 768 * states + 4;
         let max_active = if off == 16 { 32 } else { 36 };
         let (has_policy, has_value) = (heads & 1 != 0, heads & 2 != 0);
         let npol = if has_policy { N_POL } else { 0 };
@@ -415,15 +424,22 @@ impl McNet {
         let bv1 = take(nv * 32)?;
         let wv2 = take(nv * 32 * 3)?;
         let bv2 = take(nv * 3)?;
+        if off != data.len() {
+            return Err(format!("net file has {} bytes, its header asks for {off}", data.len()));
+        }
         let mut wp = vec![0f32; npol * h2];
         for i in 0..h2 {
             for j in 0..npol {
                 wp[j * h2 + i] = wp_in[i * npol + j];
             }
         }
-        let x_clip = std::env::var("MCTS_XCLIP").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0f32);
+        // Activations above the clip are cut. The first 18-state net has a few
+        // up to 3 (one position in four): at 2.0 they are nearly all of the
+        // largest logit error (0.73), at 2.5 it is 0.23 and the rms is lowest.
+        let clip = if states == 18 { 2.5 } else { 2.0 };
+        let x_clip = std::env::var("MCTS_XCLIP").ok().and_then(|v| v.parse().ok()).unwrap_or(clip);
         let mut net = McNet {
-            threat, has_policy, has_value, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
+            states, has_policy, has_value, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
             quant: std::env::var("MCTS_QUANT").map(|v| v != "0").unwrap_or(true),
             kernel: simd::detect(),
             id: 0,
@@ -922,7 +938,7 @@ mod tests {
     use super::*;
 
     /// A net file with random weights of realistic size.
-    fn random_net(threat: bool, h1: usize, h2: usize) -> McNet {
+    fn random_net(states: usize, h1: usize, h2: usize) -> McNet {
         let mut s = 0x2545F4914F6CDD1Du64;
         let mut rnd = |scale: f32| {
             s ^= s << 13;
@@ -931,10 +947,10 @@ mod tests {
             ((s % 20001) as f32 / 10000.0 - 1.0) * scale
         };
         let mut d = b"MCNET2\0\0".to_vec();
-        for v in [threat as u32, 3, h1 as u32, h2 as u32] {
+        for v in [[1, 6, 18].iter().position(|&s| s == states).unwrap() as u32, 3, h1 as u32, h2 as u32] {
             d.extend(v.to_le_bytes());
         }
-        let n_in = if threat { N_IN_THREAT } else { N_IN };
+        let n_in = 768 * states + 4;
         for (n, scale) in [(n_in * h1, 0.2), (h1, 0.3), (h1 * h2, 0.1), (h2, 0.2), (h2 * N_POL, 0.1), (N_POL, 0.1), (h2 * 32, 0.1), (32, 0.1), (96, 0.3), (3, 0.1)] {
             for _ in 0..n {
                 d.extend(rnd(scale).to_le_bytes());
@@ -1041,7 +1057,7 @@ mod tests {
     /// is not touched when the net alone gives the value.
     #[test]
     fn resolved_value() {
-        let net = random_net(true, 128, 32);
+        let net = random_net(6, 128, 32);
         let mut e = McNetEvaluator::new(&net);
         e.vnet = Some(&net);
         (e.vresolve, e.qdepth, e.qmode) = (true, 8, 1);
@@ -1075,7 +1091,7 @@ mod tests {
     /// quantised: close to the all-quantised trunk, the same for every kernel.
     #[test]
     fn many_inputs_keep_the_quantised_layer_2() {
-        let mut net = random_net(false, 192, 64);
+        let mut net = random_net(1, 192, 64);
         let start = &sample_positions(1)[0];
         let feats = net.inputs(start);
         assert!(feats.len() > 32);
@@ -1100,7 +1116,7 @@ mod tests {
     /// side to move at the leaf, exact for finished games; alone and mixed.
     #[test]
     fn resolved_nnue() {
-        let net = random_net(true, 128, 32);
+        let net = random_net(6, 128, 32);
         let mut e = McNetEvaluator::new(&net);
         e.vnet = Some(&net);
         (e.nresolve, e.qdepth, e.qmode, e.value_mode) = (true, 8, 1, 1);
@@ -1186,13 +1202,47 @@ mod tests {
         }
     }
 
+    /// The 18-state input rows of 1,000 positions as the trainer's data tool
+    /// wrote them (nets-cuda: FEN, tab, sorted rows).
+    #[test]
+    fn fine_rows_match_the_trainer() {
+        let net = random_net(18, 8, 8);
+        for line in include_str!("../testdata/fine18.tsv").lines() {
+            let (fen, rows) = line.split_once('\t').unwrap();
+            let p = Board::from_fen_plain(fen).unwrap();
+            let mut got = net.inputs(&p);
+            got.sort();
+            assert_eq!(got.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(" "), rows, "{fen}");
+        }
+    }
+
+    /// Unknown input kinds and files of the wrong length are refused.
+    #[test]
+    fn bad_files_are_refused() {
+        let p = std::env::temp_dir().join(format!("mcnet-bad-{}.mcn", std::process::id()));
+        let try_file = |kind: u32, extra: isize| {
+            let mut d = b"MCNET2\0\0".to_vec();
+            for v in [kind, 2, 8, 8] {
+                d.extend(v.to_le_bytes()); // value head only
+            }
+            let states = [1, 6, 18, 36][kind as usize];
+            let floats = (768 * states + 4) * 8 + 8 + 64 + 8 + 8 * 32 + 32 + 96 + 3;
+            d.resize((d.len() + 4 * floats).saturating_add_signed(extra), 0);
+            fs::write(&p, d).unwrap();
+            McNet::load(&p).map(|n| n.states).map_err(|_| ())
+        };
+        assert_eq!([try_file(0, 0), try_file(1, 0), try_file(2, 0)], [Ok(1), Ok(6), Ok(18)]);
+        assert_eq!([try_file(3, 0), try_file(2, 4), try_file(2, -4), try_file(1, 1)], [Err(()); 4]);
+        fs::remove_file(&p).unwrap();
+    }
+
     /// The cached trunk equals a plain computation from scratch, bit for bit,
     /// for every kernel, over random games (with castling, promotions, both
     /// sides to move) and jumps between them.
     #[test]
     fn cached_trunk_matches_reference() {
-        for (threat, h1, h2) in [(true, 256, 32), (false, 192, 64), (true, 100, 40)] {
-            let mut net = random_net(threat, h1, h2);
+        for (states, h1, h2) in [(6, 256, 32), (1, 192, 64), (6, 100, 40), (18, 256, 32), (18, 100, 40)] {
+            let mut net = random_net(states, h1, h2);
             for k in simd::available() {
                 net.set_kernel(k);
                 // a fresh id: this kernel starts from an empty cache
@@ -1202,14 +1252,14 @@ mod tests {
                     let feats = net.inputs(p);
                     let (codes, castling) = net.codes(p);
                     let mut from_codes: Vec<usize> = (0..64).filter(|&s| codes.0[s] != 0).map(|s| (codes.0[s] as usize - 1) * 64 + s).collect();
-                    from_codes.extend((0..4).filter(|b| castling >> b & 1 != 0).map(|b| if threat { N_IN_THREAT } else { N_IN } - 4 + b));
+                    from_codes.extend((0..4).filter(|b| castling >> b & 1 != 0).map(|b| 768 * states + b));
                     let mut sorted = feats.clone();
                     sorted.sort();
                     from_codes.sort();
                     assert_eq!(sorted, from_codes);
                     let want = net.trunk_reference(&feats);
                     some_on += want.iter().filter(|x| **x > 0.0).count();
-                    net.with_trunk(p, |h| assert!(h == &want[..], "{k:?} {threat} {h1}/{h2} position {i}"));
+                    net.with_trunk(p, |h| assert!(h == &want[..], "{k:?} {states} {h1}/{h2} position {i}"));
                 }
                 assert!(some_on > 1000);
             }

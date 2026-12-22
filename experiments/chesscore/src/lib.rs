@@ -6,11 +6,10 @@
 //! whole legal move list only once per expanded node, so a position is 80
 //! bytes of bitboards (no mailbox, no undo record): making a move copies it.
 pub mod bitboard;
-pub(crate) mod emit;
 pub(crate) mod fill;
 pub mod hugemem;
 pub mod movegen;
-pub use movegen::{captured_kind, checking_flags, piece_codes, see, see_ge, threat_states, MoveList};
+pub use movegen::{captured_kind, checking_flags, piece_codes, piece_codes_fine, see, see_ge, threat_states, threat_states_fine, MoveList};
 pub mod tt;
 
 pub mod position;
@@ -65,7 +64,6 @@ pub struct Piece {
 }
 
 #[derive(Copy, Clone, Eq, PartialEq)]
-#[repr(transparent)]
 pub struct Move(pub(crate) std::num::NonZeroU16);
 
 impl Move {
@@ -85,19 +83,6 @@ impl Move {
             }
         };
         let bits = 0x8000 | from as u16 | ((to as u16) << 6) | (kind << 12);
-        // SAFETY: bit 15 is set, so the value is never zero.
-        Move(unsafe { std::num::NonZeroU16::new_unchecked(bits) })
-    }
-
-    #[cfg(test)]
-    fn raw(self) -> u16 {
-        self.0.get()
-    }
-
-    /// Rebuild from `raw()` output (or any bit pattern with bit 15 set).
-    #[inline(always)]
-    fn from_raw(bits: u16) -> Self {
-        debug_assert!(bits & 0x8000 != 0);
         // SAFETY: bit 15 is set, so the value is never zero.
         Move(unsafe { std::num::NonZeroU16::new_unchecked(bits) })
     }

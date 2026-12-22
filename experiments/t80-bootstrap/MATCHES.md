@@ -100,3 +100,7 @@ Notes
   newer NNUE and `MCTS_NNUE_SCALE=309`; question 11 is played on it, plus `MCTS_NRESOLVE=1` if 8b passes.
 - Question 13 was added on 22 Dec, 17:19 UTC, before its games. It repeats the openings of question 4 so that both ratings rest on the same games to play; the
   settings adopted since then were chosen on other openings, so this does not favour the new head.
+- mcts-core-fine (bd6a2dd, reviewed) was merged on 22 Dec, 17:31 UTC, after question 11 had started. It restores the old move order, which the
+  probe's alpha-beta uses to break ties: 7 of its 64 gate lines change (1 best move of 32), nothing else does. Question 11 is played on the code
+  before that merge. If it adopts the probe, the merged version differs from the tested one only by those ties; this is to be stated with the result.
+- Question 13 and later run on the merged code: with the probe off, its searches are identical to those of questions 5 to 12.

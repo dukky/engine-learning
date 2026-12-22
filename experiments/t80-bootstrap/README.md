@@ -34,8 +34,8 @@ Run it with `MCTS_NET=nets/p1b.mcn MCTS_VNET=nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTP
 ## In progress and parked (22 Dec 2026, 12:20 UTC)
 
 The project continues with about two agents (lead and nets). In progress: the match batch (questions 6 and 4, then 5
-and 7, `MATCHES.md`), the policy net with 18 threat states (`arms.sh policy-18`, branch `nets-cuda`, f1cf9fe; engine side on
-`mcts-core-fine`), and the plan for our own main evaluation net, to replace Rustduck's NNUE.
+and 7, `MATCHES.md`), the policy net with 18 threat states (`arms.sh policy-18`, branch `nets-cuda`, f1cf9fe; engine side
+merged), and the plan for our own main evaluation net, to replace Rustduck's NNUE.
 
 Parked, one line each on how to resume (branches of this repository):
 

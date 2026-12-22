@@ -462,17 +462,17 @@ probe: info depth 1 nodes 4929 score cp -7
 probe: bestmove a8c8
 probe: info depth 1 nodes 2944 score cp 10
 probe: bestmove b6b5
-probe: info depth 1 nodes 4730 score cp -541
+probe: info depth 1 nodes 4731 score cp -548
 probe: bestmove f6f5
 probe: info depth 1 nodes 4603 score cp -582
 probe: bestmove c2e4
 probe: info depth 1 nodes 2999 score cp 42
 probe: bestmove g1h1
-probe: info depth 1 nodes 2558 score cp 89
+probe: info depth 1 nodes 2622 score cp 88
 probe: bestmove b3b4
 probe: info depth 1 nodes 2880 score cp 13
 probe: bestmove c8f5
-probe: info depth 1 nodes 3009 score cp 36
+probe: info depth 1 nodes 3073 score cp 36
 probe: bestmove c8f5
 probe: info depth 1 nodes 3905 score cp -20
 probe: bestmove d1d3
@@ -494,13 +494,13 @@ probe: info depth 1 nodes 2639 score cp 263
 probe: bestmove e4f5
 probe: info depth 1 nodes 3917 score cp 462
 probe: bestmove f5g5
-probe: info depth 1 nodes 4353 score cp -12
-probe: bestmove c8g4
-probe: info depth 1 nodes 4736 score cp -17
+probe: info depth 1 nodes 4481 score cp -49
+probe: bestmove f6d5
+probe: info depth 1 nodes 4672 score cp -15
 probe: bestmove g4d7
 probe: info depth 1 nodes 4570 score cp -2
 probe: bestmove g7h6
-probe: info depth 1 nodes 3704 score cp 0
+probe: info depth 1 nodes 3706 score cp 0
 probe: bestmove g7h6
 probe: info depth 1 nodes 4957 score cp -430
 probe: bestmove c3h8

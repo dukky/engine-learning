@@ -240,6 +240,21 @@ fn main() {
         println!("positions {n} top1 agree {:.4} mean |dlogit| {:.4} mean |dvalue| {:.4} max {:.4}", agree as f64 / n as f64, dl / n as f64, dv / n as f64, dvmax);
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("inputs") {
+        // for the trainer's check_inputs.py: FENs on stdin -> `fen \t sorted input rows \t policy output:logit of every legal move`
+        let net = eng.net.as_ref().expect("net");
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            let p = Position::from_fen_plain(line.trim()).expect("fen");
+            let mut rows = net.inputs(&p);
+            rows.sort_unstable();
+            let mv = p.legal_moves();
+            let black = p.side_to_move() == chesscore::Color::Black;
+            let rows: Vec<String> = rows.iter().map(|r| r.to_string()).collect();
+            let out: Vec<String> = mv.iter().zip(net.policy(&p, &mv)).map(|(&m, l)| format!("{}:{l}", gumbel_search::mcnet::move_index(m, black))).collect();
+            println!("{}\t{}\t{}", line.trim(), rows.join(" "), out.join(" "));
+        }
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("evalfens") {
         // value (W - L) and best log-prior of each FEN on stdin (checks against Python)
         let net = eng.net.as_ref().expect("net");
