@@ -2359,12 +2359,12 @@ mod fixture {
             let mut board = Board::new();
             board.set_fen(fen.trim());
             let st = NnueState::<Active>::new(net.clone(), &board);
-            let got = st.evaluate(board.side_to_move, board.bb.occ_all().count_ones()) as f64;
+            let got = st.evaluate(board.side_to_move, board.occ_all().count_ones()) as f64;
             let acc = Accumulator::refresh(&net, &board);
             let (mut x, mut idx) = ([0u8; HALF], [0u16; NNZ_BUF]);
             nnz_sum += scalar::activate(&acc.v[0], &mut x, 0, &mut idx, 0) + scalar::activate(&acc.v[1], &mut x, 0, &mut idx, 0);
             // The SIMD kernels match the scalar reference on real accumulators.
-            let b = super::super::bucket(board.bb.occ_all().count_ones());
+            let b = super::super::bucket(board.occ_all().count_ones());
             let (u, t) = (&acc.v[0], &acc.v[1]);
             assert_eq!(head.forward(b, u, t).to_bits(), head.forward_scalar(b, u, t).to_bits(), "{fen}");
             assert_eq!(head.forward(b, t, u).to_bits(), head.forward_scalar(b, t, u).to_bits(), "{fen}");
@@ -2407,7 +2407,7 @@ mod fixture {
             let fen = line.rsplit_once('|').unwrap().0.trim();
             let mut board = Board::new();
             board.set_fen(fen);
-            let e = NnueState::<Active>::new(net.clone(), &board).evaluate(board.side_to_move, board.bb.occ_all().count_ones());
+            let e = NnueState::<Active>::new(net.clone(), &board).evaluate(board.side_to_move, board.occ_all().count_ones());
             out += &format!("{fen} | {e}\n");
         }
         std::fs::write(crate::env_var("DUMP_OUT").unwrap(), out).unwrap();
@@ -2443,7 +2443,7 @@ mod fixture {
             board.set_fen(fen);
             let mut st: Vec<NnueState<Active>> = nets.iter().map(|n| NnueState::<Active>::new(n.clone(), &board)).collect();
             let ev = |st: &[NnueState<Active>], b: &Board| {
-                let n = b.bb.occ_all().count_ones();
+                let n = b.occ_all().count_ones();
                 st.iter().map(|s| s.evaluate(b.side_to_move, n)).collect::<Vec<_>>()
             };
             let e = ev(&st, &board);
@@ -2454,7 +2454,7 @@ mod fixture {
                 let undo = board.make_move(mv);
                 let e = ev(&st, &board);
                 assert!(e.iter().all(|&x| x == e[0]), "{fen} {}", chesscore::movegen::move_to_uci(mv));
-                board.undo_move(mv, undo);
+                board.undo_move(undo);
                 st.iter_mut().for_each(|s| s.pop());
                 evals += 1;
             }

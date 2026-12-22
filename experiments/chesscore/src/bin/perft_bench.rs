@@ -2,7 +2,7 @@
 //!
 //! `perft_bench` prints one line per position: `name depth nodes secs mnps mode`.
 //! `bulk` counts leaves without making them (perft's usual mode); `full` makes
-//! and unmakes every leaf move. Node counts are checked against the known
+//! and unmakes every leaf move; `deep` is `bulk` over the standard suite. Node counts are checked against the known
 //! perft values; a mismatch exits non-zero.
 
 use std::time::Instant;
@@ -14,6 +14,16 @@ const POSITIONS: [(&str, &str, u32, u64); 4] = [
     ("kiwipete", "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 4, 4_085_603),
     ("pos3", "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 6, 11_030_083),
     ("pos4", "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", 5, 15_833_292),
+];
+
+/// `deep`: the standard suite, 0.76 billion leaves.
+const DEEP: [(&str, &str, u32, u64); 6] = [
+    ("startpos", POSITIONS[0].1, 6, 119_060_324),
+    ("kiwipete", POSITIONS[1].1, 5, 193_690_690),
+    ("pos3", POSITIONS[2].1, 7, 178_633_661),
+    ("pos4", POSITIONS[3].1, 5, 15_833_292),
+    ("pos5", "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", 5, 89_941_194),
+    ("pos6", "r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10", 5, 164_075_551),
 ];
 
 /// Make every leaf move (no bulk counting at the last ply).
@@ -40,7 +50,8 @@ fn bulk(p: &mut Position, depth: u32) -> u64 {
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "bulk".into());
     let mut failed = false;
-    for (name, fen, depth, want) in POSITIONS {
+    let suite: &[_] = if mode == "deep" { &DEEP } else { &POSITIONS };
+    for &(name, fen, depth, want) in suite {
         let mut p = Position::from_fen_plain(fen).expect("fen");
         let start = Instant::now();
         let nodes = match mode.as_str() {

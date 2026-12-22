@@ -151,7 +151,7 @@ fn search(pos: &mut Board, depth: i32, ply: i32, mut alpha: i32, beta: i32, cx: 
             let s = if Some(mv) == first {
                 1_000_000
             } else {
-                board.squares[mv.to() as usize].map_or(0, |p| 1000 + piece_value(p.kind))
+                board.piece_on(mv.to()).map_or(0, |p| 1000 + piece_value(p.kind))
             };
             (s, mv)
         })

@@ -1,21 +1,37 @@
 # chesscore
 
-The chess core shared by our engines and search experiments: the board,
-move generation (bitboards, pin and check masks), make/unmake with an
-incrementally maintained Zobrist key, FEN and UCI move text.
+The chess core under the MCTS engine and the experiments: position, legal
+moves, making moves, Zobrist key, exchange evaluation, threat states, FEN and
+UCI move text. No evaluation and no search (`../chesscore-nnue` attaches the
+NNUE).
 
-It has no evaluation and needs no net. Evaluation lives in layers built on top:
-see `../chesscore-nnue` (NNUE attached to the position).
+**Origin.** Our own code. It was split off from our engine Rustduck on 17
+December 2026 (board, move generator, keys), and the board was rebuilt for tree
+search on 22 December. Nothing comes from another engine or library.
 
-Public surface: `position::Position` (`startpos`, `from_fen`, `legal_moves`,
-`legal_moves_into`, `legal_moves_mut`, `play`, `make`/`unmake`, `perft`,
-`hash`, `to_fen`, `pieces`, `uci`, `parse_uci`, `insufficient_material`,
-`is_in_check`, `side_to_move`, `halfmove_clock`).
+**Design.** A tree keeps one position per node, copies it to make a child, and
+needs the list of legal moves only once per node that gets a policy. So:
 
-Checks: perft 3 from the start = 8902 and Kiwipete depth 2 = 2039 (unit tests);
-`perft_bench` checks full perft counts on four standard positions; `make_bench`
-checks that unmake restores the FEN; the incremental key is compared with a full
-recompute at every node.
+- A `Position` is 80 bytes of bitboards and `Copy`: six piece kinds, two
+  colours, the key and the state. There is no square array (`piece_on` reads
+  the bitboards), and undoing a move is putting the old copy back.
+- `has_legal_move` answers "mate or stalemate?" for a new leaf without making
+  the list. `legal_list` and `capture_list` write the moves on the stack.
+- With AVX-512, a whole side's slider attacks are filled in one register
+  (`fill.rs`; king danger, threat states), destination sets are written with
+  one compress instruction (`emit.rs`), and the net's input codes come from bit
+  planes (`piece_codes`). Every vector path has a scalar twin and a test that
+  compares them. The choice is made at compile time: build with
+  `-C target-cpu=native`.
 
-Origin: the board, movegen and key code of the Rustduck engine. Its search,
-UCI loop, tuning and evaluation code are not here.
+**Checks.**
+
+```bash
+cargo test --release
+cargo run --release --bin perft_bench deep      # standard suite, 762 million leaves
+cargo run --release --bin crosscheck 700 1 > a  # everything the core says about random games:
+                                                # diff it against another version of the core
+cargo run --release --bin crosscheck 400 77 | python3 crosscheck.py path/to/rustduck
+```
+
+Measurements: `PERF.md`.

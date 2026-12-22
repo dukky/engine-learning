@@ -5,8 +5,8 @@
 
 use crate::{Board, Color, Move, PieceType};
 
-/// An immutable chess position with the embedded NNUE attached.
-#[derive(Clone)]
+/// A chess position (80 bytes, `Copy`).
+#[derive(Copy, Clone)]
 pub struct Position {
     board: Board,
 }
@@ -37,25 +37,43 @@ impl Position {
         &mut self.board
     }
 
-    /// All legal moves in the position.
+    /// All legal moves in the position (one allocation of the right size).
     pub fn legal_moves(&self) -> Vec<Move> {
-        let mut b = self.board.clone();
-        let mut buf = Vec::with_capacity(64);
-        b.generate_legal_moves(false, &mut buf);
-        buf
+        self.legal_list().to_vec()
     }
 
-    /// Legal moves, generated in place (no board copy). Make/unmake restores
-    /// the board, so `self` is unchanged afterwards.
+    /// As `legal_moves`.
     pub fn legal_moves_mut(&mut self) -> Vec<Move> {
-        let mut buf = Vec::with_capacity(64);
-        self.board.generate_legal_moves(false, &mut buf);
-        buf
+        self.legal_moves()
+    }
+
+    /// All legal moves, on the stack.
+    #[inline]
+    pub fn legal_list(&self) -> crate::MoveList {
+        let mut list = crate::MoveList::new();
+        crate::movegen::generate(&self.board, false, &mut list);
+        list
+    }
+
+    /// Quiescence moves, on the stack: captures (every promotion piece) plus
+    /// non-capturing queen promotions.
+    #[inline]
+    pub fn capture_list(&self) -> crate::MoveList {
+        let mut list = crate::MoveList::new();
+        crate::movegen::generate(&self.board, true, &mut list);
+        list
+    }
+
+    /// Whether the side to move has a legal move (no: mate or stalemate).
+    /// Much cheaper than the list; a tree needs only this for a new leaf.
+    #[inline]
+    pub fn has_legal_move(&self) -> bool {
+        crate::movegen::has_legal_move(&self.board)
     }
 
     /// The position after `mv` (which must be legal here).
     pub fn play(&self, mv: Move) -> Position {
-        let mut b = self.board.clone();
+        let mut b = self.board;
         let _undo = b.make_move(mv);
         Position { board: b }
     }
@@ -65,7 +83,7 @@ impl Position {
     }
 
     pub fn halfmove_clock(&self) -> u32 {
-        self.board.halfmove_clock
+        self.board.halfmove_clock as u32
     }
 
     pub fn is_in_check(&self) -> bool {
@@ -75,47 +93,31 @@ impl Position {
     /// True when neither side can mate: K vs K, K+minor vs K, or K+B vs K+B
     /// with the bishops on the same colour (FIDE rule 5.2.2, the simple cases).
     pub fn insufficient_material(&self) -> bool {
-        let mut minors = [0u32; 2];
-        let mut bishops_light = [0u32; 2];
-        let mut bishops_dark = [0u32; 2];
-        for (sq, cell) in self.board.squares.iter().enumerate() {
-            let Some(p) = cell else { continue };
-            match p.kind {
-                PieceType::King => {}
-                PieceType::Knight => minors[p.color as usize] += 1,
-                PieceType::Bishop => {
-                    minors[p.color as usize] += 1;
-                    let light = (sq / 8 + sq % 8) % 2 == 1;
-                    if light {
-                        bishops_light[p.color as usize] += 1;
-                    } else {
-                        bishops_dark[p.color as usize] += 1;
-                    }
-                }
-                _ => return false, // a pawn, rook or queen can always mate
-            }
+        const LIGHT: u64 = 0x55aa_55aa_55aa_55aa;
+        let b = &self.board;
+        if b.kinds[0] | b.kinds[3] | b.kinds[4] != 0 {
+            return false; // a pawn, rook or queen can always mate
         }
-        match (minors[0], minors[1]) {
-            (0, 0) => true,
-            (1, 0) | (0, 1) => true,
-            (1, 1) => {
-                // Each side has one minor. Dead only if both are bishops on
-                // the same colour (K+B vs K+B, same-coloured bishops).
-                let light = bishops_light[0] + bishops_light[1];
-                let dark = bishops_dark[0] + bishops_dark[1];
-                light + dark == 2 && (light == 2 || dark == 2)
-            }
+        let minors = b.kinds[1] | b.kinds[2];
+        match minors.count_ones() {
+            0 | 1 => true,
+            // One minor each: dead only if both are bishops on one colour.
+            2 => (minors & b.occ[0]).count_ones() == 1 && b.kinds[1] == 0 && (minors & LIGHT == 0 || minors & !LIGHT == 0),
             _ => false,
         }
     }
 
-    /// Pieces on the board as (square 0..64, colour, kind), a1 = 0.
+    /// Pieces on the board as (square 0..64, colour, kind), a1 = 0, in square order.
     pub fn pieces(&self) -> impl Iterator<Item = (u8, Color, PieceType)> + '_ {
-        self.board
-            .squares
-            .iter()
-            .enumerate()
-            .filter_map(|(sq, cell)| cell.map(|p| (sq as u8, p.color, p.kind)))
+        let mut left = self.board.occ_all();
+        std::iter::from_fn(move || {
+            if left == 0 {
+                return None;
+            }
+            let sq = left.trailing_zeros() as u8;
+            left &= left - 1;
+            self.board.piece_on(sq).map(|p| (sq, p.color, p.kind))
+        })
     }
 
     /// UCI text of a move (e.g. "e2e4", "a7a8q").
@@ -125,8 +127,7 @@ impl Position {
 
     /// Parse a UCI move in this position (`None` if it is not legal here).
     pub fn parse_uci(&self, text: &str) -> Option<Move> {
-        let mut b = self.board.clone();
-        crate::movegen::parse_uci_move(&mut b, text)
+        crate::movegen::parse_uci_move(&self.board, text)
     }
 
 }
@@ -153,14 +154,12 @@ impl Position {
 
     /// Legal moves into `buf` (cleared first). No board copy.
     pub fn legal_moves_into(&mut self, buf: &mut Vec<Move>) {
-        buf.clear();
         self.board.generate_legal_moves(false, buf);
     }
 
     /// Quiescence moves into `buf` (cleared first): captures (every promotion
     /// piece) plus non-capturing queen promotions. No board copy.
     pub fn captures_into(&mut self, buf: &mut Vec<Move>) {
-        buf.clear();
         self.board.generate_legal_moves(true, buf);
     }
 
@@ -172,8 +171,8 @@ impl Position {
 
     /// Undo a `make` of the same move, restoring the position exactly.
     #[inline]
-    pub fn unmake(&mut self, mv: Move, undo: Undo) {
-        self.board.undo_move(mv, undo.0);
+    pub fn unmake(&mut self, _mv: Move, undo: Undo) {
+        self.board.undo_move(undo.0);
     }
 
     /// Perft on the raw make/unmake path (bulk counting at the last ply).
@@ -181,18 +180,11 @@ impl Position {
         if depth == 0 {
             return 1;
         }
-        let mut moves = Vec::with_capacity(64);
-        self.legal_moves_into(&mut moves);
+        let moves = self.legal_list();
         if depth == 1 {
             return moves.len() as u64;
         }
-        let mut nodes = 0;
-        for mv in moves {
-            let u = self.make(mv);
-            nodes += self.perft(depth - 1);
-            self.unmake(mv, u);
-        }
-        nodes
+        moves.iter().map(|&mv| self.play(mv).perft(depth - 1)).sum()
     }
 }
 
@@ -266,7 +258,7 @@ impl Position {
         for rank in (0..8).rev() {
             let mut empty = 0;
             for file in 0..8 {
-                match b.squares[rank * 8 + file] {
+                match b.piece_on((rank * 8 + file) as u8) {
                     None => empty += 1,
                     Some(p) => {
                         if empty > 0 {
@@ -303,7 +295,7 @@ impl Position {
         }
         out.push_str(if castle.is_empty() { "-" } else { &castle });
         out.push(' ');
-        match b.en_passant {
+        match b.en_passant() {
             Some(sq) => out.push_str(&format!("{}{}", (b'a' + sq % 8) as char, sq / 8 + 1)),
             None => out.push('-'),
         }

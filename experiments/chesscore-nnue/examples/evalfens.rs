@@ -9,7 +9,7 @@ fn main() {
         let Ok(p) = chesscore::Position::from_fen(line.trim()) else { continue };
         let b = p.board();
         let unquiet = p.is_in_check()
-            || p.legal_moves().iter().any(|&m| (b.squares[m.to() as usize].is_some() || m.is_en_passant() || m.promotion().is_some()) && chesscore::see(b, m) > 0);
+            || p.legal_moves().iter().any(|&m| (b.piece_on(m.to()).is_some() || m.is_en_passant() || m.promotion().is_some()) && chesscore::see(b, m) > 0);
         println!("{}\t{}\t{}", line.trim(), scratch.evaluate_as(&p), unquiet as u8);
     }
 }
