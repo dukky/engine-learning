@@ -3,6 +3,18 @@
 Side bet, branch `mcts-bootstrap-t80`. Plan and the kill criterion (fixed before any
 result): `PLAN.md`. Data licence: `CREDITS.md` (Lc0 test80, ODbL 1.0 / DbCL 1.0).
 
+## State (22 Dec 2026, 07:00 UTC)
+
+**Best engine: policy net p1 + value net v1. Anchored Elo 3032 [2974, 3090]** (CI job
+`anchored-elo.yml`, `engine=mcts`, run 50994181102: 192 games, 50 ms a move, the six anchors and
+settings used for v1-engine, 2705 [2650, 2760], and v2-engine, 2954 [2900, 3009]). Not an official
+CCRL rating. Per anchor (W/D/L): Velvet 1.1.0 (2654) 22/10/0, Stash 21 (2714) 26/5/1, Velvet 1.2.0
+(2765) 25/3/4, Reckless 0.4.0 (2932) 11/13/8, Inanis 1.4.0 (2956) 19/6/7, Viridithas 4.0.0 (3024)
+11/13/8. 49 of the draws are games cut at 200 plies. One loss was a missing move (the root was
+probably a dead draw by material; fixed after the run, the moves are not logged).
+At 10+0.1: v2-engine 0.527 [0.493, 0.562] over 400 games; v1-engine was beaten earlier with r5 alone.
+Run it with `MCTS_NET=nets/p1.mcn MCTS_VNET=nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 mcts_uci`.
+
 ## What was built
 
 - `v6format.py`, `check_format.py`: our reader for raw Lc0 v6 training records, written
@@ -230,6 +242,7 @@ broken first selection, so they may not hold any more.
   **CI vs v2 at 10+0.1 with value net v1 (run 50977175763): 400 games, 111W 200D 89L, 0.527 [0.493, 0.562],
   Elo +19 [-5, +43]:** ahead of v2, not yet beyond the noise.
 - v2 (value net, 1024/32, 50k steps, the data of p1 and later hours): held-out log loss 0.719, AUC 0.869.
+  Self-play vs v1 with p1 (300 games, equal simulations): 0.535, +24 +-40; the search is 8% slower. CI: queued.
 - `MCTS_TIMED=1` (a deadline instead of a simulation budget on a clock) at t/6 with r5 + v1
   (run 50973557546): 0.435 [0.398, 0.472], worse than the budget at t/8 (0.486): off.
 - Clock use: with t/25 a move the engine kept 7-8 of its 10 s after 40 moves (decided searches stop

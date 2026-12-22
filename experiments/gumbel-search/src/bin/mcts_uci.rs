@@ -343,7 +343,7 @@ fn main() {
                 };
                 let (best, info) = eng.search(&pos, &hist, sims, limit);
                 writeln!(out, "{info}").ok();
-                match best {
+                match best.or_else(|| pos.legal_moves().first().copied()) {
                     Some(mv) => writeln!(out, "bestmove {}", Position::uci(mv)).ok(),
                     None => writeln!(out, "bestmove 0000").ok(),
                 };

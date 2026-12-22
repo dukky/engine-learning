@@ -682,7 +682,9 @@ impl Tree {
 
     fn begin_node_rep(&mut self, mut board: Board, repeated: bool) -> bool {
         let legal: Vec<Move> = board.legal_moves_mut();
-        let draw_by_rule = !legal.is_empty() && (repeated || board.halfmove_clock() >= 100 || board.insufficient_material());
+        // The root is searched even if the game could be claimed drawn: a move is
+        // still owed when the other side (or the runner) plays on.
+        let draw_by_rule = !legal.is_empty() && !self.nodes.is_empty() && (repeated || board.halfmove_clock() >= 100 || board.insufficient_material());
         let terminal = legal.is_empty() || draw_by_rule;
         let value = if legal.is_empty() { terminal_value(&board) } else { 0.0 };
         self.nodes.push(Node {
@@ -1195,6 +1197,16 @@ mod tests {
             .unwrap();
         assert!(ra8.visits > 0);
         assert!(ra8.q_value > 0.9, "q = {}", ra8.q_value);
+    }
+
+    #[test]
+    fn a_drawn_root_still_gets_a_move() {
+        for fen in ["8/5pk1/6p1/3P4/1p3P2/1P4P1/5K2/8 b - - 100 90", "8/8/4k3/8/8/3NK3/8/8 b - - 3 90"] {
+            let b = Board::from_fen(fen).unwrap();
+            let cfg = Config { simulations: 32, root_puct: true, full_gumbel_interior: false, ..Config::default() };
+            let r = search_one(cfg, &b, &HandcraftedEvaluator::default());
+            assert!(r.best_move.is_some(), "{fen}");
+        }
     }
 
     #[test]
