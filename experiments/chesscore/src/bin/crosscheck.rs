@@ -3,9 +3,9 @@
 //! there, `diff` the output) or with another engine (`crosscheck.py`).
 //!
 //! `crosscheck <games> <seed> [fen]`: fen | legal moves, * = gives check |
-//! captures with SEE (both in generation order) | perft 2 | key | in check, dead draw | threat states
+//! captures with SEE (both in generation order) | perft 2 | key | in check, dead draw | threat states | finer ones
 
-use chesscore::{checking_flags, see, threat_states, Position};
+use chesscore::{checking_flags, see, threat_states, threat_states_fine, Position};
 
 const STARTS: [&str; 10] = [
     "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
@@ -30,8 +30,9 @@ fn line(p: &mut Position) -> (String, Vec<String>) {
     p.captures_into(&mut caps);
     let caps: Vec<String> = caps.iter().map(|&m| format!("{}={}", Position::uci(m), see(p.board(), m))).collect();
     let threats: String = threat_states(p.board()).iter().map(|&t| (b'0' + t) as char).collect();
+    let fine: String = threat_states_fine(p.board()).iter().map(|&t| (b'0' + t) as char).collect();
     let text = format!(
-        "{}|{}|{}|{}|{:016x}|{}{}|{}",
+        "{}|{}|{}|{}|{}|{:016x}|{}{}|{}",
         p.to_fen(),
         in_order,
         caps.join(" "),
@@ -39,7 +40,8 @@ fn line(p: &mut Position) -> (String, Vec<String>) {
         p.hash(),
         p.is_in_check() as u8,
         p.insufficient_material() as u8,
-        threats
+        threats,
+        fine
     );
     (text, legal)
 }

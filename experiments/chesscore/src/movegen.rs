@@ -432,13 +432,14 @@ pub(crate) fn piece_attacks(sq: u8, piece: Piece, occ: u64) -> u64 {
 }
 
 /// Squares attacked by one side, accumulated by attacker value: `pawn` holds
-/// pawn attacks, `minor` adds knights and bishops, `rook` adds rooks, `all`
-/// adds queens and the king.
+/// pawn attacks, `minor` adds knights and bishops, `rook` adds rooks, `queen`
+/// adds queens, `all` adds the king.
 #[derive(Copy, Clone, Default)]
 pub(crate) struct ThreatMaps {
     pub(crate) pawn: u64,
     pub(crate) minor: u64,
     pub(crate) rook: u64,
+    pub(crate) queen: u64,
     pub(crate) all: u64,
 }
 
@@ -452,8 +453,8 @@ pub(crate) fn threat_maps(board: &Board, by: Color) -> ThreatMaps {
     let minor = pawn | crate::fill::knight_attacks(p[1]) | bishops;
     let rook = minor | rooks;
     let king = if p[5] != 0 { crate::bitboard::KING_ATTACKS[p[5].trailing_zeros() as usize] } else { 0 };
-    let all = rook | king | crate::fill::slider_map(p[4], p[4], occ);
-    ThreatMaps { pawn, minor, rook, all }
+    let queen = rook | crate::fill::slider_map(p[4], p[4], occ);
+    ThreatMaps { pawn, minor, rook, queen, all: queen | king }
 }
 
 /// Per-node data for a gives-check test without make_move (side to move =
@@ -664,10 +665,14 @@ mod tests {
                 piece_codes(&board, true, &mut with);
                 piece_codes(&board, false, &mut without);
                 let states = threat_states(&board);
+                let mut with_fine = [0u8; 64];
+                piece_codes_fine(&board, &mut with_fine);
+                let fine = threat_states_fine(&board);
                 for sq in 0..64u8 {
                     let at = (sq ^ flip) as usize;
                     let Some(p) = board.piece_on(sq) else {
                         assert_eq!((with[at], without[at], states[sq as usize]), (0, 0, 0));
+                        assert_eq!((with_fine[at], fine[sq as usize]), (0, 0));
                         continue;
                     };
                     // attackers of the square, worth less than the piece standing there
@@ -685,6 +690,35 @@ mod tests {
                         + 3 * is_square_attacked(&board, sq, p.color) as u8;
                     let piece = 1 + 6 * (p.color != us) as u8 + p.kind as u8;
                     assert_eq!(states[sq as usize], state);
+                    // the finer state, by class of the cheapest attacker and defender
+                    let class = |k: PieceType| [1, 2, 2, 3, 4, 5][k as usize];
+                    let cheapest = |by: Color| {
+                        (0..64u8)
+                            .filter_map(|a| board.piece_on(a).map(|q| (a, q)))
+                            .filter(|&(a, q)| q.color == by && piece_attacks(a, q, board.occ_all()) >> sq & 1 == 1)
+                            .map(|(_, q)| class(q.kind))
+                            .min()
+                            .unwrap_or(0)
+                    };
+                    let (att, def) = (cheapest(p.color.opposite()), cheapest(p.color).min(2));
+                    // pinned: without the piece, a slider would attack its king
+                    let king = board.king_square(p.color).unwrap();
+                    let pinned = p.kind != PieceType::King && {
+                        let without = board.occ_all() & !(1u64 << sq);
+                        (0..64u8).any(|a| {
+                            board.piece_on(a).is_some_and(|q| {
+                                q.color != p.color
+                                    && matches!(q.kind, PieceType::Bishop | PieceType::Rook | PieceType::Queen)
+                                    && piece_attacks(a, q, without) >> king & 1 == 1
+                                    && piece_attacks(a, q, board.occ_all()) >> king & 1 == 0
+                            })
+                        })
+                    };
+                    assert_eq!(fine[sq as usize], att + 6 * def + 18 * pinned as u8);
+                    assert_eq!(with_fine[at], piece + 12 * (att + 6 * def));
+                    // the coarse state follows from the fine one
+                    let lesser_up_to = [0, 1, 1, 2, 3, 0][p.kind as usize];
+                    assert_eq!(state, (att > 0) as u8 + (att > 0 && att <= lesser_up_to) as u8 + 3 * (def > 0) as u8);
                     assert_eq!(without[at], piece);
                     assert_eq!(with[at], piece + 12 * state);
                 }
@@ -910,9 +944,54 @@ pub fn piece_codes(board: &Board, threats: bool, out: &mut [u8; 64]) {
     write_planes(&planes, out);
 }
 
+/// Finer threat state of every occupied square, 0..36:
+/// cheapest attacker (0 none, 1 pawn, 2 minor, 3 rook, 4 queen, 5 king only)
+/// + 6 * cheapest defender (0 none, 1 pawn, 2 other) + 18 * pinned to its own
+/// king. Attacks and defences by pinned pieces count, as in `threat_states`.
+pub fn threat_states_fine(board: &Board) -> [u8; 64] {
+    let mut codes = [0u8; 64];
+    piece_codes_fine(board, &mut codes);
+    let flip = if board.side_to_move == Color::Black { 56 } else { 0 };
+    let pinned = board.legal_state(Color::White).pinned | board.legal_state(Color::Black).pinned;
+    std::array::from_fn(|sq| codes[sq ^ flip].saturating_sub(1) / 12 + 18 * (pinned >> sq & 1) as u8)
+}
+
+/// `piece_codes` with the 18 finer states: 0 = empty, else
+/// `1 + theirs * 6 + kind + 12 * (threat_states_fine % 18)`, at most 216.
+#[inline]
+pub fn piece_codes_fine(board: &Board, out: &mut [u8; 64]) {
+    let us = board.side_to_move;
+    let turn = |b: u64| if us == Color::Black { b.swap_bytes() } else { b };
+    let (own, opp) = (board.occ[us as usize], board.occ[us.opposite() as usize]);
+    let (m, t) = (threat_maps(board, us), threat_maps(board, us.opposite()));
+    let attacked = |f: fn(&ThreatMaps) -> u64| turn((own & f(&t)) | (opp & f(&m)));
+    let defended = |f: fn(&ThreatMaps) -> u64| turn((own & f(&m)) | (opp & f(&t)));
+    // The maps are nested, so each cheaper class of attacker takes one state
+    // off the 5 of "attacked", and a pawn takes one off the 2 of "defended"
+    // (bytes wrap; the sums do not).
+    const LESS: u8 = 0u8.wrapping_sub(12);
+    let planes = [
+        (turn(own | opp), 1u8),
+        (turn(opp), 6),
+        (turn(board.kinds[1]), 1),
+        (turn(board.kinds[2]), 2),
+        (turn(board.kinds[3]), 3),
+        (turn(board.kinds[4]), 4),
+        (turn(board.kinds[5]), 5),
+        (attacked(|m| m.all), 5 * 12),
+        (attacked(|m| m.queen), LESS),
+        (attacked(|m| m.rook), LESS),
+        (attacked(|m| m.minor), LESS),
+        (attacked(|m| m.pawn), LESS),
+        (defended(|m| m.all), 2 * 6 * 12),
+        (defended(|m| m.pawn), 0u8.wrapping_sub(6 * 12)),
+    ];
+    write_planes(&planes, out);
+}
+
 #[cfg(all(target_arch = "x86_64", target_feature = "avx512f", target_feature = "avx512bw"))]
 #[inline(always)]
-fn write_planes(planes: &[(u64, u8); 10], out: &mut [u8; 64]) {
+fn write_planes<const N: usize>(planes: &[(u64, u8); N], out: &mut [u8; 64]) {
     use std::arch::x86_64::*;
     // SAFETY: AVX-512F/BW are enabled for the whole build (cfg above); `out` is 64 bytes.
     unsafe {
@@ -926,13 +1005,13 @@ fn write_planes(planes: &[(u64, u8); 10], out: &mut [u8; 64]) {
 
 #[cfg(not(all(target_arch = "x86_64", target_feature = "avx512f", target_feature = "avx512bw")))]
 #[inline(always)]
-fn write_planes(planes: &[(u64, u8); 10], out: &mut [u8; 64]) {
+fn write_planes<const N: usize>(planes: &[(u64, u8); N], out: &mut [u8; 64]) {
     *out = [0; 64];
     let mut left = planes[0].0;
     while left != 0 {
         let sq = left.trailing_zeros();
         left &= left - 1;
-        out[sq as usize] = planes.iter().map(|&(b, v)| ((b >> sq) & 1) as u8 * v).sum();
+        out[sq as usize] = planes.iter().fold(0, |c, &(b, v)| c.wrapping_add(((b >> sq) & 1) as u8 * v));
     }
 }
 
