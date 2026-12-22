@@ -69,6 +69,12 @@ pub struct Config {
     /// share towards its most visited move's value, as visits exceed `best_k`.
     pub best_mix: f32,
     pub best_k: f32,
+    /// Positions reached by several move orders share one node (PUCT root only).
+    pub graph: bool,
+    /// An edge that has fallen behind its shared child is brought level (a
+    /// simulation that evaluates nothing) when the values differ by more than
+    /// this or it has under half of the child's visits.
+    pub graph_eps: f32,
     /// Final move by mean - lcb * standard error among well visited moves (0 = most visited).
     pub lcb: f32,
     /// Stop at this time instead of after `simulations` (PUCT root only).
@@ -100,6 +106,8 @@ impl Default for Config {
             vref: 0.15,
             best_mix: 0.0,
             best_k: 50.0,
+            graph: false,
+            graph_eps: 0.02,
             lcb: 0.0,
             deadline: None,
             early_stop: true,
@@ -254,6 +262,24 @@ struct Node {
 }
 
 const NO_CHILD: u32 = u32::MAX;
+/// Positions with this many plies since a capture or pawn move are not shared.
+const GRAPH_CLOCK: u32 = 60;
+
+/// Zobrist keys are already uniform: use them as the hash.
+#[derive(Default, Clone)]
+pub struct KeyHasher(u64);
+impl std::hash::Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("u64 keys only")
+    }
+    fn write_u64(&mut self, k: u64) {
+        self.0 = k;
+    }
+}
+pub type KeyMap<V> = std::collections::HashMap<u64, V, std::hash::BuildHasherDefault<KeyHasher>>;
 
 /// Deterministic SplitMix64 RNG; only used for Gumbel samples.
 pub struct Rng {
@@ -311,6 +337,11 @@ pub struct Tree {
     /// move); a tree position that repeats one of them, or a position on its
     /// own path, is scored as a draw.
     history: Vec<u64>,
+    /// Graph mode: the node of each position (positions near the 50-move
+    /// limit are left out, their value depends on the clock).
+    index: KeyMap<u32>,
+    /// Simulations that ended without an evaluation at a shared node.
+    pub free_sims: u32,
 }
 
 enum Pending {
@@ -342,6 +373,8 @@ impl Tree {
             root_idx: 0,
             finished: false,
             history: Vec::new(),
+            index: KeyMap::default(),
+            free_sims: 0,
         };
         if tree.begin_node(root.clone()) {
             tree.root_idx = tree.nodes.len() - 1;
@@ -381,8 +414,10 @@ impl Tree {
         let start = found?;
         let mut nodes: Vec<Node> = Vec::with_capacity(old.nodes.len());
         let mut cold: Vec<Cold> = Vec::with_capacity(old.nodes.len());
+        let mut moved = vec![NO_CHILD; old.nodes.len()];
         let mut taken: Vec<Option<(Node, Cold)>> = old.nodes.drain(..).zip(old.cold.drain(..)).map(Some).collect();
         let (n, c) = taken[start].take().unwrap();
+        moved[start] = 0;
         nodes.push(n);
         cold.push(c);
         // breadth-first: `nodes` is its own queue
@@ -391,14 +426,25 @@ impl Tree {
             for e in 0..nodes[ni].edges.len() {
                 let c = nodes[ni].edges[e].child;
                 if c != NO_CHILD {
-                    let new_idx = nodes.len() as u32;
-                    let (nd, cd) = taken[c as usize].take().expect("a tree: one parent per node");
-                    nodes.push(nd);
-                    cold.push(cd);
-                    nodes[ni].edges[e].child = new_idx;
+                    if moved[c as usize] == NO_CHILD {
+                        moved[c as usize] = nodes.len() as u32;
+                        let (nd, cd) = taken[c as usize].take().expect("not moved yet");
+                        nodes.push(nd);
+                        cold.push(cd);
+                    }
+                    nodes[ni].edges[e].child = moved[c as usize];
                 }
             }
             ni += 1;
+        }
+        let mut index = KeyMap::default();
+        if cfg.graph {
+            index.reserve(nodes.len());
+            for (i, (n, c)) in nodes.iter().zip(&cold).enumerate() {
+                if c.board.halfmove_clock() < GRAPH_CLOCK {
+                    index.insert(n.key, i as u32);
+                }
+            }
         }
         let n_edges = nodes[0].edges.len().max(cold[0].legal.len());
         Some(Tree {
@@ -416,6 +462,8 @@ impl Tree {
             root_idx: 0,
             finished: false,
             history: Vec::new(),
+            index,
+            free_sims: 0,
         })
     }
 
@@ -512,8 +560,8 @@ impl Tree {
         let all: u64 = best.values().map(|b| b.1).sum();
         let sd: Vec<f32> = self.nodes.iter().filter(|n| n.visits >= 100).map(|n| { let k = n.visits as f32; (n.vsq / k - (n.vsum / k).powi(2)).max(0.0).sqrt() }).collect();
         let rsd = self.nodes.first().map_or(0.0, |n| { let k = n.visits.max(1) as f32; (n.vsq / k - (n.vsum / k).powi(2)).max(0.0).sqrt() });
-        format!("sd root {rsd:.3} mean {:.3} nodes {} distinct {} visits-on-copies {:.3} edges/node {:.1} mean depth {:.1} max {}", sd.iter().sum::<f32>() / sd.len().max(1) as f32, self.nodes.len(), best.len(),
-            copies as f64 / all.max(1) as f64, edges as f64 / self.nodes.len().max(1) as f64, sum as f64 / self.nodes.len().max(1) as f64, maxd)
+        format!("sd root {rsd:.3} mean {:.3} nodes {} distinct {} visits-on-copies {:.3} edges/node {:.1} mean depth {:.1} max {} free {}", sd.iter().sum::<f32>() / sd.len().max(1) as f32, self.nodes.len(), best.len(),
+            copies as f64 / all.max(1) as f64, edges as f64 / self.nodes.len().max(1) as f64, sum as f64 / self.nodes.len().max(1) as f64, maxd, self.free_sims)
     }
 
     /// Simulations run so far in this search.
@@ -778,9 +826,15 @@ impl Tree {
 
     /// Back up the leaf value along `path` (negamax), ending at `leaf`.
     fn backup(&mut self, path: Vec<(usize, usize)>, leaf: usize, leaf_value: f32) {
+        self.backup_from(path, Some(leaf), leaf_value)
+    }
+
+    /// `leaf` is `None` when the simulation ends on an edge without visiting
+    /// its child (graph mode).
+    fn backup_from(&mut self, path: Vec<(usize, usize)>, leaf: Option<usize>, leaf_value: f32) {
         // `v` is the value from the side-to-move perspective at the current node.
         let mut v = leaf_value;
-        {
+        if let Some(leaf) = leaf {
             let l = &mut self.nodes[leaf];
             l.visits += 1;
             l.vsum += v;
@@ -819,7 +873,11 @@ impl Tree {
         }
         if self.cfg.solver {
             for &(n, e) in path.iter().rev() {
-                let cp = self.nodes[self.nodes[n].edges[e].child as usize].proven;
+                let c = self.nodes[n].edges[e].child;
+                if c == NO_CHILD {
+                    break;
+                }
+                let cp = self.nodes[c as usize].proven;
                 self.nodes[n].edges[e].proven = cp;
                 if self.nodes[n].proven != 0 {
                     break;
@@ -861,6 +919,33 @@ impl Tree {
             path.push((node_idx, edge_idx));
 
             let child = self.nodes[node_idx].edges[edge_idx].child;
+            if self.cfg.graph {
+                if child != NO_CHILD && !self.nodes[child as usize].terminal {
+                    let (ev, em) = { let e = &self.nodes[node_idx].edges[edge_idx]; (e.visits, e.mean) };
+                    let c = &self.nodes[child as usize];
+                    let v = if self.history.contains(&c.key) || path.iter().any(|&(n, _)| self.nodes[n].key == c.key) {
+                        Some(0.0) // a repetition on this path; the child itself is untouched
+                    } else if c.proven != 0 {
+                        Some(c.proven as f32)
+                    } else if ev < c.visits {
+                        // the value that brings the edge level with its child
+                        let target = -c.vsum / c.visits as f32;
+                        if 2 * ev < c.visits || (target - em).abs() > self.cfg.graph_eps {
+                            let sum = self.nodes[node_idx].edges[edge_idx].value_sum;
+                            Some(-(target * (ev + 1) as f32 - sum).clamp(-1.0, 1.0))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(v) = v {
+                        self.free_sims += 1;
+                        self.backup_from(path, None, v);
+                        return false;
+                    }
+                }
+            }
             if child != NO_CHILD {
                 node_idx = child as usize;
                 if self.nodes[node_idx].terminal {
@@ -877,6 +962,25 @@ impl Tree {
             let key = child_board.hash();
             let repeated = self.history.contains(&key)
                 || path.iter().any(|&(n, _)| self.nodes[n].key == key);
+            if self.cfg.graph {
+                if repeated {
+                    self.free_sims += 1;
+                    self.backup_from(path, None, 0.0);
+                    return false;
+                }
+                if child_board.halfmove_clock() < GRAPH_CLOCK {
+                    if let Some(&n) = self.index.get(&key) {
+                        // known position: link it and take its value so far
+                        let c = &self.nodes[n as usize];
+                        let v = if c.proven != 0 { c.proven as f32 } else if c.visits > 0 { c.vsum / c.visits as f32 } else { c.value };
+                        self.nodes[node_idx].edges[edge_idx].child = n;
+                        self.free_sims += 1;
+                        self.backup_from(path, None, v);
+                        return false;
+                    }
+                    self.index.insert(key, self.nodes.len() as u32);
+                }
+            }
             let needs_eval = self.begin_node_rep(child_board, repeated);
             let child_idx = self.nodes.len() - 1;
             self.nodes[node_idx].edges[edge_idx].child = child_idx as u32;
@@ -1508,5 +1612,341 @@ mod profile_driver {
         let tb = t.elapsed().as_secs_f64();
         println!("leaf evals: seq-adapter {} in {:.2}s ({:.0}/s); batch {} in {:.2}s ({:.0}/s)",
             count(&a), ta, count(&a) as f64 / ta, count(&b), tb, count(&b) as f64 / tb);
+    }
+}
+
+/// Tree selection, backup, draws, the solver, reuse and lazy expansion, with
+/// hand-made evaluators (no nets).
+#[cfg(test)]
+mod tree_rules {
+    use super::*;
+
+    /// Values and logits from closures; `lazy` hides the logits from `evaluate`.
+    struct Fake<V, L> {
+        value: V,
+        logit: L,
+        lazy: bool,
+    }
+
+    impl<V: Fn(&Board) -> f32, L: Fn(&Board, Move) -> f32> Evaluator for Fake<V, L> {
+        fn evaluate(&self, b: &Board, moves: &[Move]) -> EvalOut {
+            EvalOut { logits: if self.lazy { Vec::new() } else { self.policy(b, moves) }, value: (self.value)(b) }
+        }
+        fn lazy(&self) -> bool {
+            self.lazy
+        }
+        fn policy(&self, b: &Board, moves: &[Move]) -> Vec<f32> {
+            moves.iter().map(|&m| (self.logit)(b, m)).collect()
+        }
+    }
+
+    fn mix(mut x: u64) -> f32 {
+        x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((x ^ (x >> 31)) % 10_000) as f32 / 10_000.0
+    }
+
+    fn mv_id(m: Move) -> u64 {
+        Board::uci(m).bytes().fold(7, |h, c| h.wrapping_mul(131).wrapping_add(c as u64))
+    }
+
+    /// Unrelated values in [-0.6, 0.6] and logits in [0, 3], fixed per position.
+    fn noise(lazy: bool) -> Fake<impl Fn(&Board) -> f32, impl Fn(&Board, Move) -> f32> {
+        Fake { value: |b: &Board| 1.2 * mix(b.hash()) - 0.6, logit: |b: &Board, m| 3.0 * mix(b.hash() ^ mv_id(m).wrapping_mul(0x9E37_79B9)), lazy }
+    }
+
+    fn cfg(sims: u32) -> Config {
+        Config { simulations: sims, root_puct: true, full_gumbel_interior: false, gumbel_scale: 0.0, solver: true, cpuct: 1.8, fpu: 0.3, early_stop: false, ..Config::default() }
+    }
+
+    fn drive(mut t: Tree, ev: &dyn Evaluator) -> Tree {
+        while t.advance() {
+            if t.wants_policy() {
+                let l = { let (b, m) = t.request(); ev.policy(b, m) };
+                t.supply_policy(&l);
+            } else {
+                let o = { let (b, m) = t.request(); ev.evaluate(b, m) };
+                t.supply(o);
+            }
+        }
+        t
+    }
+
+    fn run(fen: &str, c: Config, hist: Vec<u64>, ev: &dyn Evaluator) -> Tree {
+        let mut t = Tree::new(c, &Board::from_fen_plain(fen).unwrap());
+        t.set_history(hist);
+        drive(t, ev)
+    }
+
+    const MID: &str = "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4";
+
+    /// Counts and sums agree between edges, children and nodes.
+    fn check_counts(t: &Tree) {
+        for (i, n) in t.nodes.iter().enumerate() {
+            let s: u32 = n.edges.iter().map(|e| e.visits).sum();
+            assert_eq!(s, n.edge_visits, "node {i}");
+            assert_eq!(n.seen as usize, n.edges.iter().filter(|e| e.visits > 0).count());
+            assert!(n.edges[..n.seen as usize].iter().all(|e| e.visits > 0), "visited edges come first");
+            let p: f32 = n.edges.iter().filter(|e| e.visits > 0).map(|e| e.prior).sum();
+            assert!((p - n.seen_prior).abs() < 1e-3);
+            if !n.terminal {
+                // (a fresh root's own evaluation is not counted; a reused one's was)
+                assert!(n.visits == s + 1 || i == 0 && n.visits == s, "one visit is the node's own evaluation: {} {s}", n.visits);
+            }
+            for e in &n.edges {
+                if e.child != NO_CHILD {
+                    assert_eq!(e.visits, t.nodes[e.child as usize].visits);
+                    assert!((e.value_sum + t.nodes[e.child as usize].vsum).abs() < 1e-2, "the child's sum, sign flipped");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn first_selection_takes_the_highest_prior() {
+        // the favourite is neither the first nor the last move generated, at the root and below
+        let b = Board::from_fen_plain(MID).unwrap();
+        let fav = |b: &Board| { let m = b.legal_moves(); m[m.len() / 2] };
+        assert_ne!(fav(&b), b.legal_moves()[0]);
+        let ev = Fake { value: |_: &Board| 0.0, logit: |b: &Board, m| if m == fav(b) { 2.0 } else { 0.0 }, lazy: false };
+        let t = run(MID, cfg(1), vec![], &ev);
+        let e = t.nodes[0].edges.iter().find(|e| e.visits > 0).unwrap();
+        assert_eq!(e.mv, fav(&b));
+        let t = run(MID, cfg(300), vec![], &ev);
+        let mut seen = 0;
+        for (n, c) in t.nodes.iter().zip(&t.cold) {
+            if n.edge_visits == 1 {
+                assert_eq!(n.edges.iter().find(|e| e.visits > 0).unwrap().mv, fav(&c.board));
+                seen += 1;
+            }
+        }
+        assert!(seen > 10, "{seen}");
+    }
+
+    #[test]
+    fn selection_matches_the_formula_over_all_edges() {
+        for fen in [MID, "2r2rk1/1bqnbppp/pp1ppn2/8/2PNP3/1PN1BP2/P2Q2PP/2RR1BK1 w - - 0 15"] {
+            let mut t = run(fen, cfg(3000), vec![], &noise(false));
+            check_counts(&t);
+            let mut unvisited = 0;
+            for i in 0..t.nodes.len() {
+                if t.nodes[i].edges.is_empty() || t.nodes[i].edges.iter().any(|e| e.proven != 0) {
+                    continue;
+                }
+                let n = &t.nodes[i];
+                let tot: u32 = n.edges.iter().map(|e| e.visits).sum();
+                let mass: f32 = n.edges.iter().filter(|e| e.visits > 0).map(|e| e.prior).sum();
+                let first = n.value - 0.3 * mass.sqrt();
+                let score = |e: &Edge| {
+                    let q = if e.visits > 0 { e.value_sum / e.visits as f32 } else { first };
+                    q + 1.8 * e.prior * (tot.max(1) as f32).sqrt() / (1.0 + e.visits as f32)
+                };
+                let top = n.edges.iter().map(score).fold(f32::NEG_INFINITY, f32::max);
+                let k = t.pick_puct_edge(i);
+                let e = &t.nodes[i].edges[k];
+                assert!((score(e) - top).abs() < 1e-4, "node {i}: {} vs {top}", score(e));
+                unvisited += (e.visits == 0 && tot > 0) as u32;
+            }
+            assert!(unvisited > 20, "the first-play value decided some of them: {unvisited}");
+        }
+    }
+
+    #[test]
+    fn values_flip_sign_at_every_ply() {
+        // White is better by 0.5 everywhere
+        let ev = Fake { value: |b: &Board| if b.side_to_move() == chesscore::Color::White { 0.5 } else { -0.5 }, logit: |_: &Board, _| 0.0, lazy: false };
+        let t = run(MID, cfg(2000), vec![], &ev);
+        check_counts(&t);
+        for (n, c) in t.nodes.iter().zip(&t.cold) {
+            let want = if c.board.side_to_move() == chesscore::Color::White { 0.5 } else { -0.5 };
+            for e in n.edges.iter().filter(|e| e.visits > 0) {
+                assert!((e.mean - want).abs() < 1e-4, "{} {want}", e.mean);
+            }
+        }
+        // and a good reply counts against the move that allows it: White should not
+        // leave the position where Black to move is worth +0.9 to Black
+        let bad = Board::from_fen_plain(MID).unwrap().parse_uci("f3g1").unwrap();
+        let key = Board::from_fen_plain(MID).unwrap().play(bad).hash();
+        let ev = Fake { value: move |b: &Board| if b.hash() == key { 0.9 } else { 0.0 }, logit: |_: &Board, _| 0.0, lazy: false };
+        let t = run(MID, cfg(60), vec![], &ev);
+        let e = t.nodes[0].edges.iter().find(|e| e.mv == bad).unwrap();
+        assert!(e.visits > 0 && e.mean < -0.5, "{} {}", e.visits, e.mean);
+    }
+
+    #[test]
+    fn draws_by_repetition_clock_and_material() {
+        let ev = Fake { value: |b: &Board| if b.side_to_move() == chesscore::Color::White { 0.8 } else { -0.8 }, logit: |_: &Board, _| 0.0, lazy: false };
+        // a position of the game comes back
+        let fen = "4k3/8/8/8/8/8/3QP3/4K3 w - - 4 40";
+        let b = Board::from_fen_plain(fen).unwrap();
+        let mv = b.parse_uci("d2d3").unwrap();
+        let t = run(fen, cfg(200), vec![b.play(mv).hash()], &ev);
+        let e = t.nodes[0].edges.iter().find(|e| e.mv == mv).unwrap();
+        assert!(e.visits > 0 && e.mean == 0.0 && t.nodes[e.child as usize].terminal);
+        assert!(t.nodes[0].edges.iter().any(|e| e.mean > 0.7));
+        // a position comes back on the path itself: a node four plies below its twin
+        let t = run("4k3/8/8/8/8/8/3QP3/4K3 w - - 4 40", cfg(6000), vec![], &ev);
+        let (mut reps, mut stack) = (0, vec![(0usize, vec![])]);
+        while let Some((i, path)) = stack.pop() {
+            let n = &t.nodes[i];
+            let mut p: Vec<u64> = path.clone();
+            if path.contains(&n.key) {
+                assert!(n.terminal && n.value == 0.0);
+                reps += 1;
+            }
+            p.push(n.key);
+            stack.extend(n.edges.iter().filter(|e| e.child != NO_CHILD).map(|e| (e.child as usize, p.clone())));
+        }
+        assert!(reps > 0);
+        // the 50-move limit, except by a pawn move or a mate
+        let fen = "4k3/8/8/8/8/8/3QP3/4K3 w - - 99 90";
+        let t = run(fen, cfg(200), vec![], &ev);
+        for e in t.nodes[0].edges.iter().filter(|e| e.visits > 0) {
+            let pawn = Board::uci(e.mv).starts_with("e2");
+            assert_eq!(t.nodes[e.child as usize].terminal, !pawn, "{}", Board::uci(e.mv));
+        }
+        let t = run("k7/8/1K6/8/8/8/8/7R w - - 99 90", cfg(200), vec![], &ev);
+        assert_eq!(t.finish().best_move.map(Board::uci).unwrap(), "h1h8", "mate on the 100th ply counts");
+        // material: the king takes the last pawn
+        let t = run("4k3/8/8/8/8/8/3p4/3K4 w - - 0 1", cfg(100), vec![], &ev);
+        let e = t.nodes[0].edges.iter().find(|e| Board::uci(e.mv) == "d1d2").unwrap();
+        assert!(t.nodes[e.child as usize].terminal && e.mean == 0.0);
+    }
+
+    fn check_solver(t: &Tree) -> (usize, usize) {
+        let (mut won, mut lost) = (0, 0);
+        for (i, n) in t.nodes.iter().enumerate() {
+            let child = |e: &Edge| if e.child == NO_CHILD { 0 } else { t.nodes[e.child as usize].proven };
+            match n.proven {
+                1 => { assert!(n.edges.iter().any(|e| child(e) == -1), "node {i}"); won += 1 }
+                -1 if n.terminal => assert_eq!(n.value, -1.0),
+                -1 => { assert!(n.edges.iter().all(|e| child(e) == 1), "node {i}: lost only when every move is"); lost += 1 }
+                _ => assert!(!n.edges.iter().any(|e| child(e) == -1), "node {i}: a move mates"),
+            }
+        }
+        (won, lost)
+    }
+
+    #[test]
+    fn solver_plays_wins_and_avoids_losses() {
+        let flat = Fake { value: |_: &Board| 0.0, logit: |_: &Board, _| 0.0, lazy: false };
+        // mate in one, although the priors and the values prefer another move
+        let ev = Fake { value: |b: &Board| if b.side_to_move() == chesscore::Color::Black { -0.99 } else { 0.99 }, logit: |_: &Board, m| if Board::uci(m) == "a1b1" { 3.0 } else { 0.0 }, lazy: false };
+        let t = run("6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1", cfg(4000), vec![], &ev);
+        assert_eq!(t.finish().best_move.map(Board::uci).unwrap(), "a1a8");
+        assert_eq!(t.nodes[0].proven, 1);
+        check_solver(&t);
+        // 1.f3 e5 2.g4 loses to Qh4 mate; the priors love g4
+        let ev = Fake { value: |_: &Board| 0.0, logit: |_: &Board, m| if Board::uci(m) == "g2g4" { 5.0 } else { 0.0 }, lazy: false };
+        let t = run("rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2", cfg(3000), vec![], &ev);
+        let e = t.nodes[0].edges.iter().find(|e| Board::uci(e.mv) == "g2g4").unwrap();
+        assert_eq!(e.proven, 1, "g4 is a proven win for Black");
+        assert_ne!(t.finish().best_move, Some(e.mv));
+        assert_eq!(t.nodes[0].proven, 0);
+        check_solver(&t);
+        // mate in two (two rooks against a bare king): proven wins and proven losses inside
+        let t = run("7k/8/8/8/8/8/R7/1R4K1 w - - 0 1", cfg(20_000), vec![], &flat);
+        let (won, lost) = check_solver(&t);
+        assert!(won > 0 && lost > 0, "{won} {lost}");
+        assert_eq!(t.nodes[0].proven, 1);
+    }
+
+    #[test]
+    fn reuse_keeps_the_subtree_after_one_and_two_plies() {
+        for lazy in [false, true] {
+            let ev = noise(lazy);
+            for plies in [1, 2] {
+                let old = run(MID, cfg(3000), vec![], &ev);
+                let mut at = 0usize;
+                for _ in 0..plies {
+                    let e = old.nodes[at].edges.iter().max_by_key(|e| e.visits).unwrap();
+                    at = e.child as usize;
+                }
+                let key = old.nodes[at].key;
+                let board = old.cold[at].board.clone();
+                let mut want: Vec<(Move, u32, f32)> = old.nodes[at].edges.iter().map(|e| (e.mv, e.visits, e.value_sum)).collect();
+                let visits = old.nodes[at].visits;
+                let t = Tree::reuse(old, cfg(500), key).expect("in the tree");
+                assert_eq!(t.cold[0].board.to_fen(), board.to_fen());
+                assert_eq!(t.nodes[0].visits, visits);
+                assert_eq!(t.nodes.iter().filter(|n| !n.terminal).count() as u32 + t.nodes.iter().filter(|n| n.terminal).map(|n| n.visits).sum::<u32>(), visits);
+                let mut got: Vec<_> = t.nodes[0].edges.iter().map(|e| (e.mv, e.visits, e.value_sum)).collect();
+                want.sort_by_key(|x| mv_id(x.0));
+                got.sort_by_key(|x| mv_id(x.0));
+                assert_eq!(want, got);
+                check_counts(&t);
+                let t = drive(t, &ev);
+                assert_eq!(t.nodes[0].visits, visits + 500);
+                check_counts(&t);
+            }
+        }
+        assert!(Tree::reuse(run(MID, cfg(50), vec![], &noise(false)), cfg(50), 12345).is_none());
+    }
+
+    #[test]
+    fn reuse_of_a_node_with_a_value_but_no_policy() {
+        let ev = noise(true);
+        let old = run(MID, cfg(400), vec![], &ev);
+        let c = old.nodes[0].edges.iter().find(|e| e.visits == 1 && !old.nodes[e.child as usize].terminal).expect("a move tried once").child as usize;
+        assert!(old.nodes[c].edges.is_empty());
+        let (key, board) = (old.nodes[c].key, old.cold[c].board.clone());
+        let t = Tree::reuse(old, cfg(300), key).unwrap();
+        assert_eq!(t.nodes.len(), 1);
+        let t = drive(t, &ev);
+        check_counts(&t);
+        assert_eq!(t.nodes[0].visits, 301);
+        assert_eq!(t.nodes[0].edges.len(), board.legal_moves().len());
+        // one evaluation earlier than a fresh search, otherwise the same tree
+        let mut fresh = Tree::new(cfg(300), &board);
+        fresh.set_history(vec![]);
+        let fresh = drive(fresh, &ev);
+        assert_eq!(t.finish().best_move, fresh.finish().best_move);
+        assert_eq!(t.nodes.len(), fresh.nodes.len());
+    }
+
+    #[test]
+    fn lazy_and_eager_expansion_give_the_same_tree() {
+        for fen in [MID, "8/5pk1/6p1/3P4/1p3P2/1P4P1/5K2/8 w - - 0 40"] {
+            let (a, b) = (run(fen, cfg(4000), vec![], &noise(false)), run(fen, cfg(4000), vec![], &noise(true)));
+            assert_eq!(a.nodes.len(), b.nodes.len());
+            let mut unexpanded = 0;
+            for (x, y) in a.nodes.iter().zip(&b.nodes) {
+                assert_eq!((x.key, x.visits, x.value.to_bits(), x.vsum.to_bits(), x.proven), (y.key, y.visits, y.value.to_bits(), y.vsum.to_bits(), y.proven));
+                if y.edges.is_empty() && !y.terminal {
+                    assert_eq!(x.edge_visits, 0);
+                    unexpanded += 1;
+                } else {
+                    let l = |n: &Node| n.edges.iter().map(|e| (e.mv, e.visits, e.child)).collect::<Vec<_>>();
+                    assert_eq!(l(x), l(y));
+                }
+            }
+            assert!(unexpanded > 100);
+        }
+    }
+
+    /// Graph mode: with values that depend only on the position, one node per
+    /// position, no cycle on a path, and the same choices reachable after reuse.
+    #[test]
+    fn graph_has_one_node_per_position() {
+        let ev = noise(true);
+        let c = Config { graph: true, ..cfg(20_000) };
+        for fen in ["8/5pk1/6p1/3P4/1p3P2/1P4P1/5K2/8 w - - 0 40", MID] {
+            let t = run(fen, c.clone(), vec![], &ev);
+            let mut keys: Vec<u64> = t.nodes.iter().map(|n| n.key).collect();
+            let n = keys.len();
+            keys.sort();
+            keys.dedup();
+            assert_eq!(n, keys.len());
+            assert!(t.free_sims > 100);
+            check_solver(&t);
+            let best = t.nodes[0].edges.iter().max_by_key(|e| e.visits).unwrap();
+            let key = t.nodes[best.child as usize].key;
+            let t = drive(Tree::reuse(t, c.clone(), key).unwrap(), &ev);
+            let mut keys: Vec<u64> = t.nodes.iter().map(|n| n.key).collect();
+            let n = keys.len();
+            keys.sort();
+            keys.dedup();
+            assert_eq!(n, keys.len());
+        }
     }
 }

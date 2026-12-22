@@ -66,6 +66,8 @@ impl Engine {
             vref: envf("MCTS_VREF", 0.15),
             best_mix: envf("MCTS_BEST", 0.0),
             best_k: envf("MCTS_BESTK", 50.0),
+            graph: envf("MCTS_GRAPH", 0.0) != 0.0,
+            graph_eps: envf("MCTS_GRAPHEPS", 0.02),
             lcb: envf("MCTS_LCB", 0.0),
             solver: envf("MCTS_SOLVER", 1.0) != 0.0,
             deadline: limit.0,
@@ -95,6 +97,7 @@ impl Engine {
             let (ev, ex) = tree.expansion_stats();
             eprintln!("prof: evaluated {ev}, expanded again {ex} ({:.3})", ex as f64 / ev.max(1) as f64);
         }
+        let sims_run = tree.sims_done();
         if reuse {
             self.last = Some(tree);
         }
@@ -103,14 +106,16 @@ impl Engine {
         }
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         // rate from simulations actually run (early stops run fewer)
-        if rep.leaf_evals >= 64 && ms > 1.0 {
-            let r = rep.leaf_evals as f64 / ms;
+        // (graph mode: all simulations, many of them end without an evaluation)
+        let done = if envf("MCTS_GRAPH", 0.0) != 0.0 { sims_run } else { rep.leaf_evals as usize };
+        if done >= 64 && ms > 1.0 {
+            let r = done as f64 / ms;
             self.rate = if self.rate <= 0.0 { r } else { 0.7 * self.rate + 0.3 * r };
         }
         if std::env::var("MCTS_DEBUG").is_ok() {
             let mut e: Vec<_> = rep.edges.iter().collect();
             e.sort_by(|a, b| b.visits.cmp(&a.visits));
-            for x in e.iter().take(8) {
+            for x in e.iter().take(envf("MCTS_DEBUG", 8.0).max(8.0) as usize) {
                 eprintln!("  {} prior {:.3} visits {} q {:.3} improved {:.3}", Position::uci(x.mv), x.prior, x.visits, x.q_value, x.improved);
             }
             eprintln!("  root value {:.3}", rep.root_value);
