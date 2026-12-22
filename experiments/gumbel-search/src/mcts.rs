@@ -166,6 +166,9 @@ struct Edge {
     visits: u32,
     /// Sum of action values from the node's side-to-move perspective.
     value_sum: f32,
+    /// Cached for selection: value_sum / visits and prior / (1 + visits).
+    mean: f32,
+    pu: f32,
     /// The child's node index (`NO_CHILD` until visited).
     child: u32,
     /// The child's `proven` state, copied here so selection reads no child node.
@@ -186,10 +189,17 @@ impl Edge {
     }
 }
 
-struct Node {
+/// What a node needs only when it is created or expanded, kept apart from
+/// `Node` so that descending the tree touches one cache line per node.
+struct Cold {
     board: Board,
-    /// Legal moves, kept until the node is evaluated.
+    /// Legal moves, kept until the node gets its edges.
     legal: Vec<Move>,
+}
+
+struct Node {
+    /// Zobrist key of the position.
+    key: u64,
     edges: Vec<Edge>,
     /// Raw value estimate from this node's side to move perspective.
     value: f32,
@@ -197,6 +207,11 @@ struct Node {
     terminal: bool,
     /// The first unvisited edge has the highest prior of the unvisited ones.
     next_ready: bool,
+    /// Over the edges: how many are visited (always the first ones under
+    /// PUCT), their prior mass and their visits.
+    seen: u16,
+    seen_prior: f32,
+    edge_visits: u32,
     /// MCTS-solver state from this node's side to move: 1 proven win (a move
     /// to a proven loss exists), -1 proven loss (checkmated, or every move
     /// leads to a proven win), 0 unknown. Draws are never proven (repetitions
@@ -245,6 +260,8 @@ impl Rng {
 pub struct Tree {
     cfg: Config,
     nodes: Vec<Node>,
+    /// Parallel to `nodes`.
+    cold: Vec<Cold>,
     rng: Rng,
     leaf_evals: u32,
     start: Instant,
@@ -279,6 +296,7 @@ impl Tree {
         let mut tree = Tree {
             cfg,
             nodes: Vec::new(),
+            cold: Vec::new(),
             rng,
             leaf_evals: 0,
             start: Instant::now(),
@@ -320,16 +338,19 @@ impl Tree {
             }
             for &c in &next {
                 let nd = &old.nodes[c];
-                if found.is_none() && !nd.terminal && nd.board.hash() == key {
+                if found.is_none() && !nd.terminal && nd.key == key {
                     found = Some(c);
                 }
             }
             frontier = next;
         }
         let start = found?;
-        let mut nodes: Vec<Node> = Vec::new();
-        let mut taken: Vec<Option<Node>> = old.nodes.drain(..).map(Some).collect();
-        nodes.push(taken[start].take().unwrap());
+        let mut nodes: Vec<Node> = Vec::with_capacity(old.nodes.len());
+        let mut cold: Vec<Cold> = Vec::with_capacity(old.nodes.len());
+        let mut taken: Vec<Option<(Node, Cold)>> = old.nodes.drain(..).zip(old.cold.drain(..)).map(Some).collect();
+        let (n, c) = taken[start].take().unwrap();
+        nodes.push(n);
+        cold.push(c);
         // breadth-first: `nodes` is its own queue
         let mut ni = 0;
         while ni < nodes.len() {
@@ -337,17 +358,20 @@ impl Tree {
                 let c = nodes[ni].edges[e].child;
                 if c != NO_CHILD {
                     let new_idx = nodes.len() as u32;
-                    nodes.push(taken[c as usize].take().expect("a tree: one parent per node"));
+                    let (nd, cd) = taken[c as usize].take().expect("a tree: one parent per node");
+                    nodes.push(nd);
+                    cold.push(cd);
                     nodes[ni].edges[e].child = new_idx;
                 }
             }
             ni += 1;
         }
-        let n_edges = nodes[0].edges.len().max(nodes[0].legal.len());
+        let n_edges = nodes[0].edges.len().max(cold[0].legal.len());
         Some(Tree {
             rng: Rng::new(cfg.seed),
             cfg,
             nodes,
+            cold,
             leaf_evals: 0,
             start: Instant::now(),
             gumbels: vec![0.0; n_edges],
@@ -468,7 +492,7 @@ impl Tree {
             Some(Pending::Policy { node, .. }) => *node,
             None => panic!("request without a pending evaluation"),
         };
-        (&self.nodes[idx].board, &self.nodes[idx].legal)
+        (&self.cold[idx].board, &self.cold[idx].legal)
     }
 
     /// Is the outstanding request for a policy only (answer with `supply_policy`)?
@@ -489,7 +513,7 @@ impl Tree {
             Pending::Root => {
                 let root = self.root_idx;
                 self.fill_node(root, eval);
-                let num_actions = self.nodes[root].edges.len().max(self.nodes[root].legal.len());
+                let num_actions = self.nodes[root].edges.len().max(self.cold[root].legal.len());
                 self.gumbels = (0..num_actions)
                     .map(|_| self.cfg.gumbel_scale * self.rng.gumbel())
                     .collect();
@@ -616,10 +640,10 @@ impl Tree {
     fn expand(&mut self, idx: usize, logits: &[f32]) {
         let node = &mut self.nodes[idx];
         let priors = softmax_shifted(logits);
-        node.edges = std::mem::take(&mut node.legal)
+        node.edges = std::mem::take(&mut self.cold[idx].legal)
             .into_iter()
             .zip(priors)
-            .map(|(mv, prior)| Edge { mv, prior, visits: 0, value_sum: 0.0, child: NO_CHILD, proven: 0 })
+            .map(|(mv, prior)| Edge { mv, prior, visits: 0, value_sum: 0.0, mean: 0.0, pu: prior, child: NO_CHILD, proven: 0 })
             .collect();
     }
 
@@ -632,53 +656,22 @@ impl Tree {
     fn begin_node_rep(&mut self, mut board: Board, repeated: bool) -> bool {
         let legal: Vec<Move> = board.legal_moves_mut();
         let draw_by_rule = !legal.is_empty() && (repeated || board.halfmove_clock() >= 100 || board.insufficient_material());
-        let (node, needs_eval) = if legal.is_empty() {
-            (
-                Node {
-                    value: terminal_value(&board),
-                    board,
-                    legal: Vec::new(),
-                    edges: Vec::new(),
-                    visits: 0,
-                    terminal: true,
-                    next_ready: false,
-                    proven: 0,
-                },
-                false,
-            )
-        } else if draw_by_rule {
-            (
-                Node {
-                    value: 0.0,
-                    board,
-                    legal: Vec::new(),
-                    edges: Vec::new(),
-                    visits: 0,
-                    terminal: true,
-                    next_ready: false,
-                    proven: 0,
-                },
-                false,
-            )
-        } else {
-            (
-                Node {
-                    value: 0.0,
-                    board,
-                    legal,
-                    edges: Vec::new(),
-                    visits: 0,
-                    terminal: false,
-                    next_ready: false,
-                    proven: 0,
-                },
-                true,
-            )
-        };
-        let mut node = node;
-        node.proven = if node.terminal && node.value <= -1.0 { -1 } else { 0 };
-        self.nodes.push(node);
-        needs_eval
+        let terminal = legal.is_empty() || draw_by_rule;
+        let value = if legal.is_empty() { terminal_value(&board) } else { 0.0 };
+        self.nodes.push(Node {
+            key: board.hash(),
+            edges: Vec::new(),
+            value,
+            visits: 0,
+            terminal,
+            next_ready: false,
+            seen: 0,
+            seen_prior: 0.0,
+            edge_visits: 0,
+            proven: if terminal && value <= -1.0 { -1 } else { 0 },
+        });
+        self.cold.push(Cold { board, legal: if terminal { Vec::new() } else { legal } });
+        !terminal
     }
 
     /// Back up the leaf value along `path` (negamax), ending at `leaf`.
@@ -690,9 +683,16 @@ impl Tree {
             v = -v; // now from the perspective of the mover at node n
             let node = &mut self.nodes[n];
             node.visits += 1;
+            node.edge_visits += 1;
             let edge = &mut node.edges[e];
+            if edge.visits == 0 {
+                node.seen += 1;
+                node.seen_prior += edge.prior;
+            }
             edge.visits += 1;
             edge.value_sum += v;
+            edge.mean = edge.value_sum / edge.visits as f32;
+            edge.pu = edge.prior / (1.0 + edge.visits as f32);
         }
         if self.cfg.solver {
             for &(n, e) in path.iter().rev() {
@@ -750,10 +750,10 @@ impl Tree {
 
             // Expand the child node; its evaluation comes back through `supply`.
             let mv = self.nodes[node_idx].edges[edge_idx].mv;
-            let child_board = self.nodes[node_idx].board.play(mv);
+            let child_board = self.cold[node_idx].board.play(mv);
             let key = child_board.hash();
             let repeated = self.history.contains(&key)
-                || path.iter().any(|&(n, _)| self.nodes[n].board.hash() == key);
+                || path.iter().any(|&(n, _)| self.nodes[n].key == key);
             let needs_eval = self.begin_node_rep(child_board, repeated);
             let child_idx = self.nodes.len() - 1;
             self.nodes[node_idx].edges[edge_idx].child = child_idx as u32;
@@ -817,15 +817,7 @@ impl Tree {
     /// here, and selection never looks further.
     fn pick_puct_edge(&mut self, node_idx: usize) -> usize {
         let node = &mut self.nodes[node_idx];
-        let (mut sum_visits, mut seen, mut n) = (0u32, 0f32, 0usize);
-        for e in &node.edges {
-            if e.visits == 0 {
-                break;
-            }
-            sum_visits += e.visits;
-            seen += e.prior;
-            n += 1;
-        }
+        let n = node.seen as usize;
         if n < node.edges.len() && !node.next_ready {
             let mut m = n;
             for i in n + 1..node.edges.len() {
@@ -836,14 +828,14 @@ impl Tree {
             node.edges.swap(n, m);
             node.next_ready = true;
         }
-        let c = self.cfg.cpuct * (sum_visits.max(1) as f32).sqrt();
+        let c = self.cfg.cpuct * (node.edge_visits.max(1) as f32).sqrt();
         // First-play value: the node's value, less `fpu` times the root of the
         // prior mass already visited (0 = off).
-        let fpu = node.value - self.cfg.fpu * seen.sqrt();
+        let fpu = node.value - self.cfg.fpu * node.seen_prior.sqrt();
         let mut best = 0usize;
         let mut best_score = f32::NEG_INFINITY;
         for (i, e) in node.edges[..n].iter().enumerate() {
-            let mut score = e.value_sum / e.visits as f32 + c * e.prior / (1.0 + e.visits as f32);
+            let mut score = e.mean + c * e.pu;
             if self.cfg.solver && e.proven != 0 {
                 if e.proven == -1 {
                     return i;

@@ -262,11 +262,17 @@ pub fn unpack(dir: &str, seed: u64, epochs: u64, wide: bool) {
             order.swap(i, rng.below(i + 1));
         }
         for k in order {
-            let data = std::fs::read(format!("{dir}/{k:02}.pk")).unwrap();
-            let (mut offs, mut o) = (Vec::<u32>::new(), 0usize);
-            while o < data.len() && o + 1 + data[o] as usize <= data.len() {
-                offs.push(o as u32);
-                o += 1 + data[o] as usize;
+            // `dir` may name several sets, separated by commas
+            let (mut data, mut offs) = (Vec::<u8>::new(), Vec::<u32>::new());
+            for d in dir.split(',') {
+                let mut o = data.len();
+                File::open(format!("{d}/{k:02}.pk")).unwrap().read_to_end(&mut data).unwrap();
+                // a set may still be growing: stop at the last whole record
+                while o < data.len() && o + 1 + data[o] as usize <= data.len() {
+                    offs.push(o as u32);
+                    o += 1 + data[o] as usize;
+                }
+                data.truncate(o);
             }
             for i in (1..offs.len()).rev() {
                 offs.swap(i, rng.below(i + 1));

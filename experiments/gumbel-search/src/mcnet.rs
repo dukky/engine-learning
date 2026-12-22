@@ -269,18 +269,25 @@ impl McNet {
 
     pub fn trunk(&self, feats: &[usize]) -> Vec<f32> {
         if self.quant && self.h2 % 4 == 0 && feats.len() <= self.max_active {
-            let mut acc = self.b1q.clone();
+            thread_local! {
+                static BUF: std::cell::RefCell<(Vec<i16>, Vec<u8>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+            }
+            return BUF.with_borrow_mut(|(acc, xq)| {
+            acc.clear();
+            acc.extend_from_slice(&self.b1q);
             for &f in feats {
                 for (x, w) in acc.iter_mut().zip(&self.w1q[f * self.h1..(f + 1) * self.h1]) {
                     *x = x.wrapping_add(*w);
                 }
             }
             let k = self.x_scale / self.s1;
-            let mut xq = vec![0u8; self.h1p];
-            for (q, &x) in xq.iter_mut().zip(&acc) {
+            xq.clear();
+            xq.resize(self.h1p, 0);
+            for (q, &x) in xq.iter_mut().zip(acc.iter()) {
                 *q = (x as f32 * k + 0.5).clamp(0.0, 127.0) as u8;
             }
-            return self.layer2_q(&xq);
+            self.layer2_q(xq)
+            });
         }
         let mut a = self.b1.clone();
         for &f in feats {
