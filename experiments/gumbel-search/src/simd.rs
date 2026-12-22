@@ -1,6 +1,6 @@
 //! Integer dot-product kernels for the McNet layer 2 (21 Dec 2026): unsigned
 //! 8-bit activations (0..=127) times signed 8-bit weights, i32 sums. Kernels:
-//! NEON `sdot` (aarch64 with dotprod), AVX2 `maddubs` (x86-64), and a scalar
+//! NEON `sdot` (aarch64 with dotprod), AVX-512 VNNI `dpbusd` and AVX2 `maddubs` (x86-64), and a scalar
 //! fallback; all give identical results (sums cannot overflow: x <= 127,
 //! |w| <= 127, so a maddubs pair is at most 32258 < 32767). Runtime dispatch.
 
@@ -12,6 +12,8 @@ pub enum Kernel {
     Neon,
     #[cfg(target_arch = "x86_64")]
     Avx2,
+    #[cfg(target_arch = "x86_64")]
+    Vnni,
 }
 
 pub fn detect() -> Kernel {
@@ -21,6 +23,10 @@ pub fn detect() -> Kernel {
     #[cfg(target_arch = "aarch64")]
     if std::arch::is_aarch64_feature_detected!("dotprod") {
         return Kernel::Neon;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vnni") && std::env::var("MCTS_SIMD").as_deref() != Ok("avx2") {
+        return Kernel::Vnni;
     }
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") {
@@ -41,6 +47,9 @@ pub fn dot4(k: Kernel, x: &[u8], w: [&[i8]; 4]) -> [i32; 4] {
         #[cfg(target_arch = "x86_64")]
         // SAFETY: Avx2 is only chosen when avx2 is detected.
         Kernel::Avx2 => unsafe { dot4_avx2(x, w) },
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: Vnni is only chosen when avx512f and avx512vnni are detected.
+        Kernel::Vnni => unsafe { dot4_vnni(x, w) },
     }
 }
 
@@ -100,6 +109,31 @@ unsafe fn dot4_avx2(x: &[u8], w: [&[i8]; 4]) -> [i32; 4] {
     r
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512vnni")]
+unsafe fn dot4_vnni(x: &[u8], w: [&[i8]; 4]) -> [i32; 4] {
+    use std::arch::x86_64::*;
+    let mut acc = [_mm512_setzero_si512(); 4];
+    let n = x.len();
+    // lengths are multiples of 32: 64 at a time, then a masked half block
+    let mut i = 0;
+    while i < n {
+        let m: __mmask16 = if n - i >= 64 { 0xffff } else { 0x00ff };
+        let xv = _mm512_maskz_loadu_epi32(m, x.as_ptr().add(i) as *const i32);
+        for o in 0..4 {
+            let wv = _mm512_maskz_loadu_epi32(m, w[o].as_ptr().add(i) as *const i32);
+            acc[o] = _mm512_dpbusd_epi32(acc[o], xv, wv);
+        }
+        i += 64;
+    }
+    [
+        _mm512_reduce_add_epi32(acc[0]),
+        _mm512_reduce_add_epi32(acc[1]),
+        _mm512_reduce_add_epi32(acc[2]),
+        _mm512_reduce_add_epi32(acc[3]),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,7 +148,7 @@ mod tests {
             s ^= s << 17;
             s
         };
-        for &n in &[32usize, 64, 512, 1024] {
+        for &n in &[32usize, 64, 96, 512, 1024] {
             for t in 0..50 {
                 let x: Vec<u8> = (0..n).map(|_| if t == 0 { 127 } else { (rnd() % 128) as u8 }).collect();
                 let rows: Vec<Vec<i8>> = (0..4)

@@ -61,7 +61,10 @@ jobs:
           MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} experiments/gumbel-search/target/release/mcts_uci netbench
           MCTS_QUANT=0 MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} experiments/gumbel-search/target/release/mcts_uci netbench
           MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} ${{ matrix.env }} experiments/gumbel-search/target/release/mcts_uci bench 4000 | tail -1
-          nproc
+          for k in avx2 best avx2 best; do
+            echo "kernel $k: $(MCTS_SIMD=$k MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} ${{ matrix.env }} experiments/gumbel-search/target/release/mcts_uci bench 20000 | tail -1)"
+          done
+          nproc; grep -m1 'model name' /proc/cpuinfo; grep -c avx512_vnni /proc/cpuinfo || true
       - name: Games
         working-directory: experiments/gumbel-search
         run: |

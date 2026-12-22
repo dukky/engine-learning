@@ -4,9 +4,9 @@
  "shards": 8,
  "configs": [
   {
-   "name": "v2-p1v2net-400",
+   "name": "v2-p1v1-vnni-400",
    "opp": "v2",
-   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v2.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
    "net": "experiments/t80-bootstrap/nets/p1.mcn"
   }
  ]
