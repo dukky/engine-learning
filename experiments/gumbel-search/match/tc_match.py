@@ -45,10 +45,12 @@ def play(job):
     moves = list(op_moves)
     for m in op_moves:
         board.push_uci(m)
+    start_turn = board.turn
     clock = {chess.WHITE: base, chess.BLACK: base}
     eng = {chess.WHITE: ea if a_white else eb, chess.BLACK: eb if a_white else ea}
     for e in (ea, eb):
         e.send("ucinewgame")
+    ms = []  # wall time of every move in ms, from the first engine move
     res_w, reason = None, None
     while res_w is None:
         if board.is_checkmate():
@@ -66,6 +68,7 @@ def play(job):
             e.send(f"go wtime {int(clock[chess.WHITE]*1000)} btime {int(clock[chess.BLACK]*1000)} winc {int(inc*1000)} binc {int(inc*1000)}")
         line = e.wait("bestmove")
         used = time.perf_counter() - t0
+        ms.append(round(used * 1000))
         clock[board.turn] -= 0 if nodes else used
         if clock[board.turn] < -grace:
             res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), "time"; break
@@ -80,7 +83,7 @@ def play(job):
         board.push(mv); moves.append(bm)
     ea.close(); eb.close()
     res_a = res_w if a_white else 1.0 - res_w
-    return {"start": start, "clock_left": {"a": round(clock[a_white], 2), "b": round(clock[not a_white], 2)}, "a_white": a_white, "res_a": res_a, "reason": reason, "plies": len(moves), "moves": moves}
+    return {"start": start, "clock_left": {"a": round(clock[a_white], 2), "b": round(clock[not a_white], 2)}, "a_white": a_white, "res_a": res_a, "reason": reason, "plies": len(moves), "moves": moves, "ms": ms, "first_mover_a": (start_turn == chess.WHITE) == a_white}
 
 
 def main():

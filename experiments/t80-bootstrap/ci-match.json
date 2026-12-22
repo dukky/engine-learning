@@ -1,13 +1,117 @@
 {
  "tc": "10+0.1",
+ "openings": "openings-b.txt",
  "pairs_per_shard": 25,
- "shards": 8,
  "configs": [
   {
-   "name": "v2-p1bv1-vnni-400",
+   "name": "q1-v2-p1v1",
    "opp": "v2",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
-   "net": "experiments/t80-bootstrap/nets/p1b.mcn"
+   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "shards": 24,
+   "skip": 0
+  },
+  {
+   "name": "q2-sims-32k-vs-16k",
+   "opp": "mcts",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
+   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
+   "b_net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "nodes": 32000,
+   "b_nodes": 16000,
+   "shards": 20,
+   "skip": 600
+  },
+  {
+   "name": "q2-sims-64k-vs-32k",
+   "opp": "mcts",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
+   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
+   "b_net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "nodes": 64000,
+   "b_nodes": 32000,
+   "shards": 20,
+   "skip": 600
+  },
+  {
+   "name": "q2-sims-128k-vs-64k",
+   "opp": "mcts",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
+   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
+   "b_net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "nodes": 128000,
+   "b_nodes": 64000,
+   "shards": 20,
+   "skip": 600
+  },
+  {
+   "name": "q3-r5-nnue-16k",
+   "opp": "mcts",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_VALUE=1",
+   "net": "experiments/t80-bootstrap/nets/r5.mcn",
+   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
+   "b_net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "nodes": 16000,
+   "shards": 20,
+   "skip": 1100
+  },
+  {
+   "name": "q3-r5-own-16k",
+   "opp": "mcts",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_VALUE=0",
+   "net": "experiments/t80-bootstrap/nets/r5.mcn",
+   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
+   "b_net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "nodes": 16000,
+   "shards": 20,
+   "skip": 1100
+  },
+  {
+   "name": "q3-r5-mix-16k",
+   "opp": "mcts",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_VALUE=2",
+   "net": "experiments/t80-bootstrap/nets/r5.mcn",
+   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
+   "b_net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "nodes": 16000,
+   "shards": 20,
+   "skip": 1100
+  },
+  {
+   "name": "q3-p1b-nnue-16k",
+   "opp": "mcts",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_VALUE=1",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
+   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
+   "b_net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "nodes": 16000,
+   "shards": 20,
+   "skip": 1100
+  },
+  {
+   "name": "q3-p1b-own-16k",
+   "opp": "mcts",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_VALUE=0",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
+   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
+   "b_net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "nodes": 16000,
+   "shards": 20,
+   "skip": 1100
+  },
+  {
+   "name": "q3-p1b-mix-16k",
+   "opp": "mcts",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_VALUE=2",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
+   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
+   "b_net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "nodes": 16000,
+   "shards": 20,
+   "skip": 1100
   }
  ]
 }

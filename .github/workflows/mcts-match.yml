@@ -21,7 +21,6 @@ jobs:
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
       tc: ${{ steps.m.outputs.tc }}
-      pairs: ${{ steps.m.outputs.pairs }}
       openings: ${{ steps.m.outputs.openings }}
     steps:
       - uses: actions/checkout@v4
@@ -30,12 +29,14 @@ jobs:
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json
           r = json.load(open("experiments/t80-bootstrap/ci-match.json"))
-          # "skip": first opening of this request (every question gets openings not used before)
-          pp, sk = r.get("pairs_per_shard", 25), r.get("skip", 0)
-          inc = [dict(c, shard=s, skip=sk + s * pp) for s in range(r.get("shards", 4)) for c in r["configs"]]
+          # Per config or for the whole request: "shards", "pairs_per_shard" and "skip" (the first
+          # opening of its block; every question gets openings not used before, see MATCHES.md).
+          get = lambda c, k, d: c.get(k, r.get(k, d))
+          inc = [dict(c, shard=s, pairs=get(c, "pairs_per_shard", 25), skip=get(c, "skip", 0) + s * get(c, "pairs_per_shard", 25))
+                 for c in r["configs"] for s in range(get(c, "shards", 4))]
+          assert len(inc) <= 256, "GitHub allows 256 jobs per matrix"
           print("matrix=" + json.dumps({"include": inc}))
           print("tc=" + r.get("tc", "10+0.1"))
-          print("pairs=" + str(pp))
           print("openings=" + r.get("openings", "openings-b.txt"))
           PY
 
@@ -106,7 +107,7 @@ jobs:
             --a "$A" --b "$B" \
             --nodes ${{ matrix.nodes || 0 }} --nodes-b ${{ matrix.b_nodes || 0 }} \
             --tc ${{ needs.setup.outputs.tc }} --openings ../t80-bootstrap/${{ needs.setup.outputs.openings }} \
-            --pairs ${{ needs.setup.outputs.pairs }} --skip ${{ matrix.skip }} \
+            --pairs ${{ matrix.pairs }} --skip ${{ matrix.skip }} \
             --concurrency 2 --jsonl games-${{ matrix.name }}-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v4
         with:
