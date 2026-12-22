@@ -11,6 +11,7 @@ test = false
 doctest = false
 
 [features]
+# set by the package own-net-512 (../own-net-512), which compiles this source
 h512 = []
 
 [dependencies]

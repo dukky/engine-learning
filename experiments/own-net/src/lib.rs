@@ -1,5 +1,5 @@
 //! Our own value net: 768 inputs x 16 mirrored king buckets x 4 material
-//! experts per side, width 1024 (512 with the feature `h512`), pairwise
+//! experts per side, width 1024 (512 in the package own-net-512), pairwise
 //! products, 32-32, 8 output buckets. The inference is chesscore-nnue's source
 //! compiled at this width; the weights come from a file at run time, written by
 //! Rustduck's trainer (`--king-buckets kb16m-s4 --head pairwise`).
@@ -41,10 +41,6 @@ thread_local! {
 }
 
 impl OwnNet {
-    pub fn load(path: &str) -> Result<OwnNet, String> {
-        Self::from_bytes(&std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?)
-    }
-
     pub fn from_bytes(bytes: &[u8]) -> Result<OwnNet, String> {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Ok(OwnNet { net: Arc::new(nnue::Network::from_bytes(bytes)?), id: NEXT_ID.fetch_add(1, Ordering::Relaxed) })

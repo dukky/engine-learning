@@ -1,0 +1,18 @@
+[package]
+name = "own-net-512"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "own-net at 512 a side: the same source compiled a second time"
+
+[lib]
+path = "../own-net/src/lib.rs"
+test = false
+doctest = false
+
+[features]
+default = ["h512"]
+h512 = []
+
+[dependencies]
+chesscore = { path = "../chesscore" }

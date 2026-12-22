@@ -7,7 +7,7 @@ name=$1; shift; mkdir -p "$OUT"; cd "$(dirname "$0")/.."
 [ "$(df --output=avail -BG "$OUT" | tail -1 | tr -dc 0-9)" -ge "${MIN_FREE_GB:-22}" ] || { echo "disk below the floor"; exit 1; }
 exec 9>"$LOCK"
 export PYTHONPATH="$PY_DIR" LD_LIBRARY_PATH="$CUDA_LIB" UNPACK_THREADS=${UNPACK_THREADS:-3}
-common=(--pack "$DATA/pack0,$DATA/pack" --val "$DATA/val200k.w" --device cuda --out "$OUT/$name.mcn")
+common=(--pack "$DATA/pack0,$DATA/pack" --val "${VAL:-$DATA/val200k.w}" --device cuda --out "$OUT/$name.mcn")
 if [ "${BENCH:-0}" = 1 ]; then
   flock -n 9 || { echo "GPU lock taken"; exit 1; }
   exec nice -n 10 python3 train2.py "${common[@]}" "$@" --steps 200 --bench

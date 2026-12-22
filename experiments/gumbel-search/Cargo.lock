@@ -20,10 +20,18 @@ dependencies = [
  "chesscore",
  "chesscore-nnue",
  "own-net",
+ "own-net-512",
 ]
 
 [[package]]
 name = "own-net"
+version = "0.1.0"
+dependencies = [
+ "chesscore",
+]
+
+[[package]]
+name = "own-net-512"
 version = "0.1.0"
 dependencies = [
  "chesscore",

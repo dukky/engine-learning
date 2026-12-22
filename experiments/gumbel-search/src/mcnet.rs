@@ -703,11 +703,16 @@ impl McNet {
     }
 }
 
+fn no_draws(v: f32) -> [f32; 3] {
+    [(1.0 + v) / 2.0, 0.0, (1.0 - v) / 2.0]
+}
+
 /// A value net for the leaves: a file of `t80-bootstrap/train2.py`, or of
 /// Rustduck's trainer (`own_net`, without the MCNET mark).
 pub enum ValueNet {
     Mc(McNet),
     Own(own_net::OwnNet),
+    Own512(own_net_512::OwnNet),
 }
 
 impl ValueNet {
@@ -722,7 +727,11 @@ impl ValueNet {
             }
             Ok(ValueNet::Mc(net))
         } else {
-            own_net::OwnNet::load(path).map(ValueNet::Own)
+            let bytes = fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+            match own_net_512::OwnNet::from_bytes(&bytes) {
+                Ok(n) => Ok(ValueNet::Own512(n)),
+                Err(_) => own_net::OwnNet::from_bytes(&bytes).map(ValueNet::Own).map_err(|e| format!("{path}: {e}")),
+            }
         }
     }
 
@@ -730,10 +739,8 @@ impl ValueNet {
     pub fn wdl(&self, board: &Board) -> [f32; 3] {
         match self {
             ValueNet::Mc(n) => n.wdl(board),
-            ValueNet::Own(n) => {
-                let v = n.value(board.core());
-                [(1.0 + v) / 2.0, 0.0, (1.0 - v) / 2.0]
-            }
+            ValueNet::Own(n) => no_draws(n.value(board.core())),
+            ValueNet::Own512(n) => no_draws(n.value(board.core())),
         }
     }
 }
@@ -1225,6 +1232,19 @@ mod tests {
         assert_eq!(value("k3r3/8/8/8/8/8/5PPP/4R1K1 b - - 0 1"), 1.0, "the same for Black");
         assert_eq!(value("7k/5Q2/8/8/8/8/8/Kn6 w - - 0 1"), 0.0, "Kxb1 stalemates");
         assert_eq!(value("k7/8/8/8/8/8/1q6/K7 w - - 0 1"), 0.0, "Kxb2 leaves bare kings");
+    }
+
+    /// Files that are no value net of a known shape are refused.
+    #[test]
+    fn value_net_files() {
+        let p = std::env::temp_dir().join(format!("vnet-test-{}", std::process::id()));
+        for bad in [&b"MCNET2\0\0"[..], b"RDN8\x02\0\0\0", b"", &[0; 4096]] {
+            std::fs::write(&p, bad).unwrap();
+            assert!(ValueNet::load(p.to_str().unwrap()).is_err());
+        }
+        std::fs::remove_file(&p).unwrap();
+        assert!(ValueNet::load(p.to_str().unwrap()).is_err(), "no file");
+        assert_eq!((own_net::WIDTH, own_net_512::WIDTH), (1024, 512));
     }
 
     /// Two sides: codes and rows agree on the other side's view, every kernel
