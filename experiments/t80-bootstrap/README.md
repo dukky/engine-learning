@@ -162,6 +162,30 @@ Toward v1 (CI, 200 games each at 10+0.1, openings 0-99 both colours):
 | vmix | r3, net weight 0.3 (same run) | 0.300 [0.251, 0.349] | -147: worse; 0.5 stays |
 | data | r3: same 512/256 net on 54M positions (r1: 24M; 18 more July 2024 hours), externally shuffled, 60k steps x 4096 on Metal (~35 min). Held-out hour: top-1 36.2% (r1 34.7%), plies 20-79 34.2% (32.5%), value logloss 0.747 (0.754), AUC 0.856 (0.851). int8 parity 95.7% top-1 (run 50913487559) | 0.343 [0.292, 0.393] | -113 [-154, -76] |
 
+Lever 5, value from the positions the search evaluates (22 Dec, night). Leaves: 1% of the
+leaves the r3 MCTS evaluated in self-play at 800 sims (`MCTS_DUMP`), split by game (every
+10th game held out). Labels from **our own engine, Rustduck 1.0**, at fixed nodes, 1 thread:
+1k nodes 497/s, 5k 176/s, 100k 11.6/s; mean |expected-score difference| vs 100k: 0.039 (1k),
+0.019 (5k). Held-out: 3,000 leaves labelled at 100k nodes; metric = Spearman rank correlation
+and calibrated log loss against sigmoid(cp/250) (`vmeasure.py`):
+
+| Value | Spearman | Calibrated logloss (excess) |
+|---|---|---|
+| r3 net value (game-trained) | 0.692 | 0.511 (0.153) |
+| NNUE + material capture search (Rustduck net) | **0.893** | **0.422 (0.064)** |
+| mix 0.5/0.5 (today's default) | 0.865 | 0.442 (0.084) |
+| r3 value head retrained on 64k labelled leaves, trunk frozen | 0.735 | 0.493 |
+| same, trunk trained too (64k leaves) | 0.762 | 0.483 |
+| same, trunk trained, 179k leaves | 0.765 | 0.480 |
+
+So (measured): the borrowed NNUE + capture search is a much better leaf value than our net's
+value, and the mix is worse than NNUE alone on leaves. Retraining our value on leaf labels
+closes only a small part of the gap and the data curve is flat from 64k to 179k: the shared
+512-wide policy trunk on 772 piece-square inputs does not see tactics the way the NNUE (king
+buckets, trained on billions of positions) plus a capture search does. Dropping the NNUE is
+not in reach this way; the next test is the other direction, NNUE + q alone as the value
+(CI, 400 games, queued).
+
 Desktop clock matches of earlier builds (finished/stopped 21 Dec evening, loaded desktop):
 PUCT base 200 games 8W 118D 74L 0.335; s4 (SEE-pruned q) 165 games 9W 129D 27L 0.445. Both
 pre-conversion: mostly drawn won endgames.

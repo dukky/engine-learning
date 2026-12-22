@@ -133,3 +133,57 @@ behaviour and thread scaling.
   contain `gumbel-search` or `chesscore` code.
 - Variants of this plan (more data first, equal-time baseline, a hybrid) are
   open questions for the owner; the kill gate is the one fixed point.
+
+## Staged roadmap to 3400+ on one CPU (21 Dec 2026)
+
+Measured so far (CI, 200 games each at 10+0.1, branch `mcts-bootstrap-t80`): the T80-trained
+512/256 net with PUCT, mixed value (net + NNUE after a material capture search), endgame
+conversion and int8 SIMD beats v0 (~1820) at 0.802 (+244) and scores 0.343-0.362 vs v1
+(~2705 CI-matched, ~2810 anchors), i.e. roughly **2600 on v1's scale**; on v0's scale the same engine is ~2060 (v0 and v1 were
+rated at 50 ms/move and are not transitive at 10+0.1), so only a CI ladder against
+CCRL-rated anchors would pin it. Everything below that is not marked "measured" is an estimate.
+
+**Where the Elo came from (measured):** conversion search for won endgames (draws -> wins,
+the single largest step), PUCT root (0.74 -> 0.90 node-matched), net quality from more data
+(r1 24M -> r3 54M positions: +40 vs v1), check-move prior (+38, noisy), speed (int8 layers,
++30-40 combined). Not helping: Gumbel interior at our sim counts, a time-management
+extension, a heavier net weight in the value (0.7: -100).
+
+**Stage 1: current (~2600) -> ~3000.** Mostly the policy, which is the search's move ordering
+and pruning in one.
+- Separate the nets. A *policy net* runs once per expanded node (~1 in 1 sims; it can be
+  large: 5-10x the r3 trunk still costs only ~20-40 us per expansion); a *value net* runs at
+  every leaf and must stay NNUE-cheap (incrementally updated accumulator, ~1 us). Today one
+  512/256 trunk serves both and the NNUE value is half the leaf cost.
+- Data: r3 used 54M positions (6 partial + 18 July 2024 hours, ~17 GB in our 320-byte
+  record). The policy gains per doubling so far: +1.6 points middlegame top-1 for 2.2x data
+  (measured, r1 -> r3) and +1.4 points for 2x width (r4). Estimate: 300-500M positions for a
+  large policy net, i.e. 100-160 GB at 320 B; a packed format (move list as 1-byte indices into
+  the legal-move list, probabilities as u8, board as 24-byte bitboard+piece codes) is ~100 B,
+  so 30-50 GB. Training at GPU scale (1080 Ti estimate ~2-3x Metal) is hours per net.
+- Games: few. Net screening is offline (held-out top-1, value logloss; confirm on a second
+  unused hour); one 200-game CI match per accepted net.
+
+**Stage 2: ~3000 -> ~3300.** The value and the tree.
+- A value net trained on what the tree actually evaluates: positions sampled from our own
+  search's leaves, labelled by game result and by the root value after a deeper search.
+  This is our own visit data becoming training data (self-play with search, Lc0-style in
+  principle; published idea, our implementation). Needs our engine to generate tens of
+  millions of positions: CI runners or idle machines, many hours, no matches.
+- Tree: transpositions (shared nodes for repeated positions), smarter time use on unstable
+  roots (one try failed; needs a better criterion), and tactical safety at leaves (the
+  capture search now; checks next).
+- Games: moderate: each search change needs its own 200-400 game CI test; value nets are
+  screened offline first.
+
+**Stage 3: ~3300 -> 3400+.** Iterated self-improvement and speed.
+- Repeat: play with the current best search, train policy on visit distributions and value
+  on outcomes, gate, repeat. Each loop needs millions of self-play positions (compute-heavy,
+  CPU-only possible but slow; the 1080 Ti for training) and one gate match.
+- Inference speed: AVX-512 VNNI kernels on x86, batching leaf evaluations across a few
+  parallel descents (virtual loss) to amortise the policy net, multi-threaded search.
+- Games: many: each loop's gate, plus tuning of search constants, which only games can do.
+
+What is a guess here: the stage boundaries, the data volumes per stage and the speed-up from
+the 1080 Ti. What is measured: the current scores, the data-vs-top-1 and size-vs-top-1
+points, and the inference costs.

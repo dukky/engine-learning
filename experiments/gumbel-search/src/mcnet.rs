@@ -388,6 +388,7 @@ impl Evaluator for McNetEvaluator<'_> {
             };
             PROF_Q_NS.fetch_add(t1.elapsed().as_nanos() as u64, Relaxed);
             let nv = (cp as f32 / self.nnue_scale).tanh();
+            dump_leaf(board, netv, cp, &o.wdl);
             if self.value_mode == 1 { nv } else { let w = vmix(); w * netv + (1.0 - w) * nv }
         };
         let mut logits = o.logits;
@@ -401,6 +402,33 @@ impl Evaluator for McNetEvaluator<'_> {
         }
         EvalOut { logits, value }
     }
+}
+
+/// Leaf dump for value-net data (MCTS_DUMP=prefix, MCTS_DUMP_RATE, default
+/// 0.05): a sample of evaluated leaves as `fen \t net_v \t nnue_q_cp \t
+/// w d l` lines in `prefix.<pid>` (one process per game, so files split by game).
+fn dump_leaf(board: &Board, netv: f32, cp: i32, wdl: &[f32; 3]) {
+    use std::io::Write;
+    thread_local! {
+        static D: std::cell::RefCell<Option<(std::io::BufWriter<std::fs::File>, f64, u64)>> = std::cell::RefCell::new(
+            std::env::var("MCTS_DUMP").ok().map(|p| {
+                let f = std::fs::File::create(format!("{p}.{}", std::process::id())).expect("dump file");
+                let r = std::env::var("MCTS_DUMP_RATE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.05);
+                (std::io::BufWriter::new(f), r, std::process::id() as u64 * 0x9E3779B97F4A7C15 | 1)
+            }),
+        );
+    }
+    D.with(|d| {
+        if let Some((w, rate, st)) = d.borrow_mut().as_mut() {
+            *st ^= *st << 13;
+            *st ^= *st >> 7;
+            *st ^= *st << 17;
+            if (*st % 1_000_000) as f64 / 1e6 < *rate {
+                let _ = writeln!(w, "{}\t{:.4}\t{}\t{:.4} {:.4} {:.4}", board.to_fen(), netv, cp, wdl[0], wdl[1], wdl[2]);
+                let _ = w.flush();
+            }
+        }
+    });
 }
 
 /// Weight of the net value in the mixed value (MCTS_VMIX, default 0.5).
