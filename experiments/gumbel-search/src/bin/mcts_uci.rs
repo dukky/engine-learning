@@ -175,7 +175,16 @@ impl Engine {
             let p = gumbel_search::mcnet::PROF_P_NS.swap(0, Relaxed) as f64 / 1e6;
             eprintln!("prof: total {ms:.0} ms, net {n:.0} ms, lazy policy {p:.0} ms, nnue+q {q:.0} ms, other {:.0} ms, q nodes {qn} ({:.1}/leaf)", ms - n - p - q, qn as f64 / sims as f64);
         }
-        let info = format!("info depth 1 nodes {} time {} score cp {} nps {}", rep.leaf_evals, ms as u64, cp as i32, (rep.leaf_evals as f64 / ms.max(1.0) * 1000.0) as u64);
+        let mut info = format!("info depth 1 nodes {} time {} score cp {} nps {}", rep.leaf_evals, ms as u64, cp as i32, (rep.leaf_evals as f64 / ms.max(1.0) * 1000.0) as u64);
+        if envf("MCTS_ROOT_REPORT", 0.0) != 0.0 {
+            let mut visited: Vec<_> = rep.edges.iter().filter(|edge| edge.visits > 0).collect();
+            visited.sort_by(|a, b| b.visits.cmp(&a.visits).then_with(|| b.q_value.total_cmp(&a.q_value)));
+            info.push_str("\ninfo string rootvisited");
+            for edge in visited {
+                info.push(' ');
+                info.push_str(&Position::uci(edge.mv));
+            }
+        }
         (rep.best_move, info)
     }
 }
@@ -355,6 +364,21 @@ fn main() {
                 let (p, h) = parse_position(&tokens[1..]);
                 pos = p;
                 hist = h;
+            }
+            "rootpolicy" => {
+                if let Some(net) = &eng.net {
+                    let moves = pos.legal_moves();
+                    let logits = net.policy(&pos, &moves);
+                    let mut ranked: Vec<_> = moves.into_iter().zip(logits).collect();
+                    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+                    write!(out, "rootpolicy").ok();
+                    for (mv, _) in ranked {
+                        write!(out, " {}", Position::uci(mv)).ok();
+                    }
+                    writeln!(out).ok();
+                } else {
+                    writeln!(out, "rootpolicy unavailable").ok();
+                }
             }
             "go" => {
                 let t_go = Instant::now();

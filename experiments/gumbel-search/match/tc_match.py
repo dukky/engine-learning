@@ -18,14 +18,21 @@ from match import load_openings, elo
 class Uci:
     def __init__(self, cmd):
         self.p = subprocess.Popen(shlex.split(cmd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL, text=True, bufsize=1)
-        self.send("uci"); self.wait("uciok"); self.send("isready"); self.wait("readyok")
+                                  text=True, bufsize=1)
+        self.challenger = None
+        try:
+            self.send("uci"); self.wait("uciok"); self.send("isready"); self.wait("readyok")
+        except BaseException:
+            self.close()
+            raise
 
     def send(self, line):
         self.p.stdin.write(line + "\n"); self.p.stdin.flush()
 
     def wait(self, prefix):
         for line in self.p.stdout:
+            if line.startswith("info string challenger "):
+                self.challenger = line.split()[3]
             if line.startswith(prefix):
                 return line
         raise RuntimeError("engine exited")
@@ -34,12 +41,28 @@ class Uci:
         try:
             self.send("quit"); self.p.wait(timeout=5)
         except Exception:
-            self.p.kill()
+            if self.p.poll() is None:
+                self.p.kill()
+            self.p.wait()
+        finally:
+            self.p.stdin.close()
+            self.p.stdout.close()
 
 
 def play(job):
-    a_cmd, b_cmd, op, a_white, base, inc, plies, grace, nodes, nodes_b = job
-    ea, eb = Uci(a_cmd), Uci(b_cmd)
+    a_cmd, b_cmd, *settings = job
+    ea = Uci(a_cmd)
+    try:
+        eb = Uci(b_cmd)
+        try:
+            return play_opening(ea, eb, *settings)
+        finally:
+            eb.close()
+    finally:
+        ea.close()
+
+
+def play_opening(ea, eb, op, a_white, base, inc, plies, grace, nodes, nodes_b, movetime):
     start, op_moves = op
     board = chess.Board() if start == "startpos" else chess.Board(start[4:])
     moves = list(op_moves)
@@ -50,7 +73,11 @@ def play(job):
     eng = {chess.WHITE: ea if a_white else eb, chess.BLACK: eb if a_white else ea}
     for e in (ea, eb):
         e.send("ucinewgame")
+        if movetime:
+            e.send("isready")
+            e.wait("readyok")
     ms = []  # wall time of every move in ms, from the first engine move
+    challengers = []
     res_w, reason = None, None
     while res_w is None:
         if board.is_checkmate():
@@ -60,17 +87,23 @@ def play(job):
         if len(moves) >= plies:
             res_w, reason = 0.5, "ply cap"; break
         e = eng[board.turn]
+        e.challenger = None
         e.send("position " + start + (" moves " + " ".join(moves) if moves else ""))
         t0 = time.perf_counter()
-        if nodes:
+        if movetime:
+            e.send(f"go movetime {movetime}")
+        elif nodes:
             e.send(f"go nodes {nodes if e is ea else nodes_b}")
         else:
             e.send(f"go wtime {int(clock[chess.WHITE]*1000)} btime {int(clock[chess.BLACK]*1000)} winc {int(inc*1000)} binc {int(inc*1000)}")
         line = e.wait("bestmove")
         used = time.perf_counter() - t0
         ms.append(round(used * 1000))
-        clock[board.turn] -= 0 if nodes else used
-        if clock[board.turn] < -grace:
+        if movetime:
+            challengers.append(e.challenger)
+        if not (nodes or movetime):
+            clock[board.turn] -= used
+        if (movetime and used > movetime / 1000 + grace) or clock[board.turn] < -grace:
             res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), "time"; break
         clock[board.turn] = max(clock[board.turn], 0.0) + inc
         bm = line.split()[1]
@@ -81,9 +114,8 @@ def play(job):
         if mv is None or mv not in board.legal_moves:
             res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), f"illegal {bm}"; break
         board.push(mv); moves.append(bm)
-    ea.close(); eb.close()
     res_a = res_w if a_white else 1.0 - res_w
-    return {"start": start, "clock_left": {"a": round(clock[a_white], 2), "b": round(clock[not a_white], 2)}, "a_white": a_white, "res_a": res_a, "reason": reason, "plies": len(moves), "moves": moves, "ms": ms, "first_mover_a": (start_turn == chess.WHITE) == a_white}
+    return {"start": start, "clock_left": {"a": round(clock[a_white], 2), "b": round(clock[not a_white], 2)}, "a_white": a_white, "res_a": res_a, "reason": reason, "plies": len(moves), "moves": moves, "ms": ms, "challengers": challengers, "first_mover_a": (start_turn == chess.WHITE) == a_white}
 
 
 def main():
@@ -96,11 +128,14 @@ def main():
     ap.add_argument("--skip", type=int, default=0, help="skip this many openings (for sharding)")
     ap.add_argument("--nodes", type=int, default=0, help="go nodes N for both engines instead of a clock")
     ap.add_argument("--nodes-b", type=int, default=0, help="nodes for B when they differ (with --nodes)")
+    ap.add_argument("--movetime", type=int, default=0, help="fixed milliseconds per move for both engines")
     args = ap.parse_args()
+    if args.movetime < 0 or (args.movetime and (args.nodes or args.nodes_b)):
+        ap.error("--movetime must be positive and cannot be combined with node limits")
     base, inc = (float(x) for x in args.tc.split("+"))
     ops = load_openings(args.openings)
     random.Random(args.seed).shuffle(ops)
-    jobs = [(args.a, args.b, op, w, base, inc, args.plies, args.grace, args.nodes, args.nodes_b or args.nodes) for op in ops[args.skip: args.skip + args.pairs] for w in (True, False)]
+    jobs = [(args.a, args.b, op, w, base, inc, args.plies, args.grace, args.nodes, args.nodes_b or args.nodes, args.movetime) for op in ops[args.skip: args.skip + args.pairs] for w in (True, False)]
     log = open(args.jsonl, "w") if args.jsonl else None
     w = d = l = 0
     with Pool(args.concurrency) as pool:
