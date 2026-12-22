@@ -214,6 +214,12 @@ broken first selection, so they may not hold any more.
   lesser piece, x defended; same number of active inputs), `train2.py` (`--heads 1` policy, `2` value).
 - Data: packed buckets (`src/pack.rs`, 57.6 B per position; `convert repack`, `--pack`, `unpack`),
   hours spread over April-December 2024 (never March, never 26 July).
+- **v1 (value net, threat inputs, 512/32, 30k steps x 4096 on 60-100M positions):** held-out log loss
+  0.727, AUC 0.864 (r3: 0.747, 0.856) at 1.7 us against 7.2. With r5 as the policy net the search runs
+  1.145x as many simulations. int8 parity: mean value difference 0.004, max 0.025. Games: running.
+- p1 (policy net, threat inputs, 1024/256, 50k steps): training.
+- Clock use: with t/25 a move the engine kept 7-8 of its 10 s after 40 moves (decided searches stop
+  early); with t/12 about 5 s. `MCTS_TMDIV`, CI test of 12 and 8 vs v2 queued.
 
 Lever 5, value from the positions the search evaluates (22 Dec, night). Leaves: 1% of the
 leaves the r3 MCTS evaluated in self-play at 800 sims (`MCTS_DUMP`), split by game (every
