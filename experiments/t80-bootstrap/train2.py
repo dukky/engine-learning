@@ -204,7 +204,7 @@ def bench(net, tr, args):
     raws = [tr.batch(args.batch).copy() for _ in range(16)]
     opt = torch.optim.AdamW(net.parameters(), lr=1e-5)
     for rep in range(2):
-        for mode in (False, True):
+        for mode in (False, True) if net.nthr <= 4608 else (True,):
             net.sum_rows = mode
             for step in range(-20, args.steps):  # 20 steps to warm up
                 if step == 0:
