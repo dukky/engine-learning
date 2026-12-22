@@ -86,3 +86,11 @@ Notes
 - Question 11 was added on 22 Dec, 15:58 UTC, before its games. On 61 held-out positions from lost games the probe raised good moves from 2 to 24; on
   2,000 ordinary positions at equal time +4.7e-3 expected score a move [+1.8, +7.7], with a tool that failed its calibration. Time per move
   against a 490 ms target (laptop, early stop off, medians): 438 ms without the probe, 440 with it, after the speed calibration was made to include it.
+- Question 11, added 16:29 UTC after the independent review and before its games. The match alone decides: the review found no gain in ordinary
+  play (+0.0012 +-0.0045 expected score on 966 game positions at equal simulations). The lost-game positions count for nothing in the verdict; the log
+  of the first run is missing, and the review's rerun gave good moves 2 -> 27 of 61, but only 10 -> 21 with `MCTS_NRESOLVE=1` on. Engine code as reviewed
+  (141c77d), played after question 8b's timed match. Reported with the score: mean time per move and time losses of both sides, because moves
+  took about 13% longer with early stopping on (review, on a shared server).
+- Known and left as it is for this match: priors raised by the probe stay in the reused tree and add up (over 10% of the prior mass moved in 343 of 934 reused
+  roots); its overrule of the most visited move shows no gain (+0.009 +-0.022 each time); it is off with `movetime` and `MCTS_TIMED=1`; `ucinewgame`
+  does not clear its table. If the match fails, resetting the priors at every move is the first thing to try, as a new question.
