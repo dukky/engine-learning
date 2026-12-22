@@ -4,7 +4,8 @@ usage: gate.py MCTS_UCI PERFT_BENCH NETS_DIR            compare; exit 1 on any d
        gate.py MCTS_UCI PERFT_BENCH NETS_DIR --write    store the reference (a machine without AVX-512)
 Fixed-simulation searches (32 per setting, tree reuse included, timed endgame conversion off) in the
 settings that are played, and perft. Compared with gate/reference.txt, and with this machine's own
-run with the AVX-512 kernels switched off. Reference: Intel Broadwell server, AVX2 only.
+run with the AVX-512 kernels switched off. Reference: the first three settings from an Intel Broadwell
+server (AVX2 only), which an Apple M3 reproduced exactly; the later ones from that M3.
 """
 import os, platform, re, subprocess, sys
 
@@ -14,6 +15,10 @@ SETTINGS = {
     "today": {},
     "resolve mix": {"MCTS_VRESOLVE": "1", "MCTS_VMIX": "0.65"},
     "resolve own": {"MCTS_VRESOLVE": "1", "MCTS_VALUE": "0"},
+    "nnue resolved": {"MCTS_NRESOLVE": "1"},
+    "both resolved": {"MCTS_VRESOLVE": "1", "MCTS_NRESOLVE": "1"},
+    "nnue alone resolved": {"MCTS_NRESOLVE": "1", "MCTS_VALUE": "1"},
+    "clip 3": {"MCTS_XCLIP": "3"},
 }
 def searches(uci, nets, extra):
     lines, want = ["uci", "isready"], 0

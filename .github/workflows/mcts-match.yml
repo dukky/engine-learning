@@ -21,7 +21,6 @@ jobs:
     outputs:
       matrix: ${{ steps.m.outputs.matrix }}
       tc: ${{ steps.m.outputs.tc }}
-      openings: ${{ steps.m.outputs.openings }}
     steps:
       - uses: actions/checkout@v4
       - id: m
@@ -32,12 +31,11 @@ jobs:
           # Per config or for the whole request: "shards", "pairs_per_shard" and "skip" (the first
           # opening of its block; every question gets openings not used before, see MATCHES.md).
           get = lambda c, k, d: c.get(k, r.get(k, d))
-          inc = [dict(c, shard=s, pairs=get(c, "pairs_per_shard", 25), skip=get(c, "skip", 0) + s * get(c, "pairs_per_shard", 25))
+          inc = [dict(c, openings=get(c, "openings", "openings-b.txt"), shard=s, pairs=get(c, "pairs_per_shard", 25), skip=get(c, "skip", 0) + s * get(c, "pairs_per_shard", 25))
                  for c in r["configs"] for s in range(get(c, "shards", 4))]
           assert len(inc) <= 256, "GitHub allows 256 jobs per matrix"
           print("matrix=" + json.dumps({"include": inc}))
           print("tc=" + r.get("tc", "10+0.1"))
-          print("openings=" + r.get("openings", "openings-b.txt"))
           PY
 
   games:
@@ -129,7 +127,7 @@ jobs:
           python3 match/tc_match.py \
             --a "$A" --b "$B" \
             --nodes ${{ matrix.nodes || 0 }} --nodes-b ${{ matrix.b_nodes || 0 }} \
-            --tc ${{ needs.setup.outputs.tc }} --openings ../t80-bootstrap/${{ needs.setup.outputs.openings }} \
+            --tc ${{ needs.setup.outputs.tc }} --openings ../t80-bootstrap/${{ matrix.openings }} \
             --pairs ${{ matrix.pairs }} --skip ${{ matrix.skip }} \
             --concurrency 2 --jsonl games-${{ matrix.name }}-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v4

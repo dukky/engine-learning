@@ -190,3 +190,259 @@ resolve own: info depth 1 nodes 3518 score cp 211
 resolve own: bestmove f6e4
 resolve own: info depth 1 nodes 2534 score cp 228
 resolve own: bestmove e4d2
+nnue resolved: info depth 1 nodes 4559 score cp 428
+nnue resolved: bestmove e5d6
+nnue resolved: info depth 1 nodes 4696 score cp 460
+nnue resolved: bestmove e5d6
+nnue resolved: info depth 1 nodes 4455 score cp -407
+nnue resolved: bestmove c4c6
+nnue resolved: info depth 1 nodes 4892 score cp -391
+nnue resolved: bestmove c6c3
+nnue resolved: info depth 1 nodes 1193 score cp -14
+nnue resolved: bestmove g6h7
+nnue resolved: info depth 1 nodes 2493 score cp 276
+nnue resolved: bestmove g6f5
+nnue resolved: info depth 1 nodes 4097 score cp 0
+nnue resolved: bestmove a7a6
+nnue resolved: info depth 1 nodes 2880 score cp 9
+nnue resolved: bestmove b6b5
+nnue resolved: info depth 1 nodes 4657 score cp -534
+nnue resolved: bestmove h7g7
+nnue resolved: info depth 1 nodes 4794 score cp -570
+nnue resolved: bestmove g8f7
+nnue resolved: info depth 1 nodes 3320 score cp 44
+nnue resolved: bestmove g1h1
+nnue resolved: info depth 1 nodes 2621 score cp 83
+nnue resolved: bestmove b3b4
+nnue resolved: info depth 1 nodes 2817 score cp 44
+nnue resolved: bestmove e5e4
+nnue resolved: info depth 1 nodes 4480 score cp 43
+nnue resolved: bestmove e5e4
+nnue resolved: info depth 1 nodes 3201 score cp -22
+nnue resolved: bestmove d1d3
+nnue resolved: info depth 1 nodes 4094 score cp -23
+nnue resolved: bestmove e1g1
+nnue resolved: info depth 1 nodes 4223 score cp -18
+nnue resolved: bestmove e2f3
+nnue resolved: info depth 1 nodes 2493 score cp -8
+nnue resolved: bestmove c1c3
+nnue resolved: info depth 1 nodes 4550 score cp 0
+nnue resolved: bestmove c3b2
+nnue resolved: info depth 1 nodes 4621 score cp 0
+nnue resolved: bestmove d2e2
+nnue resolved: info depth 1 nodes 2942 score cp -55
+nnue resolved: bestmove f3f4
+nnue resolved: info depth 1 nodes 3771 score cp -53
+nnue resolved: bestmove d1d3
+nnue resolved: info depth 1 nodes 3208 score cp 280
+nnue resolved: bestmove e4f5
+nnue resolved: info depth 1 nodes 2986 score cp 480
+nnue resolved: bestmove f5g5
+nnue resolved: info depth 1 nodes 3649 score cp -19
+nnue resolved: bestmove e8g8
+nnue resolved: info depth 1 nodes 3136 score cp -17
+nnue resolved: bestmove g4d7
+nnue resolved: info depth 1 nodes 4831 score cp 0
+nnue resolved: bestmove a1a7
+nnue resolved: info depth 1 nodes 4793 score cp -1
+nnue resolved: bestmove a7a5
+nnue resolved: info depth 1 nodes 4767 score cp -429
+nnue resolved: bestmove c3h8
+nnue resolved: info depth 1 nodes 4961 score cp -400
+nnue resolved: bestmove c6d7
+nnue resolved: info depth 1 nodes 4915 score cp 232
+nnue resolved: bestmove f8e7
+nnue resolved: info depth 1 nodes 2979 score cp 252
+nnue resolved: bestmove e4d2
+both resolved: info depth 1 nodes 4186 score cp 463
+both resolved: bestmove e5d6
+both resolved: info depth 1 nodes 4569 score cp 496
+both resolved: bestmove e5d6
+both resolved: info depth 1 nodes 4454 score cp -400
+both resolved: bestmove c4c6
+both resolved: info depth 1 nodes 4961 score cp -361
+both resolved: bestmove c6c5
+both resolved: info depth 1 nodes 1090 score cp -16
+both resolved: bestmove g6e4
+both resolved: info depth 1 nodes 2491 score cp 270
+both resolved: bestmove g6f5
+both resolved: info depth 1 nodes 4033 score cp 0
+both resolved: bestmove a7a6
+both resolved: info depth 1 nodes 3008 score cp 8
+both resolved: bestmove b6b5
+both resolved: info depth 1 nodes 4720 score cp -532
+both resolved: bestmove h7g7
+both resolved: info depth 1 nodes 4794 score cp -573
+both resolved: bestmove g8f7
+both resolved: info depth 1 nodes 3445 score cp 42
+both resolved: bestmove g1h1
+both resolved: info depth 1 nodes 2684 score cp 68
+both resolved: bestmove b3b4
+both resolved: info depth 1 nodes 2881 score cp 46
+both resolved: bestmove e5e4
+both resolved: info depth 1 nodes 4096 score cp 30
+both resolved: bestmove c8f5
+both resolved: info depth 1 nodes 3265 score cp -24
+both resolved: bestmove d1d3
+both resolved: info depth 1 nodes 3966 score cp -25
+both resolved: bestmove e1g1
+both resolved: info depth 1 nodes 2815 score cp -7
+both resolved: bestmove d2c4
+both resolved: info depth 1 nodes 1343 score cp -3
+both resolved: bestmove c1c3
+both resolved: info depth 1 nodes 4549 score cp 0
+both resolved: bestmove c3b2
+both resolved: info depth 1 nodes 4621 score cp 0
+both resolved: bestmove d2e2
+both resolved: info depth 1 nodes 3200 score cp -55
+both resolved: bestmove f3f4
+both resolved: info depth 1 nodes 3839 score cp -55
+both resolved: bestmove d1d3
+both resolved: info depth 1 nodes 3273 score cp 283
+both resolved: bestmove e4f5
+both resolved: info depth 1 nodes 2981 score cp 480
+both resolved: bestmove f5g5
+both resolved: info depth 1 nodes 4737 score cp -12
+both resolved: bestmove c8g4
+both resolved: info depth 1 nodes 2816 score cp -15
+both resolved: bestmove g4d7
+both resolved: info depth 1 nodes 4832 score cp 0
+both resolved: bestmove a1a7
+both resolved: info depth 1 nodes 4734 score cp 0
+both resolved: bestmove a7a5
+both resolved: info depth 1 nodes 4826 score cp -407
+both resolved: bestmove c3e5
+both resolved: info depth 1 nodes 4828 score cp -373
+both resolved: bestmove c6c7
+both resolved: info depth 1 nodes 4787 score cp 232
+both resolved: bestmove a5c5
+both resolved: info depth 1 nodes 2984 score cp 252
+both resolved: bestmove e4d2
+nnue alone resolved: info depth 1 nodes 4502 score cp 462
+nnue alone resolved: bestmove e5d6
+nnue alone resolved: info depth 1 nodes 4760 score cp 488
+nnue alone resolved: bestmove e5d6
+nnue alone resolved: info depth 1 nodes 4772 score cp -389
+nnue alone resolved: bestmove c4a4
+nnue alone resolved: info depth 1 nodes 4455 score cp -390
+nnue alone resolved: bestmove c6a6
+nnue alone resolved: info depth 1 nodes 1323 score cp -21
+nnue alone resolved: bestmove g6h7
+nnue alone resolved: info depth 1 nodes 2485 score cp 293
+nnue alone resolved: bestmove g6f5
+nnue alone resolved: info depth 1 nodes 3585 score cp -4
+nnue alone resolved: bestmove d8b8
+nnue alone resolved: info depth 1 nodes 2944 score cp 12
+nnue alone resolved: bestmove b6b5
+nnue alone resolved: info depth 1 nodes 4848 score cp -583
+nnue alone resolved: bestmove h7g7
+nnue alone resolved: info depth 1 nodes 4859 score cp -614
+nnue alone resolved: bestmove g8f7
+nnue alone resolved: info depth 1 nodes 3194 score cp 39
+nnue alone resolved: bestmove g1h1
+nnue alone resolved: info depth 1 nodes 2686 score cp 66
+nnue alone resolved: bestmove b3b4
+nnue alone resolved: info depth 1 nodes 3073 score cp 62
+nnue alone resolved: bestmove e5e4
+nnue alone resolved: info depth 1 nodes 3773 score cp 32
+nnue alone resolved: bestmove c8f5
+nnue alone resolved: info depth 1 nodes 3137 score cp -29
+nnue alone resolved: bestmove d1d3
+nnue alone resolved: info depth 1 nodes 4352 score cp -32
+nnue alone resolved: bestmove e1g1
+nnue alone resolved: info depth 1 nodes 2815 score cp -7
+nnue alone resolved: bestmove d2c4
+nnue alone resolved: info depth 1 nodes 1344 score cp -5
+nnue alone resolved: bestmove c1c3
+nnue alone resolved: info depth 1 nodes 4550 score cp 0
+nnue alone resolved: bestmove c3b2
+nnue alone resolved: info depth 1 nodes 4623 score cp 0
+nnue alone resolved: bestmove d2e2
+nnue alone resolved: info depth 1 nodes 2880 score cp -62
+nnue alone resolved: bestmove f3f4
+nnue alone resolved: info depth 1 nodes 3766 score cp -58
+nnue alone resolved: bestmove d1d3
+nnue alone resolved: info depth 1 nodes 2959 score cp 275
+nnue alone resolved: bestmove e4f5
+nnue alone resolved: info depth 1 nodes 2796 score cp 449
+nnue alone resolved: bestmove f5g5
+nnue alone resolved: info depth 1 nodes 3201 score cp -15
+nnue alone resolved: bestmove c8g4
+nnue alone resolved: info depth 1 nodes 3392 score cp -8
+nnue alone resolved: bestmove g4e6
+nnue alone resolved: info depth 1 nodes 4773 score cp 0
+nnue alone resolved: bestmove a1a7
+nnue alone resolved: info depth 1 nodes 4801 score cp -1
+nnue alone resolved: bestmove a7a5
+nnue alone resolved: info depth 1 nodes 4824 score cp -421
+nnue alone resolved: bestmove c3h8
+nnue alone resolved: info depth 1 nodes 4829 score cp -373
+nnue alone resolved: bestmove c6c7
+nnue alone resolved: info depth 1 nodes 4341 score cp 250
+nnue alone resolved: bestmove a5c5
+nnue alone resolved: info depth 1 nodes 3605 score cp 289
+nnue alone resolved: bestmove e4f6
+clip 3: info depth 1 nodes 4747 score cp 435
+clip 3: bestmove e5d6
+clip 3: info depth 1 nodes 4572 score cp 466
+clip 3: bestmove e5d6
+clip 3: info depth 1 nodes 4390 score cp -403
+clip 3: bestmove c4c6
+clip 3: info depth 1 nodes 4895 score cp -390
+clip 3: bestmove c6c3
+clip 3: info depth 1 nodes 1255 score cp -14
+clip 3: bestmove g6e4
+clip 3: info depth 1 nodes 2497 score cp 267
+clip 3: bestmove g6f5
+clip 3: info depth 1 nodes 4928 score cp -13
+clip 3: bestmove d8c7
+clip 3: info depth 1 nodes 4032 score cp -5
+clip 3: bestmove a8b8
+clip 3: info depth 1 nodes 4661 score cp -548
+clip 3: bestmove h7g7
+clip 3: info depth 1 nodes 4729 score cp -567
+clip 3: bestmove g8f7
+clip 3: info depth 1 nodes 4794 score cp 50
+clip 3: bestmove g1h1
+clip 3: info depth 1 nodes 2943 score cp 83
+clip 3: bestmove b3b4
+clip 3: info depth 1 nodes 4417 score cp 24
+clip 3: bestmove c8e6
+clip 3: info depth 1 nodes 4223 score cp 21
+clip 3: bestmove c8f5
+clip 3: info depth 1 nodes 3265 score cp -28
+clip 3: bestmove d1d3
+clip 3: info depth 1 nodes 3391 score cp -22
+clip 3: bestmove e1g1
+clip 3: info depth 1 nodes 4027 score cp -19
+clip 3: bestmove e2f3
+clip 3: info depth 1 nodes 2173 score cp -2
+clip 3: bestmove c1c3
+clip 3: info depth 1 nodes 4567 score cp 0
+clip 3: bestmove c3a5
+clip 3: info depth 1 nodes 3995 score cp 6
+clip 3: bestmove b2c1
+clip 3: info depth 1 nodes 4030 score cp -55
+clip 3: bestmove f3f4
+clip 3: info depth 1 nodes 3705 score cp -59
+clip 3: bestmove d1d3
+clip 3: info depth 1 nodes 3142 score cp 283
+clip 3: bestmove e4f5
+clip 3: info depth 1 nodes 2986 score cp 490
+clip 3: bestmove f5g5
+clip 3: info depth 1 nodes 3137 score cp -18
+clip 3: bestmove e8g8
+clip 3: info depth 1 nodes 3008 score cp -16
+clip 3: bestmove g4d7
+clip 3: info depth 1 nodes 4832 score cp 0
+clip 3: bestmove a1a7
+clip 3: info depth 1 nodes 4738 score cp -1
+clip 3: bestmove a7a5
+clip 3: info depth 1 nodes 4766 score cp -464
+clip 3: bestmove c3h8
+clip 3: info depth 1 nodes 4951 score cp -444
+clip 3: bestmove a1d4
+clip 3: info depth 1 nodes 4917 score cp 243
+clip 3: bestmove f6e4
+clip 3: info depth 1 nodes 2473 score cp 261
+clip 3: bestmove e4d2

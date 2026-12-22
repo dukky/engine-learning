@@ -119,6 +119,7 @@ impl Engine {
         eval.qprune = envf("MCTS_QPRUNE", 1.0) != 0.0;
         eval.qmode = envf("MCTS_QMODE", 0.0) as u32;
         eval.vresolve = envf("MCTS_VRESOLVE", 0.0) != 0.0;
+        eval.nresolve = envf("MCTS_NRESOLVE", 0.0) != 0.0;
         eval.nnue_scale = envf("MCTS_NNUE_SCALE", 300.0);
         let t = Instant::now();
         let cap = envf("MCTS_CACHE", 400000.0) as usize;
