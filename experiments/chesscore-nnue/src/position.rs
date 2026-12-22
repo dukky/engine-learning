@@ -46,6 +46,11 @@ impl Position {
         Self::with_net(pos)
     }
 
+    /// `from_fen_plain` for a core position: no net, no allocation.
+    pub fn from_core_plain(pos: chesscore::Position) -> Self {
+        Position { pos, nnue: None }
+    }
+
     /// Whether a net is attached (positions from `from_fen_plain` have none).
     pub fn has_net(&self) -> bool {
         self.nnue.is_some()

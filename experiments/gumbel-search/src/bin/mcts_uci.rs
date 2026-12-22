@@ -81,6 +81,8 @@ impl Engine {
         eval.qdepth = self.qdepth;
         eval.qprune = envf("MCTS_QPRUNE", 1.0) != 0.0;
         eval.qmode = envf("MCTS_QMODE", 0.0) as u32;
+        eval.vresolve = envf("MCTS_VRESOLVE", 0.0) != 0.0;
+        eval.nnue_scale = envf("MCTS_NNUE_SCALE", 300.0);
         let t = Instant::now();
         let cap = envf("MCTS_CACHE", 400000.0) as usize;
         let reuse = cfg.root_puct && envf("MCTS_REUSE", 1.0) != 0.0;
@@ -324,8 +326,8 @@ fn main() {
                     None
                 };
                 if envf("MCTS_CONVERT", 1.0) != 0.0 {
-                    let mut cp = Position::from_core(pos.core().clone());
-                    if gumbel_search::endgame::should_convert(&cp) {
+                    if gumbel_search::endgame::should_convert(&pos) {
+                        let mut cp = Position::from_core_plain(pos.core().clone()); // it uses no net
                         let ms = budget_ms.unwrap_or(100.0).max(5.0);
                         let t0 = std::time::Instant::now();
                         let dl = t0 + std::time::Duration::from_micros((ms * 1000.0) as u64);

@@ -377,12 +377,29 @@ fn qf(pos: &mut Board, mut alpha: i32, beta: i32, depth: u32, bufs: &mut [Vec<Mo
 pub struct QBuf {
     moves: Vec<Move>,
     caps: Vec<(i32, Move)>,
+    /// The best line from this ply (only `material_line` keeps it).
+    line: Vec<Move>,
 }
 
 /// Material-only capture search (centipawns gained by the side to move from
 /// here, >= 0 by stand-pat), with SEE and delta pruning; no NNUE calls. The
 /// leaf value is then NNUE(leaf) + this gain: one network evaluation per leaf.
 pub fn material_q(pos: &mut chesscore::Position, alpha: i32, beta: i32, depth: u32, bufs: &mut [QBuf]) -> i32 {
+    material_search::<false>(pos, alpha, beta, depth, bufs)
+}
+
+/// `material_q` over the full window, and the captures that earn the gain.
+/// Every line is cut at `depth`, and a line may stop early where delta pruning
+/// skipped a further capture; the moves given always sum to the gain.
+pub fn material_line<'a>(pos: &mut chesscore::Position, depth: u32, bufs: &'a mut [QBuf]) -> (i32, &'a [Move]) {
+    let gain = material_search::<true>(pos, 0, 30_000, depth, bufs);
+    (gain, &bufs[0].line)
+}
+
+fn material_search<const LINE: bool>(pos: &mut chesscore::Position, alpha: i32, beta: i32, depth: u32, bufs: &mut [QBuf]) -> i32 {
+    if LINE {
+        bufs[0].line.clear();
+    }
     Q_NODES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // stand pat = 0 (no further gain); the gain so far is carried by the caller's window
     if depth == 0 || 0 >= beta {
@@ -409,19 +426,24 @@ pub fn material_q(pos: &mut chesscore::Position, alpha: i32, beta: i32, depth: u
             continue;
         }
         let undo = pos.make(mv);
-        let score = gain - material_q(pos, gain - beta, gain - alpha, depth - 1, rest);
+        let score = gain - material_search::<LINE>(pos, gain - beta, gain - alpha, depth - 1, rest);
         pos.unmake(mv, undo);
         if score >= beta {
             return score;
         }
         if score > alpha {
             alpha = score;
+            if LINE {
+                mine.line.clear();
+                mine.line.push(mv);
+                mine.line.extend_from_slice(&rest[0].line);
+            }
         }
     }
     alpha
 }
 
-fn value_of(kind: chesscore::PieceType) -> i32 {
+pub(crate) fn value_of(kind: chesscore::PieceType) -> i32 {
     match kind {
         chesscore::PieceType::Pawn => 100,
         chesscore::PieceType::Knight => 320,
