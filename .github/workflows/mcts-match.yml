@@ -53,7 +53,7 @@ jobs:
         env:
           RUSTFLAGS: "-C target-cpu=native"
         run: |
-          cargo build --release --manifest-path ${{ matrix.opp || 'v0' }}-engine/Cargo.toml
+          if [ "${{ matrix.opp }}" != "mcts" ]; then cargo build --release --manifest-path ${{ matrix.opp || 'v0' }}-engine/Cargo.toml; fi
           cargo build --release --manifest-path experiments/gumbel-search/Cargo.toml --bin mcts_uci
       - name: SIMD kernel parity (AVX2 vs scalar) and speed
         run: |
@@ -68,7 +68,8 @@ jobs:
           pip install --quiet chess
           python3 match/tc_match.py \
             --a "env MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} ${{ matrix.env }} ./target/release/mcts_uci" \
-            --b "$GITHUB_WORKSPACE/${{ matrix.opp || 'v0' }}-engine/target/release/${{ matrix.opp || 'v0' }}-engine" \
+            --b "${{ matrix.opp == 'mcts' && format('env MCTS_NET={0}/{1} {2} ./target/release/mcts_uci', github.workspace, matrix.b_net, matrix.b_env) || format('{0}/{1}-engine/target/release/{1}-engine', github.workspace, matrix.opp || 'v0') }}" \
+            --nodes ${{ matrix.nodes || 0 }} \
             --tc ${{ needs.setup.outputs.tc }} --openings ../t80-bootstrap/openings-t80.txt \
             --pairs ${{ needs.setup.outputs.pairs }} --skip $(( ${{ matrix.shard }} * ${{ needs.setup.outputs.pairs }} )) \
             --concurrency 2 --jsonl games-${{ matrix.name }}-${{ matrix.shard }}.jsonl

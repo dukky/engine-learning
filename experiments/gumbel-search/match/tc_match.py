@@ -38,7 +38,7 @@ class Uci:
 
 
 def play(job):
-    a_cmd, b_cmd, op, a_white, base, inc, plies, grace = job
+    a_cmd, b_cmd, op, a_white, base, inc, plies, grace, nodes = job
     ea, eb = Uci(a_cmd), Uci(b_cmd)
     start, op_moves = op
     board = chess.Board() if start == "startpos" else chess.Board(start[4:])
@@ -60,10 +60,13 @@ def play(job):
         e = eng[board.turn]
         e.send("position " + start + (" moves " + " ".join(moves) if moves else ""))
         t0 = time.perf_counter()
-        e.send(f"go wtime {int(clock[chess.WHITE]*1000)} btime {int(clock[chess.BLACK]*1000)} winc {int(inc*1000)} binc {int(inc*1000)}")
+        if nodes:
+            e.send(f"go nodes {nodes}")
+        else:
+            e.send(f"go wtime {int(clock[chess.WHITE]*1000)} btime {int(clock[chess.BLACK]*1000)} winc {int(inc*1000)} binc {int(inc*1000)}")
         line = e.wait("bestmove")
         used = time.perf_counter() - t0
-        clock[board.turn] -= used
+        clock[board.turn] -= 0 if nodes else used
         if clock[board.turn] < -grace:
             res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), "time"; break
         clock[board.turn] = max(clock[board.turn], 0.0) + inc
@@ -88,11 +91,12 @@ def main():
     ap.add_argument("--plies", type=int, default=400); ap.add_argument("--grace", type=float, default=0.2)
     ap.add_argument("--seed", type=int, default=1); ap.add_argument("--jsonl", default=None)
     ap.add_argument("--skip", type=int, default=0, help="skip this many openings (for sharding)")
+    ap.add_argument("--nodes", type=int, default=0, help="go nodes N for both engines instead of a clock")
     args = ap.parse_args()
     base, inc = (float(x) for x in args.tc.split("+"))
     ops = load_openings(args.openings)
     random.Random(args.seed).shuffle(ops)
-    jobs = [(args.a, args.b, op, w, base, inc, args.plies, args.grace) for op in ops[args.skip: args.skip + args.pairs] for w in (True, False)]
+    jobs = [(args.a, args.b, op, w, base, inc, args.plies, args.grace, args.nodes) for op in ops[args.skip: args.skip + args.pairs] for w in (True, False)]
     log = open(args.jsonl, "w") if args.jsonl else None
     w = d = l = 0
     with Pool(args.concurrency) as pool:
