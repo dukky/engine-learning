@@ -299,6 +299,8 @@ impl Probe {
 }
 
 fn value(pos: &Board, ev: Option<&dyn Fn(&Board) -> i32>) -> i32 {
+    #[cfg(test)]
+    tests::review_check(pos, ev.is_none());
     ev.map_or_else(|| pos.evaluate(), |f| f(pos).clamp(200 - MATE_BAND, MATE_BAND - 200))
 }
 
@@ -320,6 +322,77 @@ fn from_tt(s: i32, ply: usize) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local!(static CHECK: std::cell::RefCell<(bool, u64, Option<Board>)> = const { std::cell::RefCell::new((false, 0, None)) });
+    /// Review: with the switch on, every evaluated node is compared with a net state built from scratch.
+    pub(super) fn review_check(pos: &Board, nnue: bool) {
+        CHECK.with_borrow_mut(|c| {
+            if c.0 && nnue {
+                c.1 += 1;
+                let fresh = Board::from_fen(&pos.to_fen()).unwrap();
+                assert_eq!(pos.evaluate(), fresh.evaluate(), "{}", pos.to_fen());
+                assert_eq!(pos.hash(), fresh.hash(), "{}", pos.to_fen());
+            }
+        })
+    }
+
+    /// Review: over random games (one probe, reused): net state equals from scratch at every
+    /// evaluated node, the root state is restored, the line is legal, and mate scores are true
+    /// (a plain full-width solver confirms those of up to 5 plies).
+    #[test]
+    fn review_state_and_mates() {
+        fn mated_in(p: &Board, plies: i32) -> bool { // side to move is mated within plies
+            let m = p.legal_moves();
+            if m.is_empty() { return p.is_in_check(); }
+            plies >= 2 && m.iter().all(|&a| mates(&p.play(a), plies - 1))
+        }
+        fn mates(p: &Board, plies: i32) -> bool {
+            plies >= 1 && p.legal_moves().iter().any(|&a| mated_in(&p.play(a), plies - 1))
+        }
+        CHECK.with_borrow_mut(|c| c.0 = true);
+        let starts = ["rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", "4k3/P6P/8/8/8/8/p6p/4K3 w - - 0 1", "3r2k1/5ppp/8/8/3Q4/8/5PPP/6K1 w - - 90 60"];
+        let (mut pr, mut seed, mut mate, mut n, mut stops) = (Probe::default(), 0x2545F4914F6CDD1Du64, 0, 0, 0);
+        for g in 0..60 {
+            let mut p = Board::from_fen_plain(starts[g % 5]).unwrap();
+            let mut hist = vec![];
+            for _ in 0..60 {
+                let m = p.legal_moves();
+                if m.is_empty() { break; }
+                seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+                let limit = 200 + seed % 1500;
+                let r = pr.run(&p, &hist, limit, None);
+                let q = pr.pos.as_ref().unwrap();
+                assert_eq!(q.to_fen(), p.to_fen());
+                assert_eq!(q.evaluate(), Board::from_fen(&p.to_fen()).unwrap().evaluate());
+                assert!(pr.path == hist);
+                stops += pr.stop as u32;
+                n += 1;
+                if let Some(r) = &r {
+                    assert!(m.contains(&r.line[0]));
+                    let plies = MATE - r.score.abs();
+                    if r.score.abs() > MATE_BAND && plies <= 5 {
+                        mate += 1;
+                        assert!(if r.score > 0 { mates(&p, plies) } else { mated_in(&p, plies) }, "{} {}", p.to_fen(), r.score);
+                    }
+                }
+                hist.push(p.hash());
+                let mv = if seed >> 40 & 1 == 0 { r.map_or(m[0], |r| r.line[0]) } else { m[(seed >> 20) as usize % m.len()] };
+                p = p.play(mv);
+                if p.halfmove_clock() == 0 { hist.clear(); }
+            }
+        }
+        println!("probes {n}, stopped {stops}, nodes checked {}, mates {mate}", CHECK.with_borrow(|c| c.1));
+        CHECK.with_borrow_mut(|c| c.0 = false);
+    }
+
+    /// Review: rules at the root and one ply below it.
+    #[test]
+    fn review_rules() {
+        let show = |fen: &str| { let b = Board::from_fen_plain(fen).unwrap(); let r = Probe::default().run(&b, &[], 5000, None); println!("{fen}: {:?}", r.map(|r| (Board::uci(r.line[0]), r.score, r.depth, r.nodes))) };
+        for f in ["7k/5Q2/6K1/8/8/8/8/8 b - - 0 1", "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1", "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 99 90", "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 100 90", "8/8/8/8/8/5k2/8/4QK2 w - - 99 90",
+            "7k/8/8/8/8/8/R7/1R4K1 w - - 98 90", "8/8/8/8/8/k7/2q5/K7 w - - 0 1", "k7/8/8/8/8/8/8/K6N w - - 0 1"] { show(f) }
+    }
 
     fn best(fen: &str, nodes: u64) -> (String, i32, i32) {
         let b = Board::from_fen_plain(fen).unwrap();
