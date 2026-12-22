@@ -75,6 +75,7 @@ class Net(nn.Module):
     def __init__(self, inputs, heads, h1, h2):
         super().__init__()
         self.inputs, self.heads, self.h1, self.h2 = inputs, heads, h1, h2
+        self.sum_rows = False  # input layer: False multi-hot matmul (Metal), True sum of rows (CUDA); same result
         s = 1 / math.sqrt(772)
         self.base = nn.Parameter(torch.empty(772, h1).uniform_(-s, s))
         self.b1 = nn.Parameter(torch.empty(h1).uniform_(-s, s))
@@ -88,13 +89,24 @@ class Net(nn.Module):
             self.v2 = nn.Linear(32, 3)
 
     def forward(self, base, thr):
-        # multi-hot x weights: scatter the active inputs, then one matmul
         B = base.shape[0]
+        if self.sum_rows:
+            def rows(w, idx):  # the last row (padding) is zero
+                w = torch.cat([w, w.new_zeros(1, w.shape[1])])
+                return F.embedding_bag(idx, w, mode="sum")
+            a = rows(self.base, base) + self.b1
+            if self.inputs == "threat":
+                a = a + rows(self.thr, thr)
+            return self.heads_of(a)
+        # multi-hot x weights: scatter the active inputs, then one matmul
         x = torch.zeros(B, 773, device=base.device).scatter_(1, base, 1.0)[:, :772]
         a = x @ self.base + self.b1
         if self.inputs == "threat":
             t = torch.zeros(B, 4609, device=base.device).scatter_(1, thr, 1.0)[:, :4608]
             a = a + t @ self.thr
+        return self.heads_of(a)
+
+    def heads_of(self, a):
         h = F.relu(self.l2(F.relu(a)))
         p = self.pol(h) if self.heads & 1 else None
         v = self.v2(F.relu(self.v1(h))) if self.heads & 2 else None
@@ -160,6 +172,26 @@ def export(net, path):
     os.replace(path + ".tmp", path)
 
 
+def bench(net, tr, args):
+    raws = [tr.batch(args.batch).copy() for _ in range(16)]
+    opt = torch.optim.AdamW(net.parameters(), lr=1e-5)
+    for rep in range(2):
+        for mode in (False, True):
+            net.sum_rows = mode
+            for step in range(-20, args.steps):  # 20 steps to warm up
+                if step == 0:
+                    float(p.detach()); t0 = time.time()
+                p, v, _, _ = losses(net, *decode(raws[step % 16], args.device, args.lam, net.heads & 1))
+                opt.zero_grad(set_to_none=True)
+                (p + v).backward()
+                opt.step()
+            float(p.detach() + v.detach())
+            print(f"bench {args.device} heads {net.heads} {net.h1}/{net.h2} {'rows' if mode else 'matmul'}: {args.steps * args.batch / (time.time() - t0):.0f} pos/s", flush=True)
+    tr.p.kill()
+    if args.device == "cuda":
+        print(f"peak memory {torch.cuda.max_memory_allocated() / 1e9:.2f} GB")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--pack", required=True)
@@ -177,6 +209,8 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--device", default="mps")
     ap.add_argument("--eval-every", type=int, default=10000)
+    ap.add_argument("--input-layer", choices=["matmul", "rows"], default="matmul", help="rows: sum the active weight rows")
+    ap.add_argument("--bench", action="store_true", help="time --steps steps on 16 batches held in memory, both input layers, then stop")
     args = ap.parse_args()
     torch.set_num_threads(2)
     torch.manual_seed(args.seed)
@@ -185,6 +219,9 @@ def main():
     net = Net(args.inputs, args.heads, args.h1, args.h2).to(args.device)
     if args.init:
         net.load_state_dict(torch.load(args.init, map_location=args.device))
+    net.sum_rows = args.input_layer == "rows"
+    if args.bench:
+        return bench(net, tr, args)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-5)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 500) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / args.steps))))
     print(vars(args), "params", sum(p.numel() for p in net.parameters()), flush=True)

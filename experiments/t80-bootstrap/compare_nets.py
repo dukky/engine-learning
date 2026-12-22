@@ -55,11 +55,14 @@ def main():
     ap.add_argument("--val", required=True)
     ap.add_argument("--device", default="mps")
     ap.add_argument("--block", type=int, default=1000)
+    ap.add_argument("--flags", help="output of `convert unquiet`: also give the loss on quiet and unquiet records")
     ap.add_argument("nets", nargs="+")
     a = ap.parse_args()
     val = np.memmap(a.val, dtype=np.uint8, mode="r").reshape(-1, REC)
     ply = np.array(val[:, 58:60]).copy().view(np.uint16)[:, 0]
     mid = (ply >= 20) & (ply < 80)
+    uq = np.fromfile(a.flags, dtype=np.uint8) > 0 if a.flags else None
+    torch.set_num_threads(1)
     ref = None
     for p in a.nets:
         l, t = scores(load(p, a.device), val, a.device)
@@ -70,6 +73,11 @@ def main():
             line += f" | loss {dl:+.4f} +-{el:.4f}  mid {dm:+.2f} +-{em:.2f}"
         else:
             ref = (l, t)
+        if uq is not None:
+            for name, m in (("quiet", ~uq), ("unquiet", uq)):
+                line += f" | {name} {l[m].mean():.4f}"
+                if ref and ref[0] is not l:
+                    line += " ({:+.4f} +-{:.4f})".format(*interval(l - ref[0], a.block, m))
         print(line, flush=True)
 
 
