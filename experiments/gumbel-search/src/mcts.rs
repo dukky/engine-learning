@@ -27,6 +27,8 @@ use std::time::Instant;
 use chesscore_nnue::Position as Board;
 use chesscore::Move;
 
+pub mod par;
+
 const EPSILON: f32 = 1e-8;
 const LOW_LOGIT: f32 = -1e9;
 
@@ -1847,7 +1849,7 @@ mod tree_rules {
     use super::*;
 
     /// Values and logits from closures; `lazy` hides the logits from `evaluate`.
-    struct Fake<V, L> {
+    pub(super) struct Fake<V, L> {
         value: V,
         logit: L,
         lazy: bool,
@@ -1876,11 +1878,11 @@ mod tree_rules {
     }
 
     /// Unrelated values in [-0.6, 0.6] and logits in [0, 3], fixed per position.
-    fn noise(lazy: bool) -> Fake<impl Fn(&Board) -> f32, impl Fn(&Board, Move) -> f32> {
+    pub(super) fn noise(lazy: bool) -> Fake<impl Fn(&Board) -> f32, impl Fn(&Board, Move) -> f32> {
         Fake { value: |b: &Board| 1.2 * mix(b.hash()) - 0.6, logit: |b: &Board, m| 3.0 * mix(b.hash() ^ mv_id(m).wrapping_mul(0x9E37_79B9)), lazy }
     }
 
-    fn cfg(sims: u32) -> Config {
+    pub(super) fn cfg(sims: u32) -> Config {
         Config { simulations: sims, root_puct: true, full_gumbel_interior: false, gumbel_scale: 0.0, solver: true, cpuct: 1.8, fpu: 0.3, early_stop: false, ..Config::default() }
     }
 
@@ -1897,13 +1899,13 @@ mod tree_rules {
         t
     }
 
-    fn run(fen: &str, c: Config, hist: Vec<u64>, ev: &dyn Evaluator) -> Tree {
+    pub(super) fn run(fen: &str, c: Config, hist: Vec<u64>, ev: &dyn Evaluator) -> Tree {
         let mut t = Tree::new(c, &Board::from_fen_plain(fen).unwrap());
         t.set_history(hist);
         drive(t, ev)
     }
 
-    const MID: &str = "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4";
+    pub(super) const MID: &str = "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4";
 
     /// Counts and sums agree between edges, children and nodes.
     fn check_counts(t: &Tree) {
