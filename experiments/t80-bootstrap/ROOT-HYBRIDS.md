@@ -63,6 +63,12 @@ shuffle of `openings-c.txt` (16 paired openings, 32 games). Report the
 paired score and interval. This comparison asks if the whole hybrid can
 beat spending the entire budget on ordinary Rustduck search.
 
+[Run 51120835555](https://github.com/dukky/engine-learning/actions/runs/51120835555)
+finished 0–21–11 for the hybrid, 32.8% [23.1%, 42.5%] across 16 pairs.
+Both sides had a median measured turn of 80 ms and p95 of 81 ms. There
+were no time or illegal-move losses. The reciprocal hybrid helped the
+pilot MCTS player but lost the direct comparison with ordinary Rustduck.
+
 ## Model first, then limited search
 
 Start with p1b as the searchless baseline. Rank all legal moves, play the
@@ -86,6 +92,22 @@ same four fresh opening pairs across all arms at a given clock, from
 The pilot measures legality, latency, how often the extra slot is used,
 and whether there is a large strength gap. Its small samples leave close
 results unresolved.
+
+[Run 51121836837](https://github.com/dukky/engine-learning/actions/runs/51121836837)
+completed all 48 games with no time or illegal-move losses.
+
+| Variant vs. plain Rustduck | 30 ms W–D–L | 80 ms W–D–L | Median elapsed at 30 / 80 ms |
+|---|---:|---:|---:|
+| Policy only | 0–0–8 | 0–0–8 | 1 / <1 ms |
+| Top four with Rustduck verification | 0–1–7 | 0–0–8 | 3 / 4 ms |
+| Top four plus the shallow Rustduck nominee | 0–1–7 | 0–1–7 | 4 / 3 ms |
+
+The extra nominee was outside the policy shortlist on 91 of 386 moves at
+30 ms and 166 of 518 at 80 ms. The extra arm's 80 ms draw was a ply-cap
+result. The verifier took at most 12 ms at p95 across the shortlist arms,
+so this measures deliberately shallow verification. To separate candidate
+quality from shallow verification, measure top-four coverage and allow
+the verifier to run to its clock cap with the same candidate moves.
 
 If p1b rarely includes the later best move or training a value head could
 improve verification, keep the trunk frozen initially. Upgrade the labels
