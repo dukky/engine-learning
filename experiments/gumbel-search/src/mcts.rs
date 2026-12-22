@@ -89,6 +89,9 @@ pub struct Config {
     pub deadline: Option<Instant>,
     /// Stop once the most visited root move cannot be overtaken.
     pub early_stop: bool,
+    /// Of the simulations left, the share the runner-up is given in that rule
+    /// (1 = all: the stop can never change the most visited move).
+    pub stop_share: f32,
 }
 
 impl Default for Config {
@@ -121,6 +124,7 @@ impl Default for Config {
             lcb: 0.0,
             deadline: None,
             early_stop: true,
+            stop_share: 1.0,
         }
     }
 }
@@ -518,7 +522,7 @@ impl Tree {
             }
             None => (self.cfg.simulations as usize).saturating_sub(self.next_sim) as u32,
         };
-        a > b + left
+        a > b.saturating_add((left as f64 * self.cfg.stop_share as f64) as u32)
     }
 
     /// Root instability (PUCT root): the most visited move has under `ratio`

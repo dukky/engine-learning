@@ -124,6 +124,7 @@ impl Engine {
             solver: envf("MCTS_SOLVER", 1.0) != 0.0,
             deadline: limit.0,
             early_stop: limit.1,
+            stop_share: envf("MCTS_STOPSHARE", 1.0),
             ..Config::default()
         };
         let (vnet, shadow, value_mode, qdepth) = (self.vnet.as_ref(), self.shadow.as_ref(), self.value_mode, self.qdepth);
@@ -478,7 +479,7 @@ fn main() {
                     Some((mt - envf("MCTS_OVERHEAD", 3.0) as f64).max(1.0))
                 } else if let Some(t) = num(if white { "wtime" } else { "btime" }) {
                     let inc = num(if white { "winc" } else { "binc" }).unwrap_or(0.0);
-                    Some((t / envf("MCTS_TMDIV", 8.0) as f64 + 0.8 * inc).min(t / 5.0).max(1.0) - 10.0)
+                    Some((t / envf("MCTS_TMDIV", 8.0) as f64 + 0.8 * inc).min(t / envf("MCTS_TMCAP", 5.0) as f64).max(1.0) - 10.0)
                 } else {
                     None
                 };

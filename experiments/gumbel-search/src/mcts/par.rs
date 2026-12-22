@@ -678,7 +678,7 @@ impl Search<'_> {
                 b = k;
             }
         }
-        a > b + left
+        a > b.saturating_add((left as f64 * self.cfg.stop_share as f64) as u32)
     }
 }
 
@@ -866,7 +866,7 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
     let Config {
         root_puct, full_gumbel_interior, graph, vspread, best_mix, lcb,
         // followed
-        simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, mate1: _, deadline: _, early_stop: _,
+        simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, mate1: _, deadline: _, early_stop: _, stop_share: _,
         // Gumbel selection, and the summary of the root (`Tree::finish`)
         max_considered: _, maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, gumbel_scale: _, seed: _,
         // details of refused settings
@@ -1245,11 +1245,11 @@ mod tests {
     fn one_simulation_in_flight_is_the_sequential_search() {
         for fen in FENS {
             for lazy in [false, true] {
-                for early in [false, true] {
+                for (early, stop_share) in [(false, 1.0), (true, 1.0), (true, 0.3)] {
                     for (mate1, fpu_mean) in [(false, false), (true, false), (false, true)] {
                         let ev = noise(lazy);
                         let b = Board::from_fen_plain(fen).unwrap();
-                        let c = super::super::Config { early_stop: early, mate1, fpu_mean, ..cfg(6000) };
+                        let c = super::super::Config { early_stop: early, stop_share, mate1, fpu_mean, ..cfg(6000) };
                         // `search_reuse` holds the stop rule
                         let (r, s) = super::super::search_reuse(c.clone(), &b, vec![], &ev, None);
                         let mut t = ParTree::new(&b, NODES);
