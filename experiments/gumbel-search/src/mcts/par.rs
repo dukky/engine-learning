@@ -8,7 +8,7 @@
 //! simulation in flight the two searches make the same choices (see the tests).
 //! Not supported: Gumbel selection, the graph, `vspread`, `best_mix`, `lcb`.
 
-use std::alloc::{alloc_zeroed, dealloc, handle_alloc_error, Layout};
+use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::cell::UnsafeCell;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicI8, AtomicPtr, AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
@@ -47,6 +47,8 @@ struct Edge {
     before: f32,
 }
 
+const _: () = assert!(std::mem::size_of::<Edge>() == 40 || std::mem::size_of::<Edge>() == 32);
+
 const WAITS_VALUE: u8 = 0; // the simulation that created the node evaluates it
 const HAS_VALUE: u8 = 1; // no edges yet
 const WAITS_POLICY: u8 = 2; // one simulation computes the policy
@@ -55,8 +57,6 @@ const TERMINAL: u8 = 4;
 
 #[repr(C, align(64))]
 struct Node {
-    /// Visits of the edges (low half) and simulations in flight below (high half).
-    count: AtomicU64,
     edges: AtomicPtr<Edge>,
     /// f32 bits, from the side to move; written before `state` leaves WAITS_VALUE.
     value: AtomicU32,
@@ -70,7 +70,9 @@ struct Node {
 }
 
 /// Written only by the simulation that owns the node (creation, expansion);
-/// readable by others once `state` says so.
+/// readable by others once `state` says so. The key comes first: it shares
+/// the cache line of the fields above, which every descent reads.
+#[repr(C)]
 struct Cold {
     key: u64,
     board: Option<Board>,
@@ -78,8 +80,31 @@ struct Cold {
     moves: Vec<Move>,
 }
 
-const CHUNK: usize = 1 << 12;
-const MAX_CHUNKS: usize = 1 << 15;
+const CHUNK: usize = 1 << 13;
+const MAX_CHUNKS: usize = 1 << 14;
+/// Edge blocks are cut from slabs of this size.
+const SLAB: usize = 4 << 20;
+
+/// Uninitialised memory in huge pages where Linux grants them.
+fn huge(bytes: usize) -> (*mut u8, Layout) {
+    let layout = Layout::from_size_align(bytes, 2 << 20).unwrap();
+    // SAFETY: `bytes` is not 0; the advice covers only this allocation and a
+    // refusal is harmless.
+    unsafe {
+        let p = alloc(layout);
+        if p.is_null() {
+            handle_alloc_error(layout);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            extern "C" {
+                fn madvise(addr: *mut std::ffi::c_void, len: usize, advice: i32) -> i32;
+            }
+            madvise(p as *mut std::ffi::c_void, bytes >> 21 << 21, 14); // MADV_HUGEPAGE
+        }
+        (p, layout)
+    }
+}
 
 /// Nodes by index, in chunks that never move.
 struct Arena {
@@ -87,6 +112,8 @@ struct Arena {
     used: AtomicUsize,
     /// Most chunks to allocate.
     limit: usize,
+    /// Everything `huge` gave: chunks and slabs, freed with the arena.
+    blocks: Mutex<Vec<(*mut u8, Layout)>>,
 }
 
 // SAFETY: nodes are shared under the protocol above: atomics, and `cold`
@@ -99,7 +126,7 @@ unsafe impl Sync for Arena {}
 impl Arena {
     fn new(max_nodes: usize) -> Self {
         let limit = max_nodes.div_ceil(CHUNK).clamp(1, MAX_CHUNKS);
-        Arena { chunks: (0..limit).map(|_| AtomicPtr::new(null_mut())).collect(), used: AtomicUsize::new(0), limit }
+        Arena { chunks: (0..limit).map(|_| AtomicPtr::new(null_mut())).collect(), used: AtomicUsize::new(0), limit, blocks: Mutex::default() }
     }
 
     #[inline(always)]
@@ -110,6 +137,12 @@ impl Arena {
         unsafe { &*c.add(i as usize % CHUNK) }
     }
 
+    fn take(&self, bytes: usize) -> *mut u8 {
+        let b = huge(bytes);
+        self.blocks.lock().unwrap().push(b);
+        b.0
+    }
+
     /// A new chunk's index range, or `None` when the arena is full.
     fn grow(&self) -> Option<std::ops::Range<u32>> {
         let k = self.used.fetch_add(1, Relaxed);
@@ -117,9 +150,9 @@ impl Arena {
             self.used.fetch_sub(1, Relaxed);
             return None;
         }
-        let nodes: Vec<Node> = (0..CHUNK)
-            .map(|_| Node {
-                count: AtomicU64::new(0),
+        let p = self.take(CHUNK * std::mem::size_of::<Node>()) as *mut Node;
+        for i in 0..CHUNK {
+            let n = Node {
                 edges: AtomicPtr::new(null_mut()),
                 value: AtomicU32::new(0),
                 n_edges: AtomicU16::new(0),
@@ -127,26 +160,25 @@ impl Arena {
                 state: AtomicU8::new(WAITS_VALUE),
                 proven: AtomicI8::new(0),
                 cold: UnsafeCell::new(Cold { key: 0, board: None, moves: Vec::new() }),
-            })
-            .collect();
-        self.chunks[k].store(Box::into_raw(nodes.into_boxed_slice()) as *mut Node, Release);
+            };
+            // SAFETY: the block holds CHUNK nodes and is ours until the store below.
+            unsafe { p.add(i).write(n) };
+        }
+        self.chunks[k].store(p, Release);
         Some((k * CHUNK) as u32..((k + 1) * CHUNK) as u32)
     }
 }
 
 impl Drop for Arena {
     fn drop(&mut self) {
-        for c in self.chunks.iter() {
-            let p = c.load(Relaxed);
-            if !p.is_null() {
-                // SAFETY: made by `Box::into_raw` in `grow` with CHUNK nodes; edge
-                // blocks were made by `edge_layout(n_edges)` in `new_edges`.
-                unsafe {
-                    let nodes = Box::from_raw(std::ptr::slice_from_raw_parts_mut(p, CHUNK));
-                    for n in nodes.iter() {
-                        free_edges(n.edges.load(Relaxed), class(n.n_edges.load(Relaxed) as usize));
-                    }
-                }
+        // SAFETY: published chunks hold CHUNK initialised nodes; edges need no
+        // drop; every block came from `huge` with this layout.
+        unsafe {
+            for c in self.chunks.iter().map(|c| c.load(Relaxed)).filter(|c| !c.is_null()) {
+                std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(c, CHUNK));
+            }
+            for &(p, layout) in self.blocks.get_mut().unwrap_or_else(|e| e.into_inner()).iter() {
+                dealloc(p, layout);
             }
         }
     }
@@ -155,18 +187,6 @@ impl Drop for Arena {
 /// Edge blocks come in multiples of 8 edges, so that they can be reused.
 fn class(n: usize) -> usize {
     n.div_ceil(8)
-}
-
-fn edge_layout(class: usize) -> Layout {
-    Layout::from_size_align(class * 8 * std::mem::size_of::<Edge>(), 64).unwrap()
-}
-
-/// # Safety
-/// `p` is null or came from `alloc_zeroed(edge_layout(class))` and is unused.
-unsafe fn free_edges(p: *mut Edge, class: usize) {
-    if !p.is_null() {
-        dealloc(p as *mut u8, edge_layout(class));
-    }
 }
 
 /// What one thread keeps for allocation: unused indices, discarded nodes
@@ -178,23 +198,23 @@ struct Store {
     fresh: std::ops::Range<u32>,
     discarded: Vec<u32>,
     blocks: Vec<Vec<*mut Edge>>,
+    /// The rest of the current slab: next free place and edges left.
+    slab: Slab,
 }
 
-// SAFETY: a Store owns its blocks.
+struct Slab(*mut Edge, usize);
+
+impl Default for Slab {
+    fn default() -> Self {
+        Slab(null_mut(), 0)
+    }
+}
+
+// SAFETY: the blocks and the slab are used by this Store alone (their memory
+// belongs to the arena beside it in the ParTree).
 unsafe impl Send for Store {}
 // SAFETY: every method takes `&mut self`.
 unsafe impl Sync for Store {}
-
-impl Drop for Store {
-    fn drop(&mut self) {
-        for (c, v) in self.blocks.iter().enumerate() {
-            for &p in v {
-                // SAFETY: only blocks of class c are kept at index c.
-                unsafe { free_edges(p, c) }
-            }
-        }
-    }
-}
 
 impl Store {
     /// An index whose node nobody else can reach.
@@ -223,19 +243,19 @@ impl Store {
         self.fresh.next()
     }
 
-    fn edge_block(&mut self, n: usize) -> *mut Edge {
+    /// Room for `n` edges, uninitialised.
+    fn edge_block(&mut self, a: &Arena, n: usize) -> *mut Edge {
         let k = class(n);
         if let Some(p) = self.blocks.get_mut(k).and_then(|v| v.pop()) {
             return p;
         }
-        // SAFETY: n > 0, so the layout has a nonzero size.
-        unsafe {
-            let p = alloc_zeroed(edge_layout(k));
-            if p.is_null() {
-                handle_alloc_error(edge_layout(k));
-            }
-            p as *mut Edge
+        if self.slab.1 < k * 8 {
+            self.slab = Slab(a.take(SLAB) as *mut Edge, SLAB / std::mem::size_of::<Edge>());
         }
+        let p = self.slab.0;
+        // SAFETY: at least k * 8 edges are left in the slab.
+        self.slab = Slab(unsafe { p.add(k * 8) }, self.slab.1 - k * 8);
+        p
     }
 }
 
@@ -283,6 +303,15 @@ pub enum Step {
     Done,
     /// No memory for another node; the simulation was cancelled.
     Full,
+}
+
+/// Visits of the node's edges. For nodes at rest: no search is running.
+fn visits(n: &Node) -> u32 {
+    if n.state.load(Acquire) != OPEN {
+        return 0;
+    }
+    // SAFETY: an open node has `seen` initialised edges.
+    (0..n.seen.load(Relaxed) as usize).map(|i| unpack(unsafe { &*n.edges.load(Relaxed).add(i) }.stat.load(Relaxed)).0).sum()
 }
 
 fn f(x: &AtomicU32) -> f32 {
@@ -354,7 +383,6 @@ impl Search<'_> {
             let (i, first) = self.pick(node, edges);
             let e = &edges[i];
             let take = |s: &mut Sim| {
-                node.count.fetch_add(1 << 32, Relaxed);
                 s.path.push((s.at, i as u16));
                 s.keys.push(cold.key);
             };
@@ -398,8 +426,9 @@ impl Search<'_> {
     /// `Tree::pick_puct_edge`, with the simulations in flight counted in.
     fn pick(&self, node: &Node, edges: &[Edge]) -> (usize, bool) {
         let n = node.seen.load(Acquire) as usize;
-        let count = node.count.load(Relaxed);
-        let visits = count as u32 + (count >> 32) as u32;
+        // (summed here rather than counted in the node: one atomic less that
+        // every simulation through the node would have to write)
+        let visits: u32 = edges[..n].iter().map(|e| unpack(e.stat.load(Relaxed)).0 + e.fly.load(Relaxed) as u32).sum();
         let mut c = self.cfg.cpuct;
         if self.cfg.cgrow != 0.0 {
             c += self.cfg.cgrow * (1.0 + visits as f32 / self.cfg.cbase).ln();
@@ -481,21 +510,24 @@ impl Search<'_> {
         let priors = if t == 1.0 { softmax_shifted(logits) } else { softmax_shifted(&logits.iter().map(|l| l / t).collect::<Vec<_>>()) };
         let n = priors.len();
         assert_eq!(n, cold.moves.len());
-        let mut order: Vec<(f32, Move)> = priors.into_iter().zip(cold.moves.iter().copied()).collect();
-        // By prior; equal ones end up as `Tree::pick_puct_edge` leaves them.
-        for i in 0..n {
-            let mut m = i;
-            for j in i + 1..n {
-                if order[j].0 > order[m].0 {
-                    m = j;
-                }
+        // By prior, highest first (as integers: positive floats sort like their
+        // bits), each with its place in the move list.
+        let mut order: Vec<u64> = priors.iter().enumerate().map(|(i, p)| (p.to_bits() as u64) << 32 | i as u64).collect();
+        order.sort_unstable_by(|a, b| b.cmp(a));
+        if order.windows(2).any(|w| w[0] >> 32 == w[1] >> 32) {
+            // Equal priors (rare) end up as `Tree::pick_puct_edge` leaves them.
+            order = priors.iter().enumerate().map(|(i, p)| (p.to_bits() as u64) << 32 | i as u64).collect();
+            for i in 0..n {
+                let m = (i..n).rev().max_by_key(|&j| order[j] >> 32).unwrap();
+                order.swap(i, m);
             }
-            order.swap(i, m);
         }
-        let p = store.0.edge_block(n);
+        let moves: Vec<Move> = order.iter().map(|&o| cold.moves[o as u32 as usize]).collect();
+        cold.moves.copy_from_slice(&moves);
+        let p = store.0.edge_block(&self.tree.arena, n);
         let mut before = 0.0;
-        for (i, &(prior, mv)) in order.iter().enumerate() {
-            cold.moves[i] = mv;
+        for (i, &o) in order.iter().enumerate() {
+            let prior = f32::from_bits((o >> 32) as u32);
             // SAFETY: the block has room for n edges and nobody else sees it.
             unsafe {
                 p.add(i).write(Edge {
@@ -545,7 +577,6 @@ impl Search<'_> {
                 }
             }
             e.fly.fetch_sub(1, Release);
-            node.count.fetch_add(1u64.wrapping_sub(1 << 32), Relaxed);
         }
         if self.cfg.solver {
             self.prove(&s.path);
@@ -582,9 +613,7 @@ impl Search<'_> {
     /// nothing else changes. (Leaving it as it is keeps the next ones away.)
     pub fn cancel(&self, s: &mut Sim) {
         for &(n, i) in &s.path {
-            let node = self.node(n);
-            self.edges(node)[i as usize].fly.fetch_sub(1, Release);
-            node.count.fetch_sub(1 << 32, Relaxed);
+            self.edges(self.node(n))[i as usize].fly.fetch_sub(1, Release);
         }
         s.running = false;
     }
@@ -627,7 +656,6 @@ fn create(arena: &Arena, c: u32, mut board: Board, repeated: bool, root: bool) -
     let terminal = mated || draw;
     cold.key = board.hash();
     cold.board = Some(board);
-    node.count.store(0, Relaxed);
     node.edges.store(null_mut(), Relaxed);
     node.value.store(value.to_bits(), Relaxed);
     node.n_edges.store(0, Relaxed);
@@ -701,12 +729,20 @@ impl ParTree {
             self.root = c;
             self.stores[0].discarded.push(old);
         } else {
-            self.stores[0].discarded.push(old);
-            let i = self.stores[0].node(&self.arena).expect("the old root is free");
-            create(&self.arena, i, board.clone(), false, true);
-            self.root = i;
+            self.reset(board);
         }
         found.is_some()
+    }
+
+    /// Forget everything and start from `board`; the memory is kept.
+    pub fn reset(&mut self, board: &Board) {
+        assert!(!board.has_net(), "the parallel tree needs positions without NNUE state");
+        if self.stores.is_empty() {
+            self.stores.push(Store::default());
+        }
+        self.stores[0].discarded.push(self.root);
+        self.root = self.stores[0].node(&self.arena).expect("the old root is free");
+        create(&self.arena, self.root, board.clone(), false, true);
     }
 
     /// Hand every thread a share of the discarded subtrees.
@@ -733,7 +769,7 @@ impl ParTree {
 
     /// Visits of the root's moves.
     pub fn root_visits(&self) -> u32 {
-        self.arena.get(self.root).count.load(Relaxed) as u32
+        visits(self.arena.get(self.root))
     }
 
     /// Chunk memory in use, in nodes.
@@ -1064,16 +1100,13 @@ mod tests {
             assert!(matches!(state, OPEN | HAS_VALUE | TERMINAL), "nothing is left unfinished: {state}");
             evaluated += (state != TERMINAL) as u64;
             if state != OPEN {
-                assert_eq!(n.count.load(Relaxed), 0);
                 continue;
             }
             let (k, len) = (n.seen.load(Relaxed) as usize, n.n_edges.load(Relaxed) as usize);
             assert!(k <= len);
             let edges = unsafe { std::slice::from_raw_parts(n.edges.load(Relaxed), len) };
-            let mut sum = 0u64;
             for (j, e) in edges.iter().enumerate() {
                 let (v, s) = unpack(e.stat.load(Relaxed));
-                sum += v as u64;
                 assert_eq!(e.fly.load(Relaxed), 0, "no virtual visit is left");
                 assert_eq!(j < k, v > 0);
                 assert_eq!(j < k, e.child.load(Relaxed) != NO_CHILD);
@@ -1089,7 +1122,7 @@ mod tests {
                     continue;
                 }
                 // the child's own evaluation and its moves' visits
-                assert_eq!(v as u64, 1 + c.count.load(Relaxed));
+                assert_eq!(v, 1 + visits(c));
                 let below: f32 = if c.state.load(Relaxed) == OPEN {
                     let ce = unsafe { std::slice::from_raw_parts(c.edges.load(Relaxed), c.n_edges.load(Relaxed) as usize) };
                     ce.iter().map(|x| unpack(x.stat.load(Relaxed)).1).sum()
@@ -1098,7 +1131,6 @@ mod tests {
                 };
                 assert!((s + f(&c.value) + below).abs() < 2e-3 * v as f32 + 1e-3, "sums: {s} {below}");
             }
-            assert_eq!(n.count.load(Relaxed), sum, "visits of the edges, nothing in flight");
             let p = |x: &Edge| x.proven.load(Relaxed);
             match n.proven.load(Relaxed) {
                 1 => assert!(edges.iter().any(|e| p(e) == -1)),
@@ -1116,7 +1148,7 @@ mod tests {
             let (n, m) = (t.arena.get(i), &s.nodes[j]);
             assert_eq!(f(&n.value).to_bits(), m.value.to_bits());
             assert_eq!(n.proven.load(Relaxed), m.proven);
-            assert_eq!(n.count.load(Relaxed), m.edge_visits as u64);
+            assert_eq!(visits(n), m.edge_visits);
             let cold = unsafe { &*n.cold.get() };
             assert_eq!(cold.key, m.key);
             assert_eq!(n.state.load(Relaxed) == OPEN, !m.edges.is_empty());
@@ -1207,7 +1239,7 @@ mod tests {
                 if kept {
                     check(&t);
                 }
-                assert!(t.capacity() < 60 * CHUNK, "{} nodes", t.capacity());
+                assert!(t.capacity() < 40 * CHUNK, "{} nodes", t.capacity());
             }
         }
     }

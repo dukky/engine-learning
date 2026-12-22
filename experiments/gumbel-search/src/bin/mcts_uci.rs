@@ -93,11 +93,12 @@ impl Engine {
             println!("info string {x} works with one thread only: searching with one thread");
         }
         if shared && refused.is_none() {
+            let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
             let cap = envf("MCTS_CACHE", 400000.0) as usize * setup.threads;
             // about 1 KB a node; the same limit however many threads
             let nodes = envf("MCTS_MAXNODES", 4_000_000.0) as usize;
             let (tree, cache) = self.shared.get_or_insert_with(|| (par::ParTree::new(pos, nodes), par::SharedCache::new(cap)));
-            if envf("MCTS_REUSE", 1.0) != 0.0 { tree.advance_to(pos); } else { *tree = par::ParTree::new(pos, nodes); }
+            if envf("MCTS_REUSE", 1.0) != 0.0 { tree.advance_to(pos); } else { tree.reset(pos); }
             let reuse_ms = t.elapsed().as_secs_f64() * 1000.0;
             let rep = par::search(tree, &cfg, setup, hist, &|| par::Cached { inner: mk(), cache });
             let ms = t.elapsed().as_secs_f64() * 1000.0;
@@ -172,7 +173,10 @@ impl Engine {
     fn forget(&mut self) {
         self.cache.borrow_mut().clear();
         self.last = None;
-        self.shared = None;
+        if let Some((tree, cache)) = &mut self.shared {
+            tree.reset(&mkpos(START).unwrap());
+            cache.clear();
+        }
     }
 }
 
@@ -347,7 +351,10 @@ fn main() {
                     "Sims" => eng.sims = v.parse().unwrap_or(eng.sims),
                     "ValueScale" => eng.vscale = v.parse().unwrap_or(eng.vscale),
                     "MaxConsidered" => eng.considered = v.parse().unwrap_or(eng.considered),
-                    "Threads" => eng.threads = v.parse().unwrap_or(eng.threads).max(1),
+                    "Threads" => {
+                        eng.threads = v.parse().unwrap_or(eng.threads).max(1);
+                        eng.shared = None; // its cache is sized by the threads
+                    }
                     "GumbelScale" => eng.gscale = v.parse().unwrap_or(eng.gscale),
                     _ => {}
                 }
