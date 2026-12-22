@@ -125,3 +125,6 @@ Notes
 - Question 13: the change since question 4 is positive but not separated from zero in this measurement; the evidence for the two adopted changes is their own matches
   (questions 5 and 8). The caveats of question 4 about the level hold here too. Question 16 was withdrawn while pending (18:23 UTC) to leave the runners to a
   Rustduck SPRT, and is sent again unchanged; no game had been played.
+
+Openings left (22 Dec, 22:40 UTC): `openings-d.txt`, 6,000 new ones (same source and rule, none in the earlier three files), all unused: timed
+matches from question 21 on start at 0. In `openings-c.txt` 5350-5899 and 5932-5999 are unused.
