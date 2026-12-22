@@ -10,6 +10,10 @@ import threading
 import time
 
 
+MODEL_FIRST_MODES = ("policy-only", "policy-shortlist", "policy-shortlist-extra")
+SHORTLIST_SIZE = 4
+
+
 class Engine:
     def __init__(self, path, options=()):
         self.process = subprocess.Popen(
@@ -50,11 +54,13 @@ class Engine:
             if line == prefix or line.startswith(prefix + " "):
                 return
 
-    def search(self, stage_end, watchdog, moves=(), exclude=None):
+    def search(self, stage_end, watchdog, moves=(), exclude=None, depth=None):
         ms = int((stage_end - time.monotonic()) * 1000)
         if ms < 1:
             return None, False
         command = f"go movetime {ms}"
+        if depth is not None:
+            command += f" depth {depth}"
         if moves:
             command += " searchmoves " + " ".join(moves)
         self.send(command)
@@ -82,6 +88,37 @@ class Engine:
         self.process.stdout.close()
 
 
+def policy_ranking(mcts, legal, watchdog):
+    mcts.send("rootpolicy")
+    ranked = list(mcts.until("rootpolicy", watchdog))[-1].split()[1:]
+    if len(ranked) != len(legal) or set(ranked) != set(legal):
+        raise RuntimeError(f"Policy and Rustduck legal moves differ: {ranked!r}, {legal!r}")
+    return ranked
+
+
+def model_first(mode, ab, mcts, legal, start, end, watchdog):
+    ranked = policy_ranking(mcts, legal, watchdog)
+    policy_move = ranked[0]
+    if mode == "policy-only":
+        return policy_move, None
+
+    shortlist = ranked[:SHORTLIST_SIZE]
+    extra = None
+    if mode == "policy-shortlist-extra" and len(ranked) > len(shortlist):
+        probe_end = start + (end - start) * 0.25
+        move, completed = ab.search(probe_end, watchdog, depth=4)
+        if completed and move not in legal:
+            raise RuntimeError(f"Illegal full-width proposal {move!r}")
+        if completed and move not in shortlist:
+            shortlist.append(move)
+            extra = move
+
+    move, completed = ab.search(end, watchdog, shortlist, depth=8)
+    if move is not None and move not in shortlist:
+        raise RuntimeError(f"Verifier searched outside the shortlist: {move!r}")
+    return (move if completed else policy_move), extra
+
+
 def choose(mode, ab, mcts, ms):
     start = time.monotonic()
     end = start + ms / 1000
@@ -97,6 +134,8 @@ def choose(mode, ab, mcts, ms):
              if not line.startswith("info ")]
     if len(legal) <= 1:
         return next(iter(legal), "0000"), None
+    if mode in MODEL_FIRST_MODES:
+        return model_first(mode, ab, mcts, legal, start, end, watchdog)
 
     first_end = start + ms * 0.60 / 1000
     nomination_end = start + ms * 0.75 / 1000
@@ -111,10 +150,7 @@ def choose(mode, ab, mcts, ms):
     if mode in ("runner-up", "mcts-verify"):
         challenger, _ = ab.search(nomination_end, watchdog, alternatives)
     elif mode == "policy":
-        mcts.send("rootpolicy")
-        ranked = list(mcts.until("rootpolicy", watchdog))[-1].split()[1:]
-        if len(ranked) != len(legal) or set(ranked) != set(legal):
-            raise RuntimeError(f"Policy and Rustduck legal moves differ: {ranked!r}, {legal!r}")
+        ranked = policy_ranking(mcts, legal, watchdog)
         challenger = next(move for move in ranked if move != incumbent)
     else:
         challenger, _ = mcts.search(nomination_end, watchdog, exclude=incumbent)
@@ -138,7 +174,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rustduck", required=True)
     parser.add_argument("--mcts")
-    parser.add_argument("--mode", required=True, choices=(
+    parser.add_argument("--mode", required=True, choices=MODEL_FIRST_MODES + (
         "plain", "runner-up", "policy", "mcts", "mcts-only", "mcts-verify",
     ))
     args = parser.parse_args()

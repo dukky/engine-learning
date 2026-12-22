@@ -72,6 +72,21 @@ one independently selected move from a shallow full-width pass. Give the
 plain Rustduck control the same wall budget. Run at several move budgets to
 check where the shortlist wins or loses as the search gets more time.
 
+The first pilot uses p1b unchanged and the same Rustduck `b60baa37` binary
+for verification and the plain control. The shortlist is the top four legal
+moves. Verification searches at most depth 8. The extra-move arm spends up
+to a quarter of the move time on a depth-4 search of unrestricted root
+moves. It adds the result if the completed search picked a move outside the
+shortlist and otherwise verifies the four. The policy-only arm uses no
+search to choose its move. All work counts against the cap.
+
+Play each variant against plain Rustduck at 30 and 80 ms/move. Use the
+same four fresh opening pairs across all arms at a given clock, from
+`openings-c.txt` seed-1 ranges 5924–5927 and 5928–5931 respectively.
+The pilot measures legality, latency, how often the extra slot is used,
+and whether there is a large strength gap. Its small samples leave close
+results unresolved.
+
 If p1b rarely includes the later best move or training a value head could
 improve verification, keep the trunk frozen initially. Upgrade the labels
 from a single best move to searched action values. Sample roots from
