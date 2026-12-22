@@ -338,6 +338,33 @@ interval) or on the laptop (2 games at a time). The desktop is closed to this wo
 The r1 net is committed (`nets/r1.mcn`, 6.4 MB) so CI can use it; the NNUE value net comes from
 Rustduck commit c4d48286, md5-checked.
 
+## Loss ledger, tactical probe, graph (22 Dec)
+
+Data, rules (written before classifying) and tools: `../gumbel-search/match/ledger/`. Stockfish is only the judge.
+
+**Why 100 games were lost to v2-engine** (p1 + v1, 10+0.1; the one decisive move per game): 55 value errors (our own
+40k-simulation searches prefer the bad move, and 320k still plays a bad one), 19 too few simulations, 11 policy misses,
+7 gradual, 4 not reproduced, 4 selection. Value errors are early: 36 before ply 40, 16 in plies 40-79, 3 later. Alpha-beta
+(v2-engine) sees 100 cp by depth 4 in 15 of the 55, by depth 10 in 39. Time trouble could not be judged (no clock times).
+
+**Tactical probe** (`MCTS_PROBE=0.5`, off; `src/probe.rs`): a small alpha-beta beside the tree; its score is mixed into
+the root moves it examined. Raising priors alone cured 1 of 19 value errors, so the score has to count.
+- Lost positions not used for its design (61): good moves 2 -> 24; control change 2; twice the simulations 2; VRESOLVE 10.
+- 2,000 general positions at equal time (35,700 against 40,000 simulations), judged change in expected score per move:
+  **+4.7e-3 [+1.8, +7.7]**; moves better by over 0.15: 44, worse: 19. First 1,000 +3.2 [-0.7, +7.0], second +6.3 [+1.8, +10.7].
+- **The tool failed its own calibration**: twice the simulations +1.2e-3 [-0.05, +2.5], half -1.0 [-2.7, +0.8], net weight
+  0.65 (known worse in games) -0.5 [-3.2, +2.2]: right signs, too little power. So this justifies a match, not adoption.
+- It needs Rustduck's NNUE: with our value net -2.0 [-6.0, +2.1] (1,000), with material only -7.3 [-11.3, -3.2] (2,000),
+  although material did best on the lost positions (27 of 61). Lost positions alone mislead.
+
+**VRESOLVE** at net weight 0.65, same tool: -4.9e-3 [-8.6, -1.2] (1,000 positions, 40k simulations each); the probe on top of it +5.3 [+0.3, +10.3].
+
+**Transposition graph** (`MCTS_GRAPH`): dropped. Over 791 searches of 20 replayed games second copies of a position take 9.2%
+of the visits before ply 40, 9.9% to ply 80, 14.6% later; at about equal time -0.2e-3 [-2.4, +2.1].
+
+**Mate in one** (`MCTS_MATE1`): 18,400 hits, 0 false; 19,558 other positions, 0 missed. Cost on the reworked board +2.2% +-2.5
+(control -0.5%), before it +3.5% +-1.9: not shown to be under 1%, off.
+
 ## Old: where the running jobs were (21 Dec, ~20:40 UTC; finished or stopped)
 
 - Desktop `~/agent-runs/mcts/`: `nm-r1-mixq-c64-12800.log`, `nm-r1-mixq-c64-puct-12800.log`,

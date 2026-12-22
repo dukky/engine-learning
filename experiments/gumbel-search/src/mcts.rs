@@ -78,6 +78,17 @@ pub struct Config {
     /// simulation that evaluates nothing) when the values differ by more than
     /// this or it has under half of the child's visits.
     pub graph_eps: f32,
+    /// Tactical probe (`crate::probe`): alpha-beta nodes per simulation (0 =
+    /// off), how many probes that is split into, and the prior its moves get.
+    pub probe_nodes: f32,
+    pub probe_count: u32,
+    pub probe_prior: f32,
+    /// Share of the probe's score in the value of the root moves it has
+    /// scored (selection at the root and the final choice).
+    pub probe_mix: f32,
+    /// The probe's evaluation: 0 Rustduck's NNUE, 1 our value net, 2 material
+    /// (then its score is the material won or lost, added to the node's value).
+    pub probe_eval: u32,
     /// Final move by mean - lcb * standard error among well visited moves (0 = most visited).
     pub lcb: f32,
     /// Stop at this time instead of after `simulations` (PUCT root only).
@@ -112,6 +123,11 @@ impl Default for Config {
             mate1: false,
             graph: false,
             graph_eps: 0.02,
+            probe_nodes: 0.0,
+            probe_count: 8,
+            probe_prior: 0.3,
+            probe_mix: 0.5,
+            probe_eval: 0,
             lcb: 0.0,
             deadline: None,
             early_stop: true,
@@ -140,6 +156,10 @@ pub trait Evaluator {
     }
     fn policy(&self, _board: &Board, moves: &[Move]) -> Vec<f32> {
         vec![0.0; moves.len()]
+    }
+    /// A cheap value of any position for the probe, if there is one.
+    fn quick_value(&self, _board: &Board) -> Option<f32> {
+        None
     }
 }
 
@@ -264,6 +284,8 @@ struct Node {
 }
 
 const NO_CHILD: u32 = u32::MAX;
+/// Centipawns to value for the probe's scores: tanh(cp / scale), as at the leaves.
+const PROBE_SCALE: f32 = 300.0;
 /// Positions with this many plies since a capture or pawn move are not shared.
 const GRAPH_CLOCK: u32 = 60;
 
@@ -352,6 +374,8 @@ pub struct Tree {
     pub free_sims: u32,
     /// Nodes where `mate1` found a mate.
     pub mates: u32,
+    /// Root moves the probe has scored: (move, value for the side to move).
+    probed: Vec<(Move, f32)>,
 }
 
 enum Pending {
@@ -388,6 +412,7 @@ impl Tree {
             index: KeyMap::default(),
             free_sims: 0,
             mates: 0,
+            probed: Vec::new(),
         };
         if tree.begin_node(root.clone()) {
             tree.root_idx = tree.nodes.len() - 1;
@@ -481,6 +506,7 @@ impl Tree {
             index,
             free_sims: 0,
             mates: 0,
+            probed: Vec::new(),
         })
     }
 
@@ -493,6 +519,12 @@ impl Tree {
         }
         if self.nodes[0].proven != 0 {
             return true;
+        }
+        if !self.probed.is_empty() {
+            let m = (0..self.nodes[0].edges.len()).max_by_key(|&i| self.nodes[0].edges[i].visits).unwrap_or(0);
+            if self.probed_choice(m) != m {
+                return false;
+            }
         }
         let (mut a, mut b) = (0u32, 0u32);
         for e in &self.nodes[0].edges {
@@ -579,6 +611,37 @@ impl Tree {
         let rsd = self.nodes.first().map_or(0.0, |n| { let k = n.visits.max(1) as f32; (n.vsq / k - (n.vsum / k).powi(2)).max(0.0).sqrt() });
         format!("sd root {rsd:.3} mean {:.3} nodes {} distinct {} visits-on-copies {:.3} edges/node {:.1} mean depth {:.1} max {} free {} mates {}", sd.iter().sum::<f32>() / sd.len().max(1) as f32, self.nodes.len(), best.len(),
             copies as f64 / all.max(1) as f64, edges as f64 / self.nodes.len().max(1) as f64, sum as f64 / self.nodes.len().max(1) as f64, maxd, self.free_sims, self.mates)
+    }
+
+    /// The node after the most visited root move (`None` before any visit or
+    /// if that child is not expanded).
+    fn main_child(&self) -> Option<usize> {
+        let e = self.nodes.first()?.edges.iter().max_by_key(|e| e.visits)?;
+        (e.child != NO_CHILD && !self.nodes[e.child as usize].terminal).then_some(e.child as usize)
+    }
+
+    /// Raise the prior of each move of `line`, played from node `at`, to at
+    /// least `w` (the others shrink in proportion), as far as the tree goes.
+    pub fn promote(&mut self, mut at: usize, line: &[Move], w: f32) {
+        for &mv in line {
+            let node = &mut self.nodes[at];
+            let Some(k) = node.edges.iter().position(|e| e.mv == mv) else { return };
+            let p = node.edges[k].prior;
+            if p < w {
+                let rest = (1.0 - w) / (1.0 - p).max(1e-6);
+                for (i, e) in node.edges.iter_mut().enumerate() {
+                    e.prior = if i == k { w } else { e.prior * rest };
+                    e.pu = e.prior / (1.0 + e.visits as f32);
+                }
+                node.seen_prior = node.edges.iter().filter(|e| e.visits > 0).map(|e| e.prior).sum();
+                node.next_ready = false;
+            }
+            let c = node.edges[k].child;
+            if c == NO_CHILD || self.nodes[c as usize].terminal {
+                return;
+            }
+            at = c as usize;
+        }
     }
 
     /// Simulations run so far in this search.
@@ -719,6 +782,9 @@ impl Tree {
                 best_score = score;
                 best = Some(i);
             }
+        }
+        if let Some(m) = best.filter(|_| !self.probed.is_empty()) {
+            best = Some(self.probed_choice(m));
         }
         if self.cfg.lcb > 0.0 && max_visits > 0 {
             let se = |e: &Edge| {
@@ -954,7 +1020,7 @@ impl Tree {
             }
             let gumbels = &self.gumbels;
             let edge_idx = if node_idx == 0 && self.cfg.root_puct {
-                self.pick_puct_edge(0)
+                if self.probed.is_empty() { self.pick_puct_edge(0) } else { self.pick_probed_root() }
             } else if node_idx == 0 {
                 self.pick_root_edge(gumbels, considered_visit)
             } else if self.cfg.full_gumbel_interior {
@@ -1147,6 +1213,68 @@ impl Tree {
         best
     }
 
+    /// Value of root edge `e` with the probe's score mixed in, if it has one.
+    fn root_value_of(&self, e: &Edge) -> f32 {
+        let mean = if e.visits > 0 { e.mean } else { self.nodes[0].value };
+        match self.probed.iter().find(|p| p.0 == e.mv) {
+            Some(p) => mean + self.cfg.probe_mix * (p.1 - mean),
+            None => mean,
+        }
+    }
+
+    /// PUCT at the root over the mixed values: the same rule as
+    /// `pick_puct_edge`, except that a probed move's value is `root_value_of`.
+    fn pick_probed_root(&mut self) -> usize {
+        let plain = self.pick_puct_edge(0); // also puts the best unvisited edge first
+        let node = &self.nodes[0];
+        let c = self.cfg.cpuct * (node.edge_visits.max(1) as f32).sqrt();
+        let first = node.value - self.cfg.fpu * node.seen_prior.sqrt();
+        let n = node.seen as usize;
+        if node.edges[plain].proven == -1 {
+            return plain;
+        }
+        let (mut best, mut top) = (plain, f32::NEG_INFINITY);
+        for (i, e) in node.edges.iter().enumerate().take(n + 1) {
+            let q = if i < n { self.root_value_of(e) } else { first };
+            let s = q + c * e.pu - if self.cfg.solver && e.proven != 0 { 1e9 } else { 0.0 };
+            if s > top {
+                top = s;
+                best = i;
+            }
+        }
+        if best == n {
+            self.nodes[0].next_ready = false;
+        }
+        best
+    }
+
+    /// The probe's say in the move played: the probed move with the best mixed
+    /// value replaces the most visited one if it is better by `0.02` and has a
+    /// fair number of visits itself.
+    fn probed_choice(&self, most: usize) -> usize {
+        let edges = &self.nodes[0].edges;
+        let known = |e: &Edge| self.probed.iter().any(|p| p.0 == e.mv);
+        if !known(&edges[most]) || edges[most].proven != 0 {
+            return most;
+        }
+        let (mut best, mut top) = (most, self.root_value_of(&edges[most]) + 0.02);
+        for (i, e) in edges.iter().enumerate() {
+            if e.visits >= 32 && e.proven == 0 && known(e) && self.root_value_of(e) > top {
+                top = self.root_value_of(e);
+                best = i;
+            }
+        }
+        best
+    }
+
+    /// Record the probe's score of a root move (value for the side to move).
+    pub fn set_probed(&mut self, mv: Move, v: f32) {
+        match self.probed.iter_mut().find(|p| p.0 == mv) {
+            Some(p) => p.1 = v,
+            None => self.probed.push((mv, v)),
+        }
+    }
+
     /// mctx `qtransform_completed_by_mix_value`: per-action sigma(qhat) from
     /// the perspective of the player to move at `node_idx`.
     fn completed_scaled_qvalues(&self, node_idx: usize) -> Vec<f32> {
@@ -1291,6 +1419,12 @@ pub fn search_reuse(cfg: Config, root: &Board, history: Vec<u64>, eval: &dyn Eva
     let early = tree.cfg.early_stop && std::env::var("MCTS_EARLYSTOP").map(|v| v != "0").unwrap_or(true);
     let deadline = tree.cfg.deadline;
     let mut evals = 0u32;
+    // The probe looks in turn at the position after the current best move (is
+    // there a refutation?) and at the root (is there something better?).
+    let budget = tree.cfg.simulations as usize;
+    let probing = tree.cfg.probe_nodes > 0.0 && deadline.is_none() && budget >= 400;
+    let step = (budget / (tree.cfg.probe_count.max(1) as usize + 1)).max(1);
+    let (mut due, mut probes) = (step / 2, 0u32);
     while tree.advance() {
         if tree.wants_policy() {
             let logits = {
@@ -1306,6 +1440,46 @@ pub fn search_reuse(cfg: Config, root: &Board, history: Vec<u64>, eval: &dyn Eva
         };
         tree.supply(out);
         evals += 1;
+        if probing && tree.sims_done() >= due && probes < tree.cfg.probe_count {
+            due += step;
+            probes += 1;
+            let at = if probes % 2 == 1 { tree.main_child() } else { None }.unwrap_or(0);
+            let limit = (tree.cfg.probe_nodes * budget as f32 / tree.cfg.probe_count as f32) as u64;
+            let mut hist = tree.history.clone();
+            if at != 0 {
+                hist.push(tree.nodes[0].key);
+            }
+            thread_local!(static PROBE: std::cell::RefCell<crate::probe::Probe> = Default::default());
+            if let Some(r) = PROBE.with_borrow_mut(|p| {
+                let net = |b: &Board| (eval.quick_value(b).unwrap_or(0.0).clamp(-0.999, 0.999).atanh() * PROBE_SCALE) as i32;
+                let ev: Option<&dyn Fn(&Board) -> i32> = match tree.cfg.probe_eval {
+                    0 => None,
+                    1 => Some(&net),
+                    _ => Some(&crate::probe::material),
+                };
+                p.run(&tree.cold[at].board, &hist, limit.max(200), ev)
+            }) {
+                tree.promote(at, &r.line, tree.cfg.probe_prior);
+                if tree.cfg.probe_mix > 0.0 {
+                    let mut cp = r.score as f32;
+                    if tree.cfg.probe_eval == 2 && r.score.abs() < 20_000 {
+                        cp += tree.nodes[at].value.clamp(-0.999, 0.999).atanh() * PROBE_SCALE - crate::probe::material(&tree.cold[at].board) as f32;
+                    }
+                    let v = (cp / PROBE_SCALE).tanh();
+                    match tree.nodes[0].edges.iter().find(|e| e.child as usize == at && at != 0) {
+                        Some(e) => {
+                            let mv = e.mv;
+                            tree.set_probed(mv, -v);
+                        }
+                        None => tree.set_probed(r.line[0], v),
+                    }
+                }
+                if std::env::var("MCTS_DEBUG").is_ok() {
+                    eprintln!("  probe {} at sim {}: depth {} score {} nodes {} line {}", if at == 0 { "root" } else { "reply" }, tree.sims_done(), r.depth, r.score, r.nodes,
+                        r.line.iter().map(|&m| Board::uci(m)).collect::<Vec<_>>().join(" "));
+                }
+            }
+        }
         if evals % 16 == 0 && deadline.is_some_and(|d| Instant::now() >= d) {
             tree.stop();
             continue;
@@ -1986,6 +2160,78 @@ mod tree_rules {
         assert_eq!(t.finish().best_move.map(Board::uci).unwrap(), "a1a8");
         assert_eq!(t.nodes[0].proven, 1);
         check_solver(&t);
+    }
+
+    #[test]
+    fn promote_keeps_the_tree_consistent() {
+        let mut t = run(MID, cfg(2000), vec![], &noise(false));
+        let e = t.nodes[0].edges.iter().max_by_key(|e| e.visits).unwrap();
+        let c = e.child as usize;
+        let last = t.nodes[c].edges.iter().min_by(|a, b| a.prior.partial_cmp(&b.prior).unwrap()).unwrap().mv;
+        let before = e.prior;
+        let line = [e.mv, last];
+        t.promote(0, &line, 0.4);
+        check_counts(&t);
+        for i in [0, c] {
+            let sum: f32 = t.nodes[i].edges.iter().map(|e| e.prior).sum();
+            assert!((sum - 1.0).abs() < 1e-3, "{sum}");
+            assert!(t.nodes[i].edges.iter().all(|e| (e.pu - e.prior / (1.0 + e.visits as f32)).abs() < 1e-6));
+        }
+        let get = |t: &Tree, i: usize, m| t.nodes[i].edges.iter().find(|e| e.mv == m).unwrap().prior;
+        assert!((get(&t, 0, line[0]) - before.max(0.4)).abs() < 1e-5 && (get(&t, c, last) - 0.4).abs() < 1e-5);
+        t.finished = false;
+        t.cfg.simulations += 1000;
+        check_counts(&drive(t, &noise(false)));
+    }
+
+    #[test]
+    fn a_probed_loss_turns_the_root_away() {
+        // all moves look equal to the evaluator; one has nearly all the prior
+        let ev = Fake { value: |_: &Board| 0.0, logit: |_: &Board, m| if Board::uci(m) == "e1g1" { 5.0 } else { 0.0 }, lazy: false };
+        let t = run(MID, cfg(1000), vec![], &ev);
+        let castle = t.nodes[0].edges.iter().max_by_key(|e| e.visits).unwrap().mv;
+        assert_eq!(Board::uci(castle), "e1g1");
+        assert_eq!(t.finish().best_move, Some(castle));
+        let mut t = run(MID, cfg(1000), vec![], &ev);
+        let before = t.nodes[0].edges.iter().find(|e| e.mv == castle).unwrap().visits;
+        let other = t.nodes[0].edges.iter().find(|e| e.mv != castle).unwrap().mv;
+        t.set_probed(castle, -0.9);
+        t.set_probed(other, 0.0);
+        t.promote(0, &[other], 0.3);
+        t.finished = false;
+        t.cfg.simulations += 1000;
+        let t = drive(t, &ev);
+        check_counts(&t);
+        let after = t.nodes[0].edges.iter().find(|e| e.mv == castle).unwrap().visits;
+        assert!(after - before < 100, "{before} {after}");
+        assert_eq!(t.finish().best_move, Some(other));
+    }
+
+    /// The probe inside the driver: with a reused tree, and at a root that is
+    /// proven already, the search still ends with a legal, sensible move.
+    #[test]
+    fn probing_works_with_reuse_and_proven_roots() {
+        let ev = noise(true);
+        for pe in [0, 2] {
+            let c = Config { probe_nodes: 0.5, probe_eval: pe, ..cfg(2000) };
+            let b = Board::from_fen_plain(MID).unwrap();
+            let (r, t) = search_reuse(c.clone(), &b, vec![], &ev, None);
+            assert!(!t.probed.is_empty());
+            let (m1, key) = { let e = t.nodes[0].edges.iter().max_by_key(|e| e.visits).unwrap(); (e.mv, t.nodes[e.child as usize].key) };
+            assert!(r.best_move.is_some());
+            let t = Tree::reuse(t, c.clone(), key).unwrap();
+            assert!(t.probed.is_empty());
+            let next = b.play(m1);
+            let (r, t) = search_reuse(c.clone(), &next, vec![b.hash()], &ev, Some(t));
+            check_counts(&t);
+            assert!(next.legal_moves().contains(&r.best_move.unwrap()));
+            // mate in one: proven, played, and the next probes do no harm
+            let m = Board::from_fen_plain("6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1").unwrap();
+            let c = Config { early_stop: false, ..c };
+            let (r, t) = search_reuse(c, &m, vec![], &ev, None);
+            assert_eq!(Board::uci(r.best_move.unwrap()), "a1a8");
+            assert_eq!(t.nodes[0].proven, 1);
+        }
     }
 
     /// Graph mode: with values that depend only on the position, one node per

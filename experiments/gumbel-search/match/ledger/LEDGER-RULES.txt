@@ -1,0 +1,24 @@
+Loss ledger rules (written 22 Dec before any classification)
+Games: MCTS losses vs v2-engine, 60 from run 50977175763 and 40 from 50995571623 (p1+v1, 10+0.1).
+Judge: Stockfish as a black box; expected score (ES) for the side to move. Scan 100k nodes per position.
+Decisive move: the MCTS move with the largest ES drop in the game, among moves with ES before >= 0.25; drop re-measured at 1M nodes.
+  If the re-measured drop is < 0.10: class GRADUAL (no single decisive error).
+Good moves: ES within 0.05 of the best (top 4 by Stockfish multipv at 1M nodes). G = the good move with the highest policy prior.
+Engine: p1+v1, fresh tree, no history, B = 40,000 simulations (median of a replayed match game).
+1 NOT REPRODUCED: at B the engine plays a move losing < 0.05: the game search had less budget or another tree. Counts as budget.
+2 TOO FEW SIMULATIONS: at B it plays a bad move, at 8B (320k) a move losing < 0.05.
+Else compare its own values from searches of B on the position after the played move and after G:
+3 VALUE ERROR: own value of the played move >= own value of G.
+4 POLICY MISS: own value of G higher, and G has prior < 0.05 or < 2% of the visits at 8B.
+5 SELECTION: neither (value and policy both favour G and the search still does not play it).
+TIME: not judged, the games have no clock times.
+Tactic flag (separate from the class): v2-engine (our alpha-beta) sees G better than the played move by >= 100 cp at fixed depth d after each; smallest d in 1..10 that holds at d and d+1.
+
+Second step, for VALUE ERROR games only (written 22 Dec 10:15 UTC before running it)
+Position X after the played move. R = Stockfish's best reply (1M nodes). "Refutes" = a reply losing <= 0.10 ES against R.
+At B = 40k the search in X:
+ A SEEN: its most visited reply refutes, yet its value was too good: evaluation, not search.
+ B HIDDEN REPLY: its reply does not refute; and the own value of X-after-R (a B search there) is at least 0.15 better for the replier than its value of X:
+   it would have found the refutation had it looked. Report R's prior.
+ C DEEPER: neither: after R is on the board its value still does not show the problem.
+Alpha-beta probe: v2-engine best move in X at depths 4, 6, 8, 10: does it refute (same test), and at how many nodes.
