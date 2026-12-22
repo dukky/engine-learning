@@ -10,7 +10,9 @@
 //!   the original `(c == p ? 0 : 384) + t*64 + o(s)`.
 //! - net file: little-endian i16, feature weights [KB][768][H], feature
 //!   biases [H], output weights [B][2H] (stm half first), output biases [B];
-//!   no header.
+//!   no header. Or the compact 8-bit form of the same file (`unpack_i8`,
+//!   `scripts/net_pack.py`): feature weights as i8 << shift behind an 8-byte
+//!   header; `net/nnue.bin` is committed that way when the weights fit.
 //! - `eval = ((Σ screlu(us)·w[i] + Σ screlu(them)·w[H+i]) / QA + b) · SCALE / (QA·QB)`
 //!   with `screlu(x) = clamp(x, 0, QA)²`, integer division truncating to zero.
 //!
@@ -65,6 +67,13 @@ pub(crate) struct KingLayout {
     /// Bucket of each king square (a1 = 0, h8 = 63, perspective-relative).
     pub(crate) buckets: [u8; 64],
     pub(crate) mirror: bool,
+    /// Material experts: the king-bucket blocks repeated per piece-count
+    /// band (`(pieces - 2) * experts / 32`), one band active. 1 = off.
+    pub(crate) experts: u8,
+    /// Per-side material experts: each perspective picks its band from the
+    /// non-pawn material it faces (the opponent's), `side_band`, instead of
+    /// one band by total piece count.
+    pub(crate) per_side: bool,
 }
 
 /// Rank-major half-board (files a-d, rank 1 first) -> left-right symmetric table.
@@ -82,10 +91,10 @@ const fn mirrored(half: [u8; 32]) -> [u8; 64] {
 
 /// One bucket, no mirroring: the original 768-input net.
 #[allow(dead_code)]
-pub(crate) const LAYOUT_NONE: KingLayout = KingLayout { buckets: [0; 64], mirror: false };
+pub(crate) const LAYOUT_NONE: KingLayout = KingLayout { buckets: [0; 64], mirror: false, experts: 1, per_side: false };
 /// One bucket with horizontal mirroring (`m1`).
 #[allow(dead_code)]
-pub(crate) const LAYOUT_M1: KingLayout = KingLayout { buckets: [0; 64], mirror: true };
+pub(crate) const LAYOUT_M1: KingLayout = KingLayout { buckets: [0; 64], mirror: true, experts: 1, per_side: false };
 /// Four buckets, no mirroring (`kb4`): back rank queenside / kingside,
 /// second rank, everything further up.
 #[allow(dead_code)]
@@ -102,6 +111,8 @@ pub(crate) const LAYOUT_KB4: KingLayout = KingLayout {
         3, 3, 3, 3, 3, 3, 3, 3,
     ],
     mirror: false,
+    experts: 1,
+    per_side: false,
 };
 /// Four buckets with mirroring (`kb4m`): back rank a-b / c-d, second rank, rest.
 #[allow(dead_code)]
@@ -118,6 +129,8 @@ pub(crate) const LAYOUT_KB4M: KingLayout = KingLayout {
         3, 3, 3, 3,
     ]),
     mirror: true,
+    experts: 1,
+    per_side: false,
 };
 /// Eight buckets with mirroring (`kb8m`), the common half-board layout:
 /// every back-rank file on its own, second rank in pairs, ranks 3-4, 5-8.
@@ -135,6 +148,8 @@ pub(crate) const LAYOUT_KB8M: KingLayout = KingLayout {
         7, 7, 7, 7,
     ]),
     mirror: true,
+    experts: 1,
+    per_side: false,
 };
 
 /// Sixteen buckets with mirroring (`kb16m`): kb8m refined where kings
@@ -154,13 +169,101 @@ pub(crate) const LAYOUT_KB16M: KingLayout = KingLayout {
         15, 15, 15, 15,
     ]),
     mirror: true,
+    experts: 1,
+    per_side: false,
+};
+
+/// `kb16m` repeated for four material bands by total piece count (2-9,
+/// 10-17, 18-25, 26-32): 64 feature blocks, one band active per position.
+/// Matches `tools/nnue-trainer --king-buckets kb16m-e4`.
+#[allow(dead_code)]
+pub(crate) const LAYOUT_KB16M_E4: KingLayout = KingLayout { experts: 4, ..LAYOUT_KB16M };
+/// `kb16m` with two material bands (2-17, 18-32 pieces); `tools/nnue-trainer
+/// --king-buckets kb16m-e2`. Same row count as `kb32m`.
+#[allow(dead_code)]
+pub(crate) const LAYOUT_KB16M_E2: KingLayout = KingLayout { experts: 2, ..LAYOUT_KB16M };
+/// `kb16m` repeated for four bands of the non-pawn material each perspective
+/// faces (`side_band`): 64 blocks, and the two perspectives of a position can
+/// sit in different bands. `tools/nnue-trainer --king-buckets kb16m-s4`.
+#[allow(dead_code)]
+pub(crate) const LAYOUT_KB16M_S4: KingLayout = KingLayout { experts: 4, per_side: true, ..LAYOUT_KB16M };
+
+/// Non-pawn material of one side for the per-side bands (N = B = 3, R = 5,
+/// Q = 9); matches `SIDE_NPM` in `tools/nnue-trainer`.
+#[inline(always)]
+pub(crate) fn side_npm_value(kind: PieceType) -> u32 {
+    match kind {
+        PieceType::Knight | PieceType::Bishop => 3,
+        PieceType::Rook => 5,
+        PieceType::Queen => 9,
+        PieceType::Pawn | PieceType::King => 0,
+    }
+}
+
+/// Non-pawn material of `color` on `bb` (per-side bands).
+#[inline(always)]
+fn side_npm(bb: &PieceBBs, color: Color) -> u32 {
+    let b = &bb[color as usize];
+    3 * (b[PieceType::Knight as usize] | b[PieceType::Bishop as usize]).count_ones()
+        + 5 * b[PieceType::Rook as usize].count_ones()
+        + 9 * b[PieceType::Queen as usize].count_ones()
+}
+
+/// Lower edges of per-side bands 1..3 (faced non-pawn material); matches
+/// `SIDE_BAND_EDGES` in `tools/nnue-trainer`.
+pub(crate) const SIDE_BAND_EDGES: [u32; 3] = [7, 16, 28];
+
+/// Band (0..4) of a perspective facing `npm` non-pawn material.
+#[inline(always)]
+pub(crate) fn side_band(npm: u32) -> usize {
+    (npm >= SIDE_BAND_EDGES[0]) as usize + (npm >= SIDE_BAND_EDGES[1]) as usize + (npm >= SIDE_BAND_EDGES[2]) as usize
+}
+/// Thirty-two buckets with mirroring (`kb32m`): one per a-d half-board square.
+#[allow(dead_code)]
+#[rustfmt::skip]
+pub(crate) const LAYOUT_KB32M: KingLayout = KingLayout {
+    buckets: mirrored([
+         0,  1,  2,  3,
+         4,  5,  6,  7,
+         8,  9, 10, 11,
+        12, 13, 14, 15,
+        16, 17, 18, 19,
+        20, 21, 22, 23,
+        24, 25, 26, 27,
+        28, 29, 30, 31,
+    ]),
+    mirror: true,
+    experts: 1,
+    per_side: false,
 };
 
 /// The layout the engine runs. Switching it changes the net format (KB
 /// blocks of 768 feature rows): embed a net trained with the same layout.
-pub(crate) const KING_LAYOUT: KingLayout = LAYOUT_KB16M;
+/// Here the embedded file decides: the 38.6 MB net of Rustduck c4d48286 has
+/// plain king buckets, later ones four material experts per bucket.
+pub(crate) const KING_LAYOUT: KingLayout = if crate::EMBEDDED_NET_FILE.len() < 50_000_000 { LAYOUT_KB16M } else { LAYOUT_KB16M_S4 };
 
+/// Datagen label scale, in 1/1024: multiplies this net's search scores (net
+/// units) so training labels sit on one fixed scale across nets. Reference:
+/// the gen-15 net (main dd3eac5) = 1024; the datagen engines in the 15 Dec
+/// training mix all lie within ~4% of it. Measured per net by scoring the same
+/// 1,500 gen-15 datagen positions at 5,000 nodes and fitting the score ratio in
+/// win-probability space (18 Dec: this H1536 net 0.903). Re-measure whenever
+/// the embedded net changes. Search and eval never read it. 19 Dec: experts s4 net 0.921 -> 910.
+/// 20 Dec: that fit was wrong for labels. Scored against one fixed net (trainer `scalecheck`,
+/// slope of label on net eval, 400k records each), raw experts-net datagen reads 1.045-1.049,
+/// the gen-15 reference D2073 1.030 and the 910-scaled batches 0.929: raw labels are already
+/// on the reference scale (within 1.5%) and 910 put them 10% low (the 19 Dec game test agreed:
+/// rescaled -14 +- 10 vs raw -3 +- 10). Neutral until a label-space measurement says otherwise.
+pub(crate) const LABEL_SCALE_1024: i32 = 1024;
+
+/// Feature blocks of 768 rows: king buckets x material bands.
 pub(crate) const fn layout_buckets(l: &KingLayout) -> usize {
+    layout_king_buckets(l) * l.experts as usize
+}
+
+/// King buckets alone (one material band's blocks).
+pub(crate) const fn layout_king_buckets(l: &KingLayout) -> usize {
     let mut m = 0;
     let mut i = 0;
     while i < 64 {
@@ -180,6 +283,28 @@ pub(crate) trait Layout: Clone {
     const KB: usize = layout_buckets(&Self::L);
     /// Whether a king move can change its perspective's feature block.
     const REFRESH: bool = Self::KB > 1 || Self::L.mirror;
+    /// Material bands (1 = no experts).
+    const EXPERTS: usize = Self::L.experts as usize;
+    /// Feature offset of one material band.
+    const BAND_SPAN: usize = layout_king_buckets(&Self::L) * INPUTS;
+    /// Bands chosen per perspective by the material it faces.
+    const PER_SIDE: bool = Self::L.per_side;
+}
+
+/// Feature offset of the material band of a position with `pieces` pieces.
+#[inline(always)]
+pub(crate) fn band_base<L: Layout>(pieces: u32) -> usize {
+    if L::EXPERTS <= 1 || L::PER_SIDE {
+        return 0;
+    }
+    (pieces.saturating_sub(2) as usize * L::EXPERTS / 32).min(L::EXPERTS - 1) * L::BAND_SPAN
+}
+
+/// Feature offset of the band of a perspective facing `npm` non-pawn
+/// material (per-side layouts).
+#[inline(always)]
+pub(crate) fn side_band_base<L: Layout>(npm: u32) -> usize {
+    side_band(npm) * L::BAND_SPAN
 }
 
 #[derive(Clone, Copy)]
@@ -204,7 +329,78 @@ pub(crate) const NET_BYTES: usize = net_bytes(KB);
 // `H` is a constant (the accumulator is `[i16; H]` throughout, so the
 // kernels unroll for it); a net of another width needs `H` changed with it,
 // which `netloop.py embed` does. A mismatch fails the build, not startup.
-const _: () = assert!(crate::EMBEDDED_NET.len() == NET_BYTES, "net/nnue.bin does not match H / KING_LAYOUT / HEAD in src/nnue.rs");
+const _: () = assert!(
+    crate::EMBEDDED_NET_FILE.len() == NET_BYTES || crate::EMBEDDED_NET_FILE.len() == packed_i8_bytes(KB),
+    "net/nnue.bin does not match H / KING_LAYOUT / HEAD in src/nnue.rs"
+);
+
+/// Compact net file: `PACK_MAGIC`, one byte `shift`, three zero bytes, the
+/// feature weights as i8 (weight = byte << shift: 0 for nets trained with
+/// `--ft-clip`, 2 for i8x4 nets), then everything after the feature weights
+/// exactly as in the plain file. Half the bytes for the same weights;
+/// `scripts/net_pack.py` writes it.
+pub(crate) const PACK_MAGIC: [u8; 4] = *b"RDN8";
+const PACK_HEADER: usize = 8;
+
+/// Bytes in a compact 8-bit net file with `kb` king buckets.
+pub(crate) const fn packed_i8_bytes(kb: usize) -> usize {
+    PACK_HEADER + net_bytes(kb) - kb * INPUTS * H
+}
+
+/// `None` if `bytes` is not a compact 8-bit net; else the plain i16 file
+/// bytes, or an error for a malformed one.
+pub(crate) fn unpack_i8(bytes: &[u8]) -> Option<Result<Vec<u8>, String>> {
+    let header = pack_header(bytes)?;
+    Some((|| {
+        let (shift, kb) = header?;
+        let body = bytes.len() - PACK_HEADER;
+        let n = kb * INPUTS * H;
+        let mut out = Vec::with_capacity(net_bytes(kb));
+        for &b in &bytes[PACK_HEADER..PACK_HEADER + n] {
+            out.extend_from_slice(&(((b as i8) as i16) << shift).to_le_bytes());
+        }
+        out.extend_from_slice(&bytes[PACK_HEADER + n..PACK_HEADER + body]);
+        debug_assert_eq!(out.len(), net_bytes(kb));
+        Ok(out)
+    })())
+}
+
+/// `None` if `bytes` is not a compact 8-bit net; else its (shift, king
+/// buckets), or an error for a malformed one.
+fn pack_header(bytes: &[u8]) -> Option<Result<(u8, usize), String>> {
+    if bytes.len() < PACK_HEADER || bytes[..4] != PACK_MAGIC {
+        return None;
+    }
+    let shift = bytes[4];
+    if shift > 7 || bytes[5..8] != [0, 0, 0] {
+        return Some(Err(format!("8-bit net: bad header (shift {shift})")));
+    }
+    Some(
+        (1..=256)
+            .find(|&kb| packed_i8_bytes(kb) == bytes.len())
+            .map(|kb| (shift, kb))
+            .ok_or_else(|| format!("8-bit net is {} bytes, no king-bucket count fits (H={H})", bytes.len())),
+    )
+}
+
+/// The compact 8-bit form of a plain net file, if every feature weight is
+/// `byte << shift` for an i8 byte (shift 0 tried first, then 2).
+#[cfg(test)]
+pub(crate) fn pack_i8(plain: &[u8], kb: usize) -> Option<Vec<u8>> {
+    let n = kb * INPUTS * H;
+    let ft: Vec<i16> = plain[..2 * n].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+    for shift in [0u8, 2] {
+        let fits = ft.iter().all(|&w| w % (1 << shift) == 0 && (-128..=127).contains(&(w >> shift)));
+        if fits {
+            let mut out = PACK_MAGIC.to_vec();
+            out.extend_from_slice(&[shift, 0, 0, 0]);
+            out.extend(ft.iter().map(|&w| (w >> shift) as i8 as u8));
+            out.extend_from_slice(&plain[2 * n..]);
+            return Some(out);
+        }
+    }
+    None
+}
 
 /// A perspective's king context: feature block offset (`bucket * 768`) and
 /// the square xor (7 when mirrored).
@@ -238,7 +434,13 @@ fn board_ctx<L: Layout>(board: &Board, persp: Color) -> KingCtx {
     if !L::REFRESH {
         return KingCtx::ZERO;
     }
-    king_ctx::<L>(persp, board.king_square(persp).unwrap_or(0))
+    let k = king_ctx::<L>(persp, board.king_square(persp).unwrap_or(0));
+    let band = if L::EXPERTS > 1 && L::PER_SIDE {
+        side_band_base::<L>(side_npm(&board.bb.pieces, persp.opposite()))
+    } else {
+        band_base::<L>(board.bb.occ_all().count_ones())
+    };
+    KingCtx { base: k.base + band, ..k }
 }
 
 /// NNUE scores are clamped well inside the mate range.
@@ -314,6 +516,62 @@ impl I8Rows {
         Some(Self { lines, rows: ft_w.len() / H, stride: H })
     }
 
+    /// Rows straight from the packed file's i8 feature bytes, each stored
+    /// as `byte << shl` (exact: the caller checked it fits i8).
+    fn from_packed(bytes: &[u8], shl: u32) -> Self {
+        // SAFETY: all-zero is a valid `Line`.
+        let mut lines = unsafe { chesscore::hugemem::HugeBuf::<Line>::zeroed(bytes.len() / 64) };
+        // SAFETY: the buffer holds bytes.len() bytes.
+        let b = unsafe { std::slice::from_raw_parts_mut(lines.as_mut_ptr() as *mut i8, bytes.len()) };
+        b.iter_mut().zip(bytes).for_each(|(b, &x)| *b = (x as i8) << shl);
+        Self { lines, rows: bytes.len() / H, stride: H }
+    }
+
+    /// Turn `ROW_I8X4` rows into paired rows of block width `w` in
+    /// place: every byte + 128, in `pair_pos` order.
+    fn pair(&mut self, w: usize) {
+        debug_assert!(self.stride == H);
+        let mut old = [0i8; 64];
+        for block in self.bytes_mut().chunks_exact_mut(w) {
+            old[..w].copy_from_slice(block);
+            for (i, &b) in old[..w].iter().enumerate() {
+                block[pair_pos(w, i)] = (b as u8 ^ 0x80) as i8;
+            }
+        }
+    }
+
+    /// The rows' bytes, row-major (`rows * stride`).
+    fn bytes_mut(&mut self) -> &mut [i8] {
+        // SAFETY: rows * stride bytes were allocated.
+        unsafe { std::slice::from_raw_parts_mut(self.lines.as_mut_ptr() as *mut i8, self.rows * self.stride) }
+    }
+
+    /// The i16 weights these rows hold for `kind` (exact inverse of the
+    /// constructors).
+    fn to_i16(&self, kind: u8) -> Vec<i16> {
+        let mut w = Vec::with_capacity(self.rows * H);
+        for f in 0..self.rows {
+            let row = self.row(f);
+            match kind {
+                ROW_I8 => w.extend(row.iter().map(|&b| b as i16)),
+                ROW_I8X4 => w.extend(row.iter().map(|&b| (b as i16) << 2)),
+                ROW_PAIR32 => {
+                    w.extend((0..H).map(|i| ((row[pair_pos(32, i)] as u8 ^ 0x80) as i8 as i16) << 2));
+                }
+                _ => {
+                    // SAFETY: ROW_I10 rows are I10::BYTES long.
+                    let r = unsafe { std::slice::from_raw_parts(row.as_ptr() as *const u8, I10::BYTES) };
+                    let (hi, lo) = r.split_at(H);
+                    w.extend((0..H).map(|i| {
+                        let (byte, shift) = I10::lo_pos(i);
+                        ((hi[i] as i8 as i16) << 2) | ((lo[byte] >> shift) & 3) as i16
+                    }));
+                }
+            }
+        }
+        w
+    }
+
     /// `ROW_I10` rows (`I10`); `None` unless every `w >> 2` fits i8.
     fn new_i10(ft_w: &[i16]) -> Option<Self> {
         if !fits_i10(ft_w) {
@@ -364,6 +622,19 @@ pub(crate) const ROW_I16: u8 = 0;
 pub(crate) const ROW_I8: u8 = 2;
 pub(crate) const ROW_I8X4: u8 = 3;
 pub(crate) const ROW_I10: u8 = 4;
+/// `ROW_I8X4` weights in the layout the 256-bit x86 update kernels read
+/// fastest (`I8x4Pair`).
+pub(crate) const ROW_PAIR32: u8 = 5;
+
+/// The row kind for nets that fit `ROW_I8X4` on this CPU: the paired layout
+/// where the 256-bit fused update runs (x86 with AVX2), else plain i8x4.
+fn i8x4_auto() -> u8 {
+    #[cfg(target_arch = "x86_64")]
+    if HEAD && head::kernels::avx2() && head::kernels::pw512() == 0 {
+        return ROW_PAIR32;
+    }
+    ROW_I8X4
+}
 /// What auto picks for nets in i10 range (not i8/i8x4): i10 only where the
 /// 512-bit fused update runs (`pw512`, AMD Zen 5 by default), where the
 /// update is bound by feature-row traffic and the decode is cheap (CI
@@ -385,6 +656,7 @@ pub(crate) fn ft_kind_name(kind: u8) -> &'static str {
         ROW_I8 => "i8",
         ROW_I8X4 => "i8x4",
         ROW_I10 => "i10",
+        ROW_PAIR32 => "i8x4-pair32",
         _ => "i16",
     }
 }
@@ -394,7 +666,7 @@ fn auto_kind(ft_w: &[i16]) -> u8 {
     if fits_i8(ft_w, 0) {
         ROW_I8
     } else if fits_i8(ft_w, 2) {
-        ROW_I8X4
+        i8x4_auto()
     } else if fits_i10(ft_w) && i10_auto() == ROW_I10 {
         ROW_I10
     } else {
@@ -415,6 +687,12 @@ pub(crate) trait FtRow: Sync + 'static {
     /// `ROW_I10`: the row also carries the low 2 bits of each weight
     /// (`I10`), added after the shift.
     const LO2: bool = Self::KIND == ROW_I10;
+    /// Paired rows (`I8x4Pair`): their block width in weights, else 0.
+    const PAIR: usize = 0;
+    /// A row of zero weights (paired rows only).
+    fn zero_row() -> &'static Self {
+        unreachable!("only paired rows have a zero row")
+    }
     fn get(net: &Network, f: usize) -> &Self;
     /// Weight `i` of the row.
     fn val(&self, i: usize) -> i16;
@@ -460,6 +738,49 @@ impl FtRow for I8x4 {
     #[inline(always)]
     fn val(&self, i: usize) -> i16 {
         (self.0[i] as i16) << 2
+    }
+}
+
+/// An i8x4 row for the kernels that take feature rows in (add, sub) pairs:
+/// each byte is `w / 4 + 128` as u8, and every block of `W` weights is stored
+/// in `pair_pos` order. Interleaving the bytes of an added and a subtracted
+/// row (`unpacklo` / `unpackhi`) and one `maddubs` by (4, -4) then gives
+/// `4 * (a + 128) - 4 * (s + 128)`, the i16 weight difference, for `W`
+/// lanes in lane order: four instructions where sign-extending both rows,
+/// subtracting and shifting takes eight. The bias cancels, and
+/// |4 * 255| cannot saturate. A row without a partner is paired with weight 0
+/// (byte 128).
+#[repr(C, align(64))]
+pub(crate) struct I8x4Pair<const W: usize>([u8; H]);
+
+const _: () = assert!(std::mem::size_of::<I8x4Pair<32>>() == H);
+
+/// Byte position of weight `i` in a paired row of block width `w`:
+/// `unpacklo` takes the low 8 bytes of each 128-bit lane (weights 0..w/2 of
+/// the block), `unpackhi` the high 8 (the rest).
+#[inline(always)]
+const fn pair_pos(w: usize, i: usize) -> usize {
+    let (j, h) = (i % w, w / 2);
+    let (half, q) = (j / h, j % h);
+    i - j + q / 8 * 16 + half * 8 + q % 8
+}
+
+impl<const W: usize> FtRow for I8x4Pair<W> {
+    const KIND: u8 = ROW_PAIR32;
+    const PAIR: usize = W;
+    #[inline(always)]
+    fn get(net: &Network, f: usize) -> &Self {
+        debug_assert!(net.ft_kind == Self::KIND && net.ft8.stride == H);
+        // SAFETY: rows of stride H = size_of::<Self>() start on 64-byte
+        // `Line`s, and every byte pattern is a valid u8.
+        unsafe { &*(net.ft8.row(f) as *const [i8; H] as *const Self) }
+    }
+    #[inline(always)]
+    fn val(&self, i: usize) -> i16 {
+        (self.0[pair_pos(W, i)] as i16 - 128) << 2
+    }
+    fn zero_row() -> &'static Self {
+        const { &Self([128; H]) }
     }
 }
 
@@ -517,7 +838,9 @@ pub(crate) fn cast_rows<'a, 'b, R: FtRow, U: FtRow>(r: &'b [&'a R]) -> &'b [&'a 
 #[derive(Clone)]
 pub(crate) struct Network {
     /// Feature-major: weights of feature f are `ft_w[f*H .. (f+1)*H]`,
-    /// `kb * 768` features.
+    /// `kb * 768` features. Held only while the kernels read i16 rows
+    /// (`ft_kind == ROW_I16`); empty when `ft8` holds the weights
+    /// (`ft_i16` rebuilds them exactly), so a net is stored once.
     ft_w: AlignedI16,
     kb: usize,
     ft_b: [i16; H],
@@ -529,13 +852,14 @@ pub(crate) struct Network {
     small_out: bool,
     /// `HEAD`: the deeper head (None otherwise).
     head: Option<Box<head::HeadNet>>,
-    /// The feature weights as i8 rows: filled at load when every weight
-    /// fits i8 (nets trained with `--ft-clip`), else empty unless `FtStore`
-    /// asks for it. `ft_w` is kept, for switching back.
+    /// The feature weights as narrow rows: filled at load when every
+    /// weight fits (`auto_kind`), else empty unless `FtStore` asks for it.
     ft8: I8Rows,
-    /// Which rows the update kernels read: `ROW_I16` (`ft_w`) or `ROW_I8`
-    /// (`ft8`).
+    /// Which rows the update kernels read: `ROW_I16` (`ft_w`) or a narrow
+    /// kind (`ft8`).
     ft_kind: u8,
+    /// `auto_kind` of the feature weights, found at load.
+    auto: u8,
 }
 
 #[path = "nnue_layout.rs"]
@@ -545,7 +869,7 @@ impl Network {
     /// Only the built-in net uses the calibrated order. External files
     /// and trainer round trips retain their original order.
     pub(crate) fn embedded() -> Self {
-        Self::decode(crate::EMBEDDED_NET, KB, HEAD && H == 2 * layout::ORDER.len())
+        Self::decode(crate::EMBEDDED_NET_FILE, KB, HEAD && H == 2 * layout::ORDER.len())
             .expect("embedded NNUE net")
     }
 
@@ -559,15 +883,30 @@ impl Network {
     }
 
     fn decode(bytes: &[u8], kb: usize, reorder: bool) -> Result<Self, String> {
-        if bytes.len() != net_bytes(kb) {
-            return Err(format!(
-                "net is {} bytes, expected {} (H={H}, {kb} king bucket(s), {BUCKETS} output bucket(s))",
-                bytes.len(),
-                net_bytes(kb)
-            ));
-        }
-        let mut words = bytes.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]));
-        let mut ft_w: Vec<i16> = words.by_ref().take(kb * INPUTS * H).collect();
+        let n = kb * INPUTS * H;
+        // A compact 8-bit file with shift 0 or 2 becomes narrow rows straight
+        // from its bytes (no i16 copy of the feature weights is ever made);
+        // other shifts go through the plain i16 file.
+        let packed = match pack_header(bytes).transpose()? {
+            Some((shift @ (0 | 2), pkb)) if pkb == kb => Some(shift),
+            _ => None,
+        };
+        let unpacked = if packed.is_some() { None } else { unpack_i8(bytes).transpose()? };
+        let (ft_src, tail): (&[u8], &[u8]) = match packed {
+            Some(_) => (&bytes[PACK_HEADER..PACK_HEADER + n], &bytes[PACK_HEADER + n..]),
+            None => {
+                let bytes = unpacked.as_deref().unwrap_or(bytes);
+                if bytes.len() != net_bytes(kb) {
+                    return Err(format!(
+                        "net is {} bytes, expected {} (H={H}, {kb} king bucket(s), {BUCKETS} output bucket(s))",
+                        bytes.len(),
+                        net_bytes(kb)
+                    ));
+                }
+                bytes.split_at(2 * n)
+            }
+        };
+        let mut words = tail.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]));
         let mut ft_b = [0i16; H];
         for v in ft_b.iter_mut() {
             *v = words.next().unwrap();
@@ -578,11 +917,40 @@ impl Network {
             *v = words.next().unwrap();
         }
         if reorder {
-            layout::reorder(&mut ft_w);
             layout::reorder(&mut ft_b);
             layout::reorder(&mut out_w);
         }
-        let mut net = Self::from_parts(ft_w, ft_b, out_w, out_b);
+        let mut net = match packed {
+            Some(shift) => {
+                // auto_kind of the weights `byte << shift`: i8 when they all
+                // fit [-128, 127] (always for shift 0), else i8x4 (the bytes).
+                let wide = shift == 2 && !ft_src.iter().all(|&b| (-32..=31).contains(&(b as i8)));
+                let (kind, shl) = if wide { (i8x4_auto(), 0) } else { (ROW_I8, shift as u32) };
+                let mut ft8 = I8Rows::from_packed(ft_src, shl);
+                if reorder {
+                    layout::reorder(ft8.bytes_mut());
+                }
+                if kind == ROW_PAIR32 {
+                    ft8.pair(32);
+                }
+                let mut net = Self::from_parts_kb(AlignedI16::new(&[]), kb, ft_b, out_w, out_b);
+                (net.ft8, net.ft_kind, net.auto) = (ft8, kind, kind);
+                net
+            }
+            None => {
+                let mut ft_w: Vec<i16> = ft_src.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+                if reorder {
+                    layout::reorder(&mut ft_w);
+                }
+                // FtStore auto: narrow rows when every feature weight fits
+                // (exact, fewer bytes per row); other nets keep the i16 kernels.
+                let mut net = Self::from_parts(ft_w, ft_b, out_w, out_b);
+                if net.auto != ROW_I16 {
+                    net = net.with_ft_kind(net.auto)?;
+                }
+                net
+            }
+        };
         if HEAD {
             let mut raw: Vec<_> = words.collect();
             if reorder {
@@ -592,29 +960,26 @@ impl Network {
             }
             net.head = Some(Box::new(head::HeadNet::from_words(raw)));
         }
-        // FtStore auto: i8 rows when every feature weight fits (exact, half
-        // the bytes per row); other nets keep the original i16 kernels.
-        let kind = auto_kind(&net.ft_w);
-        if kind != ROW_I16 {
-            net.ft8 = match kind {
-                ROW_I10 => I8Rows::new_i10(&net.ft_w),
-                _ => I8Rows::new(&net.ft_w, if kind == ROW_I8X4 { 2 } else { 0 }),
-            }
-            .unwrap();
-            net.ft_kind = kind;
-        }
         Ok(net)
     }
 
     fn from_parts(ft_w: Vec<i16>, ft_b: [i16; H], out_w: Vec<i16>, out_b: [i16; BUCKETS]) -> Self {
         assert!(!ft_w.is_empty() && ft_w.len() % (INPUTS * H) == 0);
-        assert_eq!(out_w.len(), BUCKETS * 2 * H);
         let kb = ft_w.len() / (INPUTS * H);
+        let auto = auto_kind(&ft_w);
+        let mut net = Self::from_parts_kb(AlignedI16::new(&ft_w), kb, ft_b, out_w, out_b);
+        net.auto = auto;
+        net
+    }
+
+    /// The net with i16 feature weights `ft_w` (empty: the caller fills `ft8`).
+    fn from_parts_kb(ft_w: AlignedI16, kb: usize, ft_b: [i16; H], out_w: Vec<i16>, out_b: [i16; BUCKETS]) -> Self {
+        assert_eq!(out_w.len(), BUCKETS * 2 * H);
         let small_out = out_w.iter().all(|w| (-127..=127).contains(w));
         // HEAD: a zero head (output 0) until the caller supplies one.
         let head = HEAD.then(|| Box::new(head::HeadNet::from_words(vec![0; head::HEAD_WORDS])));
         Self {
-            ft_w: AlignedI16::new(&ft_w),
+            ft_w,
             kb,
             ft_b,
             out_w: AlignedI16::new(&out_w),
@@ -623,6 +988,16 @@ impl Network {
             head,
             ft8: I8Rows::empty(),
             ft_kind: ROW_I16,
+            auto: ROW_I16,
+        }
+    }
+
+    /// The feature weights as i16, whichever storage holds them (exact).
+    fn ft_i16(&self) -> std::borrow::Cow<'_, [i16]> {
+        if self.ft_kind == ROW_I16 {
+            std::borrow::Cow::Borrowed(&self.ft_w)
+        } else {
+            std::borrow::Cow::Owned(self.ft8.to_i16(self.ft_kind))
         }
     }
 
@@ -637,7 +1012,8 @@ impl Network {
     /// exact kind (`auto_kind`).
     pub(crate) fn ft_kind_for(&self, store: u8) -> u8 {
         match store {
-            FT_AUTO => auto_kind(&self.ft_w),
+            FT_AUTO if self.ft_kind == ROW_I16 => auto_kind(&self.ft_w),
+            FT_AUTO => self.auto,
             k => k,
         }
     }
@@ -646,23 +1022,45 @@ impl Network {
     /// a weight does not fit (8 bits for `ROW_I8`). Evaluation is
     /// identical for every kind.
     pub(crate) fn with_ft_kind(&self, kind: u8) -> Result<Self, String> {
-        let mut n = self.clone();
-        (n.ft8, n.ft_kind) = (I8Rows::empty(), kind);
-        match kind {
-            ROW_I8 => n.ft8 = I8Rows::new(&self.ft_w, 0).ok_or("a feature weight is outside [-128, 127]")?,
-            ROW_I8X4 => {
-                n.ft8 = I8Rows::new(&self.ft_w, 2).ok_or("a feature weight is not a multiple of 4 in [-512, 508]")?
-            }
-            ROW_I10 => n.ft8 = I8Rows::new_i10(&self.ft_w).ok_or("a feature weight is outside [-512, 511]")?,
-            _ => n.ft_kind = ROW_I16,
+        let w = self.ft_i16();
+        let mut ft8 = match kind {
+            ROW_I8 => I8Rows::new(&w, 0).ok_or("a feature weight is outside [-128, 127]")?,
+            ROW_I8X4 | ROW_PAIR32 => I8Rows::new(&w, 2).ok_or("a feature weight is not a multiple of 4 in [-512, 508]")?,
+            ROW_I10 => I8Rows::new_i10(&w).ok_or("a feature weight is outside [-512, 511]")?,
+            _ => I8Rows::empty(),
+        };
+        if kind == ROW_PAIR32 {
+            ft8.pair(32);
         }
+        let narrow = ft8.rows > 0;
+        let ft_w = if narrow { AlignedI16::new(&[]) } else { AlignedI16::new(&w) };
+        drop(w);
+        let mut n = Self { ft_w, ft8: I8Rows::empty(), ..self.clone_without_ft() };
+        (n.ft8, n.ft_kind) = (ft8, if narrow { kind } else { ROW_I16 });
         Ok(n)
+    }
+
+    /// A copy with empty feature storage (the caller fills it), so a kind
+    /// switch never holds two copies of the big tables.
+    fn clone_without_ft(&self) -> Self {
+        Self {
+            ft_w: AlignedI16::new(&[]),
+            kb: self.kb,
+            ft_b: self.ft_b,
+            out_w: self.out_w.clone(),
+            out_b: self.out_b,
+            small_out: self.small_out,
+            head: self.head.clone(),
+            ft8: I8Rows::empty(),
+            ft_kind: self.ft_kind,
+            auto: self.auto,
+        }
     }
 
     /// Bytes of the feature weights the update kernels read.
     pub(crate) fn ft_bytes(&self) -> usize {
         match self.ft_kind {
-            ROW_I8 | ROW_I8X4 | ROW_I10 => self.ft8.rows * self.ft8.stride,
+            ROW_I8 | ROW_I8X4 | ROW_I10 | ROW_PAIR32 => self.ft8.rows * self.ft8.stride,
             _ => self.ft_w.len() * 2,
         }
     }
@@ -675,7 +1073,8 @@ impl Network {
     #[cfg(test)]
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(net_bytes(self.kb));
-        let all = self.ft_w.iter().chain(self.ft_b.iter()).chain(self.out_w.iter());
+        let ft = self.ft_i16();
+        let all = ft.iter().chain(self.ft_b.iter()).chain(self.out_w.iter());
         let head = self.head.as_ref().map(|h| h.words()).unwrap_or(&[]);
         for w in all.chain(self.out_b.iter()).chain(head.iter()) {
             out.extend_from_slice(&w.to_le_bytes());
@@ -754,6 +1153,7 @@ impl Accumulator {
             ROW_I8 => Self::refresh_t::<L, [i8; H]>(net, board),
             ROW_I8X4 => Self::refresh_t::<L, I8x4>(net, board),
             ROW_I10 => Self::refresh_t::<L, I10>(net, board),
+            ROW_PAIR32 => Self::refresh_t::<L, I8x4Pair<32>>(net, board),
             _ => Self::refresh_t::<L, [i16; H]>(net, board),
         }
     }
@@ -840,6 +1240,78 @@ fn refresh_cached<R: FtRow>(net: &Network, e: &mut CacheEntry, persp: Color, k: 
     e.bb = *bb;
 }
 
+/// The rows that turn `old` into `new` for perspective `persp` in king
+/// context `k`: (rows to add, how many, rows to subtract, how many).
+/// Piece kinds are read from four bit planes over the changed squares, so
+/// the only data-dependent branches are the ends of the two loops.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn diff_rows<'a, R: FtRow>(net: &'a Network, persp: Color, k: KingCtx, new: &PieceBBs, old: &PieceBBs) -> ([&'a R; 64], usize, [&'a R; 64], usize) {
+    let (mut a, mut s) = (0u64, 0u64);
+    let mut plane = [[0u64; 4]; 2]; // [add/sub][bit of side * 6 + kind]
+    for side in 0..2 {
+        let c = side ^ persp as usize;
+        for t in 0..6 {
+            let (add, sub) = (new[c][t] & !old[c][t], old[c][t] & !new[c][t]);
+            a |= add;
+            s |= sub;
+            for bit in 0..4 {
+                if (side * 6 + t) >> bit & 1 != 0 {
+                    plane[0][bit] |= add;
+                    plane[1][bit] |= sub;
+                }
+            }
+        }
+    }
+    let flip = k.flip as usize ^ if persp == Color::White { 0 } else { 56 };
+    let first = R::get(net, 0);
+    let mut rows = [[first; 64]; 2];
+    let mut n = [0usize; 2];
+    for (x, mut m) in [a, s].into_iter().enumerate() {
+        while m != 0 {
+            let sq = m.trailing_zeros() as usize;
+            let code: usize = (0..4).map(|bit| ((plane[x][bit] >> sq & 1) as usize) << bit).sum();
+            rows[x][n[x]] = R::get(net, k.base + code * 64 + (sq ^ flip));
+            n[x] += 1;
+            m &= m - 1;
+        }
+    }
+    (rows[0], n[0], rows[1], n[1])
+}
+
+/// `refresh_cached` by the one-pass x86 kernel; with `act` also the head's
+/// L1 input and (`EVAL`) output sum of the result. `None` (nothing done)
+/// when the row type or the CPU has no such kernel.
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn refresh_fused<const EVAL: bool, R: FtRow>(
+    net: &Network,
+    e: &mut CacheEntry,
+    persp: Color,
+    k: KingCtx,
+    bb: &PieceBBs,
+    out: &mut [i16; H],
+    w: &[i16; H],
+    half: usize,
+    act: Option<&mut head::Scratch>,
+) -> Option<i64> {
+    let (adds, na, subs, ns) = diff_rows::<R>(net, persp, k, bb, &e.bb);
+    let (adds, subs) = (&adds[..na], &subs[..ns]);
+    let sum = if let Some(a) = act {
+        let hx = head::CHUNKS * 2;
+        let x = &mut a.x.0[half * hx..(half + 1) * hx];
+        let (sum, n) = head::kernels::refresh_pw_t::<EVAL, true, R>(&mut e.acc, out, adds, subs, w, x, half * hx / 4, &mut a.nnz, a.n)?;
+        a.n = n;
+        sum
+    } else {
+        head::kernels::refresh_pw_t::<false, false, R>(&mut e.acc, out, adds, subs, w, &mut [], 0, &mut [0; head::NNZ_BUF], 0)?;
+        if EVAL { simd::screlu_dot(out, w) } else { 0 }
+    };
+    e.bb = *bb;
+    Some(sum)
+}
+
 /// Feature changes of one move: at most two additions and two removals
 /// (castling: king + rook; capture-promotion: pawn + victim removed).
 #[derive(Clone, Copy, Default)]
@@ -863,8 +1335,14 @@ impl Delta {
     }
 }
 
-fn move_delta(board: &Board, mv: Move) -> Delta {
-    let mut d = Delta::default();
+/// Writes `mv`'s feature delta into `d`, in place. A delta built on the stack
+/// and then copied is read back with one wide load right after its narrow
+/// field writes, which the CPU cannot forward from its store buffer: the load
+/// waits until those stores have reached the cache.
+#[inline(always)]
+fn move_delta(board: &Board, mv: Move, d: &mut Delta) {
+    d.n_add = 0;
+    d.n_sub = 0;
     let moving = board.squares[mv.from() as usize].expect("nnue: no piece on from square");
     let mut placed = moving;
     if let Some(promo) = mv.promotion() {
@@ -894,27 +1372,25 @@ fn move_delta(board: &Board, mv: Move) -> Delta {
             d.add(rt, rook);
         }
     }
-    d
 }
 
-/// Piece bitboards after `d` is applied to `board`.
-fn bb_after(board: &Board, d: &Delta) -> PieceBBs {
-    let mut bb = board.bb.pieces;
+/// Piece bitboards after `d` is applied to `board`, written in place (see
+/// `move_delta`).
+fn bb_after(board: &Board, d: &Delta, bb: &mut PieceBBs) {
+    *bb = board.bb.pieces;
     for &(sq, p) in d.sub[..d.n_sub].iter().chain(d.add[..d.n_add].iter()) {
         let p = p.unwrap();
         bb[p.color as usize][p.kind as usize] ^= 1u64 << sq;
     }
-    bb
 }
 
 /// One ply of the accumulator stack: the move's feature delta from the
-/// entry below, and the accumulator it yields once materialised. With king
+/// entry below (its accumulator lives in `NnueState::accs`). With king
 /// buckets (`L::REFRESH`) also each perspective's king context after the
 /// move and whether it needs a refresh; `bb` (the post-move pieces) is only
 /// written when one does.
 #[derive(Clone, Copy)]
 struct Slot {
-    acc: Accumulator,
     delta: Delta,
     ctx: [KingCtx; 2],
     refresh: [bool; 2],
@@ -923,7 +1399,6 @@ struct Slot {
 
 impl Slot {
     const EMPTY: Self = Self {
-        acc: Accumulator::ZERO,
         delta: Delta::EMPTY,
         ctx: [KingCtx::ZERO; 2],
         refresh: [false; 2],
@@ -941,10 +1416,14 @@ impl Slot {
 /// are identical to eager updating: the same wrapping adds in the same chain.
 pub(crate) struct NnueState<L: Layout = Active> {
     net: Arc<Network>,
-    /// `stack[..=computed]` hold valid accumulators for the current line;
+    /// `accs[..=computed]` hold valid accumulators for the current line;
     /// `computed <= top` always. Behind a RefCell so `evaluate(&self)` can
     /// fill in the pending entries.
     stack: RefCell<Vec<Slot>>,
+    /// The accumulator of each ply of `stack`, kept apart so the small
+    /// per-ply records that `push_move` writes on every move stay dense
+    /// (and cache-resident) instead of one per 6 KB accumulator.
+    accs: RefCell<Vec<Accumulator>>,
     computed: Cell<usize>,
     top: usize,
     /// Finny table, `[perspective][bucket * 2 + mirrored]`; empty unless
@@ -964,9 +1443,14 @@ impl<L: Layout> Clone for NnueState<L> {
         let base = self.computed.get();
         let src = self.stack.borrow();
         let v: Vec<Slot> = src[base..=self.top].to_vec();
+        // only the first accumulator is computed; the others are room for the rest
+        let mut accs = Vec::with_capacity(v.len() + 1);
+        accs.push(self.accs.borrow()[base]);
+        accs.resize(v.len(), Accumulator::ZERO);
         NnueState {
             net: self.net.clone(),
             stack: RefCell::new(v),
+            accs: RefCell::new(accs),
             computed: Cell::new(0),
             top: self.top - base,
             cache: Rc::clone(&self.cache),
@@ -993,9 +1477,12 @@ impl<L: Layout> NnueState<L> {
         };
         let mut v = Vec::with_capacity(256);
         v.push(Slot::EMPTY);
+        let mut a = Vec::with_capacity(256);
+        a.push(Accumulator::ZERO);
         let mut s = Self {
             net,
             stack: RefCell::new(v),
+            accs: RefCell::new(a),
             computed: Cell::new(0),
             top: 0,
             cache: Rc::new(RefCell::new(cache)),
@@ -1005,32 +1492,41 @@ impl<L: Layout> NnueState<L> {
         s
     }
 
-    /// Rebuild through the Finny table (diff against the cached accumulator of
-    /// each perspective's king context) and reset the stack to one entry.
-    /// Exact like `refresh`; much cheaper for a stream of similar positions.
-    pub(crate) fn refresh_finny(&mut self, board: &Board) {
-        if !L::REFRESH {
-            return self.refresh(board);
+    /// Become `board` through the Finny table (diff against the cached
+    /// accumulator of each perspective's king context), reset the stack to
+    /// one entry and evaluate: `refresh` + `evaluate`, exactly, in one pass
+    /// over the lanes. Much cheaper for a stream of similar positions.
+    pub(crate) fn evaluate_board(&mut self, board: &Board) -> i32 {
+        let (stm, pieces) = (board.side_to_move, board.bb.occ_all().count_ones());
+        if !(L::REFRESH && HEAD && self.net.small_out) {
+            self.refresh(board);
+            return self.evaluate(stm, pieces);
         }
         self.top = 0;
         self.computed.set(0);
-        let bb = board.bb.pieces;
-        let ctx = [board_ctx::<L>(board, Color::White), board_ctx::<L>(board, Color::Black)];
-        let net = &self.net;
-        let mut c = self.cache.borrow_mut();
-        let stack = self.stack.get_mut();
-        for (pi, persp) in [Color::White, Color::Black].into_iter().enumerate() {
-            let k = ctx[pi];
-            let e = &mut c[pi * 2 * L::KB + k.slot()];
-            let out = &mut stack[0].acc.v[pi];
-            match net.ft_kind() {
-                ROW_I8 => refresh_cached::<[i8; H]>(net, e, persp, k, &bb, out),
-                ROW_I8X4 => refresh_cached::<I8x4>(net, e, persp, k, &bb, out),
-                ROW_I10 => refresh_cached::<I10>(net, e, persp, k, &bb, out),
-                _ => refresh_cached::<[i16; H]>(net, e, persp, k, &bb, out),
-            }
+        let m = &mut self.stack.get_mut()[0];
+        m.ctx = [board_ctx::<L>(board, Color::White), board_ctx::<L>(board, Color::Black)];
+        m.refresh = [true; 2];
+        m.bb = board.bb.pieces;
+        let accs = self.accs.get_mut();
+        if accs.len() < 2 {
+            accs.push(Accumulator::ZERO);
         }
-        stack[0].ctx = ctx;
+        // the source accumulator is not read when both sides refresh
+        let (acc, src) = accs.split_at_mut(1);
+        let mut dst = Dst { m, acc: &mut acc[0] };
+        let net = &*self.net;
+        let b = bucket(pieces);
+        head::with_scratch(|sc| {
+            sc.n = 0;
+            let sum = if head::SKIP {
+                apply_delta_with::<L, false>(net, &src[0], &mut dst, &self.cache, stm, b, Some(&mut *sc))
+            } else {
+                apply_delta_with::<L, true>(net, &src[0], &mut dst, &self.cache, stm, b, Some(&mut *sc))
+            };
+            let h = net.head.as_ref().expect("HEAD net without head").forward_scratch(b, sc);
+            head::finish(net.out_b[b], sum, h, EVAL_LIMIT)
+        })
     }
 
     /// Rebuild from scratch and reset the stack to one entry.
@@ -1038,7 +1534,7 @@ impl<L: Layout> NnueState<L> {
         self.top = 0;
         self.computed.set(0);
         let stack = self.stack.get_mut();
-        stack[0].acc = Accumulator::refresh_with::<L>(&self.net, board);
+        self.accs.get_mut()[0] = Accumulator::refresh_with::<L>(&self.net, board);
         if L::REFRESH {
             stack[0].ctx = [board_ctx::<L>(board, Color::White), board_ctx::<L>(board, Color::Black)];
         }
@@ -1048,33 +1544,80 @@ impl<L: Layout> NnueState<L> {
     #[cfg(test)]
     pub(crate) fn current(&self) -> Accumulator {
         self.materialise();
-        self.stack.borrow()[self.top].acc
+        self.accs.borrow()[self.top]
     }
 
     /// Called by `make_move` before the board changes.
     #[inline]
     pub(crate) fn push_move(&mut self, board: &Board, mv: Move) {
-        let delta = move_delta(board, mv);
         let stack = self.stack.get_mut();
         self.top += 1;
         if self.top == stack.len() {
-            stack.push(Slot { delta, ..Slot::EMPTY });
-        } else {
-            stack[self.top].delta = delta;
+            stack.push(Slot::EMPTY);
+            self.accs.get_mut().push(Accumulator::ZERO);
         }
+        let (below, above) = stack.split_at_mut(self.top);
+        let slot = &mut above[0];
+        move_delta(board, mv, &mut slot.delta);
         if L::REFRESH {
-            let prev = stack[self.top - 1].ctx;
-            let slot = &mut stack[self.top];
+            let delta = &slot.delta;
+            let prev = below[self.top - 1].ctx;
             slot.ctx = prev;
             slot.refresh = [false; 2];
             let moving = delta.sub[0].1.unwrap();
+            // Material experts: a capture can move the position into another
+            // band, which changes both perspectives' feature blocks.
+            let band = if L::EXPERTS > 1 && L::PER_SIDE {
+                // Per-side experts: a perspective's band follows the
+                // non-pawn material it faces, which changes on a capture of
+                // the opponent's piece or the opponent's promotion; only
+                // that perspective is refreshed.
+                let mut d = [0i32; 2];
+                for &(_, p) in delta.add[..delta.n_add].iter() {
+                    let p = p.unwrap();
+                    d[p.color as usize] += side_npm_value(p.kind) as i32;
+                }
+                for &(_, p) in delta.sub[..delta.n_sub].iter() {
+                    let p = p.unwrap();
+                    d[p.color as usize] -= side_npm_value(p.kind) as i32;
+                }
+                let mut band = [prev[0].base / L::BAND_SPAN * L::BAND_SPAN, prev[1].base / L::BAND_SPAN * L::BAND_SPAN];
+                for (pi, faced) in [(0, Color::Black), (1, Color::White)] {
+                    if d[faced as usize] == 0 {
+                        continue;
+                    }
+                    let after = (side_npm(&board.bb.pieces, faced) as i32 + d[faced as usize]) as u32;
+                    let b = side_band_base::<L>(after);
+                    if b != band[pi] {
+                        band[pi] = b;
+                        slot.ctx[pi] = KingCtx { base: b + prev[pi].base % L::BAND_SPAN, ..prev[pi] };
+                        slot.refresh[pi] = true;
+                        bb_after(board, delta, &mut slot.bb);
+                    }
+                }
+                band
+            } else if L::EXPERTS > 1 {
+                let after = board.bb.occ_all().count_ones() + delta.n_add as u32 - delta.n_sub as u32;
+                let band = band_base::<L>(after);
+                if band != prev[0].base / L::BAND_SPAN * L::BAND_SPAN {
+                    for (pi, k) in prev.iter().enumerate() {
+                        slot.ctx[pi] = KingCtx { base: band + k.base % L::BAND_SPAN, ..*k };
+                        slot.refresh[pi] = true;
+                    }
+                    bb_after(board, delta, &mut slot.bb);
+                }
+                [band; 2]
+            } else {
+                [0; 2]
+            };
             if moving.kind == PieceType::King {
                 let pi = moving.color as usize;
                 let k = king_ctx::<L>(moving.color, mv.to());
-                if k != prev[pi] {
+                let k = KingCtx { base: k.base + band[pi], ..k };
+                if k != slot.ctx[pi] {
                     slot.ctx[pi] = k;
                     slot.refresh[pi] = true;
-                    slot.bb = bb_after(board, &delta);
+                    bb_after(board, delta, &mut slot.bb);
                 }
             }
         }
@@ -1090,7 +1633,7 @@ impl<L: Layout> NnueState<L> {
         let stack = self.stack.borrow();
         let slot = &stack[self.top];
         let net = &*self.net;
-        let d = slot.delta;
+        let d = &slot.delta;
         for (pi, persp) in [Color::White, Color::Black].into_iter().enumerate() {
             if L::REFRESH && slot.refresh[pi] {
                 continue;
@@ -1099,7 +1642,7 @@ impl<L: Layout> NnueState<L> {
             for &(sq, p) in d.add[..d.n_add].iter().chain(d.sub[..d.n_sub].iter()) {
                 let f = feature(persp, p.unwrap(), sq, k);
                 match net.ft_kind() {
-                    ROW_I8 | ROW_I8X4 => prefetch_row(<[i8; H] as FtRow>::get(net, f)),
+                    ROW_I8 | ROW_I8X4 | ROW_PAIR32 => prefetch_row(<[i8; H] as FtRow>::get(net, f)),
                     ROW_I10 => prefetch_row(I10::get(net, f)),
                     _ => prefetch_row(net.row(f)),
                 }
@@ -1129,11 +1672,12 @@ impl<L: Layout> NnueState<L> {
         if k >= target {
             return;
         }
-        let mut stack = self.stack.borrow_mut();
+        let stack = self.stack.borrow();
+        let mut accs = self.accs.borrow_mut();
         let net = &*self.net;
         while k < target {
-            let (lo, hi) = stack.split_at_mut(k + 1);
-            apply_delta::<L>(net, &lo[k].acc, &mut hi[0], &self.cache);
+            let (lo, hi) = accs.split_at_mut(k + 1);
+            apply_delta::<L>(net, &lo[k], &mut Dst { m: &stack[k + 1], acc: &mut hi[0] }, &self.cache);
             k += 1;
         }
         self.computed.set(k);
@@ -1151,37 +1695,45 @@ impl<L: Layout> NnueState<L> {
             self.materialise_to(self.top - 1);
             let k = self.top - 1;
             let b = bucket(pieces);
-            let mut stack = self.stack.borrow_mut();
-            let (lo, hi) = stack.split_at_mut(self.top);
+            let stack = self.stack.borrow();
+            let mut accs = self.accs.borrow_mut();
+            let (lo, hi) = accs.split_at_mut(self.top);
+            let mut dst = Dst { m: &stack[self.top], acc: &mut hi[0] };
             if HEAD {
                 // The update also writes the head's L1 input (and, unless
                 // SKIP, the linear output sum) in the same pass.
                 return head::with_scratch(|sc| {
                     sc.n = 0;
                     let sum = if head::SKIP {
-                        apply_delta_with::<L, false>(net, &lo[k].acc, &mut hi[0], &self.cache, stm, b, Some(&mut *sc))
+                        apply_delta_with::<L, false>(net, &lo[k], &mut dst, &self.cache, stm, b, Some(&mut *sc))
                     } else {
-                        apply_delta_with::<L, true>(net, &lo[k].acc, &mut hi[0], &self.cache, stm, b, Some(&mut *sc))
+                        apply_delta_with::<L, true>(net, &lo[k], &mut dst, &self.cache, stm, b, Some(&mut *sc))
                     };
                     self.computed.set(self.top);
                     let h = net.head.as_ref().expect("HEAD net without head").forward_scratch(b, sc);
                     head::finish(net.out_b[b], sum, h, EVAL_LIMIT)
                 });
             }
-            let sum = apply_delta_with::<L, true>(net, &lo[k].acc, &mut hi[0], &self.cache, stm, b, None);
+            let sum = apply_delta_with::<L, true>(net, &lo[k], &mut dst, &self.cache, stm, b, None);
             self.computed.set(self.top);
             return finish(net, b, sum);
         }
         self.materialise();
-        let stack = self.stack.borrow();
-        evaluate_acc(net, &stack[self.top].acc, stm, pieces)
+        let accs = self.accs.borrow();
+        evaluate_acc(net, &accs[self.top], stm, pieces)
     }
+}
+
+/// Where a pending ply's update reads its record and writes its accumulator.
+struct Dst<'a> {
+    m: &'a Slot,
+    acc: &'a mut Accumulator,
 }
 
 /// `dst.acc = src + dst.delta`, both perspectives in one copy-and-update
 /// pass; a perspective marked for refresh is rebuilt from the finny table.
 #[inline(always)]
-fn apply_delta<L: Layout>(net: &Network, src: &Accumulator, dst: &mut Slot, cache: &RefCell<Vec<CacheEntry>>) {
+fn apply_delta<L: Layout>(net: &Network, src: &Accumulator, dst: &mut Dst, cache: &RefCell<Vec<CacheEntry>>) {
     apply_delta_with::<L, false>(net, src, dst, cache, Color::White, 0, None);
 }
 
@@ -1194,7 +1746,7 @@ fn apply_delta<L: Layout>(net: &Network, src: &Accumulator, dst: &mut Slot, cach
 fn apply_delta_with<L: Layout, const EVAL: bool>(
     net: &Network,
     src: &Accumulator,
-    dst: &mut Slot,
+    dst: &mut Dst,
     cache: &RefCell<Vec<CacheEntry>>,
     stm: Color,
     b: usize,
@@ -1204,6 +1756,7 @@ fn apply_delta_with<L: Layout, const EVAL: bool>(
         ROW_I16 => apply_delta_t::<L, EVAL, [i16; H]>(net, src, dst, cache, stm, b, act),
         ROW_I8 => apply_delta_i8::<L, EVAL>(net, src, dst, cache, stm, b, act),
         ROW_I10 => apply_delta_i10::<L, EVAL>(net, src, dst, cache, stm, b, act),
+        ROW_PAIR32 => apply_delta_pair::<L, EVAL>(net, src, dst, cache, stm, b, act),
         _ => apply_delta_i8x4::<L, EVAL>(net, src, dst, cache, stm, b, act),
     }
 }
@@ -1213,7 +1766,7 @@ fn apply_delta_with<L: Layout, const EVAL: bool>(
 fn apply_delta_i10<L: Layout, const EVAL: bool>(
     net: &Network,
     src: &Accumulator,
-    dst: &mut Slot,
+    dst: &mut Dst,
     cache: &RefCell<Vec<CacheEntry>>,
     stm: Color,
     b: usize,
@@ -1222,12 +1775,26 @@ fn apply_delta_i10<L: Layout, const EVAL: bool>(
     apply_delta_t::<L, EVAL, I10>(net, src, dst, cache, stm, b, act)
 }
 
+/// The paired-row instance, out of line like `apply_delta_i8`.
+#[inline(never)]
+fn apply_delta_pair<L: Layout, const EVAL: bool>(
+    net: &Network,
+    src: &Accumulator,
+    dst: &mut Dst,
+    cache: &RefCell<Vec<CacheEntry>>,
+    stm: Color,
+    b: usize,
+    act: Option<&mut head::Scratch>,
+) -> i64 {
+    apply_delta_t::<L, EVAL, I8x4Pair<32>>(net, src, dst, cache, stm, b, act)
+}
+
 /// The i8x4-row instance, out of line like `apply_delta_i8`.
 #[inline(never)]
 fn apply_delta_i8x4<L: Layout, const EVAL: bool>(
     net: &Network,
     src: &Accumulator,
-    dst: &mut Slot,
+    dst: &mut Dst,
     cache: &RefCell<Vec<CacheEntry>>,
     stm: Color,
     b: usize,
@@ -1242,7 +1809,7 @@ fn apply_delta_i8x4<L: Layout, const EVAL: bool>(
 fn apply_delta_i8<L: Layout, const EVAL: bool>(
     net: &Network,
     src: &Accumulator,
-    dst: &mut Slot,
+    dst: &mut Dst,
     cache: &RefCell<Vec<CacheEntry>>,
     stm: Color,
     b: usize,
@@ -1256,22 +1823,30 @@ fn apply_delta_i8<L: Layout, const EVAL: bool>(
 fn apply_delta_t<L: Layout, const EVAL: bool, R: FtRow>(
     net: &Network,
     src: &Accumulator,
-    dst: &mut Slot,
+    dst: &mut Dst,
     cache: &RefCell<Vec<CacheEntry>>,
     stm: Color,
     b: usize,
     mut act: Option<&mut head::Scratch>,
 ) -> i64 {
-    let d = dst.delta;
+    let m = dst.m;
+    let d = &m.delta;
     let mut sum = 0i64;
     for (pi, persp) in [Color::White, Color::Black].into_iter().enumerate() {
         let w = if EVAL { out_half(net, b, persp == stm) } else { &net.ft_b };
-        let k = if L::REFRESH { dst.ctx[pi] } else { KingCtx::ZERO };
+        let k = if L::REFRESH { dst.m.ctx[pi] } else { KingCtx::ZERO };
         let half = if persp == stm { 0 } else { 1 };
-        if L::REFRESH && dst.refresh[pi] {
+        if L::REFRESH && dst.m.refresh[pi] {
             let mut c = cache.borrow_mut();
-            let bb = dst.bb;
-            refresh_cached::<R>(net, &mut c[pi * 2 * L::KB + k.slot()], persp, k, &bb, &mut dst.acc.v[pi]);
+            #[cfg(target_arch = "x86_64")]
+            if const { R::NARROW && !R::LO2 } {
+                let e = &mut c[pi * 2 * L::KB + k.slot()];
+                if let Some(x) = refresh_fused::<EVAL, R>(net, e, persp, k, &m.bb, &mut dst.acc.v[pi], w, half, act.as_deref_mut()) {
+                    sum += x;
+                    continue;
+                }
+            }
+            refresh_cached::<R>(net, &mut c[pi * 2 * L::KB + k.slot()], persp, k, &m.bb, &mut dst.acc.v[pi]);
             if EVAL {
                 sum += simd::screlu_dot(&dst.acc.v[pi], w);
             }
@@ -1455,7 +2030,21 @@ pub(crate) mod ftp {
         unsafe {
             #[cfg(target_arch = "x86_64")]
             {
-                if super::avx512::enabled() {
+                if R::PAIR != 0 {
+                    let n = adds.len().max(subs.len());
+                    if !is_x86_feature_detected!("avx2") || !(1..=4).contains(&n) {
+                        return scalar::<DUAL, R>(out, out2, src, adds, subs);
+                    }
+                    // Rows without a partner are paired with zero weights.
+                    let a: [&R; 4] = std::array::from_fn(|i| if i < adds.len() { adds[i] } else { R::zero_row() });
+                    let s: [&R; 4] = std::array::from_fn(|i| if i < subs.len() { subs[i] } else { R::zero_row() });
+                    match n {
+                        1 => x86::pairs_run256::<DUAL, R, 1>(out, out2, src, &a, &s),
+                        2 => x86::pairs_run256::<DUAL, R, 2>(out, out2, src, &a, &s),
+                        3 => x86::pairs_run256::<DUAL, R, 3>(out, out2, src, &a, &s),
+                        _ => x86::pairs_run256::<DUAL, R, 4>(out, out2, src, &a, &s),
+                    }
+                } else if super::avx512::enabled() {
                     x86::run512::<DUAL, R>(out, out2, src, adds, subs)
                 } else if is_x86_feature_detected!("avx2") {
                     x86::run256::<DUAL, R>(out, out2, src, adds, subs)
@@ -1466,6 +2055,10 @@ pub(crate) mod ftp {
             #[cfg(target_arch = "aarch64")]
             {
                 use std::arch::aarch64::*;
+                if R::PAIR != 0 {
+                    // An x86 layout; never picked here (tests only).
+                    return scalar::<DUAL, R>(out, out2, src, adds, subs);
+                }
                 let mut i = 0;
                 while i < H {
                     let v = neon::delta16(adds, subs, i);
@@ -1643,6 +2236,57 @@ pub(crate) mod ftp {
                     d = _mm512_add_epi16(d, _mm512_cvtepi8_epi16(l));
                 }
                 d
+            }
+        }
+
+        /// `Σ adds - Σ subs` over lanes `o..o + 32` (`o % 32 == 0`) of paired
+        /// rows (`I8x4Pair<32>`), as the vectors of lanes 0..16 and 16..32.
+        ///
+        /// # Safety
+        /// AVX2 (callers are `#[target_feature]` functions); `o + 32 <= H`.
+        #[inline(always)]
+        pub(crate) unsafe fn pairs256<R: FtRow>(adds: &[&R], subs: &[&R], o: usize) -> [__m256i; 2] {
+            debug_assert!(R::PAIR == 32);
+            // SAFETY: per the caller; the rows are H bytes.
+            unsafe {
+                let none = _mm256_set1_epi8(-128);
+                let k = _mm256_set1_epi16(i16::from_le_bytes([4, -4i8 as u8]));
+                let mut d = [_mm256_setzero_si256(); 2];
+                for p in 0..adds.len().max(subs.len()) {
+                    let a = if p < adds.len() { _mm256_loadu_si256((adds[p] as *const R as *const u8).add(o) as *const __m256i) } else { none };
+                    let s = if p < subs.len() { _mm256_loadu_si256((subs[p] as *const R as *const u8).add(o) as *const __m256i) } else { none };
+                    d[0] = _mm256_add_epi16(d[0], _mm256_maddubs_epi16(_mm256_unpacklo_epi8(a, s), k));
+                    d[1] = _mm256_add_epi16(d[1], _mm256_maddubs_epi16(_mm256_unpackhi_epi8(a, s), k));
+                }
+                d
+            }
+        }
+
+        /// `run256` for the first `P` (add, sub) pairs of paired rows.
+        ///
+        /// # Safety
+        /// AVX2; pointers cover H i16s; `R::PAIR == 32`.
+        #[target_feature(enable = "avx2")]
+        pub(crate) unsafe fn pairs_run256<const DUAL: bool, R: FtRow, const P: usize>(
+            out: *mut i16,
+            out2: *mut i16,
+            src: *const i16,
+            adds: &[&R; 4],
+            subs: &[&R; 4],
+        ) {
+            // SAFETY: offsets i + 32 <= H.
+            unsafe {
+                for i in (0..H).step_by(32) {
+                    let d = pairs256(&adds[..P], &subs[..P], i);
+                    for (q, d) in d.into_iter().enumerate() {
+                        let o = i + 16 * q;
+                        let v = _mm256_add_epi16(_mm256_loadu_si256(src.add(o) as *const __m256i), d);
+                        _mm256_storeu_si256(out.add(o) as *mut __m256i, v);
+                        if DUAL {
+                            _mm256_storeu_si256(out2.add(o) as *mut __m256i, v);
+                        }
+                    }
+                }
             }
         }
 
@@ -2535,6 +3179,58 @@ mod tests {
         "4k3/1P6/8/2pP4/8/8/6p1/4K3 w - c6 0 1",
     ];
 
+    /// `diff_rows` names exactly the rows `feature_ck` does, for random
+    /// placements (up to 32 pieces), both perspectives, buckets and mirrors.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn diff_rows_matches_feature_ck() {
+        let net = Network::embedded();
+        assert!(net.ft_kind() != ROW_I16);
+        let mut seed = 77u64;
+        let mut next = || chesscore::tt::splitmix64(&mut seed);
+        let mut place = |n: usize| {
+            let mut bb: PieceBBs = Default::default();
+            let mut used = 0u64;
+            for _ in 0..n {
+                let sq = next() % 64;
+                if used >> sq & 1 == 0 {
+                    used |= 1 << sq;
+                    bb[(next() % 2) as usize][(next() % 6) as usize] |= 1 << sq;
+                }
+            }
+            bb
+        };
+        for t in 0..400 {
+            let (new, old) = (place(t % 60), place(t * 7 % 60));
+            for persp in [Color::White, Color::Black] {
+                let k = KingCtx { base: (t % KB) * 768, flip: if t % 2 == 0 { 0 } else { 7 } };
+                let (mut adds, mut subs) = (Vec::new(), Vec::new());
+                for c in 0..2 {
+                    for p in 0..6 {
+                        for sq in 0..64u8 {
+                            let (n, o) = (new[c][p] >> sq & 1, old[c][p] >> sq & 1);
+                            let row = <[i8; H]>::get(&net, feature_ck(persp, c, p, sq, k)) as *const [i8; H];
+                            if n > o {
+                                adds.push(row);
+                            } else if o > n {
+                                subs.push(row);
+                            }
+                        }
+                    }
+                }
+                let (a, na, s, ns) = diff_rows::<[i8; H]>(&net, persp, k, &new, &old);
+                let sorted = |r: &[&[i8; H]]| {
+                    let mut v: Vec<*const [i8; H]> = r.iter().map(|&x| x as *const _).collect();
+                    v.sort();
+                    v
+                };
+                adds.sort();
+                subs.sort();
+                assert_eq!((sorted(&a[..na]), sorted(&s[..ns])), (adds, subs), "case {t}");
+            }
+        }
+    }
+
     /// Hand-computed: one nonzero bias, one nonzero weight, empty-ish board.
     #[test]
     fn tiny_net_matches_formula() {
@@ -2637,6 +3333,107 @@ mod tests {
     layout!(Kb4m, LAYOUT_KB4M);
     layout!(Kb8m, LAYOUT_KB8M);
     layout!(Kb16m, LAYOUT_KB16M);
+    layout!(Kb16mE4, LAYOUT_KB16M_E4);
+    layout!(Kb16mE2, LAYOUT_KB16M_E2);
+    layout!(Kb32m, LAYOUT_KB32M);
+    layout!(Kb16mS4, LAYOUT_KB16M_S4);
+
+    #[test]
+    fn per_side_bands() {
+        assert_eq!((Kb16mS4::KB, Kb16mS4::EXPERTS, Kb16mS4::BAND_SPAN, Kb16mS4::PER_SIDE), (64, 4, 16 * 768, true));
+        let span = 16 * 768;
+        assert_eq!([0, 6, 7, 15, 16, 27, 28, 31, 40].map(side_band), [0, 0, 1, 1, 2, 2, 3, 3, 3]);
+        assert_eq!(band_base::<Kb16mS4>(32), 0);
+        // (fen, White perspective's band, Black's): each faces the other side's pieces.
+        for (fen, bw, bb) in [
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 3, 3),
+            ("4k3/r7/8/8/8/8/8/Q3K2R b - - 0 1", 0, 1),
+            ("1nbqkbq1/8/8/8/8/8/8/RN2K3 w - - 0 1", 2, 1),
+            ("1nbqkbqn/8/8/8/8/8/8/RN2K3 b - - 0 1", 3, 1),
+        ] {
+            let mut board = Board::new();
+            board.set_fen(fen);
+            for (persp, band) in [(Color::White, bw), (Color::Black, bb)] {
+                let ksq = board.king_square(persp).unwrap();
+                assert_eq!(board_ctx::<Kb16mS4>(&board, persp).base, band * span + king_ctx::<Kb16m>(persp, ksq).base, "{fen}");
+            }
+        }
+    }
+
+    /// Per-side bands under captures and promotions: games from material-rich
+    /// positions where captures are preferred, so faced material crosses every
+    /// band edge in both directions (promotions raise it again).
+    #[test]
+    fn per_side_incremental_matches_refresh() {
+        let net = Arc::new(Network::random_kb(77, 64, 100, Kb16mS4::KB));
+        let mut next = rng(4242);
+        let mut legal = Vec::new();
+        let mut crossings = [0usize; 2];
+        let fens = [
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "r1bqk2r/pP3ppp/2n2n2/3pp3/1b1PP3/2N2N2/P1P2PPP/R1BQKB1R w KQkq - 0 1",
+            "4k3/1P4P1/8/2r1n3/8/3N1R2/1p4p1/4K3 w - - 0 1",
+            "r3k2r/pppq1ppp/2n1bn2/3pp3/3PP3/2N1BN2/PPPQ1PPP/R3K2R w KQkq - 0 1",
+        ];
+        for game in 0..200 {
+            let mut board = Board::new();
+            board.set_fen(fens[game % fens.len()]);
+            let mut st = NnueState::<Kb16mS4>::new(net.clone(), &board);
+            let mut history = Vec::new();
+            for _ in 0..100 {
+                board.generate_legal_moves(false, &mut legal);
+                if legal.is_empty() {
+                    break;
+                }
+                let caps: Vec<Move> = legal
+                    .iter()
+                    .copied()
+                    .filter(|m| board.squares[m.to() as usize].is_some() || m.promotion().is_some() || m.is_en_passant())
+                    .collect();
+                let mv = if !caps.is_empty() && next() % 3 != 0 {
+                    caps[(next() as usize) % caps.len()]
+                } else {
+                    legal[(next() as usize) % legal.len()]
+                };
+                let before = [board_ctx::<Kb16mS4>(&board, Color::White), board_ctx::<Kb16mS4>(&board, Color::Black)];
+                st.push_move(&board, mv);
+                let undo = board.make_move(mv);
+                history.push((mv, undo));
+                for (pi, persp) in [Color::White, Color::Black].into_iter().enumerate() {
+                    let after = board_ctx::<Kb16mS4>(&board, persp);
+                    if after.base / Kb16mS4::BAND_SPAN != before[pi].base / Kb16mS4::BAND_SPAN {
+                        crossings[pi] += 1;
+                    }
+                }
+                if next() % 2 == 0 {
+                    let full = Accumulator::refresh_with::<Kb16mS4>(&net, &board);
+                    let (stm, n) = (board.side_to_move, board.bb.occ_all().count_ones());
+                    assert_eq!(st.evaluate(stm, n), evaluate_acc(&net, &full, stm, n), "after {}", move_to_uci(mv));
+                    assert!(st.current().v == full.v, "after {}", move_to_uci(mv));
+                }
+            }
+            while let Some((mv, undo)) = history.pop() {
+                board.undo_move(mv, undo);
+                st.pop();
+                if next() % 4 == 0 {
+                    let full = Accumulator::refresh_with::<Kb16mS4>(&net, &board);
+                    assert!(st.current().v == full.v, "undo {}", move_to_uci(mv));
+                }
+            }
+        }
+        assert!(crossings[0] > 100 && crossings[1] > 100, "{crossings:?}");
+    }
+
+    #[test]
+    fn material_bands() {
+        assert_eq!((Kb16mE4::KB, Kb16mE4::EXPERTS, Kb16mE4::BAND_SPAN), (64, 4, 16 * 768));
+        let span = 16 * 768;
+        assert_eq!([2, 9, 10, 17, 18, 25, 26, 32].map(band_base::<Kb16mE4>), [0, 0, span, span, 2 * span, 2 * span, 3 * span, 3 * span]);
+        assert_eq!(band_base::<Kb16m>(32), 0);
+        // Start position: band 3 on top of the king bucket.
+        let board = Board::new();
+        assert_eq!(board_ctx::<Kb16mE4>(&board, Color::White).base, 3 * span + king_ctx::<Kb16m>(Color::White, 4).base);
+    }
 
     #[test]
     fn layouts_are_well_formed() {
@@ -2687,6 +3484,21 @@ mod tests {
         }
         // The embedded net still loads.
         assert!(Network::from_bytes(include_bytes!("../net/nnue.bin")).is_ok());
+    }
+
+    /// The compact 8-bit file decodes to the same net as the plain file.
+    #[test]
+    fn packed_i8_round_trip() {
+        let plain: &[u8] = &crate::EMBEDDED_NET;
+        let Some(packed) = pack_i8(plain, KB) else { return };
+        assert_eq!(packed.len(), packed_i8_bytes(KB));
+        assert_eq!(unpack_i8(&packed).unwrap().unwrap(), plain);
+        let a = Network::from_bytes(plain).unwrap().to_bytes();
+        let b = Network::from_bytes(&packed).unwrap().to_bytes();
+        assert!(a == b);
+        let mut bad = packed.clone();
+        bad[5] = 1;
+        assert!(Network::from_bytes(&bad).is_err());
     }
 
     /// Hand-checked indices; `tools/nnue-trainer` has the same cases.
@@ -2805,6 +3617,42 @@ mod tests {
         }
     }
 
+    /// One ply that refreshes both perspectives, for every row kind: with
+    /// per-side bands only a capturing promotion that moves both sides'
+    /// material over a band edge does, too rare for random games to reach.
+    #[test]
+    fn promotion_capture_refreshes_both_perspectives() {
+        if !(Active::EXPERTS > 1 && Active::PER_SIDE) {
+            return;
+        }
+        let base = times4(Network::random_kb(47, 31, 100, KB));
+        for kind in [ROW_I16, ROW_I8, ROW_I8X4, ROW_PAIR32, ROW_I10] {
+            let net = Arc::new(base.with_ft_kind(kind).unwrap());
+            for (fen, promo) in [
+                ("r3k1n1/1P3ppp/8/8/8/8/5PPP/4K3 w - - 0 1", "b7a8q"),
+                ("4k3/5ppp/8/8/8/8/1p3PPP/R3K1N1 b - - 0 1", "b2a1q"),
+            ] {
+                let mut board = Board::new();
+                board.set_fen(fen);
+                let mut st = NnueState::<Active>::new(net.clone(), &board);
+                // Twice: from empty finny entries, then from filled ones.
+                for _ in 0..2 {
+                    let mv = chesscore::movegen::parse_uci_move(&mut board, promo).unwrap();
+                    st.push_move(&board, mv);
+                    let undo = board.make_move(mv);
+                    let top = st.top;
+                    assert_eq!(st.stack.get_mut()[top].refresh, [true; 2], "{fen}");
+                    let full = Accumulator::refresh_with::<Active>(&net, &board);
+                    let (stm, n) = (board.side_to_move, board.bb.occ_all().count_ones());
+                    assert_eq!(st.evaluate(stm, n), evaluate_acc(&net, &full, stm, n), "{} rows, {fen}", ft_kind_name(kind));
+                    assert!(st.current().v == full.v, "{} rows, {fen}", ft_kind_name(kind));
+                    board.undo_move(mv, undo);
+                    st.pop();
+                }
+            }
+        }
+    }
+
     #[test]
     fn incremental_matches_refresh_all_layouts() {
         incremental_matches_refresh_for::<Active>(3);
@@ -2814,6 +3662,12 @@ mod tests {
         incremental_matches_refresh_for::<Kb4m>(7);
         incremental_matches_refresh_for::<Kb8m>(8);
         incremental_matches_refresh_for::<Kb16m>(9);
+        incremental_matches_refresh_for::<Kb16mE4>(10);
+        incremental_matches_refresh_for::<Kb16mE4>(11);
+        incremental_matches_refresh_for::<Kb16mE2>(12);
+        incremental_matches_refresh_for::<Kb32m>(13);
+        incremental_matches_refresh_for::<Kb16mS4>(14);
+        incremental_matches_refresh_for::<Kb16mS4>(15);
     }
 
     /// `FtStore`: i8 rows decode to the exact weights, incremental updates
@@ -2942,8 +3796,8 @@ mod tests {
         wide.ft_w = AlignedI16::new(&w);
         let wide = Network::from_bytes(&wide.to_bytes()).unwrap();
         assert_eq!((wide.ft_kind(), wide.ft_kind_for(FT_AUTO)), (i10_auto(), i10_auto()));
-        // Outside i10: i16.
-        let mut w = wide.ft_w.to_vec();
+        // Outside i10: i16. (`ft_i16`: an i10 net holds no i16 copy.)
+        let mut w = wide.ft_i16().to_vec();
         w[3] = 512;
         let wide = Network::from_parts(w, wide.ft_b, wide.out_w.to_vec(), wide.out_b);
         assert_eq!((wide.ft_kind(), wide.ft_kind_for(FT_AUTO)), (ROW_I16, ROW_I16));
@@ -2974,7 +3828,35 @@ mod tests {
     fn ft_store_kernels_match_scalar() {
         ft_kernels_match_scalar::<[i8; H]>(&Network::random_kb(32, 127, 100, KB).with_ft_kind(ROW_I8).unwrap());
         ft_kernels_match_scalar::<I8x4>(&times4(Network::random_kb(33, 127, 100, KB)).with_ft_kind(ROW_I8X4).unwrap());
+        let net = times4(Network::random_kb(35, 127, 100, KB));
+        ft_kernels_match_scalar::<I8x4Pair<32>>(&net.with_ft_kind(ROW_PAIR32).unwrap());
         ft_kernels_match_scalar::<I10>(&Network::random_kb(36, 511, 100, KB).with_ft_kind(ROW_I10).unwrap());
+    }
+
+    /// Narrow storage holds the weights once: switching back to i16
+    /// rebuilds them exactly, and a narrow net keeps no i16 copy.
+    #[test]
+    fn ft_store_round_trips_without_i16_copy() {
+        let cases = [
+            (Network::random_kb(40, 127, 100, KB), ROW_I8),
+            (times4(Network::random_kb(41, 127, 100, KB)), ROW_I8X4),
+            (times4(Network::random_kb(43, 127, 100, KB)), ROW_PAIR32),
+            (Network::random_kb(42, 511, 100, KB), ROW_I10),
+        ];
+        for (base, kind) in cases {
+            let narrow = base.with_ft_kind(kind).unwrap();
+            assert_eq!((narrow.ft_kind(), narrow.ft_w.len()), (kind, 0));
+            let back = narrow.with_ft_kind(ROW_I16).unwrap();
+            assert_eq!(back.ft_kind(), ROW_I16);
+            assert!(back.ft_w[..] == base.ft_w[..], "kind {kind}");
+            assert_eq!(back.ft8.rows, 0);
+        }
+        // The embedded net decodes straight to narrow rows when packed.
+        let e = Network::embedded();
+        if unpack_i8(crate::EMBEDDED_NET_FILE).is_some() {
+            assert_eq!(e.ft_w.len(), 0);
+            assert_ne!(e.ft_kind(), ROW_I16);
+        }
     }
 
     /// `net` with every feature weight multiplied by 4 (wrapping).
@@ -2994,7 +3876,7 @@ mod tests {
         let mut w = base.ft_w.to_vec();
         (w[0], w[1], w[2]) = (-512, 508, -4);
         base.ft_w = AlignedI16::new(&w);
-        assert_eq!(base.ft_kind_for(FT_AUTO), ROW_I8X4);
+        assert_eq!(base.ft_kind_for(FT_AUTO), i8x4_auto());
         assert!(base.with_ft_kind(ROW_I8).is_err());
         let net = base.with_ft_kind(ROW_I8X4).unwrap();
         assert_eq!(net.ft_bytes() * 2, base.ft_bytes());
@@ -3003,7 +3885,10 @@ mod tests {
             assert!((0..H).all(|i| p.val(i) == r[i]), "row {f}");
         }
         let auto = Network::from_bytes(&base.to_bytes()).unwrap();
-        assert_eq!(auto.ft_kind(), ROW_I8X4);
+        assert_eq!(auto.ft_kind(), i8x4_auto());
+        for kind in [ROW_PAIR32] {
+            incremental_matches_refresh_net::<Active>(35, Arc::new(base.with_ft_kind(kind).unwrap()));
+        }
         let net = Arc::new(net);
         incremental_matches_refresh_net::<Active>(34, net.clone());
         let base = Arc::new(base);

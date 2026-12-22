@@ -40,7 +40,7 @@ pub enum Color {
 }
 
 impl Color {
-    fn opposite(self) -> Self {
+    pub fn opposite(self) -> Self {
         match self {
             Color::White => Color::Black,
             Color::Black => Color::White,

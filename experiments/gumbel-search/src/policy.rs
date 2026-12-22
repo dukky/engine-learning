@@ -372,10 +372,17 @@ fn qf(pos: &mut Board, mut alpha: i32, beta: i32, depth: u32, bufs: &mut [Vec<Mo
     alpha
 }
 
+/// Move lists of one ply of `material_q`, reused between calls.
+#[derive(Default)]
+pub struct QBuf {
+    moves: Vec<Move>,
+    caps: Vec<(i32, Move)>,
+}
+
 /// Material-only capture search (centipawns gained by the side to move from
 /// here, >= 0 by stand-pat), with SEE and delta pruning; no NNUE calls. The
 /// leaf value is then NNUE(leaf) + this gain: one network evaluation per leaf.
-pub fn material_q(pos: &mut chesscore::Position, alpha: i32, beta: i32, depth: u32, bufs: &mut [Vec<Move>]) -> i32 {
+pub fn material_q(pos: &mut chesscore::Position, alpha: i32, beta: i32, depth: u32, bufs: &mut [QBuf]) -> i32 {
     Q_NODES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // stand pat = 0 (no further gain); the gain so far is carried by the caller's window
     if depth == 0 || 0 >= beta {
@@ -383,20 +390,24 @@ pub fn material_q(pos: &mut chesscore::Position, alpha: i32, beta: i32, depth: u
     }
     let mut alpha = alpha.max(0);
     let (mine, rest) = bufs.split_first_mut().unwrap();
-    pos.captures_into(mine);
+    pos.captures_into(&mut mine.moves);
     let board = pos.board();
-    let mut caps: Vec<(i32, Move)> = mine
-        .iter()
+    let floor = alpha;
+    mine.caps.clear();
+    mine.caps.extend(mine.moves.iter()
         .filter(|mv| board.squares[mv.to() as usize].is_some() || mv.is_en_passant())
         .map(|&mv| {
             let victim = board.squares[mv.to() as usize].map_or(100, |p| value_of(p.kind));
             let promo = mv.promotion().map_or(0, |p| value_of(p) - 100);
             (victim + promo, mv)
         })
-        .filter(|&(gain, mv)| chesscore::see(board, mv) >= 0 && gain + 200 > alpha)
-        .collect();
-    caps.sort_by(|a, b| b.0.cmp(&a.0));
-    for (gain, mv) in caps {
+        .filter(|&(gain, _)| gain + 200 > floor));
+    mine.caps.sort_by(|a, b| b.0.cmp(&a.0));
+    for &(gain, mv) in &mine.caps {
+        // looked at only when its turn comes: a cutoff before it saves the exchange
+        if chesscore::see(pos.board(), mv) < 0 {
+            continue;
+        }
         let undo = pos.make(mv);
         let score = gain - material_q(pos, gain - beta, gain - alpha, depth - 1, rest);
         pos.unmake(mv, undo);

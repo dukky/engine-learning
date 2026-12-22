@@ -12,7 +12,7 @@ use crate::NNUE_EVAL_DIV;
 
 fn default_net() -> Arc<Network> {
     static NET: OnceLock<Arc<Network>> = OnceLock::new();
-    NET.get_or_init(|| Arc::new(Network::from_bytes(crate::EMBEDDED_NET).expect("embedded net")))
+    NET.get_or_init(|| Arc::new(Network::embedded()))
         .clone()
 }
 
@@ -51,14 +51,18 @@ impl Position {
         self.nnue.is_some()
     }
 
-    /// Become `core` with a full accumulator refresh, reusing this position's
-    /// net state and caches (no allocation): for evaluating many unrelated
-    /// positions, e.g. MCTS leaves.
-    pub fn reset_to(&mut self, core: &chesscore::Position) {
-        self.pos = core.clone();
+    /// Become `core` and evaluate it, reusing this position's net state and
+    /// caches (no allocation): for evaluating many unrelated positions, e.g.
+    /// MCTS leaves. The same value as `from_core(core).evaluate()`.
+    pub fn evaluate_as(&mut self, core: &chesscore::Position) -> i32 {
+        self.pos.clone_from(core);
+        let b = self.pos.board();
         match self.nnue.as_mut() {
-            Some(st) => st.refresh_finny(self.pos.board()),
-            None => *self = Self::with_net(core.clone()),
+            Some(st) => st.evaluate_board(b) / NNUE_EVAL_DIV,
+            None => {
+                *self = Self::with_net(core.clone());
+                self.evaluate()
+            }
         }
     }
 
@@ -226,10 +230,10 @@ mod tests {
 mod reset_tests {
     use super::Position;
 
-    /// `reset_to` (Finny-table refresh) evaluates exactly like a fresh position,
-    /// over a stream of related positions (a random walk).
+    /// `evaluate_as` gives exactly the value of a fresh position over a stream of
+    /// related positions (a random walk), and so do the moves made after it.
     #[test]
-    fn reset_to_matches_fresh() {
+    fn evaluate_as_matches_fresh() {
         let mut scratch = Position::startpos();
         let mut walk = chesscore::Position::startpos();
         let mut seed = 0x2545F4914F6CDD1Du64;
@@ -243,9 +247,17 @@ mod reset_tests {
             seed ^= seed >> 7;
             seed ^= seed << 17;
             walk = walk.play(moves[(seed % moves.len() as u64) as usize]);
-            scratch.reset_to(&walk);
-            let fresh = Position::from_core(walk.clone());
-            assert_eq!(scratch.evaluate(), fresh.evaluate());
+            let got = scratch.evaluate_as(&walk);
+            let mut fresh = Position::from_core(walk.clone());
+            assert_eq!(got, fresh.evaluate());
+            assert_eq!(scratch.evaluate(), got);
+            let next = walk.legal_moves();
+            if let Some(&mv) = next.get(seed as usize % next.len().max(1)) {
+                let (u, v) = (scratch.make(mv), fresh.make(mv));
+                assert_eq!(scratch.evaluate(), fresh.evaluate());
+                scratch.unmake(mv, u);
+                fresh.unmake(mv, v);
+            }
         }
     }
 }

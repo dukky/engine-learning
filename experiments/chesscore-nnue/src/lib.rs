@@ -10,8 +10,28 @@ pub mod position;
 
 pub use position::Position;
 
-/// The default net, embedded so evaluation works out of the box.
-pub(crate) const EMBEDDED_NET: &[u8] = include_bytes!("../net/nnue.bin");
+/// The default net, embedded so evaluation works out of the box: plain i16 or
+/// Rustduck's compact 8-bit form. Its size selects the king layout.
+pub(crate) const EMBEDDED_NET_FILE: &[u8] = include_bytes!("../net/nnue.bin");
+
+/// The embedded net as plain i16 bytes (tests).
+#[cfg(test)]
+pub(crate) static EMBEDDED_NET: EmbeddedNet = EmbeddedNet;
+
+#[cfg(test)]
+pub(crate) struct EmbeddedNet;
+
+#[cfg(test)]
+impl std::ops::Deref for EmbeddedNet {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        static PLAIN: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        match nnue::unpack_i8(EMBEDDED_NET_FILE) {
+            None => EMBEDDED_NET_FILE,
+            Some(_) => PLAIN.get_or_init(|| nnue::unpack_i8(EMBEDDED_NET_FILE).unwrap().expect("embedded 8-bit net")),
+        }
+    }
+}
 
 /// NNUE scores run about twice the scale the search was tuned on.
 pub(crate) const NNUE_EVAL_DIV: i32 = 2;

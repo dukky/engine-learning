@@ -652,6 +652,10 @@ pub(crate) mod kernels {
         nnz: &mut [u16; NNZ_BUF],
         n: usize,
     ) -> (i64, usize) {
+        if T::PAIR != 0 {
+            // An x86 layout; never picked here (tests only).
+            return scalar::update_pw_t::<DOT, T>(out, src, adds, subs, w, x, base, nnz, n);
+        }
         // Fixed row counts, so the row loops unroll.
         match (adds.len(), subs.len()) {
             (1, 1) => update_pw_n::<DOT, 1, 1, T>(out, src, adds, subs, w, x, base, nnz, n),
@@ -1040,7 +1044,8 @@ pub(crate) mod kernels {
         }
         match pw512() {
             // SAFETY: pw512() checked AVX-512F/BW (and VNNI for flavour 2).
-            1 | 2 if HALF % 64 == 0 => unsafe {
+            // (Paired rows are laid out for the 256-bit kernels.)
+            1 | 2 if HALF % 64 == 0 && T::PAIR == 0 => unsafe {
                 macro_rules! go512 {
                     ($f:ident) => {
                         match (adds.len(), subs.len()) {
@@ -1051,7 +1056,9 @@ pub(crate) mod kernels {
                         }
                     };
                 }
-                if pw512() == 2 {
+                if pw512() == 2 && nnz_compress() {
+                    go512!(update_pw512_vnni_c)
+                } else if pw512() == 2 {
                     go512!(update_pw512_vnni)
                 } else {
                     go512!(update_pw512)
@@ -1209,6 +1216,14 @@ pub(crate) mod kernels {
                     (*$r as *const T as *const i16)
                 };
             }
+            // Store the new lanes, and return them clamped to 0..=255.
+            macro_rules! store {
+                ($v:expr, $o:expr) => {{
+                    let v = $v;
+                    _mm256_storeu_si256(out.as_mut_ptr().add($o) as *mut __m256i, v);
+                    _mm256_min_epi16(_mm256_max_epi16(v, lo), hi)
+                }};
+            }
             macro_rules! delta {
                 ($o:expr) => {{
                     let o: usize = $o;
@@ -1223,16 +1238,28 @@ pub(crate) mod kernels {
                             v = _mm256_sub_epi16(v, ld!(row!(s).add(o)));
                         }
                     }
-
-                    _mm256_storeu_si256(out.as_mut_ptr().add(o) as *mut __m256i, v);
-                    _mm256_min_epi16(_mm256_max_epi16(v, lo), hi)
+                    store!(v, o)
+                }};
+            }
+            // Lanes o..o + 32, updated, stored and clamped.
+            macro_rules! delta2 {
+                ($o:expr) => {{
+                    let o: usize = $o;
+                    if T::PAIR == 32 {
+                        let d = super::super::ftp::x86::pairs256(&adds[..NA], &subs[..NS], o);
+                        let v0 = _mm256_add_epi16(ld!(src.as_ptr().add(o)), d[0]);
+                        let v1 = _mm256_add_epi16(ld!(src.as_ptr().add(o + 16)), d[1]);
+                        (store!(v0, o), store!(v1, o + 16))
+                    } else {
+                        (delta!(o), delta!(o + 16))
+                    }
                 }};
             }
             let mut sum = [_mm256_setzero_si256(); 4];
             let mut bv = _mm_set1_epi16(base as i16);
             for i in (0..HALF).step_by(32) {
-                let (a0, a1) = (delta!(i), delta!(i + 16));
-                let (b0, b1) = (delta!(i + HALF), delta!(i + HALF + 16));
+                let (a0, a1) = delta2!(i);
+                let (b0, b1) = delta2!(i + HALF);
                 if DOT {
                     // c in [0, 255], |w| <= 127: c * w fits i16, madd sums two exact i32 products.
                     for (k, (c, o)) in [(a0, i), (a1, i + 16), (b0, i + HALF), (b1, i + HALF + 16)].into_iter().enumerate() {
@@ -1276,7 +1303,7 @@ pub(crate) mod kernels {
     /// same `slot` order, so the output, the nonzero-chunk list (same
     /// order) and the sum are identical to the 256-bit kernels.
     macro_rules! update_pw512_flavour {
-        ($name:ident, $feat:literal, $vnni:literal) => {
+        ($name:ident, $feat:literal, $vnni:literal, $compress:literal) => {
             #[allow(clippy::too_many_arguments)]
             #[target_feature(enable = $feat)]
             unsafe fn $name<const DOT: bool, const NA: usize, const NS: usize, T: FtRow>(
@@ -1320,6 +1347,11 @@ pub(crate) mod kernels {
                     let order = _mm512_set_epi64(7, 3, 5, 1, 6, 2, 4, 0);
                     let mut sum = [_mm512_setzero_si512(); 4];
                     let mut bv = _mm_set1_epi16(base as i16);
+                    // Chunk numbers of a 16-chunk step, for the compress path.
+                    let mut bw = _mm256_add_epi16(
+                        _mm256_set1_epi16(base as i16),
+                        _mm256_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15),
+                    );
                     for i in (0..HALF).step_by(64) {
                         let (a0, a1) = (delta(i), delta(i + 32));
                         let (b0, b1) = (delta(i + HALF), delta(i + HALF + 32));
@@ -1342,11 +1374,24 @@ pub(crate) mod kernels {
                         let v = _mm512_permutexvar_epi64(order, _mm512_packus_epi16(x0, x1));
                         _mm512_storeu_si512(x.as_mut_ptr().add(i) as *mut __m512i, v);
                         // Bit j: chunk j of these 16 is all zero.
-                        let z = _mm512_cmpeq_epi32_mask(v, lo) as usize;
-                        n = push8z(nnz, n, bv, z & 0xFF);
-                        bv = _mm_add_epi16(bv, _mm_set1_epi16(8));
-                        n = push8z(nnz, n, bv, z >> 8);
-                        bv = _mm_add_epi16(bv, _mm_set1_epi16(8));
+                        if $compress {
+                            // The nonzero chunks' numbers, packed in order by
+                            // one VPCOMPRESSW (the same list push8z builds).
+                            let keep = _mm512_test_epi32_mask(v, v);
+                            debug_assert!(n + 16 <= NNZ_BUF);
+                            _mm256_storeu_si256(
+                                nnz.as_mut_ptr().add(n) as *mut __m256i,
+                                _mm256_maskz_compress_epi16(keep, bw),
+                            );
+                            n += keep.count_ones() as usize;
+                            bw = _mm256_add_epi16(bw, _mm256_set1_epi16(16));
+                        } else {
+                            let z = _mm512_cmpeq_epi32_mask(v, lo) as usize;
+                            n = push8z(nnz, n, bv, z & 0xFF);
+                            bv = _mm_add_epi16(bv, _mm_set1_epi16(8));
+                            n = push8z(nnz, n, bv, z >> 8);
+                            bv = _mm_add_epi16(bv, _mm_set1_epi16(8));
+                        }
                     }
                     let total = if DOT {
                         let wide = |v: __m512i| {
@@ -1369,8 +1414,292 @@ pub(crate) mod kernels {
         };
     }
 
-    update_pw512_flavour!(update_pw512, "avx2,avx512f,avx512bw", false);
-    update_pw512_flavour!(update_pw512_vnni, "avx2,avx512f,avx512bw,avx512vnni", true);
+    update_pw512_flavour!(update_pw512, "avx2,avx512f,avx512bw", false, false);
+    update_pw512_flavour!(update_pw512_vnni, "avx2,avx512f,avx512bw,avx512vnni", true, false);
+    update_pw512_flavour!(update_pw512_vnni_c, "avx2,avx512f,avx512bw,avx512vnni,avx512vbmi2,avx512vl", true, true);
+
+    /// A finny-table refresh in one pass over the lanes:
+    /// `acc += Σ adds - Σ subs` in place, the result also to `out`, and with
+    /// `ACT` the head's pairwise input, nonzero-chunk list and (`DOT`)
+    /// output sum of the result, exactly as `update_pw_t` would give them.
+    /// Any number of rows; `T` must be an 8-bit row (`[i8; H]`, `I8x4` or, for
+    /// the 256-bit kernel, `I8x4Pair<32>`).
+    /// `None` (and nothing done) for other rows and CPUs without AVX2.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    pub(crate) fn refresh_pw_t<const DOT: bool, const ACT: bool, T: FtRow>(
+        acc: &mut [i16; H],
+        out: &mut [i16; H],
+        adds: &[&T],
+        subs: &[&T],
+        w: &[i16; H],
+        x: &mut [u8],
+        base: usize,
+        nnz: &mut [u16; NNZ_BUF],
+        n: usize,
+    ) -> Option<(i64, usize)> {
+        if !(T::NARROW && !T::LO2 && HALF % 64 == 0 && avx2()) {
+            return None;
+        }
+        assert!(!ACT || x.len() == HALF);
+        // SAFETY: AVX2 is available; pw512() == 2 with nnz_compress()
+        // implies the features of the 512-bit kernel. (Paired rows are laid
+        // out for the 256-bit one.)
+        Some(unsafe {
+            if pw512() == 2 && nnz_compress() && T::PAIR == 0 {
+                refresh_pw512::<DOT, ACT, T>(acc, out, adds, subs, w, x, base, nnz, n)
+            } else {
+                refresh_pw256::<DOT, ACT, T>(acc, out, adds, subs, w, x, base, nnz, n)
+            }
+        })
+    }
+
+    /// Every refresh kernel this CPU can run, by name (tests).
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn refresh_pw_all<const DOT: bool, const ACT: bool, T: FtRow>(
+        acc: &[i16; H],
+        adds: &[&T],
+        subs: &[&T],
+        w: &[i16; H],
+        base: usize,
+        n: usize,
+    ) -> Vec<(&'static str, Box<[i16; H]>, Box<[i16; H]>, Vec<u8>, i64, Vec<u16>)> {
+        assert!(T::NARROW && !T::LO2);
+        let have512 = is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512bw") && is_x86_feature_detected!("avx512vnni")
+            && is_x86_feature_detected!("avx512vbmi2") && is_x86_feature_detected!("avx512vl");
+        let mut res = Vec::new();
+        for (name, on) in [("avx2", is_x86_feature_detected!("avx2")), ("avx512", have512 && T::PAIR == 0)] {
+            if !on {
+                continue;
+            }
+            let (mut a, mut o) = (Box::new(*acc), Box::new([0i16; H]));
+            let (mut x, mut nnz) = (vec![0u8; if ACT { HALF } else { 0 }], [0u16; NNZ_BUF]);
+            // SAFETY: the kernel's CPU features were checked above.
+            let (sum, m) = unsafe {
+                if name == "avx2" {
+                    refresh_pw256::<DOT, ACT, T>(&mut a, &mut o, adds, subs, w, &mut x, base, &mut nnz, n)
+                } else {
+                    refresh_pw512::<DOT, ACT, T>(&mut a, &mut o, adds, subs, w, &mut x, base, &mut nnz, n)
+                }
+            };
+            res.push((name, a, o, x, sum, nnz[n..m].to_vec()));
+        }
+        res
+    }
+
+    /// `refresh_pw_t` with 256-bit vectors: per step the four vectors of
+    /// lanes `i..i + 32` and `i + HALF..i + HALF + 32`, then each row once,
+    /// so the row loops run once per four vectors.
+    #[allow(clippy::too_many_arguments)]
+    #[target_feature(enable = "avx2")]
+    unsafe fn refresh_pw256<const DOT: bool, const ACT: bool, T: FtRow>(
+        acc: &mut [i16; H],
+        out: &mut [i16; H],
+        adds: &[&T],
+        subs: &[&T],
+        w: &[i16; H],
+        x: &mut [u8],
+        base: usize,
+        nnz: &mut [u16; NNZ_BUF],
+        mut n: usize,
+    ) -> (i64, usize) {
+        // SAFETY: AVX2 is enabled; lane offsets are <= H - 16, a row holds
+        // H bytes, and x (when ACT) holds HALF bytes.
+        unsafe {
+            let (lo, hi) = (_mm256_setzero_si256(), _mm256_set1_epi16(255));
+            let (acc, out) = (acc.as_mut_ptr(), out.as_mut_ptr());
+            let mut sum = [lo; 4];
+            let mut bv = _mm_set1_epi16(base as i16);
+            macro_rules! wide {
+                ($r:expr, $o:expr) => {
+                    _mm256_cvtepi8_epi16(_mm_loadu_si128((*$r as *const T as *const u8).add($o) as *const __m128i))
+                };
+            }
+            // Paired rows (`I8x4Pair`): `$a` and `$s` hold the same lanes of an
+            // added and a subtracted row, byte 128 = weight 0.
+            let none = _mm256_set1_epi8(-128);
+            let by4 = _mm256_set1_epi16(i16::from_le_bytes([4, -4i8 as u8]));
+            macro_rules! bytes {
+                ($r:expr, $o:expr) => {
+                    _mm256_loadu_si256((*$r as *const T as *const u8).add($o) as *const __m256i)
+                };
+            }
+            macro_rules! pair {
+                ($d:ident, $a0:expr, $s0:expr, $a1:expr, $s1:expr) => {{
+                    let (a0, s0, a1, s1) = ($a0, $s0, $a1, $s1);
+                    $d[0] = _mm256_add_epi16($d[0], _mm256_maddubs_epi16(_mm256_unpacklo_epi8(a0, s0), by4));
+                    $d[1] = _mm256_add_epi16($d[1], _mm256_maddubs_epi16(_mm256_unpackhi_epi8(a0, s0), by4));
+                    $d[2] = _mm256_add_epi16($d[2], _mm256_maddubs_epi16(_mm256_unpacklo_epi8(a1, s1), by4));
+                    $d[3] = _mm256_add_epi16($d[3], _mm256_maddubs_epi16(_mm256_unpackhi_epi8(a1, s1), by4));
+                }};
+            }
+            for i in (0..HALF).step_by(32) {
+                let o = [i, i + 16, i + HALF, i + HALF + 16];
+                let mut d = [lo; 4];
+                if T::PAIR != 0 {
+                    // As `ftp::x86::pairs256`, for both halves per pair of rows;
+                    // the longer list's extra rows go with zero weights.
+                    let m = adds.len().min(subs.len());
+                    for (a, s) in adds.iter().zip(subs) {
+                        pair!(d, bytes!(a, i), bytes!(s, i), bytes!(a, i + HALF), bytes!(s, i + HALF));
+                    }
+                    for a in &adds[m..] {
+                        pair!(d, bytes!(a, i), none, bytes!(a, i + HALF), none);
+                    }
+                    for s in &subs[m..] {
+                        pair!(d, none, bytes!(s, i), none, bytes!(s, i + HALF));
+                    }
+                } else {
+                    for r in adds {
+                        d[0] = _mm256_add_epi16(d[0], wide!(r, o[0]));
+                        d[1] = _mm256_add_epi16(d[1], wide!(r, o[1]));
+                        d[2] = _mm256_add_epi16(d[2], wide!(r, o[2]));
+                        d[3] = _mm256_add_epi16(d[3], wide!(r, o[3]));
+                    }
+                    for r in subs {
+                        d[0] = _mm256_sub_epi16(d[0], wide!(r, o[0]));
+                        d[1] = _mm256_sub_epi16(d[1], wide!(r, o[1]));
+                        d[2] = _mm256_sub_epi16(d[2], wide!(r, o[2]));
+                        d[3] = _mm256_sub_epi16(d[3], wide!(r, o[3]));
+                    }
+                }
+                for k in 0..4 {
+                    if T::SHL2 {
+                        d[k] = _mm256_slli_epi16::<2>(d[k]);
+                    }
+                    let v = _mm256_add_epi16(d[k], _mm256_loadu_si256(acc.add(o[k]) as *const __m256i));
+                    _mm256_storeu_si256(acc.add(o[k]) as *mut __m256i, v);
+                    _mm256_storeu_si256(out.add(o[k]) as *mut __m256i, v);
+                    if ACT {
+                        d[k] = _mm256_min_epi16(_mm256_max_epi16(v, lo), hi);
+                        if DOT {
+                            // As in `update_pw_body`.
+                            let cw = _mm256_mullo_epi16(d[k], _mm256_loadu_si256(w.as_ptr().add(o[k]) as *const __m256i));
+                            sum[k] = _mm256_add_epi32(sum[k], _mm256_madd_epi16(cw, d[k]));
+                        }
+                    }
+                }
+                if ACT {
+                    let x0 = _mm256_mulhrs_epi16(_mm256_slli_epi16::<6>(d[0]), d[2]);
+                    let x1 = _mm256_mulhrs_epi16(_mm256_slli_epi16::<6>(d[1]), d[3]);
+                    let v = _mm256_packus_epi16(x0, x1); // chunks in `slot` order
+                    _mm256_storeu_si256(x.as_mut_ptr().add(i) as *mut __m256i, v);
+                    n = push8z(nnz, n, bv, zero_mask(v));
+                    bv = _mm_add_epi16(bv, _mm_set1_epi16(8));
+                }
+            }
+            let mut total = 0i64;
+            if ACT && DOT {
+                // Each i32 lane sums at most 2 * HALF / 32 products of <= 255^2 * 127.
+                for s in sum {
+                    let mut l = [0i32; 8];
+                    _mm256_storeu_si256(l.as_mut_ptr() as *mut __m256i, s);
+                    total += l.iter().map(|&v| v as i64).sum::<i64>();
+                }
+            }
+            (total, n)
+        }
+    }
+
+    /// `refresh_pw_t` with 512-bit vectors (the CPUs of `update_pw512_vnni_c`,
+    /// whose activation steps it repeats).
+    #[allow(clippy::too_many_arguments)]
+    #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vnni,avx512vbmi2,avx512vl")]
+    unsafe fn refresh_pw512<const DOT: bool, const ACT: bool, T: FtRow>(
+        acc: &mut [i16; H],
+        out: &mut [i16; H],
+        adds: &[&T],
+        subs: &[&T],
+        w: &[i16; H],
+        x: &mut [u8],
+        base: usize,
+        nnz: &mut [u16; NNZ_BUF],
+        mut n: usize,
+    ) -> (i64, usize) {
+        // SAFETY: the features are enabled; lane offsets are <= H - 32, a
+        // row holds H bytes, and x (when ACT) holds HALF bytes.
+        unsafe {
+            let (lo, hi) = (_mm512_setzero_si512(), _mm512_set1_epi16(255));
+            let (acc, out) = (acc.as_mut_ptr(), out.as_mut_ptr());
+            let order = _mm512_set_epi64(7, 3, 5, 1, 6, 2, 4, 0);
+            let mut sum = [lo; 4];
+            let mut bw = _mm256_add_epi16(
+                _mm256_set1_epi16(base as i16),
+                _mm256_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15),
+            );
+            macro_rules! wide {
+                ($r:expr, $o:expr) => {
+                    _mm512_cvtepi8_epi16(_mm256_loadu_si256((*$r as *const T as *const u8).add($o) as *const __m256i))
+                };
+            }
+            for i in (0..HALF).step_by(64) {
+                let o = [i, i + 32, i + HALF, i + HALF + 32];
+                let mut d = [lo; 4];
+                for r in adds {
+                    d[0] = _mm512_add_epi16(d[0], wide!(r, o[0]));
+                    d[1] = _mm512_add_epi16(d[1], wide!(r, o[1]));
+                    d[2] = _mm512_add_epi16(d[2], wide!(r, o[2]));
+                    d[3] = _mm512_add_epi16(d[3], wide!(r, o[3]));
+                }
+                for r in subs {
+                    d[0] = _mm512_sub_epi16(d[0], wide!(r, o[0]));
+                    d[1] = _mm512_sub_epi16(d[1], wide!(r, o[1]));
+                    d[2] = _mm512_sub_epi16(d[2], wide!(r, o[2]));
+                    d[3] = _mm512_sub_epi16(d[3], wide!(r, o[3]));
+                }
+                for k in 0..4 {
+                    if T::SHL2 {
+                        d[k] = _mm512_slli_epi16::<2>(d[k]);
+                    }
+                    let v = _mm512_add_epi16(d[k], _mm512_loadu_si512(acc.add(o[k]) as *const __m512i));
+                    _mm512_storeu_si512(acc.add(o[k]) as *mut __m512i, v);
+                    _mm512_storeu_si512(out.add(o[k]) as *mut __m512i, v);
+                    if ACT {
+                        d[k] = _mm512_min_epi16(_mm512_max_epi16(v, lo), hi);
+                        if DOT {
+                            let cw = _mm512_mullo_epi16(d[k], _mm512_loadu_si512(w.as_ptr().add(o[k]) as *const __m512i));
+                            sum[k] = _mm512_dpwssd_epi32(sum[k], cw, d[k]);
+                        }
+                    }
+                }
+                if ACT {
+                    let x0 = _mm512_mulhrs_epi16(_mm512_slli_epi16::<6>(d[0]), d[2]);
+                    let x1 = _mm512_mulhrs_epi16(_mm512_slli_epi16::<6>(d[1]), d[3]);
+                    let v = _mm512_permutexvar_epi64(order, _mm512_packus_epi16(x0, x1));
+                    _mm512_storeu_si512(x.as_mut_ptr().add(i) as *mut __m512i, v);
+                    let keep = _mm512_test_epi32_mask(v, v);
+                    debug_assert!(n + 16 <= NNZ_BUF);
+                    _mm256_storeu_si256(nnz.as_mut_ptr().add(n) as *mut __m256i, _mm256_maskz_compress_epi16(keep, bw));
+                    n += keep.count_ones() as usize;
+                    bw = _mm256_add_epi16(bw, _mm256_set1_epi16(16));
+                }
+            }
+            let mut total = 0i64;
+            if ACT && DOT {
+                for s in sum {
+                    total += _mm512_reduce_add_epi64(_mm512_add_epi64(
+                        _mm512_cvtepi32_epi64(_mm512_castsi512_si256(s)),
+                        _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64::<1>(s)),
+                    ));
+                }
+            }
+            (total, n)
+        }
+    }
+
+    /// AVX-512 VBMI2 (+VL) for the compressed nonzero-chunk list; every CPU
+    /// that takes the 512-bit fused update (Zen 5) has it.
+    /// `RUSTDUCK_NO_NNZ_COMPRESS` keeps the table path (A/B tests).
+    #[inline(always)]
+    fn nnz_compress() -> bool {
+        static HAVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *HAVE.get_or_init(|| {
+            is_x86_feature_detected!("avx512vbmi2")
+                && is_x86_feature_detected!("avx512vl")
+                && crate::env_var("NO_NNZ_COMPRESS").is_err()
+        })
+    }
 
     /// For an 8-bit mask of ZERO chunks, the positions (0..8) of the
     /// nonzero ones packed first (as u8, so one `pmovzxbw` loads them), and
@@ -1799,6 +2128,88 @@ mod tests {
         }
     }
 
+    /// The one-pass refresh kernels against scalar sums, for 0 to 32 rows a
+    /// side, full-range weights (so the i16 lanes wrap) and all-zero chunks.
+    #[cfg(target_arch = "x86_64")]
+    fn check_refresh<T: crate::nnue::FtRow>(as_row: fn(&[i8; H]) -> Box<T>) {
+        let mut r = rng(41);
+        let rows: Vec<Box<T>> = (0..64)
+            .map(|k| {
+                let mut a = Box::new([0i8; H]);
+                for x in a.iter_mut() {
+                    *x = if k % 4 == 0 { [i8::MIN, i8::MAX][(r() % 2) as usize] } else { (r() % 61) as i8 - 30 };
+                }
+                as_row(&a)
+            })
+            .collect();
+        let mut w = [0i16; H];
+        for x in w.iter_mut() {
+            *x = (r() % 255) as i16 - 127;
+        }
+        let counts = [(0, 0), (1, 0), (0, 1), (1, 1), (3, 2), (4, 4), (5, 9), (16, 16), (17, 3), (2, 31), (32, 32)];
+        for t in 0..66 {
+            let (na, ns) = counts[t % counts.len()];
+            let adds: Vec<&T> = (0..na).map(|i| &*rows[(i + t) % 64]).collect();
+            let subs: Vec<&T> = (0..ns).map(|i| &*rows[(i + t + 32) % 64]).collect();
+            let mut acc = [0i16; H];
+            for (i, x) in acc.iter_mut().enumerate() {
+                *x = match t % 3 {
+                    0 => (r() % 700) as i16 - 250,
+                    1 => r() as i16,
+                    _ if i / 32 % 2 == 0 => -20000,
+                    _ => 300,
+                };
+            }
+            let mut want = [0i16; H];
+            for i in 0..H {
+                want[i] = acc[i];
+                adds.iter().for_each(|a| want[i] = want[i].wrapping_add(a.val(i)));
+                subs.iter().for_each(|s| want[i] = want[i].wrapping_sub(s.val(i)));
+            }
+            let (mut x, mut nz) = ([0u8; HALF], [0u16; NNZ_BUF]);
+            let (base, n0) = if t % 2 == 0 { (0, 0) } else { (HALF / 4, HALF / 4) };
+            let n = scalar::activate(&want, &mut x, base, &mut nz, n0);
+            let dot = crate::nnue::scalar::screlu_dot(&want, &w);
+            let same = |full: bool, sum: i64, all: Vec<(&'static str, Box<[i16; H]>, Box<[i16; H]>, Vec<u8>, i64, Vec<u16>)>| {
+                for (name, a, o, gx, gs, gn) in all {
+                    assert!(*a == want && *o == want, "{name} accumulator, case {t}");
+                    assert_eq!(gs, sum, "{name} sum, case {t}");
+                    if full {
+                        assert_eq!((&gx[..], &gn[..]), (&x[..], &nz[n0..n]), "{name} activation, case {t}");
+                    }
+                }
+            };
+            let all = kernels::refresh_pw_all::<true, true, T>(&acc, &adds, &subs, &w, base, n0);
+            if t == 0 {
+                // A CPU without a kernel's features skips it: say which ran.
+                // RUSTDUCK_TEST_AVX512=1 fails where the 512-bit one did not.
+                let ran: Vec<&str> = all.iter().map(|k| k.0).collect();
+                println!("row kind {}: refresh kernels tested: {ran:?}", T::KIND);
+                let need = std::env::var("RUSTDUCK_TEST_AVX512").is_ok() && T::PAIR == 0;
+                assert!(!need || ran.contains(&"avx512"), "AVX-512 refresh kernel not tested");
+            }
+            same(true, dot, all);
+            same(true, 0, kernels::refresh_pw_all::<false, true, T>(&acc, &adds, &subs, &w, base, n0));
+            same(false, 0, kernels::refresh_pw_all::<false, false, T>(&acc, &adds, &subs, &w, base, n0));
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn fused_refresh_matches_scalar() {
+        use crate::nnue::{pair_pos, I8x4, I8x4Pair};
+        fn paired<const W: usize>(r: &[i8; H]) -> Box<I8x4Pair<W>> {
+            let mut p = Box::new(I8x4Pair::<W>([0; H]));
+            for (i, &b) in r.iter().enumerate() {
+                p.0[pair_pos(W, i)] = b as u8 ^ 0x80;
+            }
+            p
+        }
+        check_refresh::<[i8; H]>(|r| Box::new(*r));
+        check_refresh::<I8x4>(|r| Box::new(I8x4(*r)));
+        check_refresh::<I8x4Pair<32>>(paired::<32>);
+    }
+
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn l1_flavours_agree() {
@@ -1932,7 +2343,7 @@ mod fixture {
         let path = crate::env_var("HEAD_FIXTURE").unwrap_or_else(|_| FIXTURE.to_string());
         let net = match crate::env_var("HEAD_NET") {
             Ok(p) => Network::load(&p).unwrap(),
-            Err(_) => Network::from_bytes(crate::EMBEDDED_NET).unwrap(),
+            Err(_) => Network::from_bytes(&crate::EMBEDDED_NET).unwrap(),
         };
         let net = Arc::new(net);
         let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
@@ -1989,7 +2400,7 @@ mod fixture {
         let path = crate::env_var("HEAD_FIXTURE").unwrap_or_else(|_| FIXTURE.to_string());
         let net = Arc::new(match crate::env_var("HEAD_NET") {
             Ok(p) => Network::load(&p).unwrap(),
-            Err(_) => Network::from_bytes(crate::EMBEDDED_NET).unwrap(),
+            Err(_) => Network::from_bytes(&crate::EMBEDDED_NET).unwrap(),
         });
         let mut out = String::new();
         for line in std::fs::read_to_string(&path).unwrap().lines().filter(|l| !l.trim().is_empty()) {
@@ -2015,7 +2426,7 @@ mod fixture {
         let path = crate::env_var("HEAD_FIXTURE").unwrap_or_else(|_| FIXTURE.to_string());
         let net = match crate::env_var("HEAD_NET") {
             Ok(p) => Network::load(&p).unwrap(),
-            Err(_) => Network::from_bytes(crate::EMBEDDED_NET).unwrap(),
+            Err(_) => Network::from_bytes(&crate::EMBEDDED_NET).unwrap(),
         };
         let mut nets = Vec::new();
         for k in [ROW_I16, ROW_I8, ROW_I8X4, ROW_I10] {
@@ -2177,7 +2588,7 @@ mod permute {
     fn embedded_layout_matches_offline_permutation() {
         let order = &super::super::layout::ORDER;
         if HEAD && H == 2 * order.len() {
-            assert_eq!(Network::embedded().to_bytes(), permute_bytes(crate::EMBEDDED_NET, order));
+            assert_eq!(Network::embedded().to_bytes(), permute_bytes(&crate::EMBEDDED_NET, order));
         }
     }
 
@@ -2225,7 +2636,7 @@ mod permute {
     fn head_microbench() {
         use super::super::{out_half, simd};
         use super::{kernels, Scratch, CHUNKS, KA, Z1_DIV};
-        let net = Network::from_bytes(crate::EMBEDDED_NET).unwrap();
+        let net = Network::from_bytes(&crate::EMBEDDED_NET).unwrap();
         let accs: Vec<Accumulator> = if let Ok(path) = crate::env_var("PERM_FENS") {
             let text = std::fs::read_to_string(path).unwrap();
             text.lines()
