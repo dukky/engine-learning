@@ -294,6 +294,9 @@ pub struct Stats {
 #[derive(Default)]
 pub struct Sim {
     path: Vec<(u32, u16)>,
+    /// Visits of the edges of the node it stands at, those in flight included
+    /// (read off the edge it came by; not used at the root).
+    below: u32,
     keys: Vec<u64>,
     at: u32,
     running: bool,
@@ -400,7 +403,8 @@ impl Search<'_> {
             }
             let edges = self.edges(node);
             let cold = self.cold(node);
-            let (i, first) = self.pick(node, edges);
+            let all = if s.path.is_empty() { None } else { Some(s.below) };
+            let (i, first) = self.pick(node, edges, all);
             let e = &edges[i];
             let take = |s: &mut Sim| {
                 s.path.push((s.at, i as u16));
@@ -411,7 +415,9 @@ impl Search<'_> {
                 if c == NO_CHILD {
                     return Step::Busy; // handed out a moment ago; the child appears shortly
                 }
-                e.fly.fetch_add(1, Relaxed);
+                // all visits through the edge but the one that evaluated the child
+                let fly = e.fly.fetch_add(1, Relaxed) as u32;
+                s.below = (unpack(e.stat.load(Relaxed)).0 + fly).saturating_sub(1);
                 take(s);
                 s.at = c;
                 continue;
@@ -444,11 +450,12 @@ impl Search<'_> {
 
     /// PUCT choice: (edge, is it the first visit). Same rule as
     /// `Tree::pick_puct_edge`, with the simulations in flight counted in.
-    fn pick(&self, node: &Node, edges: &[Edge]) -> (usize, bool) {
+    /// `visits`: of all edges together, if known.
+    fn pick(&self, node: &Node, edges: &[Edge], visits: Option<u32>) -> (usize, bool) {
         let n = node.seen.load(Acquire) as usize;
-        // (summed here rather than counted in the node: one atomic less that
-        // every simulation through the node would have to write)
-        let visits: u32 = edges[..n].iter().map(|e| unpack(e.stat.load(Relaxed)).0 + e.fly.load(Relaxed) as u32).sum();
+        // (not counted in the node: one atomic less that every simulation
+        // through the node would have to write)
+        let visits = visits.unwrap_or_else(|| edges[..n].iter().map(|e| unpack(e.stat.load(Relaxed)).0 + e.fly.load(Relaxed) as u32).sum());
         let mut c = self.cfg.cpuct;
         if self.cfg.cgrow != 0.0 {
             c += self.cfg.cgrow * (1.0 + visits as f32 / self.cfg.cbase).ln();
