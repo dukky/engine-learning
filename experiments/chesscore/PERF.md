@@ -15,6 +15,12 @@ scores, leaf counts) was identical in every comparison.
 | The rebuilt core: board, moves only for nodes that get a policy, capture search on the stack, net inputs from bit planes (against dea5ae4) | AVX-512 | -16.0% [-18.0, -13.9] | +1.2% [-1.2, +3.7] |
 | the same | AVX2 | -11.0% [-14.1, -7.7] | +0.9% [-1.9, +3.8] |
 
+The larger input table of an 18-state policy net (28 MB instead of 9) costs
+nothing we can measure: net p1b with its 6 threat states copied onto the 18,
+same searches, against p1b itself: -2.2% [-5.2, +1.0] on AVX-512 (control -4.3%
+[-6.6, -1.9]), +1.0% [-1.8, +3.9] on AVX2 (control -1.3% [-4.6, +2.2]). With
+controls that far off, only a cost above about 5% is ruled out.
+
 - About half of the leaves are never visited again: their moves were generated
   for nothing, into a 512-byte allocation each.
 - The core and the capture search took about 17% of all cycles before (movegen
