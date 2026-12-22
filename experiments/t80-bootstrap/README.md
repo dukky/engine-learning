@@ -242,7 +242,11 @@ broken first selection, so they may not hold any more.
   **CI vs v2 at 10+0.1 with value net v1 (run 50977175763): 400 games, 111W 200D 89L, 0.527 [0.493, 0.562],
   Elo +19 [-5, +43]:** ahead of v2, not yet beyond the noise.
 - v2 (value net, 1024/32, 50k steps, the data of p1 and later hours): held-out log loss 0.719, AUC 0.869.
-  Self-play vs v1 with p1 (300 games, equal simulations): 0.535, +24 +-40; the search is 8% slower. CI: queued.
+  Self-play vs v1 with p1 (300 games, equal simulations): 0.535, +24 +-40; the search is 8% slower.
+  **CI vs v2-engine (run 50995472562): 0.525 [0.490, 0.560], the same as with v1 (0.527): v1 stays**, it is
+  smaller and faster.
+- p1b (p1 trained 40k steps more, half the learning rate, on all 210M positions): held-out top-1 40.7%,
+  plies 20-79 38.6%, policy loss 2.275 (p1: 40.2%, 38.2%, 2.291); same speed. CI vs v2-engine: queued.
 - `MCTS_TIMED=1` (a deadline instead of a simulation budget on a clock) at t/6 with r5 + v1
   (run 50973557546): 0.435 [0.398, 0.472], worse than the budget at t/8 (0.486): off.
 - Clock use: with t/25 a move the engine kept 7-8 of its 10 s after 40 moves (decided searches stop
