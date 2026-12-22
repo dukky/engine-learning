@@ -16,3 +16,26 @@ processor's own count of retired 512-bit operations next to the AVX-512 run's (l
 
 **Step 2, nets.** Only games choose (1,000 at 16,000 fixed simulations, then 1,200 at 10+0.1). A net is rejected
 offline only if it is broken: held-out loss worse than v1's by more than 5%, or trainer and engine disagree.
+
+## Result of step 1 (22 Dec, 18:33 UTC)
+
+Ryzen 9600X beside other jobs, 60 rounds of 8 positions x 24,000 simulations; simulations/s against today's engine [95%]. 512-bit operations
+per simulation: 2,661 in the AVX-512 runs, 4 in the AVX2 runs, so AVX-512 was off there.
+
+| | in the mix, AVX-512 | in the mix, AVX2 | alone, AVX-512 | alone, AVX2 |
+|---|---|---|---|---|
+| control (today again) | 1.005 [0.982, 1.026] | 1.026 [1.004, 1.050] | | |
+| v1 | 1 | 1 | 1.232 [1.209, 1.255] | 1.248 [1.214, 1.281] |
+| A, 1024 | **0.944** [0.918, 0.970] | **0.963** [0.931, 0.998] | 1.140 [1.110, 1.172] | 1.179 [1.139, 1.223] |
+| B, 512 | **0.966** [0.940, 0.992] | **1.042** [1.013, 1.072] | **1.171** [1.135, 1.208] | **1.257** [1.204, 1.309] |
+| C, 512 | 0.899 [0.877, 0.924] | 0.917 [0.889, 0.946] | 1.111 [1.078, 1.145] | 1.157 [1.114, 1.197] |
+| C, 768 | 0.872 [0.853, 0.890] | 0.870 [0.849, 0.895] | 1.043 [1.016, 1.071] | 1.063 [1.018, 1.107] |
+
+Bold: passes on both. A passes in the mix, B in both roles, C in neither: dropped. The AVX2 control is off by 2.6%, so read every number as
++-3%; A's pass is inside that. A first run (40 rounds, medians) had a control of 0.964 [0.920, 1.015]; the estimator was changed after seeing it.
+
+## Games for the nets (fixed before any training)
+
+A, A-direct and B each replace v1 in the head (question 8b with the newer NNUE), weight 0.35, 1,000 games at 16,000 simulations. The best
+goes on if it scores at least +10 Elo (A is about 5% slower, worth 6 to 10); then 1,200 games at 10+0.1 on fresh openings, adopted if the 95%
+interval is above 0. If none reaches +10, stop and change the data or the labels, not the width.

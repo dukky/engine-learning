@@ -8,7 +8,7 @@
 #             (3 passes, 0.63 G), then on the 8-bit grid the engine stores (0.1 G).
 #   A-direct  the same without the first stage: does the big quiet set help at all?
 #   B         A at 512 a side.
-#   C         v1's threat inputs seen from both sides, 512 a side, 32 outputs (train2.py, PyTorch), 100k steps x 4096.
+#   C         DROPPED at step 1 (too slow in the search), kept for the record: v1's threat inputs seen from both sides, 512 a side, 32 outputs (train2.py, PyTorch), 100k steps x 4096.
 #
 # Environment: TRAINER (nnue-trainer-cuda of Rustduck with kb16m-s4 and H1 = 32; TRAINER_SHA its sha256), RFP (folder of the
 # t80-*.rfp files), OWN (folder with own32.bin and val32.bin), OUT, LOCK; for C also DATA, PY_DIR, CUDA_LIB (see run.sh).
