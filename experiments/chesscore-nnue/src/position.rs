@@ -154,7 +154,7 @@ impl Position {
     pub fn evaluate(&self) -> i32 {
         let st = self.nnue.as_ref().expect("evaluate needs a net: use Position::from_fen");
         let b = self.pos.board();
-        st.evaluate(b.side_to_move, b.bb.occ_all().count_ones()) / NNUE_EVAL_DIV
+        st.evaluate(b.side_to_move, b.occ_all().count_ones()) / NNUE_EVAL_DIV
     }
 
     pub fn side_to_move(&self) -> Color {

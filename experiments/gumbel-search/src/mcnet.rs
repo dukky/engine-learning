@@ -265,7 +265,7 @@ impl McNet {
         let flip = if black { 56 } else { 0 };
         let st = if self.threat { chesscore::threat_states(b) } else { [0; 64] };
         let mut c = Codes([0; 64]);
-        for (side, kinds) in b.bb.pieces.iter().enumerate() {
+        for (side, kinds) in b.pieces_by_color().iter().enumerate() {
             let them = (side == 1) != black;
             for (kind, &bits) in kinds.iter().enumerate() {
                 let base = 1 + (them as usize * 6 + kind) as u8;
@@ -287,7 +287,7 @@ impl McNet {
             return f(&self.trunk(&self.inputs(board)));
         }
         let (codes, castling) = self.codes(board);
-        let occ = board.core().board().bb.occ_all();
+        let occ = board.core().board().occ_all();
         let occ = if board.side_to_move() == Color::Black { occ.swap_bytes() } else { occ };
         if (occ.count_ones() + castling.count_ones()) as usize > self.max_active {
             // the layer-1 sums could overflow

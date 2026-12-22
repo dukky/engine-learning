@@ -294,9 +294,9 @@ pub fn quiesce(pos: &Board, mut alpha: i32, beta: i32, depth: u32) -> i32 {
     let mut caps: Vec<(i32, Move)> = pos
         .legal_moves()
         .into_iter()
-        .filter(|mv| board.squares[mv.to() as usize].is_some() || mv.is_en_passant())
+        .filter(|mv| board.piece_on(mv.to()).is_some() || mv.is_en_passant())
         .map(|mv| {
-            let victim = board.squares[mv.to() as usize].map_or(100, |p| crate::policy::value_of(p.kind));
+            let victim = board.piece_on(mv.to()).map_or(100, |p| crate::policy::value_of(p.kind));
             (victim, mv)
         })
         .collect();
@@ -347,8 +347,8 @@ fn qf(pos: &mut Board, mut alpha: i32, beta: i32, depth: u32, bufs: &mut [Vec<Mo
     let board = pos.core().board();
     let mut caps: Vec<(i32, Move)> = mine
         .iter()
-        .filter(|mv| board.squares[mv.to() as usize].is_some() || mv.is_en_passant())
-        .map(|&mv| (board.squares[mv.to() as usize].map_or(100, |p| value_of(p.kind)), mv))
+        .filter(|mv| board.piece_on(mv.to()).is_some() || mv.is_en_passant())
+        .map(|&mv| (board.piece_on(mv.to()).map_or(100, |p| value_of(p.kind)), mv))
         .filter(|&(_, mv)| {
             if !prune {
                 return true;
@@ -395,9 +395,9 @@ pub fn material_q(pos: &mut chesscore::Position, alpha: i32, beta: i32, depth: u
     let floor = alpha;
     mine.caps.clear();
     mine.caps.extend(mine.moves.iter()
-        .filter(|mv| board.squares[mv.to() as usize].is_some() || mv.is_en_passant())
+        .filter(|mv| board.piece_on(mv.to()).is_some() || mv.is_en_passant())
         .map(|&mv| {
-            let victim = board.squares[mv.to() as usize].map_or(100, |p| value_of(p.kind));
+            let victim = board.piece_on(mv.to()).map_or(100, |p| value_of(p.kind));
             let promo = mv.promotion().map_or(0, |p| value_of(p) - 100);
             (victim + promo, mv)
         })

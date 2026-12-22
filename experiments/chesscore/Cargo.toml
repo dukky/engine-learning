@@ -5,8 +5,8 @@ edition = "2021"
 license = "Apache-2.0"
 
 [features]
-# SPSA builds: search constants in src/tunables.rs become UCI spin options.
-tune = []
+# Scalar move writing only (no AVX-512 / NEON kernels), for A/B measurement.
+scalar = []
 
 [profile.release]
 lto = true

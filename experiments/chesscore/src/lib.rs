@@ -1,37 +1,25 @@
-//! chesscore: the shared chess core under our engines and experiments.
-//! Board, hyper-optimised move generation, NNUE and handcrafted evaluation,
-//! transposition table. No search and no UCI loop here: those live in the
-//! engines built on top (see `README.md`).
+//! chesscore: the chess core under the MCTS engine and the experiments.
+//!
+//! Our own code: it began as the board, move generator and key code of
+//! Rustduck, and the board was rebuilt in December 2026 for tree search. A
+//! tree keeps one position per node, copies it to make a child and needs the
+//! whole legal move list only once per expanded node, so a position is 80
+//! bytes of bitboards (no mailbox, no undo record): making a move copies it.
 pub mod bitboard;
+pub(crate) mod emit;
+pub(crate) mod fill;
 pub mod hugemem;
 pub mod movegen;
-pub use movegen::{checking_flags, see, threat_states};
+pub use movegen::{captured_kind, checking_flags, piece_codes, see, see_ge, threat_states, MoveList};
 pub mod tt;
 
 pub mod position;
+pub use crate::Color as Side;
 pub use position::Position;
-pub use crate::{Color as Side};
-
-use std::cmp::Reverse;
-use std::io::{self, BufRead, Write};
-use std::thread;
-use std::time::{Duration, Instant};
 
 #[cfg(test)]
-use movegen::{generate_pseudo_moves, is_square_attacked_occ};
-use movegen::{generate_legal_moves_fused, in_bounds, is_square_attacked, piece_attacks, move_to_uci, parse_square, parse_uci_move};
-use tt::{approx_child_hash, board_hash, child_hash, null_move_hash, score_from_tt, score_to_tt, Bound, TransTable, Zobrist};
-
-const MATE_SCORE: i32 = 30_000;
-const INF: i32 = 1_000_000;
-const MAX_PLY: usize = 128;
-
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub(crate) enum BookStyle {
-    Normal,
-    Grinder,
-    Chaos,
-}
+use movegen::generate_pseudo_moves;
+use movegen::{is_square_attacked, is_square_attacked_occ, parse_square};
 
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum Color {
@@ -40,6 +28,7 @@ pub enum Color {
 }
 
 impl Color {
+    #[inline(always)]
     pub fn opposite(self) -> Self {
         match self {
             Color::White => Color::Black,
@@ -59,42 +48,6 @@ fn square_mask(sq: u8) -> u64 {
     1u64 << sq
 }
 
-/// Reference oracle for the ray masks `legal_filter_state` builds from the
-/// bitboard ray tables.
-#[cfg(test)]
-fn ray_mask_inclusive(from: u8, to: u8) -> u64 {
-    let ff = (from % 8) as i8;
-    let fr = (from / 8) as i8;
-    let tf = (to % 8) as i8;
-    let tr = (to / 8) as i8;
-    let df = tf - ff;
-    let dr = tr - fr;
-
-    let (step_f, step_r) = if df == 0 {
-        (0, dr.signum())
-    } else if dr == 0 {
-        (df.signum(), 0)
-    } else if df.abs() == dr.abs() {
-        (df.signum(), dr.signum())
-    } else {
-        return 0;
-    };
-
-    let mut mask = 0u64;
-    let mut f = ff;
-    let mut r = fr;
-    loop {
-        let sq = (r as u8) * 8 + (f as u8);
-        mask |= square_mask(sq);
-        if f == tf && r == tr {
-            break;
-        }
-        f += step_f;
-        r += step_r;
-    }
-    mask
-}
-
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub enum PieceType {
     Pawn,
@@ -112,6 +65,7 @@ pub struct Piece {
 }
 
 #[derive(Copy, Clone, Eq, PartialEq)]
+#[repr(transparent)]
 pub struct Move(pub(crate) std::num::NonZeroU16);
 
 impl Move {
@@ -135,7 +89,7 @@ impl Move {
         Move(unsafe { std::num::NonZeroU16::new_unchecked(bits) })
     }
 
-    #[inline(always)]
+    #[cfg(test)]
     fn raw(self) -> u16 {
         self.0.get()
     }
@@ -197,6 +151,10 @@ const _: () = assert!(std::mem::size_of::<Option<Move>>() == 2);
 
 const NO_SQUARE: u8 = 64;
 
+/// Piece kinds by index.
+pub const KINDS: [PieceType; 6] =
+    [PieceType::Pawn, PieceType::Knight, PieceType::Bishop, PieceType::Rook, PieceType::Queen, PieceType::King];
+
 /// Castling-rights bits kept after a move from or to each square: a1, e1, h1,
 /// a8, e8, h8 clear the rights tied to them (bits: 1 = K, 2 = Q, 4 = k, 8 = q).
 const CASTLE_MASK: [u8; 64] = {
@@ -210,38 +168,34 @@ const CASTLE_MASK: [u8; 64] = {
     t
 };
 
-#[derive(Copy, Clone, Debug)]
-
-pub struct Undo {
-    key: u64,
-    captured: Option<Piece>,
-    captured_sq: u8,
-    pub castling: u8,
-    pub en_passant: u8,
-    pub halfmove_clock: u32,
-    pub fullmove_number: u32,
-    moved_piece: Piece,
-}
-
-const _: () = assert!(std::mem::size_of::<Undo>() == 24);
-
-#[derive(Clone, Eq)]
+/// A chess position in 80 bytes: one bitboard per piece kind (both colours),
+/// one per colour, the Zobrist key and the state bytes. `Copy`, so a tree node
+/// can hold it and a move is made on a copy.
+#[derive(Copy, Clone, Eq)]
+#[repr(C)]
 pub struct Board {
-    pub squares: [Option<Piece>; 64],
-    pub side_to_move: Color,
-    castling: u8,
-    en_passant: Option<u8>,
-    halfmove_clock: u32,
-    fullmove_number: u32,
-    pub white_king_sq: Option<u8>,
-    pub black_king_sq: Option<u8>,
-    /// Zobrist key of the position, maintained by make/unmake.
+    /// Pawns, knights, bishops, rooks, queens, kings of both colours.
+    pub(crate) kinds: [u64; 6],
+    /// White's and Black's pieces.
+    pub(crate) occ: [u64; 2],
+    /// Zobrist key of the position, maintained by `make_move`.
     key: u64,
-    pub bb: bitboard::BoardBB,
+    halfmove_clock: u16,
+    fullmove_number: u16,
+    castling: u8,
+    /// En passant square, or `NO_SQUARE`.
+    ep: u8,
+    pub side_to_move: Color,
 }
 
+const _: () = assert!(std::mem::size_of::<Board>() == 80);
+
+/// The position before a move; `undo_move` puts it back.
+#[derive(Copy, Clone)]
+pub struct Undo(Board);
+
 #[derive(Copy, Clone, Debug)]
-struct LegalState {
+pub(crate) struct LegalState {
     check_count: usize,
     evasion_mask: u64,
     pinned: u64,
@@ -267,15 +221,21 @@ impl LegalState {
 }
 
 impl PartialEq for Board {
+    /// Same position and clocks. The key follows from the rest.
     fn eq(&self, other: &Self) -> bool {
-        self.squares == other.squares
+        self.kinds == other.kinds
+            && self.occ == other.occ
             && self.side_to_move == other.side_to_move
             && self.castling == other.castling
-            && self.en_passant == other.en_passant
+            && self.ep == other.ep
             && self.halfmove_clock == other.halfmove_clock
             && self.fullmove_number == other.fullmove_number
-            && self.white_king_sq == other.white_king_sq
-            && self.black_king_sq == other.black_king_sq
+    }
+}
+
+impl Default for Board {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -286,47 +246,77 @@ impl Board {
     }
 
     pub fn new() -> Self {
-        let mut b = Self {
-            squares: [None; 64],
-            side_to_move: Color::White,
-            castling: 0,
-            en_passant: None,
-            halfmove_clock: 0,
-            fullmove_number: 1,
-            white_king_sq: None,
-            black_king_sq: None,
-            key: 0,
-            bb: bitboard::BoardBB::default(),
-        };
+        let mut b = Self::empty();
         b.set_startpos();
         b
     }
 
-    fn bb_add(&mut self, sq: u8, p: Piece) {
-        self.bb.toggle(sq, p);
-    }
-
-    fn bb_remove(&mut self, sq: u8, p: Piece) {
-        self.bb.toggle(sq, p);
-    }
-
-    /// `bb_remove(from, p)` + `bb_add(to, p)` in one step.
-    #[inline]
-    fn bb_shift(&mut self, from: u8, to: u8, p: Piece) {
-        let bits = square_mask(from) | square_mask(to);
-        let c = color_index(p.color);
-        self.bb.pieces[c][p.kind as usize] ^= bits;
-        self.bb.occ[c] ^= bits;
-    }
-
-    pub fn recompute_bb(&self) -> bitboard::BoardBB {
-        let mut bb = bitboard::BoardBB::default();
-        for sq in 0..64u8 {
-            if let Some(p) = self.squares[sq as usize] {
-                bb.toggle(sq, p);
-            }
+    fn empty() -> Self {
+        Self {
+            kinds: [0; 6],
+            occ: [0; 2],
+            key: 0,
+            halfmove_clock: 0,
+            fullmove_number: 1,
+            castling: 0,
+            ep: NO_SQUARE,
+            side_to_move: Color::White,
         }
-        bb
+    }
+
+    /// Bitboards by colour and kind.
+    #[inline(always)]
+    pub(crate) fn view(&self) -> bitboard::BoardBB {
+        bitboard::BoardBB { pieces: self.pieces_by_color(), occ: self.occ }
+    }
+
+    /// Piece bitboards `[colour][kind]`.
+    #[inline(always)]
+    pub fn pieces_by_color(&self) -> [[u64; 6]; 2] {
+        [self.kinds.map(|k| k & self.occ[0]), self.kinds.map(|k| k & self.occ[1])]
+    }
+
+    #[inline(always)]
+    pub fn occ_all(&self) -> u64 {
+        self.occ[0] | self.occ[1]
+    }
+
+    /// Kind index (0 pawn .. 5 king) of the piece on an occupied square.
+    #[inline(always)]
+    pub(crate) fn kind_on(&self, sq: u8) -> usize {
+        let b = |k: usize| (self.kinds[k] >> sq) & 1;
+        (b(1) + 2 * b(2) + 3 * b(3) + 4 * b(4) + 5 * b(5)) as usize
+    }
+
+    #[inline(always)]
+    pub fn piece_on(&self, sq: u8) -> Option<Piece> {
+        let bit = square_mask(sq);
+        if self.occ_all() & bit == 0 {
+            return None;
+        }
+        let color = if self.occ[0] & bit != 0 { Color::White } else { Color::Black };
+        Some(Piece { color, kind: KINDS[self.kind_on(sq)] })
+    }
+
+    /// The en passant square, kept only when a pawn stands ready to capture.
+    #[inline(always)]
+    pub fn en_passant(&self) -> Option<u8> {
+        (self.ep != NO_SQUARE).then_some(self.ep)
+    }
+
+    fn set_ep(&mut self, ep: Option<u8>) {
+        self.ep = ep.unwrap_or(NO_SQUARE);
+    }
+
+    /// Put a piece on a square (replacing what stands there). FEN parsing only:
+    /// the key is not updated.
+    fn put(&mut self, sq: u8, p: Piece) {
+        let bit = square_mask(sq);
+        for b in self.kinds.iter_mut().chain(self.occ.iter_mut()) {
+            *b &= !bit;
+        }
+        self.kinds[p.kind as usize] |= bit;
+        self.occ[p.color as usize] |= bit;
     }
 
     pub fn set_startpos(&mut self) {
@@ -334,13 +324,7 @@ impl Board {
     }
 
     pub fn set_fen(&mut self, fen: &str) {
-        self.squares = [None; 64];
-        self.castling = 0;
-        self.en_passant = None;
-        self.halfmove_clock = 0;
-        self.fullmove_number = 1;
-        self.white_king_sq = None;
-        self.black_king_sq = None;
+        *self = Self::empty();
 
         let parts: Vec<&str> = fen.split_whitespace().collect();
         if parts.len() < 4 {
@@ -375,15 +359,7 @@ impl Board {
                 _ => continue,
             };
             if rank >= 0 && rank < 8 && file >= 0 && file < 8 {
-                let sq = (rank * 8 + file) as usize;
-                self.squares[sq] = Some(Piece { color, kind });
-                if kind == PieceType::King {
-                    if color == Color::White {
-                        self.white_king_sq = Some(sq as u8);
-                    } else {
-                        self.black_king_sq = Some(sq as u8);
-                    }
-                }
+                self.put((rank * 8 + file) as u8, Piece { color, kind });
             }
             file += 1;
         }
@@ -408,7 +384,7 @@ impl Board {
         }
 
         if parts[3] != "-" {
-            self.en_passant = parse_square(parts[3]);
+            self.set_ep(parse_square(parts[3]));
         }
 
         if parts.len() >= 5 {
@@ -418,28 +394,26 @@ impl Board {
             self.fullmove_number = parts[5].parse().unwrap_or(1);
         }
 
-        self.bb = self.recompute_bb();
         // Same rule as make_move: drop an en passant square no pawn can capture on.
         let capturer = self.side_to_move;
-        self.en_passant = self.en_passant.filter(|&ep| {
+        self.set_ep(self.en_passant().filter(|&ep| {
             let pushed = if capturer == Color::White { ep.wrapping_sub(8) } else { ep + 8 };
             pushed < 64 && self.ep_capturable(pushed, capturer)
-        });
+        }));
         self.key = tt::board_hash(self, tt::zobrist());
     }
 
+    #[inline(always)]
     pub fn king_square(&self, color: Color) -> Option<u8> {
-        match color {
-            Color::White => self.white_king_sq,
-            Color::Black => self.black_king_sq,
-        }
+        let k = self.kinds[5] & self.occ[color as usize];
+        (k != 0).then(|| k.trailing_zeros() as u8)
     }
 
+    #[inline]
     fn is_in_check(&self, color: Color) -> bool {
-        if let Some(ksq) = self.king_square(color) {
-            is_square_attacked(self, ksq, color.opposite())
-        } else {
-            false
+        match self.king_square(color) {
+            Some(ksq) => is_square_attacked(self, ksq, color.opposite()),
+            None => false,
         }
     }
 
@@ -447,7 +421,7 @@ impl Board {
     /// generator. A pinned piece's legal targets are the one `pin_rays` entry
     /// containing it (king..pinner inclusive); `pinned` marks those pieces.
     #[inline(always)]
-    pub fn legal_state(&self, color: Color) -> LegalState {
+    pub(crate) fn legal_state(&self, color: Color) -> LegalState {
         let mut st = LegalState {
             check_count: 0,
             evasion_mask: u64::MAX,
@@ -457,11 +431,11 @@ impl Board {
         let Some(king_sq) = self.king_square(color) else {
             return st;
         };
-        use crate::bitboard::{DIAG_RAYS, KING_ATTACKS, KNIGHT_ATTACKS, ORTHO_RAYS, PAWN_ATTACKERS};
+        use crate::bitboard::{BETWEEN, EMPTY_BISHOP, EMPTY_ROOK, KING_ATTACKS, KNIGHT_ATTACKS, PAWN_ATTACKERS};
 
         let c = color_index(color);
         let e = 1 - c;
-        let bb = &self.bb;
+        let bb = &self.view();
         let k = king_sq as usize;
         let king_bit = square_mask(king_sq);
         let own = bb.occ[c];
@@ -479,48 +453,24 @@ impl Board {
 
         let diag = bb.pieces[e][2] | bb.pieces[e][4];
         let ortho = bb.pieces[e][3] | bb.pieces[e][4];
-        for (slot_base, rays, sliders) in [(0usize, &DIAG_RAYS, diag), (4usize, &ORTHO_RAYS, ortho)] {
-            if sliders == 0 {
-                continue;
-            }
-            for d in 0..4 {
-                let ray = rays[d][k];
-                if ray & sliders == 0 {
-                    continue;
-                }
-                let first_of = |b: u64| -> usize {
-                    if d < 2 {
-                        b.trailing_zeros() as usize
-                    } else {
-                        63 - b.leading_zeros() as usize
-                    }
-                };
-                let blockers = ray & occ;
-                let b1 = first_of(blockers);
-                let b1_bit = 1u64 << b1;
-                if b1_bit & own == 0 {
-                    if b1_bit & sliders != 0 {
-                        st.check_count += 1;
-                        st.evasion_mask = if st.check_count == 1 {
-                            (ray & !rays[d][b1]) | king_bit
-                        } else {
-                            0
-                        };
-                    }
-                    continue;
-                }
-                let rest = blockers & rays[d][b1];
-                if rest == 0 {
-                    continue;
-                }
-                let b2 = first_of(rest);
-                if (1u64 << b2) & sliders != 0 {
-                    st.pinned |= b1_bit;
-                    st.pin_rays[slot_base + d] = (ray & !rays[d][b2]) | king_bit;
-                }
+        // Enemy sliders on an empty-board line with the king: with nothing
+        // between, a checker; with one own piece between, a pin.
+        let mut snipers = (EMPTY_BISHOP[k] & diag) | (EMPTY_ROOK[k] & ortho);
+        let mut slot = 0;
+        while snipers != 0 {
+            let s = snipers.trailing_zeros() as usize;
+            snipers &= snipers - 1;
+            let line = BETWEEN[k][s];
+            let b = line & occ;
+            if b == 0 {
+                st.check_count += 1;
+                st.evasion_mask = if st.check_count == 1 { line | (1u64 << s) | king_bit } else { 0 };
+            } else if b & (b - 1) == 0 && b & own != 0 {
+                st.pinned |= b;
+                st.pin_rays[slot] = line | (1u64 << s) | king_bit;
+                slot += 1;
             }
         }
-
         st
     }
 
@@ -536,7 +486,7 @@ impl Board {
 
         let c = color_index(color);
         let e = 1 - c;
-        let bb = &self.bb;
+        let bb = &self.view();
         let k = king_sq as usize;
         let king_bit = square_mask(king_sq);
         let own = bb.occ[c];
@@ -603,229 +553,122 @@ impl Board {
     }
 
     /// Whether a `capturer` pawn stands beside the pawn just double-pushed to `pushed_to`.
+    #[inline(always)]
     pub fn ep_capturable(&self, pushed_to: u8, capturer: Color) -> bool {
-        let file = pushed_to % 8;
-        let mut beside = 0u64;
-        if file > 0 {
-            beside |= 1u64 << (pushed_to - 1);
-        }
-        if file < 7 {
-            beside |= 1u64 << (pushed_to + 1);
-        }
-        self.bb.pieces[color_index(capturer)][0] & beside != 0
+        let bit = square_mask(pushed_to);
+        let beside = ((bit << 1) & !0x0101_0101_0101_0101) | ((bit >> 1) & !0x8080_8080_8080_8080);
+        self.kinds[0] & self.occ[capturer as usize] & beside != 0
     }
 
+    /// Make a legal move. The returned record is the position before it.
+    #[inline]
     pub fn make_move(&mut self, mv: Move) -> Undo {
+        let before = *self;
         let zob = tt::zobrist();
-        let old_key = self.key;
-        let mut key = old_key ^ zob.side ^ zob.castling[self.castling as usize];
-        if let Some(ep) = self.en_passant {
-            key ^= zob.ep_file[(ep % 8) as usize];
-        }
-        let moving_piece = self.squares[mv.from() as usize].unwrap();
-        key ^= zob.piece[tt::piece_index(moving_piece)][mv.from() as usize];
-        let mut captured = self.squares[mv.to() as usize];
-        let mut captured_sq = if captured.is_some() { mv.to() } else { NO_SQUARE };
+        let (from, to) = (mv.from(), mv.to());
+        let (from_bit, to_bit) = (square_mask(from), square_mask(to));
+        let us = self.side_to_move as usize;
+        let them = 1 - us;
+        let kind = self.kind_on(from);
+        let mut key = self.key ^ zob.side ^ zob.castling[self.castling as usize] ^ zob.ep[self.ep as usize];
+        self.halfmove_clock += 1;
 
-        let undo = Undo {
-            key: old_key,
-            captured,
-            captured_sq,
-            castling: self.castling,
-            en_passant: self.en_passant.unwrap_or(NO_SQUARE),
-            halfmove_clock: self.halfmove_clock,
-            fullmove_number: self.fullmove_number,
-            moved_piece: moving_piece,
-        };
-
-        if moving_piece.kind == PieceType::Pawn || captured.is_some() {
+        if self.occ[them] & to_bit != 0 {
+            let k = self.kind_on(to);
+            self.kinds[k] ^= to_bit;
+            self.occ[them] ^= to_bit;
+            key ^= zob.piece[them * 6 + k][to as usize];
             self.halfmove_clock = 0;
-        } else {
-            self.halfmove_clock += 1;
         }
 
-        self.squares[mv.from() as usize] = None;
+        self.kinds[kind] ^= from_bit | to_bit;
+        self.occ[us] ^= from_bit | to_bit;
+        key ^= zob.piece[us * 6 + kind][from as usize] ^ zob.piece[us * 6 + kind][to as usize];
+        self.ep = NO_SQUARE;
 
-        if mv.is_en_passant() {
-            let cap_sq = if moving_piece.color == Color::White {
-                mv.to() - 8
-            } else {
-                mv.to() + 8
-            };
-            captured = self.squares[cap_sq as usize];
-            captured_sq = cap_sq;
-            if let Some(cp) = captured {
-                self.bb_remove(cap_sq, cp);
-                key ^= zob.piece[tt::piece_index(cp)][cap_sq as usize];
+        if kind == 0 {
+            self.halfmove_clock = 0;
+            if let Some(promo) = mv.promotion() {
+                self.kinds[0] ^= to_bit;
+                self.kinds[promo as usize] ^= to_bit;
+                key ^= zob.piece[us * 6][to as usize] ^ zob.piece[us * 6 + promo as usize][to as usize];
+            } else if mv.is_en_passant() {
+                let cap = to ^ 8;
+                self.kinds[0] ^= square_mask(cap);
+                self.occ[them] ^= square_mask(cap);
+                key ^= zob.piece[them * 6][cap as usize];
+            } else if from ^ to == 16 && self.ep_capturable(to, self.side_to_move.opposite()) {
+                // Only record the square when an enemy pawn stands beside the
+                // pushed pawn: otherwise no capture is possible, and keeping it
+                // would give the same position two hash keys (1.d4 .. 2.e4 vs
+                // 1.e4 .. 2.d4) and hide repetitions and transpositions.
+                self.ep = (from + to) / 2;
             }
-            self.squares[cap_sq as usize] = None;
-        } else if let Some(cp) = captured {
-            self.bb_remove(mv.to(), cp);
-            key ^= zob.piece[tt::piece_index(cp)][mv.to() as usize];
-        }
-
-        let mut placed = moving_piece;
-        if let Some(promo) = mv.promotion() {
-            placed.kind = promo;
-            self.bb_remove(mv.from(), moving_piece);
-            self.bb_add(mv.to(), placed);
-        } else {
-            self.bb_shift(mv.from(), mv.to(), moving_piece);
-        }
-        key ^= zob.piece[tt::piece_index(placed)][mv.to() as usize];
-        self.squares[mv.to() as usize] = Some(placed);
-        if moving_piece.kind == PieceType::King {
-            if moving_piece.color == Color::White {
-                self.white_king_sq = Some(mv.to());
-            } else {
-                self.black_king_sq = Some(mv.to());
-            }
-        }
-
-        if mv.is_castle() {
-            let rook_shift = match mv.to() {
-                6 => Some((7u8, 5u8, Color::White)),
-                2 => Some((0, 3, Color::White)),
-                62 => Some((63, 61, Color::Black)),
-                58 => Some((56, 59, Color::Black)),
-                _ => None,
-            };
-            if let Some((rook_from, rook_to, rook_color)) = rook_shift {
-                let rook = Piece {
-                    color: rook_color,
-                    kind: PieceType::Rook,
-                };
-                self.squares[rook_from as usize] = None;
-                key ^= zob.piece[tt::piece_index(rook)][rook_from as usize] ^ zob.piece[tt::piece_index(rook)][rook_to as usize];
-                self.squares[rook_to as usize] = Some(rook);
-                self.bb_shift(rook_from, rook_to, rook);
-            }
-        }
-
-        self.en_passant = None;
-        if moving_piece.kind == PieceType::Pawn {
-            let from_rank = mv.from() / 8;
-            let to_rank = mv.to() / 8;
-            // Only record the square when an enemy pawn stands beside the
-            // pushed pawn: otherwise no capture is possible, and keeping it
-            // would give the same position two hash keys (1.d4 .. 2.e4 vs
-            // 1.e4 .. 2.d4) and hide repetitions and transpositions.
-            let double = (moving_piece.color == Color::White && from_rank == 1 && to_rank == 3)
-                || (moving_piece.color == Color::Black && from_rank == 6 && to_rank == 4);
-            if double && self.ep_capturable(mv.to(), moving_piece.color.opposite()) {
-                self.en_passant = Some((mv.from() + mv.to()) / 2);
-            }
+        } else if mv.is_castle() {
+            let (rf, rt) = if to & 7 == 6 { (to + 1, to - 1) } else { (to - 2, to + 1) };
+            self.kinds[3] ^= square_mask(rf) | square_mask(rt);
+            self.occ[us] ^= square_mask(rf) | square_mask(rt);
+            key ^= zob.piece[us * 6 + 3][rf as usize] ^ zob.piece[us * 6 + 3][rt as usize];
         }
 
         // Castling rights: a king or rook leaving its home square, or a capture
         // on a rook's home square, removes the matching rights (one table lookup each).
-        self.castling &= CASTLE_MASK[mv.from() as usize] & CASTLE_MASK[mv.to() as usize];
-
-        key ^= zob.castling[self.castling as usize];
-        if let Some(ep) = self.en_passant {
-            key ^= zob.ep_file[(ep % 8) as usize];
-        }
-        self.key = key;
-
-        if self.side_to_move == Color::Black {
-            self.fullmove_number += 1;
-        }
+        self.castling &= CASTLE_MASK[from as usize] & CASTLE_MASK[to as usize];
+        self.key = key ^ zob.castling[self.castling as usize] ^ zob.ep[self.ep as usize];
+        self.fullmove_number += us as u16;
         self.side_to_move = self.side_to_move.opposite();
-
-        Undo {
-            captured,
-            captured_sq,
-            ..undo
-        }
+        Undo(before)
     }
 
-    pub fn undo_move(&mut self, mv: Move, undo: Undo) {
-        self.key = undo.key;
-        self.side_to_move = self.side_to_move.opposite();
-        self.castling = undo.castling;
-        self.en_passant = if undo.en_passant == NO_SQUARE { None } else { Some(undo.en_passant) };
-        self.halfmove_clock = undo.halfmove_clock;
-        self.fullmove_number = undo.fullmove_number;
+    /// Take back a move: `undo` is the whole earlier position.
+    #[inline(always)]
+    pub fn undo_move(&mut self, undo: Undo) {
+        *self = undo.0;
+    }
 
-        if let Some(promo) = mv.promotion() {
-            let mut placed = undo.moved_piece;
-            placed.kind = promo;
-            self.bb_remove(mv.to(), placed);
-            self.bb_add(mv.from(), undo.moved_piece);
-        } else {
-            self.bb_shift(mv.to(), mv.from(), undo.moved_piece);
+    /// Pawns whose en passant capture is legal. The pin and check masks cannot
+    /// decide it (two pawns leave the rank), so the king is tested against the
+    /// occupancy after the capture.
+    #[inline(always)]
+    pub(crate) fn ep_legal_sources(&self) -> u64 {
+        if self.ep == NO_SQUARE {
+            return 0;
         }
+        self.ep_legal_sources_slow()
+    }
 
-        self.squares[mv.to() as usize] = None;
-        self.squares[mv.from() as usize] = Some(undo.moved_piece);
-        if undo.moved_piece.kind == PieceType::King {
-            if undo.moved_piece.color == Color::White {
-                self.white_king_sq = Some(mv.from());
-            } else {
-                self.black_king_sq = Some(mv.from());
+    #[inline(never)]
+    fn ep_legal_sources_slow(&self) -> u64 {
+        let us = self.side_to_move as usize;
+        let (ep_bit, cap_bit) = (square_mask(self.ep), square_mask(self.ep ^ 8));
+        let mut from = bitboard::PAWN_ATTACKERS[us][self.ep as usize] & self.kinds[0] & self.occ[us];
+        let Some(king) = self.king_square(self.side_to_move) else { return from };
+        let mut legal = 0;
+        while from != 0 {
+            let bit = from & from.wrapping_neg();
+            from ^= bit;
+            let mut after = *self;
+            after.kinds[0] ^= bit | cap_bit | ep_bit;
+            after.occ[us] ^= bit | ep_bit;
+            after.occ[1 - us] ^= cap_bit;
+            if !is_square_attacked_occ(&after, king, self.side_to_move.opposite(), after.occ_all()) {
+                legal |= bit;
             }
         }
-
-        if mv.is_castle() {
-            let rook_shift = match mv.to() {
-                6 => Some((7u8, 5u8, Color::White)),
-                2 => Some((0, 3, Color::White)),
-                62 => Some((63, 61, Color::Black)),
-                58 => Some((56, 59, Color::Black)),
-                _ => None,
-            };
-            if let Some((rook_from, rook_to, rook_color)) = rook_shift {
-                let rook = Piece {
-                    color: rook_color,
-                    kind: PieceType::Rook,
-                };
-                self.squares[rook_to as usize] = None;
-                self.squares[rook_from as usize] = Some(rook);
-                self.bb_shift(rook_to, rook_from, rook);
-            }
-        }
-
-        if let Some(cp) = undo.captured {
-            if undo.captured_sq != NO_SQUARE {
-                self.squares[undo.captured_sq as usize] = Some(cp);
-                self.bb_add(undo.captured_sq, cp);
-            }
-        }
+        legal
     }
 
     /// `captures_only` is the quiescence move set: captures (with every
     /// promotion piece) plus non-capturing queen promotions.
-    pub fn generate_legal_moves(&mut self, captures_only: bool, buf: &mut Vec<Move>) {
-        let side = self.side_to_move;
-        let st = self.legal_state(side);
-        // En passant is the one case the pin/check masks cannot decide
-        // (both pawns leave the rank), so it keeps the make/undo test, run
-        // up front for the at most two candidate pawns.
-        let mut ep_legal_from = 0u64;
-        if let Some(ep) = self.en_passant {
-            use crate::bitboard::PAWN_ATTACKERS;
-            let c = color_index(side);
-            let ep_bit = square_mask(ep);
-            let mut pawns = self.bb.pieces[c][0];
-            while pawns != 0 {
-                let sq = pawns.trailing_zeros() as u8;
-                pawns &= pawns - 1;
-                if PAWN_ATTACKERS[1 - c][sq as usize] & ep_bit != 0 {
-                    let mv = Move::new(sq, ep, None, true, false);
-                    let undo = self.make_move(mv);
-                    let legal = !self.is_in_check(side);
-                    self.undo_move(mv, undo);
-                    if legal {
-                        ep_legal_from |= square_mask(sq);
-                    }
-                }
-            }
-        }
-        generate_legal_moves_fused(self, captures_only, &st, ep_legal_from, buf);
+    pub fn generate_legal_moves(&self, captures_only: bool, buf: &mut Vec<Move>) {
+        let mut list = MoveList::new();
+        movegen::generate(self, captures_only, &mut list);
+        buf.clear();
+        buf.extend_from_slice(&list);
     }
 
     #[cfg(test)]
-    pub fn generate_legal_moves_reference(&mut self, captures_only: bool, buf: &mut Vec<Move>) {
+    pub fn generate_legal_moves_reference(&self, captures_only: bool, buf: &mut Vec<Move>) {
         let side = self.side_to_move;
         let (check_count, evasion_mask, pin_masks) = self.legal_filter_state(side);
         generate_pseudo_moves(self, captures_only, buf);
@@ -834,8 +677,8 @@ impl Board {
         // sliders x-ray through its origin square: no make/undo needed.
         let king_sq = self.king_square(side);
         let occ_no_king = match king_sq {
-            Some(k) => self.bb.occ_all() & !square_mask(k),
-            None => self.bb.occ_all(),
+            Some(k) => self.occ_all() & !square_mask(k),
+            None => self.occ_all(),
         };
         // Filter in-place: write index tracks legal moves kept
         let mut write = 0usize;
@@ -846,9 +689,9 @@ impl Board {
                     continue;
                 }
             } else if mv.is_en_passant() {
-                let undo = self.make_move(mv);
-                let legal = !self.is_in_check(side);
-                self.undo_move(mv, undo);
+                let mut after = *self;
+                after.make_move(mv);
+                let legal = !after.is_in_check(side);
                 if !legal {
                     continue;
                 }

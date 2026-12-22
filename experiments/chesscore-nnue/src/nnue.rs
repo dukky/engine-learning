@@ -436,9 +436,9 @@ fn board_ctx<L: Layout>(board: &Board, persp: Color) -> KingCtx {
     }
     let k = king_ctx::<L>(persp, board.king_square(persp).unwrap_or(0));
     let band = if L::EXPERTS > 1 && L::PER_SIDE {
-        side_band_base::<L>(side_npm(&board.bb.pieces, persp.opposite()))
+        side_band_base::<L>(side_npm(&board.pieces_by_color(), persp.opposite()))
     } else {
-        band_base::<L>(board.bb.occ_all().count_ones())
+        band_base::<L>(board.occ_all().count_ones())
     };
     KingCtx { base: k.base + band, ..k }
 }
@@ -1163,7 +1163,7 @@ impl Accumulator {
         let ctx = [board_ctx::<L>(board, Color::White), board_ctx::<L>(board, Color::Black)];
         let mut acc = Self { v: [net.ft_b; 2] };
         for sq in 0..64u8 {
-            if let Some(p) = board.squares[sq as usize] {
+            if let Some(p) = board.piece_on(sq) {
                 for (pi, persp) in [Color::White, Color::Black].into_iter().enumerate() {
                     let row = R::get(net, feature(persp, p, sq, ctx[pi]));
                     for (i, a) in acc.v[pi].iter_mut().enumerate() {
@@ -1343,7 +1343,7 @@ impl Delta {
 fn move_delta(board: &Board, mv: Move, d: &mut Delta) {
     d.n_add = 0;
     d.n_sub = 0;
-    let moving = board.squares[mv.from() as usize].expect("nnue: no piece on from square");
+    let moving = board.piece_on(mv.from()).expect("nnue: no piece on from square");
     let mut placed = moving;
     if let Some(promo) = mv.promotion() {
         placed.kind = promo;
@@ -1352,10 +1352,10 @@ fn move_delta(board: &Board, mv: Move, d: &mut Delta) {
     d.add(mv.to(), placed);
     if mv.is_en_passant() {
         let cap_sq = if moving.color == Color::White { mv.to() - 8 } else { mv.to() + 8 };
-        if let Some(cp) = board.squares[cap_sq as usize] {
+        if let Some(cp) = board.piece_on(cap_sq) {
             d.sub(cap_sq, cp);
         }
-    } else if let Some(cp) = board.squares[mv.to() as usize] {
+    } else if let Some(cp) = board.piece_on(mv.to()) {
         d.sub(mv.to(), cp);
     }
     if mv.is_castle() {
@@ -1377,7 +1377,7 @@ fn move_delta(board: &Board, mv: Move, d: &mut Delta) {
 /// Piece bitboards after `d` is applied to `board`, written in place (see
 /// `move_delta`).
 fn bb_after(board: &Board, d: &Delta, bb: &mut PieceBBs) {
-    *bb = board.bb.pieces;
+    *bb = board.pieces_by_color();
     for &(sq, p) in d.sub[..d.n_sub].iter().chain(d.add[..d.n_add].iter()) {
         let p = p.unwrap();
         bb[p.color as usize][p.kind as usize] ^= 1u64 << sq;
@@ -1497,7 +1497,7 @@ impl<L: Layout> NnueState<L> {
     /// one entry and evaluate: `refresh` + `evaluate`, exactly, in one pass
     /// over the lanes. Much cheaper for a stream of similar positions.
     pub(crate) fn evaluate_board(&mut self, board: &Board) -> i32 {
-        let (stm, pieces) = (board.side_to_move, board.bb.occ_all().count_ones());
+        let (stm, pieces) = (board.side_to_move, board.occ_all().count_ones());
         if !(L::REFRESH && HEAD && self.net.small_out) {
             self.refresh(board);
             return self.evaluate(stm, pieces);
@@ -1507,7 +1507,7 @@ impl<L: Layout> NnueState<L> {
         let m = &mut self.stack.get_mut()[0];
         m.ctx = [board_ctx::<L>(board, Color::White), board_ctx::<L>(board, Color::Black)];
         m.refresh = [true; 2];
-        m.bb = board.bb.pieces;
+        m.bb = board.pieces_by_color();
         let accs = self.accs.get_mut();
         if accs.len() < 2 {
             accs.push(Accumulator::ZERO);
@@ -1586,7 +1586,7 @@ impl<L: Layout> NnueState<L> {
                     if d[faced as usize] == 0 {
                         continue;
                     }
-                    let after = (side_npm(&board.bb.pieces, faced) as i32 + d[faced as usize]) as u32;
+                    let after = (side_npm(&board.pieces_by_color(), faced) as i32 + d[faced as usize]) as u32;
                     let b = side_band_base::<L>(after);
                     if b != band[pi] {
                         band[pi] = b;
@@ -1597,7 +1597,7 @@ impl<L: Layout> NnueState<L> {
                 }
                 band
             } else if L::EXPERTS > 1 {
-                let after = board.bb.occ_all().count_ones() + delta.n_add as u32 - delta.n_sub as u32;
+                let after = board.occ_all().count_ones() + delta.n_add as u32 - delta.n_sub as u32;
                 let band = band_base::<L>(after);
                 if band != prev[0].base / L::BAND_SPAN * L::BAND_SPAN {
                     for (pi, k) in prev.iter().enumerate() {
@@ -3290,7 +3290,7 @@ mod tests {
                     }
                     let mv = legal[(next() as usize) % legal.len()];
                     let board = pos.core().board();
-                    if board.squares[mv.to() as usize].is_some() || mv.is_en_passant() {
+                    if board.piece_on(mv.to()).is_some() || mv.is_en_passant() {
                         caps += 1;
                     }
                     castles += mv.is_castle() as usize;
@@ -3303,7 +3303,7 @@ mod tests {
                     let full = Accumulator::refresh(&net, board);
                     assert!(st.current().v == full.v, "after {}", move_to_uci(mv));
                     for stm in [Color::White, Color::Black] {
-                        let n = board.bb.occ_all().count_ones();
+                        let n = board.occ_all().count_ones();
                         assert_eq!(st.evaluate(stm, n), evaluate_acc(&net, &full, stm, n));
                     }
                 }
@@ -3388,7 +3388,7 @@ mod tests {
                 let caps: Vec<Move> = legal
                     .iter()
                     .copied()
-                    .filter(|m| board.squares[m.to() as usize].is_some() || m.promotion().is_some() || m.is_en_passant())
+                    .filter(|m| board.piece_on(m.to()).is_some() || m.promotion().is_some() || m.is_en_passant())
                     .collect();
                 let mv = if !caps.is_empty() && next() % 3 != 0 {
                     caps[(next() as usize) % caps.len()]
@@ -3407,13 +3407,13 @@ mod tests {
                 }
                 if next() % 2 == 0 {
                     let full = Accumulator::refresh_with::<Kb16mS4>(&net, &board);
-                    let (stm, n) = (board.side_to_move, board.bb.occ_all().count_ones());
+                    let (stm, n) = (board.side_to_move, board.occ_all().count_ones());
                     assert_eq!(st.evaluate(stm, n), evaluate_acc(&net, &full, stm, n), "after {}", move_to_uci(mv));
                     assert!(st.current().v == full.v, "after {}", move_to_uci(mv));
                 }
             }
             while let Some((mv, undo)) = history.pop() {
-                board.undo_move(mv, undo);
+                board.undo_move(undo);
                 st.pop();
                 if next() % 4 == 0 {
                     let full = Accumulator::refresh_with::<Kb16mS4>(&net, &board);
@@ -3568,7 +3568,7 @@ mod tests {
                 let kings: Vec<Move> = legal
                     .iter()
                     .copied()
-                    .filter(|m| board.squares[m.from() as usize].unwrap().kind == PieceType::King)
+                    .filter(|m| board.piece_on(m.from()).unwrap().kind == PieceType::King)
                     .collect();
                 let mv = if !kings.is_empty() && next() % 2 == 0 {
                     kings[(next() as usize) % kings.len()]
@@ -3576,7 +3576,7 @@ mod tests {
                     legal[(next() as usize) % legal.len()]
                 };
                 let mover = board.side_to_move;
-                if board.squares[mv.from() as usize].unwrap().kind == PieceType::King {
+                if board.piece_on(mv.from()).unwrap().kind == PieceType::King {
                     king_moves += 1;
                     let (a, b) = (king_ctx::<L>(mover, mv.from()), king_ctx::<L>(mover, mv.to()));
                     refreshes += (a != b) as usize;
@@ -3592,7 +3592,7 @@ mod tests {
                     0 => continue,
                     1 => {
                         let full = Accumulator::refresh_with::<L>(&net, &board);
-                        let (stm, n) = (board.side_to_move, board.bb.occ_all().count_ones());
+                        let (stm, n) = (board.side_to_move, board.occ_all().count_ones());
                         assert_eq!(st.evaluate(stm, n), evaluate_acc(&net, &full, stm, n), "after {}", move_to_uci(mv));
                         assert!(st.current().v == full.v, "after {}", move_to_uci(mv));
                     }
@@ -3603,7 +3603,7 @@ mod tests {
                 }
             }
             while let Some((mv, undo)) = history.pop() {
-                board.undo_move(mv, undo);
+                board.undo_move(undo);
                 st.pop();
                 assert!(st.current().v == Accumulator::refresh_with::<L>(&net, &board).v);
             }
@@ -3637,16 +3637,16 @@ mod tests {
                 let mut st = NnueState::<Active>::new(net.clone(), &board);
                 // Twice: from empty finny entries, then from filled ones.
                 for _ in 0..2 {
-                    let mv = chesscore::movegen::parse_uci_move(&mut board, promo).unwrap();
+                    let mv = chesscore::movegen::parse_uci_move(&board, promo).unwrap();
                     st.push_move(&board, mv);
                     let undo = board.make_move(mv);
                     let top = st.top;
                     assert_eq!(st.stack.get_mut()[top].refresh, [true; 2], "{fen}");
                     let full = Accumulator::refresh_with::<Active>(&net, &board);
-                    let (stm, n) = (board.side_to_move, board.bb.occ_all().count_ones());
+                    let (stm, n) = (board.side_to_move, board.occ_all().count_ones());
                     assert_eq!(st.evaluate(stm, n), evaluate_acc(&net, &full, stm, n), "{} rows, {fen}", ft_kind_name(kind));
                     assert!(st.current().v == full.v, "{} rows, {fen}", ft_kind_name(kind));
-                    board.undo_move(mv, undo);
+                    board.undo_move(undo);
                     st.pop();
                 }
             }
@@ -3736,7 +3736,7 @@ mod tests {
                 let mut sa = NnueState::<Active>::new(net.clone(), &board);
                 let mut sb = NnueState::<Active>::new(base.clone(), &board);
                 for ply in 0..40 {
-                    let n = board.bb.occ_all().count_ones();
+                    let n = board.occ_all().count_ones();
                     assert_eq!(sa.evaluate(board.side_to_move, n), sb.evaluate(board.side_to_move, n), "{fen} ply {ply}");
                     board.generate_legal_moves(false, &mut legal);
                     if legal.is_empty() {
@@ -3777,7 +3777,7 @@ mod tests {
             let mut a = NnueState::<Active>::new(auto.clone(), &board);
             let mut b = NnueState::<Active>::new(i16net.clone(), &board);
             for ply in 0..40 {
-                let n = board.bb.occ_all().count_ones();
+                let n = board.occ_all().count_ones();
                 assert_eq!(a.evaluate(board.side_to_move, n), b.evaluate(board.side_to_move, n), "{fen} ply {ply}");
                 board.generate_legal_moves(false, &mut legal);
                 if legal.is_empty() {
@@ -3902,7 +3902,7 @@ mod tests {
             let mut sa = NnueState::<Active>::new(net.clone(), &board);
             let mut sb = NnueState::<Active>::new(base.clone(), &board);
             for ply in 0..40 {
-                let n = board.bb.occ_all().count_ones();
+                let n = board.occ_all().count_ones();
                 assert_eq!(sa.evaluate(board.side_to_move, n), sb.evaluate(board.side_to_move, n), "{fen} ply {ply}");
                 board.generate_legal_moves(false, &mut legal);
                 if legal.is_empty() {
