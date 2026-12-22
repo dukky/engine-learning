@@ -8,7 +8,8 @@ result): `PLAN.md`. Data licence: `CREDITS.md` (Lc0 test80, ODbL 1.0 / DbCL 1.0)
 **Best engine: policy net p1b + value net v1** (p1b is p1 trained longer: +23 Elo [+11, +35] over p1 at equal simulations, same
 cost; question 3). The numbers below were measured with p1. Read them with their caveats:
 
-- **Rating at 10+0.1 with normal draw rules: 3209 [3184, 3234]** (p1b + v1, 22 Dec, 700 games against seven anchors from 2932 to 3273;
+- **Rating of today's head: 3233 [3205, 3261]** at 10+0.1, one thread (question 13, 22 Dec, 700 games, same anchors and openings as below; change +24 [-14, +62]).
+- Rating before the two changes adopted on 22 Dec: 3209 [3184, 3234] (p1b + v1, 22 Dec, 700 games against seven anchors from 2932 to 3273;
   v2-engine on the same games: 3169 [3144, 3194]). This replaces the number below. Sampling error only: single anchors imply 3137 to 3271, so
   read it as "about 3200, some tens of Elo either way". CCRL Blitz scale of the anchors, not an official CCRL rating. Details: `MATCHES.md`, question 4.
 - Before that: anchored 3032 [2974, 3090] (CI job `anchored-elo.yml`, run 50994181102, 192 games at 50 ms a move;
