@@ -262,21 +262,8 @@ impl McNet {
     fn codes(&self, board: &Board) -> (Codes, u8) {
         let b = board.core().board();
         let black = board.side_to_move() == Color::Black;
-        let flip = if black { 56 } else { 0 };
-        let st = if self.threat { chesscore::threat_states(b) } else { [0; 64] };
         let mut c = Codes([0; 64]);
-        for (side, kinds) in b.pieces_by_color().iter().enumerate() {
-            let them = (side == 1) != black;
-            for (kind, &bits) in kinds.iter().enumerate() {
-                let base = 1 + (them as usize * 6 + kind) as u8;
-                let mut m = bits;
-                while m != 0 {
-                    let s = m.trailing_zeros() as usize;
-                    m &= m - 1;
-                    c.0[s ^ flip] = base + 12 * st[s];
-                }
-            }
-        }
+        chesscore::piece_codes(b, self.threat, &mut c.0);
         let r = b.castling_rights();
         (c, if black { r >> 2 | (r & 3) << 2 } else { r })
     }
@@ -647,14 +634,7 @@ impl Evaluator for McNetEvaluator<'_> {
             // Tree positions carry no NNUE state (cheap clones); attach a fresh
             // accumulator here, so the cost is one refresh per leaf.
             let cp = if self.qmode == 1 {
-                thread_local! {
-                    static BUFS: RefCell<Vec<crate::policy::QBuf>> = const { RefCell::new(Vec::new()) };
-                }
-                let mut core = board.core().clone();
-                let g = BUFS.with_borrow_mut(|b| {
-                    b.resize_with(b.len().max(self.qdepth as usize + 1), Default::default);
-                    crate::policy::material_q(&mut core, 0, 30_000, self.qdepth, b)
-                });
+                let g = crate::policy::material_q(board.core(), 0, 30_000, self.qdepth);
                 if board.has_net() {
                     board.evaluate() + g // materialises the node's accumulator too
                 } else {
