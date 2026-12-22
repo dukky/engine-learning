@@ -20,6 +20,7 @@ Scores are per opening pair (`match/pairs.py`), 95% intervals.
 | 10 | Mix weight of our value net with the NNUE resolved (`MCTS_NRESOLVE=1`): 0.2 and 0.5 against 0.35, all with it | `openings-c.txt` 1600-2099, both arms | 16k simulations, 1,000 games each against `MCTS_NRESOLVE=1` at 0.35 | the better arm goes on to a timed match if its lower bound is above 0.500; else 0.35 stays | **0.35 stays.** 0.2: -15 [-25, -5]; 0.5: -23 [-34, -12] |
 | 11 | Tactical probe (`MCTS_PROBE=0.5`) | `openings-c.txt` 2100-2699 | 10+0.1, 1,200 games, both sides with the settings current at that time (with `MCTS_NRESOLVE=1` if question 8b's timed match adopts it) | adopt if the lower bound is above 0.500; drop if the score is below 0.500; else off, and no repeat without a change to the probe | |
 | 12 | Does the newer NNUE still help when it is resolved? cc39ca13 against c4d48286, both with `MCTS_NRESOLVE=1` | `openings-c.txt` 2700-3249 | 10+0.1, 1,100 games; only if question 8b's timed match adopts resolving | both stay if the score is above 0.500; if the upper bound is below 0.500, the better of the two single changes stays alone | |
+| 13 | Rating of the new head at 10+0.1 | `openings-b.txt` 1600-1649 per anchor, the same as question 4 on purpose | the seven anchors of question 4, 100 games each, one thread, with every setting adopted when it starts | none, a measurement. Quoted as in question 4 (interval widened by 15%), and the change since question 4 from the paired openings | |
 | G1 | mcts-gpu: Elo cost of batching, 8, 32, 128, 512 leaves in flight | 2000-2199 | 16k simulations, on the servers, run by mcts-gpu | none, a measurement | |
 
 Notes
@@ -97,3 +98,5 @@ Notes
   does not clear its table. If the match fails, resetting the priors at every move is the first thing to try, as a new question.
 - Question 12 was added on 22 Dec, 16:40 UTC, before its games and before the timed result of 8b. From question 5 on, "today's engine" is p1b + v1 with the
   newer NNUE and `MCTS_NNUE_SCALE=309`; question 11 is played on it, plus `MCTS_NRESOLVE=1` if 8b passes.
+- Question 13 was added on 22 Dec, 17:19 UTC, before its games. It repeats the openings of question 4 so that both ratings rest on the same games to play; the
+  settings adopted since then were chosen on other openings, so this does not favour the new head.
