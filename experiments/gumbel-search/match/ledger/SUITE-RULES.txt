@@ -1,0 +1,22 @@
+Written 22 Dec 09:55 UTC, before any suite run was judged.
+Tool: 1,000 positions, gain/move = paired difference in Stockfish expected score, 95% interval.
+CALIBRATION (tool is usable only if all hold):
+  net weight 0.65 vs 0.35: negative, interval excludes 0 (games: -70 +-35 at 3200 sims for 0.65 vs 0.5; 0.35 vs 0.5 +48)
+  80k vs 40k positive and 20k vs 40k negative, intervals exclude 0
+  CPUCT 2.5 vs 1.8 (null case): interval includes 0, or |gain| < half of the 20k-vs-40k gap
+GRAPH at equal time (46k vs 40k simulations): drop unless the interval is wholly above 0 AND the tool passed calibration.
+Other switches (spread, best-move backup, visit growth, lower-bound choice): go to CI only if the interval is wholly above 0; four tries, so
+  one that only just clears needs a second, fresh set of 1,000 positions.
+MATE1: taken on correctness if its time cost is under 1%.
+
+Added 22 Dec 12:05 UTC, before judging: PROBE (score blended at the root) at 0.5 and 0.25 nodes per simulation, VRESOLVE=1, and both together,
+each with its simulations cut to equal desktop time against 40,000 plain. Same 1,000 positions (random plies of all 400 games, not picked from losses).
+Pass: interval wholly above 0 and calibration passed; then a second fresh set of 1,000 positions for the best arm, then review, then the lead's CI match.
+
+Numbers fixed 22 Dec 12:20 UTC, before any judging. Yardstick D = judged gain per move of 80k over 40k plain simulations (one doubling).
+Every arm runs at equal time, so its cost is already inside the result.
+ WORTH A MATCH: interval wholly above 0 and gain >= 0.25 D (about 25-30 Elo at a guessed 100-120 per doubling, the least a 1,200-game match can show),
+   on the first 1,000 positions and again on a fresh 1,000.
+ DROP: upper end of the interval below 0.25 D. In between: the second 1,000 decides on the pooled 2,000.
+OVERLAP: the probe counts only for what (VRESOLVE + probe) gains over VRESOLVE alone (net weight 0.65 in both).
+EVALUATION inside the probe: Rustduck's NNUE (first), our value net, material only; same rule for each.
