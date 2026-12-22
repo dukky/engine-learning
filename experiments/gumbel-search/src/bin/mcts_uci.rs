@@ -12,7 +12,7 @@ use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
 use chesscore_nnue::Position;
-use gumbel_search::mcnet::{McNet, McNetEvaluator};
+use gumbel_search::mcnet::{McNet, McNetEvaluator, ValueNet};
 use gumbel_search::mcts::{search_with_history, Config};
 
 /// Positions carry no NNUE state: the net does all evaluation, so moves stay cheap.
@@ -30,7 +30,9 @@ const BENCH_FENS: [&str; 6] = [
 struct Engine {
     net: Option<McNet>,
     /// MCTS_VNET: a value net for every leaf; `net` then only gives policies.
-    vnet: Option<McNet>,
+    vnet: Option<ValueNet>,
+    /// MCTS_VSHADOW: evaluated beside `vnet` and thrown away (timing only).
+    shadow: Option<ValueNet>,
     sims: u32,
     vscale: f32,
     considered: usize,
@@ -43,10 +45,11 @@ struct Engine {
 }
 
 impl Engine {
-    fn new(net: Option<McNet>, vnet: Option<McNet>) -> Engine {
+    fn new(net: Option<McNet>, vnet: Option<ValueNet>) -> Engine {
         Engine {
             net,
             vnet,
+            shadow: std::env::var("MCTS_VSHADOW").ok().map(|p| ValueNet::load(&p).expect("MCTS_VSHADOW")),
             sims: 800,
             vscale: envf("MCTS_VSCALE", 0.1),
             considered: envf("MCTS_CONSIDERED", 64.0) as usize,
@@ -61,11 +64,11 @@ impl Engine {
 
     /// Can these nets play? A net without a policy head cannot guide the
     /// search, and one without a value head needs a value net or the NNUE alone.
-    fn check(net: &McNet, vnet: Option<&McNet>, value_mode: u32) -> Result<(), String> {
+    fn check(net: &McNet, vnet: Option<&ValueNet>, value_mode: u32) -> Result<(), String> {
         if !net.has_policy {
             return Err("the net has no policy head (a value net belongs in MCTS_VNET)".into());
         }
-        if value_mode != 1 && !vnet.unwrap_or(net).has_value {
+        if value_mode != 1 && vnet.is_none() && !net.has_value {
             return Err("no value head: give a value net in MCTS_VNET, or MCTS_VALUE=1 for the NNUE alone".into());
         }
         Ok(())
@@ -119,6 +122,7 @@ impl Engine {
         };
         let mut eval = McNetEvaluator::new(net);
         eval.vnet = self.vnet.as_ref();
+        eval.shadow = self.shadow.as_ref();
         eval.value_mode = self.value_mode;
         eval.qdepth = self.qdepth;
         eval.qprune = envf("MCTS_QPRUNE", 1.0) != 0.0;
@@ -202,7 +206,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut eng = Engine::new(
         std::env::var("MCTS_NET").ok().and_then(|p| McNet::load(p).map_err(|e| eprintln!("{e}")).ok()),
-        std::env::var("MCTS_VNET").ok().map(|p| McNet::load(p).expect("MCTS_VNET")),
+        std::env::var("MCTS_VNET").ok().map(|p| ValueNet::load(&p).expect("MCTS_VNET")),
     );
     // parity, netbench and the like take any net; playing does not
     let plays = args.len() < 2 || args[1] == "bench";
@@ -282,6 +286,15 @@ fn main() {
         v.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let q = |p: f64| v[((v.len() as f64 - 1.0) * p) as usize];
         println!("n {} p50 {:.3} p90 {:.3} p99 {:.3} p99.9 {:.3} max {:.3}", v.len(), q(0.5), q(0.9), q(0.99), q(0.999), q(1.0));
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("values") {
+        // win - loss of MCTS_VNET for each FEN on stdin (check against the trainer)
+        let v = eng.vnet.as_ref().expect("MCTS_VNET");
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            let w = v.wdl(&Position::from_fen_plain(line.trim()).expect("FEN"));
+            println!("{}|{:.5}", line.trim(), w[0] - w[2]);
+        }
         return;
     }
     if args.get(1).map(|s| s.as_str()) == Some("netbench") {

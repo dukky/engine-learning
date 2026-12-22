@@ -28,6 +28,9 @@ pub struct McNet {
     /// (`chesscore::threat_states`) or 18 (`threat_states_fine`, no pins).
     /// `768 * states` inputs, then 4 castling bits.
     pub states: usize,
+    /// 1: the side to move's view only. 2 (MCNET3): layer 1 also sees the board
+    /// as the other side does, with the same weights; layer 2 reads both halves.
+    pub sides: usize,
     pub has_policy: bool,
     pub has_value: bool,
     /// Most active inputs the i16 layer 1 is scaled for.
@@ -36,7 +39,7 @@ pub struct McNet {
     pub h2: usize,
     w1: Vec<f32>, // [772][h1] feature-major
     b1: Vec<f32>,
-    w2: Vec<f32>, // [h1][h2]
+    w2: Vec<f32>, // [sides * h1][h2]
     b2: Vec<f32>,
     wp: Vec<f32>, // [N_POL][h2] (transposed at load: one row per move)
     bp: Vec<f32>,
@@ -62,7 +65,7 @@ pub struct McNet {
     x_scale: f32,
     /// x_scale / s1: layer-1 sums to activations.
     k1: f32,
-    /// [group of 4 units][h2p][4], see `simd::layer2`.
+    /// [group of 4 units, the other side's after ours][h2p][4], see `simd::layer2`.
     w2q: Buf<i8>,
     w2s: Vec<f32>, // per output: 1 / (weight scale * x_scale)
     b2p: Vec<f32>,
@@ -74,6 +77,15 @@ pub struct McNet {
 const CACHE: usize = 64;
 
 struct Scratch {
+    /// One per side.
+    views: Vec<View>,
+    x: Buf<u8>,
+    nnz: Vec<u32>,
+    h: Buf<f32>,
+}
+
+/// The recent positions as one side sees them.
+struct View {
     codes: Vec<Codes>,
     occ: Vec<u64>,
     castling: [u8; CACHE],
@@ -82,28 +94,33 @@ struct Scratch {
     /// Row of `acc` of each entry; the last one is the spare.
     row: [usize; CACHE + 1],
     next: usize,
-    x: Buf<u8>,
-    nnz: Vec<u32>,
-    h: Buf<f32>,
 }
 
 impl Scratch {
+    fn new(net: &McNet) -> Self {
+        Scratch {
+            views: (0..net.sides).map(|_| View::new(net)).collect(),
+            x: Buf::zeroed(net.sides * net.h1p),
+            nnz: vec![0; net.sides * net.h1p / 4 + 16],
+            h: Buf::zeroed(net.h2p),
+        }
+    }
+}
+
+impl View {
     /// Every entry starts as the empty board: no inputs, sums = bias.
     fn new(net: &McNet) -> Self {
         let mut acc = Buf::zeroed((CACHE + 1) * net.h1p);
         for r in acc.chunks_exact_mut(net.h1p) {
             r.copy_from_slice(&net.b1q);
         }
-        Scratch {
+        View {
             codes: vec![Codes([0; 64]); CACHE],
             occ: vec![0; CACHE],
             castling: [0; CACHE],
             acc,
             row: std::array::from_fn(|i| i),
             next: 0,
-            x: Buf::zeroed(net.h1p),
-            nnz: vec![0; net.h1p / 4 + 16],
-            h: Buf::zeroed(net.h2p),
         }
     }
 }
@@ -255,6 +272,25 @@ pub fn threat_features(board: &Board, states: usize) -> Vec<usize> {
     v
 }
 
+/// The same inputs seen by the other side: ranks mirrored, ours and theirs swapped.
+fn other_side(feats: &[usize], states: usize) -> Vec<usize> {
+    let first = 768 * states;
+    feats.iter().map(|&f| if f < first { f / 768 * 768 + ((f % 768 + 384) % 768 ^ 56) } else { first + ((f - first) ^ 2) }).collect()
+}
+
+/// `other_side` for codes and castling bits.
+fn other_codes(c: &Codes, occ: u64, castling: u8) -> (Codes, u64, u8) {
+    let mut o = Codes([0; 64]);
+    let mut left = occ;
+    while left != 0 {
+        let sq = left.trailing_zeros() as usize;
+        left &= left - 1;
+        let v = c.0[sq] - 1;
+        o.0[sq ^ 56] = if v % 12 < 6 { v + 7 } else { v - 5 };
+    }
+    (o, occ.swap_bytes(), castling >> 2 | (castling & 3) << 2)
+}
+
 impl McNet {
     /// Active input rows of a position, in no particular order.
     pub fn inputs(&self, board: &Board) -> Vec<usize> {
@@ -280,7 +316,7 @@ impl McNet {
     /// Run `f` on the trunk output of `board`.
     fn with_trunk<T>(&self, board: &Board, f: impl FnOnce(&[f32]) -> T) -> T {
         if !self.quant {
-            return f(&self.trunk(&self.inputs(board)));
+            return f(&self.trunk_float(&self.inputs(board)));
         }
         let (codes, castling) = self.codes(board);
         let occ = board.core().board().occ_all();
@@ -295,7 +331,14 @@ impl McNet {
                 all.len() - 1
             });
             let s = &mut *all[i].1;
-            self.trunk_cached(s, &codes, occ, castling);
+            let mut c = self.sums_cached(&mut s.views[0], &codes, occ, castling, &mut s.x[..self.h1p], &mut s.nnz);
+            if self.sides == 2 {
+                let (codes, occ, castling) = other_codes(&codes, occ, castling);
+                let more = self.sums_cached(&mut s.views[1], &codes, occ, castling, &mut s.x[self.h1p..], &mut s.nnz[c..]);
+                s.nnz[c..c + more].iter_mut().for_each(|g| *g += self.h1p as u32 / 4);
+                c += more;
+            }
+            simd::layer2(self.kernel, &s.x, &s.nnz[..c], &self.w2q, &self.w2s, &self.b2p, &mut s.h);
             f(&s.h[..self.h2])
         })
     }
@@ -303,21 +346,24 @@ impl McNet {
     /// Trunk with layer 1 in f32 and the quantised layer 2: for more active
     /// inputs than the i16 sums allow (old nets with over 32 inputs).
     fn trunk_float1(&self, feats: &[usize]) -> Vec<f32> {
-        let a = self.layer1(feats);
-        let mut x = vec![0u8; self.h1p];
-        for (q, &u) in x.iter_mut().zip(&self.order) {
-            *q = (a[u] * self.x_scale + 0.5).clamp(0.0, 127.0) as u8;
+        let a = self.layer1_sides(feats);
+        let mut x = vec![0u8; self.sides * self.h1p];
+        for (x, a) in x.chunks_exact_mut(self.h1p).zip(a.chunks_exact(self.h1)) {
+            for (q, &u) in x.iter_mut().zip(&self.order) {
+                *q = (a[u] * self.x_scale + 0.5).clamp(0.0, 127.0) as u8;
+            }
         }
-        let nnz: Vec<u32> = (0..self.h1p / 4).filter(|&g| x[4 * g..4 * g + 4] != [0; 4]).map(|g| g as u32).collect();
+        let nnz: Vec<u32> = (0..x.len() / 4).filter(|&g| x[4 * g..4 * g + 4] != [0; 4]).map(|g| g as u32).collect();
         let mut h = vec![0f32; self.h2p];
         simd::layer2(self.kernel, &x, &nnz, &self.w2q, &self.w2s, &self.b2p, &mut h);
         h.truncate(self.h2);
         h
     }
 
-    /// Quantised trunk from the nearest cached position; the result replaces
-    /// the oldest entry. Output in `s.h`.
-    fn trunk_cached(&self, s: &mut Scratch, codes: &Codes, occ: u64, castling: u8) {
+    /// Quantised layer 1 from the nearest cached position; the result replaces
+    /// the oldest entry. Activations in `x`, their nonzero groups in `nnz`: the
+    /// number of those.
+    fn sums_cached(&self, s: &mut View, codes: &Codes, occ: u64, castling: u8, x: &mut [u8], nnz: &mut [u32]) -> usize {
         let (near, mut diff) = simd::nearest(self.kernel, codes, occ, &s.codes, &s.occ);
         let (mut adds, mut subs) = ([0u16; 68], [0u16; 68]);
         let (mut na, mut ns) = (0, 0);
@@ -348,12 +394,12 @@ impl McNet {
         debug_assert!(from != to);
         let (lo, hi) = s.acc.split_at_mut(from.max(to) * n);
         let (src, dst) = if from < to { (&lo[from * n..][..n], &mut hi[..n]) } else { (&hi[..n], &mut lo[to * n..][..n]) };
-        let c = simd::update(self.kernel, dst, src, &self.w1q, &adds[..na], &subs[..ns], self.k1, &mut s.x, &mut s.nnz);
-        simd::layer2(self.kernel, &s.x, &s.nnz[..c], &self.w2q, &self.w2s, &self.b2p, &mut s.h);
+        let c = simd::update(self.kernel, dst, src, &self.w1q, &adds[..na], &subs[..ns], self.k1, x, nnz);
         let e = s.next;
         s.next = (e + 1) % CACHE;
         s.row.swap(e, CACHE);
         (s.codes[e], s.occ[e], s.castling[e]) = (*codes, occ, castling);
+        c
     }
 
     /// First output of the trunk (timing).
@@ -392,14 +438,19 @@ impl McNet {
         let data = fs::read(path.as_ref()).map_err(|e| format!("{}: {e}", path.as_ref().display()))?;
         let word = |i: usize| u32::from_le_bytes(data[8 + 4 * i..12 + 4 * i].try_into().unwrap()) as usize;
         // MCNET1: plain inputs, both heads. MCNET2 (train2.py): input kind, heads, H1, H2.
+        // MCNET3: the same header, two sides (value nets only).
         let (states, heads, h1, h2, mut off) = match data.get(..24).map(|h| &h[..8]) {
             Some(b"MCNET1\0\0") => (1, 3, word(0), word(1), 16),
-            Some(b"MCNET2\0\0") => {
+            Some(b"MCNET2\0\0" | b"MCNET3\0\0") => {
                 let states = *[1, 6, 18].get(word(0)).ok_or(format!("input kind {} is not supported by this engine", word(0)))?;
                 (states, word(1), word(2), word(3), 24)
             }
             _ => return Err("not an MCNET file".into()),
         };
+        let sides = if data[5] == b'3' { 2 } else { 1 };
+        if sides == 2 && heads != 2 {
+            return Err("a two-sided net must have a value head and no policy head".into());
+        }
         let n_in = 768 * states + 4;
         let max_active = if off == 16 { 32 } else { 36 };
         let (has_policy, has_value) = (heads & 1 != 0, heads & 2 != 0);
@@ -416,7 +467,7 @@ impl McNet {
         };
         let w1 = take(n_in * h1)?;
         let b1 = take(h1)?;
-        let w2 = take(h1 * h2)?;
+        let w2 = take(sides * h1 * h2)?;
         let b2 = take(h2)?;
         let wp_in = take(h2 * npol)?; // [h2][N_POL]
         let bp = take(npol)?;
@@ -439,7 +490,7 @@ impl McNet {
         let clip = if states == 18 { 2.5 } else { 2.0 };
         let x_clip = std::env::var("MCTS_XCLIP").ok().and_then(|v| v.parse().ok()).unwrap_or(clip);
         let mut net = McNet {
-            states, has_policy, has_value, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
+            states, sides, has_policy, has_value, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
             quant: std::env::var("MCTS_QUANT").map(|v| v != "0").unwrap_or(true),
             kernel: simd::detect(),
             id: 0,
@@ -464,9 +515,17 @@ impl McNet {
         self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let (h1, h2, n, m) = (self.h1, self.h2, self.h1p, self.h2p);
         let samples = sample_positions(if self.quant { 512 } else { 0 });
-        let mut on = vec![vec![0u64; samples.len().div_ceil(64)]; h1];
-        for (i, p) in samples.iter().enumerate() {
-            for (u, x) in self.layer1(&self.inputs(p)).iter().enumerate() {
+        let views: Vec<Vec<usize>> = samples
+            .iter()
+            .flat_map(|p| {
+                let f = self.inputs(p);
+                let them = (self.sides == 2).then(|| other_side(&f, self.states));
+                std::iter::once(f).chain(them)
+            })
+            .collect();
+        let mut on = vec![vec![0u64; views.len().div_ceil(64)]; h1];
+        for (i, f) in views.iter().enumerate() {
+            for (u, x) in self.layer1(f).iter().enumerate() {
                 on[u][i / 64] |= ((*x * x_scale >= 0.5) as u64) << (i % 64);
             }
         }
@@ -484,14 +543,17 @@ impl McNet {
                 row[to] = (src[u] * s1).round() as i16;
             }
         }
-        self.w2q = Buf::zeroed(n * m);
+        self.w2q = Buf::zeroed(self.sides * n * m);
         self.w2s = vec![0.0; m];
         self.b2p = self.b2.clone();
         self.b2p.resize(m, 0.0);
         for j in 0..h2 {
-            let top = (0..h1).map(|i| self.w2[i * h2 + j].abs()).fold(1e-12f32, f32::max);
-            for (to, &u) in order.iter().enumerate() {
-                self.w2q[(to / 4 * m + j) * 4 + to % 4] = (self.w2[u * h2 + j] / top * 127.0).round().clamp(-127.0, 127.0) as i8;
+            let top = (0..self.sides * h1).map(|i| self.w2[i * h2 + j].abs()).fold(1e-12f32, f32::max);
+            for side in 0..self.sides {
+                for (to, &u) in order.iter().enumerate() {
+                    let to = side * n + to;
+                    self.w2q[(to / 4 * m + j) * 4 + to % 4] = (self.w2[(side * h1 + u) * h2 + j] / top * 127.0).round().clamp(-127.0, 127.0) as i8;
+                }
             }
             self.w2s[j] = top / 127.0 / x_scale;
         }
@@ -508,15 +570,17 @@ impl McNet {
     /// what the kernels and the cache must reproduce exactly.
     pub fn trunk_reference(&self, feats: &[usize]) -> Vec<f32> {
         let n = self.h1p;
-        let x: Vec<i32> = (0..n)
+        let both = [feats.to_vec(), other_side(feats, self.states)];
+        let x: Vec<i32> = (0..self.sides * n)
             .map(|i| {
+                let (feats, i) = (&both[i / n], i % n);
                 let a = feats.iter().fold(self.b1q[i], |a, &f| a.wrapping_add(self.w1q[f * n + i]));
                 (a as f32 * self.k1 + 0.5).clamp(0.0, 127.0) as i32
             })
             .collect();
         (0..self.h2)
             .map(|j| {
-                let s: i32 = (0..n).map(|i| x[i] * self.w2q[(i / 4 * self.h2p + j) * 4 + i % 4] as i32).sum();
+                let s: i32 = (0..self.sides * n).map(|i| x[i] * self.w2q[(i / 4 * self.h2p + j) * 4 + i % 4] as i32).sum();
                 (s as f32 * self.w2s[j] + self.b2[j]).max(0.0)
             })
             .collect()
@@ -538,7 +602,30 @@ impl McNet {
         a.iter().map(|x| x.max(0.0)).collect()
     }
 
-    /// Hidden trunk output for a feature list, in f32.
+    /// Layer-1 activations of every side, ours first.
+    fn layer1_sides(&self, feats: &[usize]) -> Vec<f32> {
+        let mut a = self.layer1(feats);
+        if self.sides == 2 {
+            a.extend(self.layer1(&other_side(feats, self.states)));
+        }
+        a
+    }
+
+    /// Trunk in f32, one or two sides.
+    fn trunk_float(&self, feats: &[usize]) -> Vec<f32> {
+        if self.sides == 1 {
+            return self.trunk(feats);
+        }
+        let mut h = self.b2.clone();
+        for (x, row) in self.layer1_sides(feats).iter().zip(self.w2.chunks_exact(self.h2)).filter(|(x, _)| **x > 0.0) {
+            for (y, w) in h.iter_mut().zip(row) {
+                *y += x * *w;
+            }
+        }
+        h.iter().map(|y| y.max(0.0)).collect()
+    }
+
+    /// Hidden trunk output for a feature list, in f32 (one side).
     pub fn trunk(&self, feats: &[usize]) -> Vec<f32> {
         let mut a = self.b1.clone();
         for &f in feats {
@@ -616,13 +703,50 @@ impl McNet {
     }
 }
 
+/// A value net for the leaves: a file of `t80-bootstrap/train2.py`, or of
+/// Rustduck's trainer (`own_net`, without the MCNET mark).
+pub enum ValueNet {
+    Mc(McNet),
+    Own(own_net::OwnNet),
+}
+
+impl ValueNet {
+    pub fn load(path: &str) -> Result<ValueNet, String> {
+        let mut head = Vec::new();
+        let f = fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+        std::io::Read::read_to_end(&mut std::io::Read::take(f, 5), &mut head).map_err(|e| format!("{path}: {e}"))?;
+        if head == b"MCNET" {
+            let net = McNet::load(path)?;
+            if !net.has_value {
+                return Err(format!("{path}: no value head"));
+            }
+            Ok(ValueNet::Mc(net))
+        } else {
+            own_net::OwnNet::load(path).map(ValueNet::Own)
+        }
+    }
+
+    /// Win, draw and loss probabilities (the own net knows only W - L: no draws).
+    pub fn wdl(&self, board: &Board) -> [f32; 3] {
+        match self {
+            ValueNet::Mc(n) => n.wdl(board),
+            ValueNet::Own(n) => {
+                let v = n.value(board.core());
+                [(1.0 + v) / 2.0, 0.0, (1.0 - v) / 2.0]
+            }
+        }
+    }
+}
+
 /// Evaluator for the search: priors from the net; value from the net, or
 /// (ablation) from the NNUE with an optional capture-only search, or a mix.
 pub struct McNetEvaluator<'a> {
     pub net: &'a McNet,
     /// Separate value net: `net` is then the policy net and runs only when a
     /// node is visited again (lazy expansion); this one runs at every leaf.
-    pub vnet: Option<&'a McNet>,
+    pub vnet: Option<&'a ValueNet>,
+    /// Evaluated wherever `vnet` is and thrown away: the cost of a net in the tree of another (timing).
+    pub shadow: Option<&'a ValueNet>,
     /// 0 = net value; 1 = NNUE (+ quiescence of `qdepth` plies), tanh(cp / nnue_scale); 2 = mean of both.
     pub value_mode: u32,
     pub qdepth: u32,
@@ -643,7 +767,7 @@ pub struct McNetEvaluator<'a> {
 
 impl<'a> McNetEvaluator<'a> {
     pub fn new(net: &'a McNet) -> Self {
-        McNetEvaluator { net, vnet: None, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, vresolve: false, nresolve: false, scratch: Default::default() }
+        McNetEvaluator { net, vnet: None, shadow: None, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, vresolve: false, nresolve: false, scratch: Default::default() }
     }
 }
 
@@ -688,13 +812,22 @@ impl LineEnd {
 }
 
 impl McNetEvaluator<'_> {
+    /// W/D/L of the value net, or of the one net there is.
+    #[inline]
+    fn leaf_wdl(&self, board: &Board) -> [f32; 3] {
+        if let Some(s) = self.shadow {
+            std::hint::black_box(s.wdl(board));
+        }
+        self.vnet.map_or_else(|| self.net.wdl(board), |v| v.wdl(board))
+    }
+
     /// W/D/L of the value net at the end of the line, for the side to move at
     /// the leaf. `None`: the leaf itself counts.
     fn net_at_end(&self, end: &LineEnd) -> Option<[f32; 3]> {
         let pos = end.pos?;
         let mut w = match end.exact {
             Some(v) => [(v == 1.0) as u8 as f32, (v == 0.0) as u8 as f32, (v == -1.0) as u8 as f32],
-            None => self.vnet.unwrap_or(self.net).wdl(&Board::from_core_plain(pos)),
+            None => self.leaf_wdl(&Board::from_core_plain(pos)),
         };
         if end.odd {
             w.swap(0, 2);
@@ -726,7 +859,7 @@ impl Evaluator for McNetEvaluator<'_> {
             // the NNUE alone gives the value: the value net has nothing to say
             (Some(_), _) if self.value_mode == 1 && !dumping() => NetOut { logits: Vec::new(), wdl: [0.0, 1.0, 0.0] },
             (Some(_), Some(wdl)) => NetOut { logits: Vec::new(), wdl },
-            (Some(v), None) => NetOut { logits: Vec::new(), wdl: v.wdl(board) },
+            (Some(_), None) => NetOut { logits: Vec::new(), wdl: self.leaf_wdl(board) },
             (None, Some(wdl)) => NetOut { logits: self.net.policy(board, moves), wdl },
             (None, None) => self.net.eval(board, moves),
         };
@@ -788,7 +921,8 @@ impl Evaluator for McNetEvaluator<'_> {
     }
 
     fn quick_value(&self, board: &Board) -> Option<f32> {
-        Some(self.vnet.unwrap_or(self.net).value(board))
+        let w = self.leaf_wdl(board);
+        Some(w[0] - w[2])
     }
 
     fn policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
@@ -939,6 +1073,10 @@ mod tests {
 
     /// A net file with random weights of realistic size.
     fn random_net(states: usize, h1: usize, h2: usize) -> McNet {
+        random_net_file(states, h1, h2, 1)
+    }
+
+    fn random_net_file(states: usize, h1: usize, h2: usize, sides: usize) -> McNet {
         let mut s = 0x2545F4914F6CDD1Du64;
         let mut rnd = |scale: f32| {
             s ^= s << 13;
@@ -946,12 +1084,13 @@ mod tests {
             s ^= s << 17;
             ((s % 20001) as f32 / 10000.0 - 1.0) * scale
         };
-        let mut d = b"MCNET2\0\0".to_vec();
-        for v in [[1, 6, 18].iter().position(|&s| s == states).unwrap() as u32, 3, h1 as u32, h2 as u32] {
+        let mut d = if sides == 2 { b"MCNET3\0\0" } else { b"MCNET2\0\0" }.to_vec();
+        let pol = (sides == 1) as usize;
+        for v in [[1, 6, 18].iter().position(|&s| s == states).unwrap() as u32, 2 + pol as u32, h1 as u32, h2 as u32] {
             d.extend(v.to_le_bytes());
         }
         let n_in = 768 * states + 4;
-        for (n, scale) in [(n_in * h1, 0.2), (h1, 0.3), (h1 * h2, 0.1), (h2, 0.2), (h2 * N_POL, 0.1), (N_POL, 0.1), (h2 * 32, 0.1), (32, 0.1), (96, 0.3), (3, 0.1)] {
+        for (n, scale) in [(n_in * h1, 0.2), (h1, 0.3), (sides * h1 * h2, 0.1), (h2, 0.2), (pol * h2 * N_POL, 0.1), (pol * N_POL, 0.1), (h2 * 32, 0.1), (32, 0.1), (96, 0.3), (3, 0.1)] {
             for _ in 0..n {
                 d.extend(rnd(scale).to_le_bytes());
             }
@@ -1059,7 +1198,8 @@ mod tests {
     fn resolved_value() {
         let net = random_net(6, 128, 32);
         let mut e = McNetEvaluator::new(&net);
-        e.vnet = Some(&net);
+        let v = ValueNet::Mc(random_net(6, 128, 32));
+        e.vnet = Some(&v);
         (e.vresolve, e.qdepth, e.qmode) = (true, 8, 1);
         let mut resolved = 0;
         for p in sample_positions(2000) {
@@ -1085,6 +1225,38 @@ mod tests {
         assert_eq!(value("k3r3/8/8/8/8/8/5PPP/4R1K1 b - - 0 1"), 1.0, "the same for Black");
         assert_eq!(value("7k/5Q2/8/8/8/8/8/Kn6 w - - 0 1"), 0.0, "Kxb1 stalemates");
         assert_eq!(value("k7/8/8/8/8/8/1q6/K7 w - - 0 1"), 0.0, "Kxb2 leaves bare kings");
+    }
+
+    /// Two sides: codes and rows agree on the other side's view, every kernel
+    /// and the cache give the plain result, and the f32 path is close to it.
+    #[test]
+    fn two_sided_net() {
+        for states in [1, 6, 18] {
+            let mut net = random_net_file(states, 192, 32, 2);
+            for (n, p) in sample_positions(1500).iter().enumerate() {
+                let feats = net.inputs(p);
+                // the other side's rows are those of the board with colours swapped
+                let mut them = other_side(&feats, states);
+                let mut want = net.inputs(&Board::from_fen_plain(&mirror_same_mover(&p.to_fen())).unwrap());
+                them.sort_unstable();
+                want.sort_unstable();
+                assert_eq!(them, want, "{}", p.to_fen());
+                let k = simd::available();
+                net.set_kernel(k[n % k.len()]);
+                let got = net.with_trunk(p, |h| h.to_vec());
+                assert_eq!(got, net.trunk_reference(&feats), "{}", p.to_fen());
+                net.set_quant(false);
+                let float = net.with_trunk(p, |h| h.to_vec());
+                net.set_quant(true);
+                assert!(got.iter().zip(&float).all(|(a, b)| (a - b).abs() < 0.2));
+            }
+        }
+    }
+
+    /// The same board with the other side to move, no en passant square.
+    fn mirror_same_mover(fen: &str) -> String {
+        let f: Vec<&str> = fen.split(' ').collect();
+        format!("{} {} {} - 0 1", f[0], if f[1] == "w" { "b" } else { "w" }, f[2])
     }
 
     /// Above `max_active` inputs layer 1 runs in f32 but layer 2 stays
@@ -1118,7 +1290,8 @@ mod tests {
     fn resolved_nnue() {
         let net = random_net(6, 128, 32);
         let mut e = McNetEvaluator::new(&net);
-        e.vnet = Some(&net);
+        let v = ValueNet::Mc(random_net(6, 128, 32));
+        e.vnet = Some(&v);
         (e.nresolve, e.qdepth, e.qmode, e.value_mode) = (true, 8, 1, 1);
         let (mut resolved, mut odd) = (0, 0);
         for p in sample_positions(2000) {
@@ -1166,7 +1339,7 @@ mod tests {
     fn review_resolved_lines() {
         use std::io::Write;
         let nets = std::env::var("RV_NETS").unwrap();
-        let (p, v) = (McNet::load(format!("{nets}/p1b.mcn")).unwrap(), McNet::load(format!("{nets}/v1.mcn")).unwrap());
+        let (p, v) = (McNet::load(format!("{nets}/p1b.mcn")).unwrap(), ValueNet::load(&format!("{nets}/v1.mcn")).unwrap());
         let mk = |mode, on| {
             let mut e = McNetEvaluator::new(&p);
             (e.vnet, e.qdepth, e.qmode, e.value_mode, e.nresolve) = (Some(&v), 8, 1, mode, on);

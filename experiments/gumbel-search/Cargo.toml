@@ -8,6 +8,11 @@ description = "Batched Gumbel MCTS and policy-net inference on top of chesscore"
 [dependencies]
 chesscore = { path = "../chesscore" }
 chesscore-nnue = { path = "../chesscore-nnue" }
+own-net = { path = "../own-net" }
+
+[features]
+# own value net 512 wide per side instead of 1024
+own512 = ["own-net/h512"]
 
 [profile.release]
 opt-level = 3
