@@ -8,11 +8,13 @@ result): `PLAN.md`. Data licence: `CREDITS.md` (Lc0 test80, ODbL 1.0 / DbCL 1.0)
 **Best engine: policy net p1b + value net v1** (p1b is p1 trained longer: +23 Elo [+11, +35] over p1 at equal simulations, same
 cost; question 3). The numbers below were measured with p1. Read them with their caveats:
 
-- **Anchored 3032 [2974, 3090]** (CI job `anchored-elo.yml`, run 50994181102, 192 games at 50 ms a move;
+- **Rating at 10+0.1 with normal draw rules: 3209 [3184, 3234]** (p1b + v1, 22 Dec, 700 games against seven anchors from 2932 to 3273;
+  v2-engine on the same games: 3169 [3144, 3194]). This replaces the number below. Sampling error only: single anchors imply 3137 to 3271, so
+  read it as "about 3200, some tens of Elo either way". CCRL Blitz scale of the anchors, not an official CCRL rating. Details: `MATCHES.md`, question 4.
+- Before that: anchored 3032 [2974, 3090] (CI job `anchored-elo.yml`, run 50994181102, 192 games at 50 ms a move;
   v2-engine 2954 [2900, 3009] and v1-engine 2705 [2650, 2760] on the same job). Probably flattering: our
   engine used ~47 of the 50 ms and v2-engine ~40 (audit, 22 Dec), and 49 of the 50 draws are games cut at 200 plies,
-  because that runner has no repetition or 50-move rule. Not an official CCRL rating. To be replaced by
-  question 4 in `MATCHES.md` (10+0.1, normal draw rules, anchors to 3273).
+  because that runner has no repetition or 50-move rule. Not an official CCRL rating. Superseded.
 - **v2-engine at 10+0.1, confirmed on fresh openings: 0.5283 [0.5086, 0.5481], +20 Elo [+6, +33]**, 1,200 games
   (question 1 in `MATCHES.md`, rule fixed beforehand; build with the first mcts-simd speedup). This is the number to quote.
 - Earlier, on the reused openings: 0.550 [0.522, 0.578] over 800 games of the same configuration on the same 200
@@ -33,13 +35,13 @@ and 7, `MATCHES.md`), the policy net with 18 threat states (`arms.sh policy-18`,
 
 Parked, one line each on how to resume (branches of this repository):
 
-- **Tactical probe** (`mcts-probe`, 9c5a12b, `MCTS_PROBE`; `MCTS_PROBEEVAL` picks its evaluation): a small alpha-beta beside the tree; on 32 positions from lost
-  games 3 -> 14 good moves, ~12% of the time. Resume: 1,000 ordinary positions at equal time, on top of `MCTS_VRESOLVE`; then review, then 1,200 games.
+- **Tactical probe** (`mcts-probe`, 9c5a12b, `MCTS_PROBE`; `MCTS_PROBEEVAL` picks its evaluation): a small alpha-beta beside the tree; 945a173: on 61 held-out
+  positions from lost games 2 -> 24 good moves; needs Rustduck's NNUE; overruns its time target by ~14 ms. Resume: fix the time, review, then 1,200 games.
 - **Mate in one at expansion** (`mcts-search`, `MCTS_MATE1`): correct on 18,400 hits and 19,558 non-hits. Resume: measure its cost on the
   desktop; take it if under 1%.
-- **Loss ledger** (`mcts-search`): 66 of 100 lost games classified, 40 of them value errors. Resume: the remaining 34, by the same written rules.
-- **Transposition graph** (`MCTS_GRAPH`): 9-15% of visits go to second copies of a position; ceiling about 10 Elo. Not worth resuming unless the
-  evaluation gets much more expensive.
+- **Loss ledger** (done, `mcts-probe`, `match/ledger/`): of 100 lost games 55 value errors, 19 too few simulations, 11 policy misses, 15 other; an alpha-beta sees
+  39 of the 55 within depth 10.
+- **Transposition graph** (`MCTS_GRAPH`): closed; 9-10% of visits go to second copies up to ply 80, and equal time showed nothing.
 - **Exploration by value spread or visits** (`MCTS_VSPREAD`, `MCTS_CGROW`, `MCTS_BEST`, `MCTS_LCB`): built, never tested. Resume: at 40,000 simulations
   or real time, one switch per question.
 - **GPU search** (`mcts-gpu`, branch to be pushed): with today's nets about 1.3x the simulations on Metal against a batching cost of about the same size; the CPU half is the
