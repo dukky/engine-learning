@@ -190,7 +190,8 @@ both colours) unless noted. Equal simulations, so speed does not count; CI at 10
 | check bonus 2 vs 1 (net weight 0.35) | 0.444 | -39 +-34 (no) |
 
 **v2, first reading (CI, 10+0.1, run 50953588224; r5, net weight still 0.5): 400 games, 75W 174D 151L,
-0.405 [0.369, 0.441], Elo -67 [-93, -41].**
+0.405 [0.369, 0.441], Elo -67 [-93, -41].** Net weight 0.35 (run 50956304776): 0.417 [0.382, 0.453],
+-58 [-84, -33], the same within noise.
 
 **v1 beaten at equal time (CI, 10+0.1, run 50950866033): r5, both fixes, CPUCT 1.8 (now the
 default): 400 games, 148W 163D 89L, 0.574 [0.537, 0.611], Elo +52 [+26, +78].** All decisive games
@@ -216,7 +217,8 @@ broken first selection, so they may not hold any more.
   hours spread over April-December 2024 (never March, never 26 July).
 - **v1 (value net, threat inputs, 512/32, 30k steps x 4096 on 60-100M positions):** held-out log loss
   0.727, AUC 0.864 (r3: 0.747, 0.856) at 1.7 us against 7.2. With r5 as the policy net the search runs
-  1.145x as many simulations. int8 parity: mean value difference 0.004, max 0.025. Games: running.
+  1.145x as many simulations. int8 parity: mean value difference 0.004, max 0.025. Self-play at 3200 sims vs r5
+  alone: 0.539, +27 +-34 (400 games), before counting the speed; net weight 0.55 vs 0.35 with it: 0.466 (no).
 - p1 (policy net, threat inputs, 1024/256, 50k steps): training.
 - Clock use: with t/25 a move the engine kept 7-8 of its 10 s after 40 moves (decided searches stop
   early); with t/12 about 5 s. `MCTS_TMDIV`, CI test of 12 and 8 vs v2 queued.
