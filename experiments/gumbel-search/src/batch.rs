@@ -63,7 +63,10 @@ pub struct BatchStats {
     pub batches: usize,
     pub leaves: usize,
     pub collisions: usize,
+    /// Time in the backend's `collect`, in selecting leaves, and in expansion and backup.
     pub wait_ns: u64,
+    pub select_ns: u64,
+    pub settle_ns: u64,
 }
 
 type Path = Vec<(usize, usize)>;
@@ -239,7 +242,9 @@ pub fn search_batched(cfg: Config, bc: BatchConfig, root: &Board, history: Vec<u
     let mut stop = false;
     loop {
         while !stop && queue.len() < bc.depth.max(1) && t.next_sim + outstanding < t.cfg.simulations as usize {
+            let w = Instant::now();
             let b = t.collect_batch(&bc, outstanding);
+            st.select_ns += w.elapsed().as_nanos() as u64;
             if b.leaves.is_empty() {
                 // only known results or collisions with batches still out
                 for p in &b.collided {
@@ -264,6 +269,7 @@ pub fn search_batched(cfg: Config, bc: BatchConfig, root: &Board, history: Vec<u
         let w = Instant::now();
         let outs = eval.collect();
         st.wait_ns += w.elapsed().as_nanos() as u64;
+        let w = Instant::now();
         for p in &b.collided {
             t.mark(p, false);
         }
@@ -273,6 +279,7 @@ pub fn search_batched(cfg: Config, bc: BatchConfig, root: &Board, history: Vec<u
             let v = t.nodes[c].value;
             t.settle(path, c, v);
         }
+        st.settle_ns += w.elapsed().as_nanos() as u64;
         if t.cfg.deadline.is_some_and(|d| Instant::now() >= d) {
             stop = true;
         }
