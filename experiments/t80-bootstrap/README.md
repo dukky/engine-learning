@@ -226,7 +226,12 @@ broken first selection, so they may not hold any more.
 - **p1 (policy net, threat inputs, 1024/256, 50k steps x 4096 on 100-170M positions):** held-out top-1
   40.2%, plies 20-79 38.2% (r5: 37.1%, 34.9%), policy loss 2.291. int8 vs float top-1 agreement 94.7%.
   Search ~6% slower than with r5 as the policy. Its 30k-step snapshot vs r5 as the policy at equal
-  simulations: 0.570, +49 +-35 (400 games). CI vs v2: queued.
+  simulations: 0.570, +49 +-35 (400 games).
+  **CI vs v2 at 10+0.1 with value net v1 (run 50977175763): 400 games, 111W 200D 89L, 0.527 [0.493, 0.562],
+  Elo +19 [-5, +43]:** ahead of v2, not yet beyond the noise.
+- v2 (value net, 1024/32, 50k steps, the data of p1 and later hours): held-out log loss 0.719, AUC 0.869.
+- `MCTS_TIMED=1` (a deadline instead of a simulation budget on a clock) at t/6 with r5 + v1
+  (run 50973557546): 0.435 [0.398, 0.472], worse than the budget at t/8 (0.486): off.
 - Clock use: with t/25 a move the engine kept 7-8 of its 10 s after 40 moves (decided searches stop
   early); with t/12 about 5 s. `MCTS_TMDIV`, CI test of 12 and 8 vs v2 queued.
 

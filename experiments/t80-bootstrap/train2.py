@@ -173,6 +173,7 @@ def main():
     ap.add_argument("--steps", type=int, required=True)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--lam", type=float, default=0.5)
+    ap.add_argument("--init", help="start from this .pt (same shape)")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--device", default="mps")
     ap.add_argument("--eval-every", type=int, default=10000)
@@ -182,6 +183,8 @@ def main():
     val = np.memmap(args.val, dtype=np.uint8, mode="r").reshape(-1, REC)
     tr = Stream(args.pack, args.seed)
     net = Net(args.inputs, args.heads, args.h1, args.h2).to(args.device)
+    if args.init:
+        net.load_state_dict(torch.load(args.init, map_location=args.device))
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-5)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 500) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / args.steps))))
     print(vars(args), "params", sum(p.numel() for p in net.parameters()), flush=True)
