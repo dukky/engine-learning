@@ -44,6 +44,8 @@ struct Engine {
     last: Option<gumbel_search::mcts::Tree>,
     /// Threads > 1 (or MCTS_INFLIGHT > 1, MCTS_PAR=1): the shared tree of `mcts::par`.
     threads: usize,
+    /// The nets have been used since they were loaded (see `isready`).
+    warm: bool,
     shared: Option<(par::ParTree, par::SharedCache)>,
 }
 
@@ -63,6 +65,7 @@ impl Engine {
             cache: Default::default(),
             last: None,
             threads: envf("MCTS_THREADS", 1.0).max(1.0) as usize,
+            warm: false,
             shared: None,
         }
     }
@@ -86,6 +89,7 @@ impl Engine {
         self.cache.borrow_mut().clear();
         self.last = None;
         self.shared = None;
+        self.warm = false;
         self.rate = 0.0;
     }
 
@@ -106,6 +110,7 @@ impl Engine {
             root_puct: envf("MCTS_ROOTPUCT", 0.0) != 0.0,
             ptemp: envf("MCTS_PTEMP", 1.0),
             fpu: envf("MCTS_FPU", 0.3),
+            fpu_mean: envf("MCTS_FPUMEAN", 0.0) != 0.0,
             cgrow: envf("MCTS_CGROW", 0.0),
             cbase: envf("MCTS_CBASE", 4000.0),
             vspread: envf("MCTS_VSPREAD", 0.0),
@@ -423,9 +428,13 @@ fn main() {
             }
             "isready" => {
                 // load the nets into memory before the first clock starts
-                let _ = eng.search(&mkpos(START).unwrap(), &[], 64, (None, true));
-                eng.forget();
-                eng.rate = 0.0;
+                // (once: some runners ask before every move, and the game's tree must survive that)
+                if !eng.warm {
+                    let _ = eng.search(&mkpos(START).unwrap(), &[], 64, (None, true));
+                    eng.forget();
+                    eng.rate = 0.0;
+                    eng.warm = true;
+                }
                 writeln!(out, "readyok").ok();
             }
             "ucinewgame" => {
@@ -449,6 +458,7 @@ fn main() {
                     "Threads" => {
                         eng.threads = v.parse().unwrap_or(eng.threads).max(1);
                         eng.shared = None; // its cache is sized by the threads
+                        eng.warm = false;
                     }
                     "GumbelScale" => eng.gscale = v.parse().unwrap_or(eng.gscale),
                     _ => {}

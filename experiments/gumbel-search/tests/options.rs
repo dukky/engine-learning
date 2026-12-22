@@ -39,6 +39,7 @@ const OPTIONS: &[(&str, &str, Kind)] = &[
     ("MCTS_DUMP_RATE", "0.1", Outside("detail of MCTS_DUMP")),
     ("MCTS_EARLYSTOP", "0", Same),
     ("MCTS_FPU", "0.6", Same),
+    ("MCTS_FPUMEAN", "1", Same),
     ("MCTS_GRAPH", "1", Refused),
     ("MCTS_GRAPHEPS", "0.1", NoEffect), // needs MCTS_GRAPH
     ("MCTS_GUMBEL", "0.5", NoEffect),
@@ -90,6 +91,10 @@ position fen 7k/8/8/8/8/8/R7/1R4K1 w - - 0 1\ngo nodes 400\nquit\n";
 
 /// (results without times, was a setting refused)
 fn play(extra: &[(&str, &str)]) -> (Vec<String>, bool) {
+    play_lines(GO, extra)
+}
+
+fn play_lines(go: &str, extra: &[(&str, &str)]) -> (Vec<String>, bool) {
     let nets = concat!(env!("CARGO_MANIFEST_DIR"), "/../t80-bootstrap/nets/");
     let mut c = Command::new(env!("CARGO_BIN_EXE_mcts_uci"));
     for (k, _) in std::env::vars().filter(|(k, _)| k.starts_with("MCTS_")) {
@@ -98,7 +103,7 @@ fn play(extra: &[(&str, &str)]) -> (Vec<String>, bool) {
     c.env("MCTS_NET", format!("{nets}p1b.mcn")).env("MCTS_VNET", format!("{nets}v1.mcn"));
     c.env("MCTS_QMODE", "1").env("MCTS_ROOTPUCT", "1").env("MCTS_CONVERT", "0").envs(extra.iter().copied());
     let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-    p.stdin.take().unwrap().write_all(GO.as_bytes()).unwrap();
+    p.stdin.take().unwrap().write_all(go.as_bytes()).unwrap();
     let file = format!("{DUMP}.{}", p.id());
     let out = p.wait_with_output().unwrap();
     let _ = std::fs::remove_file(file);
@@ -173,4 +178,14 @@ fn every_option_is_followed_or_refused() {
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// fastchess asks `isready` before and after every `position`: the tree of the
+/// last move must still be there.
+#[test]
+fn isready_keeps_the_tree() {
+    let asked = GO.replace("\nposition", "\nisready\nposition").replace("\ngo", "\nisready\ngo");
+    for threads in ["0", "1"] {
+        assert_eq!(play_lines(GO, &[("MCTS_PAR", threads)]).0, play_lines(&asked, &[("MCTS_PAR", threads)]).0);
+    }
 }

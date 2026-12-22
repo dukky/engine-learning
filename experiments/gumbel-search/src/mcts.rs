@@ -58,6 +58,9 @@ pub struct Config {
     pub solver: bool,
     /// PUCT first-play reduction for unvisited moves (0 = off).
     pub fpu: f32,
+    /// First-play value from the mean of the node's own evaluation and its
+    /// visits so far, instead of from its own evaluation alone.
+    pub fpu_mean: bool,
     /// Policy temperature: priors are softmax(logits / temp).
     pub ptemp: f32,
     /// Exploration grows with the visits of a node: cpuct + cgrow * ln(1 + visits / cbase).
@@ -104,6 +107,7 @@ impl Default for Config {
             root_puct: false,
             solver: false,
             fpu: 0.0,
+            fpu_mean: false,
             ptemp: 1.0,
             cgrow: 0.0,
             cbase: 4000.0,
@@ -1122,9 +1126,15 @@ impl Tree {
             c *= 1.0 - self.cfg.vspread + self.cfg.vspread * sd / self.cfg.vref;
         }
         let c = c * (node.edge_visits.max(1) as f32).sqrt();
-        // First-play value: the node's value, less `fpu` times the root of the
+        // First-play value: the node's value (or mean), less `fpu` times the root of the
         // prior mass already visited (0 = off).
-        let fpu = node.value - self.cfg.fpu * node.seen_prior.sqrt();
+        let base = if self.cfg.fpu_mean {
+            let sum: f32 = node.edges[..n].iter().map(|e| e.value_sum).sum();
+            (node.value + sum) / (1 + node.edge_visits) as f32
+        } else {
+            node.value
+        };
+        let fpu = base - self.cfg.fpu * node.seen_prior.sqrt();
         let mut best = 0usize;
         let mut best_score = f32::NEG_INFINITY;
         for (i, e) in node.edges[..n].iter().enumerate() {
@@ -1733,6 +1743,16 @@ mod tree_rules {
     }
 
     pub(super) const MID: &str = "r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4";
+
+    /// A root whose own evaluation is far below what its moves turn out to be
+    /// worth tries more of them when the first-play value follows the mean.
+    #[test]
+    fn first_play_value_follows_the_mean() {
+        let root = Board::from_fen_plain(MID).unwrap().hash();
+        let ev = Fake { value: |b: &Board| if b.hash() == root { -0.9 } else { 0.0 }, logit: |_: &Board, _| 0.0, lazy: true };
+        let seen = |fpu_mean| run(MID, Config { fpu_mean, ..cfg(300) }, vec![], &ev).nodes[0].seen;
+        assert!(seen(true) > 2 * seen(false), "{} {}", seen(true), seen(false));
+    }
 
     /// Counts and sums agree between edges, children and nodes.
     fn check_counts(t: &Tree) {

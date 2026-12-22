@@ -465,7 +465,16 @@ impl Search<'_> {
             Some(e) => e.before,
             None => 1.0,
         };
-        let fpu = f(&node.value) - self.cfg.fpu * mass.sqrt();
+        let base = if self.cfg.fpu_mean {
+            let (k, sum) = edges[..n].iter().fold((0, 0.0), |(k, sum), e| {
+                let (a, b) = unpack(e.stat.load(Relaxed));
+                (k + a, sum + b)
+            });
+            (f(&node.value) + sum) / (1 + k) as f32
+        } else {
+            f(&node.value)
+        };
+        let fpu = base - self.cfg.fpu * mass.sqrt();
         let mut best = 0usize;
         let mut top = f32::NEG_INFINITY;
         for (i, e) in edges[..n].iter().enumerate() {
@@ -857,7 +866,7 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
     let Config {
         root_puct, full_gumbel_interior, graph, vspread, best_mix, lcb,
         // followed
-        simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, ptemp: _, solver: _, mate1: _, deadline: _, early_stop: _,
+        simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, mate1: _, deadline: _, early_stop: _,
         // Gumbel selection, and the summary of the root (`Tree::finish`)
         max_considered: _, maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, gumbel_scale: _, seed: _,
         // details of refused settings
@@ -1237,10 +1246,10 @@ mod tests {
         for fen in FENS {
             for lazy in [false, true] {
                 for early in [false, true] {
-                    for mate1 in [false, true] {
+                    for (mate1, fpu_mean) in [(false, false), (true, false), (false, true)] {
                         let ev = noise(lazy);
                         let b = Board::from_fen_plain(fen).unwrap();
-                        let c = super::super::Config { early_stop: early, mate1, ..cfg(6000) };
+                        let c = super::super::Config { early_stop: early, mate1, fpu_mean, ..cfg(6000) };
                         // `search_reuse` holds the stop rule
                         let (r, s) = super::super::search_reuse(c.clone(), &b, vec![], &ev, None);
                         let mut t = ParTree::new(&b, NODES);
