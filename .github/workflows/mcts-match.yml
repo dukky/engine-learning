@@ -45,7 +45,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 8  # coordinator cap (Rustduck CI shares the account limit)
+      max-parallel: 12  # coordinator cap, 22 Dec (Rustduck CI shares the account limit)
       matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
@@ -137,4 +137,10 @@ jobs:
         with:
           path: results
       - name: Combine
-        run: python3 experiments/gumbel-search/match/pairs.py results/games-*/*.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          python3 experiments/gumbel-search/match/pairs.py results/games-*/*.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
+          for who in mcts v2; do
+            if ls results/games-q4-$who-* > /dev/null 2>&1; then
+              python3 experiments/gumbel-search/match/fit_anchors.py experiments/t80-bootstrap/anchors-tc.json q4-$who results/games-*/*.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          done

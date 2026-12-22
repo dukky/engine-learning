@@ -205,14 +205,21 @@ mod tests {
 
     #[test]
     fn evaluations_match_the_pre_split_engine() {
-        // Values recorded from the chesscore that had NNUE inside it.
-        let cases = [
-            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 24),
-            ("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", -261),
-            ("rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2", 8),
-            ("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 74),
+        // By net file size. c4d48286: from the chesscore that had NNUE inside it.
+        // cc39ca13: from Rustduck itself (469f2643), which agreed with this crate
+        // on 2,043 game positions (22 Dec 2026).
+        let wants = match crate::EMBEDDED_NET_FILE.len() {
+            38_605_344 => [24, -261, 8, 74],
+            76_354_088 => [26, -238, 11, 41],
+            n => panic!("no reference values for a net of {n} bytes: record them from Rustduck"),
+        };
+        let fens = [
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 2",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
         ];
-        for (fen, want) in cases {
+        for (fen, want) in fens.into_iter().zip(wants) {
             assert_eq!(Position::from_fen(fen).unwrap().evaluate(), want, "{fen}");
         }
     }

@@ -2333,7 +2333,12 @@ mod fixture {
     use chesscore::Board;
     use std::sync::Arc;
 
-    const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/net/head_fixture.txt");
+    /// The trainer's evals of the embedded net: one file per net we may embed.
+    const FIXTURE: &str = if crate::EMBEDDED_NET_FILE.len() == 76_354_088 {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/net/head_fixture_cc39ca13.txt")
+    } else {
+        concat!(env!("CARGO_MANIFEST_DIR"), "/net/head_fixture.txt")
+    };
 
     #[test]
     fn head_matches_trainer_fixture() {
