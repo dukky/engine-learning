@@ -292,7 +292,7 @@ fn main() {
                     Some((mt - 15.0).max(1.0))
                 } else if let Some(t) = num(if white { "wtime" } else { "btime" }) {
                     let inc = num(if white { "winc" } else { "binc" }).unwrap_or(0.0);
-                    Some((t / envf("MCTS_TMDIV", 25.0) as f64 + 0.8 * inc).min(t / 5.0).max(1.0) - 10.0)
+                    Some((t / envf("MCTS_TMDIV", 8.0) as f64 + 0.8 * inc).min(t / 5.0).max(1.0) - 10.0)
                 } else {
                     None
                 };

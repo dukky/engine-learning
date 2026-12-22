@@ -4,15 +4,9 @@
  "shards": 8,
  "configs": [
   {
-   "name": "v2-r5v1-tm8-400",
+   "name": "v2-r5v1-cpuct25-400",
    "opp": "v2",
-   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_CPUCT=1.8 MCTS_VMIX=0.35 MCTS_TMDIV=8",
-   "net": "experiments/t80-bootstrap/nets/r5.mcn"
-  },
-  {
-   "name": "v2-r5v1-tm5-400",
-   "opp": "v2",
-   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_CPUCT=1.8 MCTS_VMIX=0.35 MCTS_TMDIV=5",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_CPUCT=2.5",
    "net": "experiments/t80-bootstrap/nets/r5.mcn"
   }
  ]
