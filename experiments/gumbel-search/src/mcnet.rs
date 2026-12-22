@@ -63,12 +63,12 @@ pub struct McNet {
     w2q: Buf<i8>,
     w2s: Vec<f32>, // per output: 1 / (weight scale * x_scale)
     b2p: Vec<f32>,
-    /// Quantised policy head (MCTS_QHEAD, default on, only with `quant`): rows
-    /// of i8 weights padded to `h2w`, a scale per row. The trunk output goes
-    /// in as u8, scaled by its own maximum.
+    /// Policy head in i16 (MCTS_QHEAD, default on, only with `quant`): rows
+    /// padded to `h2w`, a scale per row. The trunk output goes in as 0..=2047,
+    /// scaled by its own maximum. Fine enough to keep every logit (see `parity`).
     quant_head: bool,
     h2w: usize,
-    wpq: Buf<i8>,
+    wpq: Buf<i16>,
     wps: Vec<f32>,
 }
 
@@ -76,6 +76,9 @@ pub struct McNet {
 /// thread). Leaves of one search differ by a few moves, so the nearest of
 /// them is on average 9 changed rows away, a fresh sum 22 (p1, 22 Dec 2026).
 const CACHE: usize = 64;
+
+/// Largest input of the i16 policy head.
+const HEAD_X: i32 = 2047;
 
 struct Scratch {
     codes: Vec<Codes>,
@@ -377,12 +380,21 @@ impl McNet {
         let black = board.side_to_move() == Color::Black;
         if self.quant && self.quant_head && self.h2w <= 1024 && moves.len() <= 256 {
             #[repr(align(64))]
-            struct X([u8; 1024]);
+            struct X([i16; 1024]);
             let mut x = X([0; 1024]);
-            let top = h.iter().fold(1e-12f32, |m, &v| if v > m { v } else { m });
-            let k = 127.0 / top;
+            // in lanes, so that both loops vectorise
+            let mut tops = [1e-12f32; 16];
+            for c in h.chunks(16) {
+                for (t, &v) in tops.iter_mut().zip(c) {
+                    *t = if v > *t { v } else { *t };
+                }
+            }
+            let top = tops.iter().fold(0f32, |m, &v| m.max(v));
+            let k = HEAD_X as f32 / top;
             for (q, &v) in x.0.iter_mut().zip(h) {
-                *q = (v * k + 0.5) as u8;
+                // SAFETY: 0 <= v <= top (the trunk ends in a ReLU), so the
+                // value is finite and between 0.5 and HEAD_X + 0.51.
+                *q = unsafe { (v * k + 0.5).to_int_unchecked::<i32>() } as i16;
             }
             let (mut rows, mut sums) = ([0u16; 256], [0i32; 256]);
             for (r, &mv) in rows.iter_mut().zip(moves) {
@@ -390,7 +402,7 @@ impl McNet {
             }
             let (rows, sums) = (&rows[..moves.len()], &mut sums[..moves.len()]);
             simd::dots(self.kernel, &x.0[..self.h2w], &self.wpq, rows, sums);
-            let back = top / 127.0;
+            let back = top / HEAD_X as f32;
             return rows.iter().zip(sums.iter()).map(|(&j, &s)| self.bp[j as usize] + s as f32 * back * self.wps[j as usize]).collect();
         }
         moves
@@ -501,15 +513,17 @@ impl McNet {
             }
             self.w2s[j] = top / 127.0 / x_scale;
         }
+        // the largest weights whose sums cannot overflow i32
+        let w_max = (i32::MAX / (h2 as i32 * HEAD_X)).min(i16::MAX as i32) as f32;
         self.wpq = Buf::zeroed(self.bp.len() * self.h2w);
         self.wps = vec![0.0; self.bp.len()];
         for j in 0..self.bp.len() {
             let row = &self.wp[j * h2..][..h2];
             let top = row.iter().fold(1e-12f32, |m, &x| m.max(x.abs()));
             for (q, &x) in self.wpq[j * self.h2w..].iter_mut().zip(row) {
-                *q = (x / top * 127.0).round() as i8;
+                *q = (x / top * w_max).round() as i16;
             }
-            self.wps[j] = top / 127.0;
+            self.wps[j] = top / w_max;
         }
     }
 
