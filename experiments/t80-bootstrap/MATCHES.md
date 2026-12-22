@@ -49,3 +49,7 @@ Notes
   against the rule if so.
 - p1b replaces p1 as the policy net from here on (same shape and cost; +23 above). Questions 4 to 7 use p1b + v1 as "today's
   engine", changed on 22 Dec, 12:15 UTC, before any of their games.
+- `openings-c.txt` (22 Dec): 6000 further openings from the same held-out hour, none in the two earlier files. Nothing has used
+  them yet. New questions take their blocks from here (`"openings": "openings-c.txt"` in `ci-match.json`); reserve a block in
+  the table before using it.
+- G2 (mcts-gpu, batched search at the simulations a GPU would get, against 40k) uses 1650-1849 of `openings-b.txt`.
