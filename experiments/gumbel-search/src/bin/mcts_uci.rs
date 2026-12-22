@@ -54,8 +54,7 @@ impl Engine {
             full_gumbel_interior: envf("MCTS_PUCT", 1.0) == 0.0,
             cpuct: envf("MCTS_CPUCT", 2.5),
             root_puct: envf("MCTS_ROOTPUCT", 0.0) != 0.0,
-            puct_floor: envf("MCTS_PUCTFLOOR", 1.0) != 0.0,
-            fpu: envf("MCTS_FPU", 0.0),
+            fpu: envf("MCTS_FPU", 0.3),
             solver: envf("MCTS_SOLVER", 1.0) != 0.0,
             ..Config::default()
         };
@@ -75,6 +74,10 @@ impl Engine {
         } else {
             gumbel_search::mcts::search_reuse(cfg, pos, hist.to_vec(), &eval, prior)
         };
+        if std::env::var("MCTS_PROF").is_ok() {
+            let (ev, ex) = tree.expansion_stats();
+            eprintln!("prof: evaluated {ev}, expanded again {ex} ({:.3})", ex as f64 / ev.max(1) as f64);
+        }
         if reuse {
             self.last = Some(tree);
         }

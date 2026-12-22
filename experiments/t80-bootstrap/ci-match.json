@@ -4,13 +4,13 @@
  "shards": 8,
  "configs": [
   {
-   "name": "v1-r3-floor-400",
+   "name": "v1-r3-floor-fpu-400",
    "opp": "v1",
    "env": "MCTS_QMODE=1 MCTS_ROOTPUCT=1",
    "net": "experiments/t80-bootstrap/nets/r3.mcn"
   },
   {
-   "name": "v1-r5-floor-400",
+   "name": "v1-r5-floor-fpu-400",
    "opp": "v1",
    "env": "MCTS_QMODE=1 MCTS_ROOTPUCT=1",
    "net": "experiments/t80-bootstrap/nets/r5.mcn"
