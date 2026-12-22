@@ -56,6 +56,8 @@ pub struct Config {
     pub solver: bool,
     /// PUCT first-play reduction for unvisited moves (0 = off).
     pub fpu: f32,
+    /// Policy temperature: priors are softmax(logits / temp).
+    pub ptemp: f32,
 }
 
 impl Default for Config {
@@ -74,6 +76,7 @@ impl Default for Config {
             root_puct: false,
             solver: false,
             fpu: 0.0,
+            ptemp: 1.0,
         }
     }
 }
@@ -638,8 +641,9 @@ impl Tree {
 
     /// Create the edges of an evaluated node from its policy logits.
     fn expand(&mut self, idx: usize, logits: &[f32]) {
+        let temp = self.cfg.ptemp;
         let node = &mut self.nodes[idx];
-        let priors = softmax_shifted(logits);
+        let priors = if temp == 1.0 { softmax_shifted(logits) } else { softmax_shifted(&logits.iter().map(|l| l / temp).collect::<Vec<_>>()) };
         node.edges = std::mem::take(&mut self.cold[idx].legal)
             .into_iter()
             .zip(priors)

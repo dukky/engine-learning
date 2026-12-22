@@ -4,15 +4,9 @@
  "shards": 8,
  "configs": [
   {
-   "name": "v1-r5-fixes-cpuct18-400",
-   "opp": "v1",
+   "name": "v2-r5-fixes-400",
+   "opp": "v2",
    "env": "MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_CPUCT=1.8",
-   "net": "experiments/t80-bootstrap/nets/r5.mcn"
-  },
-  {
-   "name": "v1-r5-fixes-cpuct25-400",
-   "opp": "v1",
-   "env": "MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_CPUCT=2.5",
    "net": "experiments/t80-bootstrap/nets/r5.mcn"
   }
  ]

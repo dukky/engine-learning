@@ -54,8 +54,9 @@ impl Engine {
             gumbel_scale: if envf("MCTS_ROOTPUCT", 0.0) != 0.0 { 0.0 } else { self.gscale },
             seed: hist.len() as u64 + 1,
             full_gumbel_interior: envf("MCTS_PUCT", 1.0) == 0.0,
-            cpuct: envf("MCTS_CPUCT", 2.5),
+            cpuct: envf("MCTS_CPUCT", 1.8),
             root_puct: envf("MCTS_ROOTPUCT", 0.0) != 0.0,
+            ptemp: envf("MCTS_PTEMP", 1.0),
             fpu: envf("MCTS_FPU", 0.3),
             solver: envf("MCTS_SOLVER", 1.0) != 0.0,
             ..Config::default()
