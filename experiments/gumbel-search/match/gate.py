@@ -10,6 +10,9 @@ server (AVX2 only), which an Apple M3 reproduced exactly; the later ones from th
 import os, platform, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__)) + "/gate/"
+# The embedded NNUE decides the scores: GATE_NNUE=cc39ca13 for a build with Rustduck's newer net.
+NEW = os.environ.get("GATE_NNUE", "").startswith("cc39ca13")
+REFERENCE = HERE + ("reference-cc39ca13.txt" if NEW else "reference.txt")
 OFF = {"MCTS_SIMD": "avx2", "RUSTDUCK_NO_AVX512": "1", "RUSTDUCK_NO_VNNI": "1", "RUSTDUCK_NO_NNZ_COMPRESS": "1"}
 SETTINGS = {
     "today": {},
@@ -29,7 +32,7 @@ def searches(uci, nets, extra):
             want += 1
         elif not l.startswith("#"):
             lines.append(l.strip())
-    env = {**os.environ, "MCTS_NET": nets + "/p1b.mcn", "MCTS_VNET": nets + "/v1.mcn", "MCTS_QMODE": "1", "MCTS_ROOTPUCT": "1", "MCTS_CONVERT": "0"}
+    env = {**os.environ, "MCTS_NET": nets + "/p1b.mcn", "MCTS_VNET": nets + "/v1.mcn", "MCTS_QMODE": "1", "MCTS_ROOTPUCT": "1", "MCTS_CONVERT": "0", **({"MCTS_NNUE_SCALE": "309"} if NEW else {})}
     out = []
     for name, s in SETTINGS.items():
         r = subprocess.run([uci], input="\n".join(lines + ["quit"]) + "\n", capture_output=True, text=True, env={**env, **s, **extra})
@@ -58,9 +61,9 @@ def main():
     if "--write" in sys.argv:
         if flags:
             sys.exit("the reference must come from a machine without AVX-512")
-        open(HERE + "reference.txt", "w").write("\n".join(got) + "\n")
+        open(REFERENCE, "w").write("\n".join(got) + "\n")
         return print(f"reference written, {len(got)} lines")
-    for what, other in (("this CPU without AVX-512", searches(uci, nets, OFF)), ("the reference machine", open(HERE + "reference.txt").read().splitlines())):
+    for what, other in (("this CPU without AVX-512", searches(uci, nets, OFF)), ("the reference machine", open(REFERENCE).read().splitlines())):
         d = [(a, b) for a, b in zip(got, other) if a != b]
         if d or len(got) != len(other):
             sys.exit(f"GATE FAILED on {cpu}: {len(d)} of {len(got)} lines differ from {what}, first:\n  here:  {d[0][0] if d else len(got)}\n  there: {d[0][1] if d else len(other)}")

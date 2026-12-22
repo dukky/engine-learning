@@ -109,8 +109,10 @@ jobs:
         if: matrix.a_engine == ''
         run: |
           (cd experiments/chesscore && RUSTFLAGS="-C target-cpu=native" cargo build --release --bin perft_bench)
-          python3 experiments/gumbel-search/match/gate.py experiments/gumbel-search/mcts_b \
-            experiments/chesscore/target/release/perft_bench experiments/t80-bootstrap/nets
+          gate() { GATE_NNUE="$2" python3 experiments/gumbel-search/match/gate.py "experiments/gumbel-search/$1" \
+            experiments/chesscore/target/release/perft_bench experiments/t80-bootstrap/nets; }
+          gate mcts_b "${{ matrix.b_nnue }}"
+          if [ "${{ matrix.a_nnue }}" != "${{ matrix.b_nnue }}" ]; then gate mcts_a "${{ matrix.a_nnue }}"; fi
       - name: Games
         working-directory: experiments/gumbel-search
         run: |
