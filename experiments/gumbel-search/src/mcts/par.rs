@@ -862,6 +862,9 @@ pub fn search<E: Evaluator>(tree: &mut ParTree, cfg: &Config, setup: Setup, hist
         };
         let (mine, others) = stores.split_first_mut().expect("at least one thread");
         std::thread::scope(|sc| {
+            // also when a thread cannot be created: those that run wait for this
+            // one to evaluate a new root
+            let _alarm = Alarm(&dead);
             for o in others {
                 sc.spawn(|| work(false, o));
             }

@@ -92,6 +92,8 @@ impl Engine {
         if let (true, Some(x)) = (shared, refused) {
             println!("info string {x} works with one thread only: searching with one thread");
         }
+        // the memory cap of the one-thread search (`go` leaves it to the shared tree)
+        let cfg = Config { simulations: if shared && refused.is_some() { cfg.simulations.min(4_000_000) } else { cfg.simulations }, ..cfg };
         if shared && refused.is_none() {
             let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
             let cap = envf("MCTS_CACHE", 400000.0) as usize * setup.threads;

@@ -11,7 +11,14 @@ for l in nets-gpu.lock cpuslots/0 cpuslots/1 cpuslots/2 cpuslots/3 speed/slot8.l
   flock -w "${WAIT_S:-3600}" $i || { echo "$(date -u +%T) $l is still held: not run"; exit 75; }
   echo "$(date -u +%T) holds $l"; i=$((i + 1))
 done
-trap '[ -n "$C" ] && kill -TERM -- -$C 2>/dev/null; kill $W 2>/dev/null; echo "$(date -u +%T) released"' EXIT
+end() { # the command and all it started, before the locks go: TERM, 10 s, KILL
+  [ -n "$C" ] || return
+  kill -TERM -- -$C 2>/dev/null
+  for i in $(seq 50); do kill -0 -- -$C 2>/dev/null || return; sleep 0.2; done
+  kill -KILL -- -$C 2>/dev/null
+  while kill -0 -- -$C 2>/dev/null; do sleep 0.2; done
+}
+trap 'end; kill $W 2>/dev/null; echo "$(date -u +%T) released"' EXIT
 trap 'exit 130' INT TERM HUP
 # processes above 2% of one cpu over 10 s that are not ours: "cpu% pid command"
 others() {
