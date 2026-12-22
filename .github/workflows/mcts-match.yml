@@ -53,7 +53,7 @@ jobs:
           RUSTFLAGS: "-C target-cpu=native"
         run: |
           case "${{ matrix.opp || 'v0' }}" in
-            mcts|anchor|hybrid) ;;
+            mcts|anchor) ;;
             *) cargo build --release --manifest-path ${{ matrix.opp || 'v0' }}-engine/Cargo.toml ;;
           esac
           if [ -n "${{ matrix.a_engine }}" ]; then cargo build --release --manifest-path ${{ matrix.a_engine }}-engine/Cargo.toml; fi
@@ -76,17 +76,6 @@ jobs:
           build "${B_NNUE:-$OLD}" mcts_b
           if [ "${A_NNUE:-$OLD}" = "${B_NNUE:-$OLD}" ]; then cp experiments/gumbel-search/mcts_b experiments/gumbel-search/mcts_a
           else build "${A_NNUE:-$OLD}" mcts_a; fi
-      # Question 14: MCTS proposes, Rustduck decides (match/hybrid.py), against plain Rustduck with
-      # the share of the move time that Rustduck has in the hybrid. "rustduck" is its commit.
-      - uses: actions/checkout@v4
-        if: matrix.opp == 'hybrid'
-        with:
-          repository: dukky/rustduck
-          ref: ${{ matrix.rustduck }}
-          path: rustduck-src
-      - name: Build Rustduck
-        if: matrix.opp == 'hybrid'
-        run: RUSTFLAGS="-C target-cpu=native" cargo build --release --locked --manifest-path rustduck-src/Cargo.toml
       - name: Build the rated anchor
         if: matrix.opp == 'anchor'
         run: |
@@ -134,16 +123,12 @@ jobs:
           case "${{ matrix.opp || 'v0' }}" in
             mcts) B="env MCTS_NET=$W/${{ matrix.b_net }} ${{ matrix.b_env }} ./mcts_b" ;;
             anchor) B="$W/anchor-engine" ;;
-            hybrid)
-              H="python3 match/hybrid.py --rustduck $W/rustduck-src/target/release/rustduck"
-              A="env MCTS_NET=$W/${{ matrix.net }} ${{ matrix.env }} $H --mcts ./mcts_a"
-              B="$H --share ${{ matrix.share }}" ;;
             *) B="$W/${{ matrix.opp || 'v0' }}-engine/target/release/${{ matrix.opp || 'v0' }}-engine" ;;
           esac
           echo "A: $A"; echo "B: $B"
           python3 match/tc_match.py \
             --a "$A" --b "$B" \
-            --nodes ${{ matrix.nodes || 0 }} --nodes-b ${{ matrix.b_nodes || 0 }} --movetime ${{ matrix.movetime || 0 }} \
+            --nodes ${{ matrix.nodes || 0 }} --nodes-b ${{ matrix.b_nodes || 0 }} \
             --tc ${{ needs.setup.outputs.tc }} --openings ../t80-bootstrap/${{ matrix.openings }} \
             --pairs ${{ matrix.pairs }} --skip ${{ matrix.skip }} \
             --concurrency 2 --jsonl games-${{ matrix.name }}-${{ matrix.shard }}.jsonl

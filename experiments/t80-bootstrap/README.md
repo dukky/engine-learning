@@ -48,6 +48,7 @@ Parked, one line each on how to resume (branches of this repository):
 - **Transposition graph** (`MCTS_GRAPH`): closed; 9-10% of visits go to second copies up to ply 80, and equal time showed nothing.
 - **Exploration by value spread or visits** (`MCTS_VSPREAD`, `MCTS_CGROW`, `MCTS_BEST`, `MCTS_LCB`): built, never tested. Resume: at 40,000 simulations
   or real time, one switch per question.
+- **Root hybrid with Rustduck** (`hybrid-parked`): dropped, not to be resumed: Rustduck would make the final choice, and the engine is meant to be its own thing.
 - **GPU search** (`mcts-gpu`, branch to be pushed): with today's nets about 1.3x the simulations on Metal against a batching cost of about the same size; the CPU half is the
   limit. Resume only with a policy net 10x larger or more (4096/1024 ran at 153k positions/s).
 - **Multi-threaded search** (`mcts-threads`, `par.rs`): shared tree with virtual loss, one thread unchanged. Resume: equal total simulations for 1, 2, 4 and

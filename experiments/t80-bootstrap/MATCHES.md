@@ -21,7 +21,7 @@ Scores are per opening pair (`match/pairs.py`), 95% intervals.
 | 11 | Tactical probe (`MCTS_PROBE=0.5`) | `openings-c.txt` 2100-2699 | 10+0.1, 1,200 games, both sides with the settings current at that time (with `MCTS_NRESOLVE=1` if question 8b's timed match adopts it) | adopt if the lower bound is above 0.500; drop if the score is below 0.500; else off, and no repeat without a change to the probe | |
 | 12 | Does the newer NNUE still help when it is resolved? cc39ca13 against c4d48286, both with `MCTS_NRESOLVE=1` | `openings-c.txt` 2700-3249 | 10+0.1, 1,100 games; only if question 8b's timed match adopts resolving | both stay if the score is above 0.500; if the upper bound is below 0.500, the better of the two single changes stays alone | |
 | 13 | Rating of the new head at 10+0.1 | `openings-b.txt` 1600-1649 per anchor, the same as question 4 on purpose | the seven anchors of question 4, 100 games each, one thread, with every setting adopted when it starts | none, a measurement. Quoted as in question 4 (interval widened by 15%), and the change since question 4 from the paired openings | |
-| 14 | Does MCTS add anything to a move that Rustduck finally chooses? Hybrid (`match/hybrid.py`: MCTS picks an incumbent in 0-60% of the move time, Rustduck picks a challenger in 60-75% and decides between the two in 75-100%) against plain Rustduck with 40% of the time | `openings-c.txt` 3250-3399 | 200 ms a move for the hybrid, 80 ms for the control, 300 games, today's MCTS head with tree reuse; the same Rustduck commit on both sides | go on only if the lower bound is above 0.500. Otherwise the hybrid is closed: MCTS then adds nothing that Rustduck's own share of the time does not give | |
+| 14 | Does MCTS add anything to a move that Rustduck finally chooses? | none used | hybrid against plain Rustduck with the same share of the time | - | **Dropped before any game** (owner, 22 Dec): the MCTS engine makes its own decisions |
 | G1 | mcts-gpu: Elo cost of batching, 8, 32, 128, 512 leaves in flight | 2000-2199 | 16k simulations, on the servers, run by mcts-gpu | none, a measurement | |
 
 Notes
@@ -105,6 +105,9 @@ Notes
   probe's alpha-beta uses to break ties: 7 of its 64 gate lines change (1 best move of 32), nothing else does. Question 11 is played on the code
   before that merge. If it adopts the probe, the merged version differs from the tested one only by those ties; this is to be stated with the result.
 - Question 13 and later run on the merged code: with the probe off, its searches are identical to those of questions 5 to 12.
-- Question 14 was added on 22 Dec, 17:33 UTC, before its games, at the coordinator's request, and is not played before an independent review of the adapter. It follows
-  the pilots on branch `rustduck-p1b-shortlist` (`ROOT-HYBRIDS.md`): the hybrid beat a weaker MCTS control 11-5-0 and lost to plain Rustduck at full
-  time 0-21-11, 80 ms a move. Those pilots used 5900-5931 of `openings-c.txt`: do not use them again.
+- Question 14 was dropped on 22 Dec, 17:36 UTC, before any game. The goal is an MCTS engine that is strong as its own thing: no design in which Rustduck's
+  search picks the final move. Rustduck's NNUE at the leaves stays while it is the stronger choice; among about equal options our own is preferred.
+  The adapter is parked, unreviewed and unused, on branch `hybrid-parked` (732e562). The pilots before it (`rustduck-p1b-shortlist`, `ROOT-HYBRIDS.md`) used
+  5900-5931 of `openings-c.txt`: do not use those again.
+- Question 11, stricter reading fixed on 22 Dec, 17:36 UTC, before its result was read: a gain near zero means the probe is left out. If it is adopted, its
+  overrule of the most visited move at the end is removed and the version without it is tested again.
