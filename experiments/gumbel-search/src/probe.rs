@@ -74,10 +74,12 @@ impl Default for Probe {
 }
 
 impl Probe {
-    /// Search `root` for about `limit` nodes. `history` holds the keys of the
+    /// Search `root` for about `limit` nodes. Leaves are valued by `eval`
+    /// (centipawns, side to move), or by the embedded NNUE if there is none. `history` holds the keys of the
     /// positions before it (repetitions are draws).
-    pub fn run(&mut self, root: &Board, history: &[u64], limit: u64) -> Option<ProbeResult> {
+    pub fn run(&mut self, root: &Board, history: &[u64], limit: u64, eval: Option<&dyn Fn(&Board) -> i32>) -> Option<ProbeResult> {
         let mut pos = match self.pos.take() {
+            _ if eval.is_some() => root.clone(),
             Some(mut p) => {
                 p.evaluate_as(root.core());
                 p
@@ -91,7 +93,7 @@ impl Probe {
         (self.nodes, self.limit, self.stop) = (0, limit, false);
         let mut out = None;
         for depth in 1..MAX_PLY as i32 / 2 {
-            let score = self.search(&mut pos, depth, 0, -INF, INF);
+            let score = self.search(&mut pos, depth, 0, -INF, INF, eval);
             if self.stop {
                 break;
             }
@@ -107,7 +109,7 @@ impl Probe {
         if let Some(o) = &mut out {
             o.nodes = self.nodes;
         }
-        self.pos = Some(pos);
+        self.pos = Some(pos).filter(|_| eval.is_none());
         out
     }
 
@@ -128,7 +130,7 @@ impl Probe {
         v
     }
 
-    fn search(&mut self, pos: &mut Board, mut depth: i32, ply: usize, mut alpha: i32, beta: i32) -> i32 {
+    fn search(&mut self, pos: &mut Board, mut depth: i32, ply: usize, mut alpha: i32, beta: i32, ev: Option<&dyn Fn(&Board) -> i32>) -> i32 {
         self.nodes += 1;
         if self.nodes >= self.limit {
             self.stop = true;
@@ -143,7 +145,7 @@ impl Probe {
         let check = pos.is_in_check();
         depth += check as i32;
         if depth <= 0 || ply >= MAX_PLY - 1 {
-            return self.captures(pos, ply, alpha, beta);
+            return self.captures(pos, ply, alpha, beta, ev);
         }
         let pv = beta - alpha > 1;
         let slot = key as usize & (self.tt.len() - 1);
@@ -156,7 +158,7 @@ impl Probe {
             }
         }
         let first = e.mv.filter(|_| hit);
-        let eval = if check { -INF } else { pos.evaluate() };
+        let eval = if check { -INF } else { value(pos, ev) };
         // far above beta near the leaves: enough
         if !pv && !check && depth <= 4 && eval - 100 * depth >= beta && beta.abs() < MATE_BAND {
             return eval;
@@ -209,14 +211,14 @@ impl Probe {
             let r = r.clamp(0, depth - 2 + (depth < 2) as i32);
             let mut v;
             if i == 0 {
-                v = -self.search(pos, depth - 1, ply + 1, -beta, -alpha);
+                v = -self.search(pos, depth - 1, ply + 1, -beta, -alpha, ev);
             } else {
-                v = -self.search(pos, depth - 1 - r, ply + 1, -alpha - 1, -alpha);
+                v = -self.search(pos, depth - 1 - r, ply + 1, -alpha - 1, -alpha, ev);
                 if v > alpha && r > 0 {
-                    v = -self.search(pos, depth - 1, ply + 1, -alpha - 1, -alpha);
+                    v = -self.search(pos, depth - 1, ply + 1, -alpha - 1, -alpha, ev);
                 }
                 if v > alpha && v < beta {
-                    v = -self.search(pos, depth - 1, ply + 1, -beta, -alpha);
+                    v = -self.search(pos, depth - 1, ply + 1, -beta, -alpha, ev);
                 }
             }
             pos.unmake(mv, undo);
@@ -249,12 +251,12 @@ impl Probe {
     }
 
     /// Captures and queen promotions that do not lose material; every move when in check.
-    fn captures(&mut self, pos: &mut Board, ply: usize, mut alpha: i32, beta: i32) -> i32 {
+    fn captures(&mut self, pos: &mut Board, ply: usize, mut alpha: i32, beta: i32, ev: Option<&dyn Fn(&Board) -> i32>) -> i32 {
         let check = pos.is_in_check();
         if ply >= MAX_PLY - 1 {
-            return pos.evaluate();
+            return value(pos, ev);
         }
-        let mut best = if check { ply as i32 - MATE } else { pos.evaluate() };
+        let mut best = if check { ply as i32 - MATE } else { value(pos, ev) };
         if best >= beta {
             return best;
         }
@@ -279,7 +281,7 @@ impl Probe {
                 return 0;
             }
             let undo = pos.make(mv);
-            let v = -self.captures(pos, ply + 1, -beta, -alpha);
+            let v = -self.captures(pos, ply + 1, -beta, -alpha, ev);
             pos.unmake(mv, undo);
             if self.stop {
                 return 0;
@@ -294,6 +296,16 @@ impl Probe {
         }
         best
     }
+}
+
+fn value(pos: &Board, ev: Option<&dyn Fn(&Board) -> i32>) -> i32 {
+    ev.map_or_else(|| pos.evaluate(), |f| f(pos).clamp(200 - MATE_BAND, MATE_BAND - 200))
+}
+
+/// Material balance for the side to move.
+pub fn material(pos: &Board) -> i32 {
+    let us = pos.side_to_move();
+    pos.pieces().map(|(_, c, k)| if c == us { value_of(k) } else { -value_of(k) }).sum()
 }
 
 /// Mate scores are stored as distances from the stored node.
@@ -311,7 +323,7 @@ mod tests {
 
     fn best(fen: &str, nodes: u64) -> (String, i32, i32) {
         let b = Board::from_fen_plain(fen).unwrap();
-        let r = Probe::default().run(&b, &[], nodes).unwrap();
+        let r = Probe::default().run(&b, &[], nodes, None).unwrap();
         (Board::uci(r.line[0]), r.score, r.depth)
     }
 
@@ -331,23 +343,32 @@ mod tests {
     fn repetition_is_a_draw_and_state_survives_reuse() {
         let b = Board::from_fen_plain("7k/8/8/8/8/8/R7/1R4K1 w - - 0 1").unwrap();
         let mut p = Probe::default();
-        let a = p.run(&b, &[], 30_000).unwrap();
+        let a = p.run(&b, &[], 30_000, None).unwrap();
         // another position in between, then the same one again: same verdict
-        p.run(&Board::from_fen_plain("4k3/8/8/4q3/8/8/4Q3/4K3 b - - 0 1").unwrap(), &[], 5_000).unwrap();
-        let c = p.run(&b, &[], 30_000).unwrap();
+        p.run(&Board::from_fen_plain("4k3/8/8/4q3/8/8/4Q3/4K3 b - - 0 1").unwrap(), &[], 5_000, None).unwrap();
+        let c = p.run(&b, &[], 30_000, None).unwrap();
         assert!(a.score > MATE_BAND && c.score > MATE_BAND);
         // bare queen ending where the only non-losing move repeats a game position
         let k = Board::from_fen_plain("8/8/8/8/8/6k1/4q3/7K w - - 10 80").unwrap();
         let mv = k.parse_uci("h1g1").unwrap();
-        let r = Probe::default().run(&k, &[k.play(mv).hash()], 5_000).unwrap();
+        let r = Probe::default().run(&k, &[k.play(mv).hash()], 5_000, None).unwrap();
         assert_eq!((r.line[0], r.score), (mv, 0));
+    }
+
+    #[test]
+    fn works_without_the_nnue() {
+        let b = Board::from_fen_plain("q3k3/pp4pp/8/3N4/8/8/PP4PP/6K1 w - - 0 1").unwrap();
+        let r = Probe::default().run(&b, &[], 20_000, Some(&material)).unwrap();
+        assert_eq!(Board::uci(r.line[0]), "d5c7");
+        assert_eq!(material(&b), -580);
+        assert!(r.score > 100, "{}", r.score);
     }
 
     #[test]
     fn stays_near_its_node_limit() {
         let b = Board::from_fen_plain("r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4").unwrap();
         for n in [500, 5_000, 50_000] {
-            let r = Probe::default().run(&b, &[], n).unwrap();
+            let r = Probe::default().run(&b, &[], n, None).unwrap();
             assert!(r.nodes <= n && r.depth >= 1, "{} {}", r.nodes, r.depth);
         }
     }

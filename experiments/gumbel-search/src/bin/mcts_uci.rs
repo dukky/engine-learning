@@ -109,6 +109,7 @@ impl Engine {
             probe_nodes: envf("MCTS_PROBE", 0.0),
             probe_count: envf("MCTS_PROBEN", 8.0) as u32,
             probe_prior: envf("MCTS_PROBEP", 0.3),
+            probe_eval: envf("MCTS_PROBEEVAL", 0.0) as u32,
             probe_mix: envf("MCTS_PROBEL", 0.5),
             lcb: envf("MCTS_LCB", 0.0),
             solver: envf("MCTS_SOLVER", 1.0) != 0.0,

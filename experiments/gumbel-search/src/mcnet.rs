@@ -740,6 +740,10 @@ impl Evaluator for McNetEvaluator<'_> {
         self.vnet.is_some()
     }
 
+    fn quick_value(&self, board: &Board) -> Option<f32> {
+        Some(self.vnet.unwrap_or(self.net).value(board))
+    }
+
     fn policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
         let t0 = prof_now();
         let mut l = self.net.policy(board, moves);
@@ -854,6 +858,10 @@ impl Evaluator for CachedEval<'_> {
 
     fn lazy(&self) -> bool {
         self.inner.lazy()
+    }
+
+    fn quick_value(&self, board: &Board) -> Option<f32> {
+        self.inner.quick_value(board)
     }
 
     /// The policy joins the position's cache entry (which holds its value).

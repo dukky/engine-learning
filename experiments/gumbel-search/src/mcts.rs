@@ -86,6 +86,9 @@ pub struct Config {
     /// Share of the probe's score in the value of the root moves it has
     /// scored (selection at the root and the final choice).
     pub probe_mix: f32,
+    /// The probe's evaluation: 0 Rustduck's NNUE, 1 our value net, 2 material
+    /// (then its score is the material won or lost, added to the node's value).
+    pub probe_eval: u32,
     /// Final move by mean - lcb * standard error among well visited moves (0 = most visited).
     pub lcb: f32,
     /// Stop at this time instead of after `simulations` (PUCT root only).
@@ -124,6 +127,7 @@ impl Default for Config {
             probe_count: 8,
             probe_prior: 0.3,
             probe_mix: 0.5,
+            probe_eval: 0,
             lcb: 0.0,
             deadline: None,
             early_stop: true,
@@ -152,6 +156,10 @@ pub trait Evaluator {
     }
     fn policy(&self, _board: &Board, moves: &[Move]) -> Vec<f32> {
         vec![0.0; moves.len()]
+    }
+    /// A cheap value of any position for the probe, if there is one.
+    fn quick_value(&self, _board: &Board) -> Option<f32> {
+        None
     }
 }
 
@@ -1442,10 +1450,22 @@ pub fn search_reuse(cfg: Config, root: &Board, history: Vec<u64>, eval: &dyn Eva
                 hist.push(tree.nodes[0].key);
             }
             thread_local!(static PROBE: std::cell::RefCell<crate::probe::Probe> = Default::default());
-            if let Some(r) = PROBE.with_borrow_mut(|p| p.run(&tree.cold[at].board, &hist, limit.max(200))) {
+            if let Some(r) = PROBE.with_borrow_mut(|p| {
+                let net = |b: &Board| (eval.quick_value(b).unwrap_or(0.0).clamp(-0.999, 0.999).atanh() * PROBE_SCALE) as i32;
+                let ev: Option<&dyn Fn(&Board) -> i32> = match tree.cfg.probe_eval {
+                    0 => None,
+                    1 => Some(&net),
+                    _ => Some(&crate::probe::material),
+                };
+                p.run(&tree.cold[at].board, &hist, limit.max(200), ev)
+            }) {
                 tree.promote(at, &r.line, tree.cfg.probe_prior);
                 if tree.cfg.probe_mix > 0.0 {
-                    let v = (r.score as f32 / PROBE_SCALE).tanh();
+                    let mut cp = r.score as f32;
+                    if tree.cfg.probe_eval == 2 && r.score.abs() < 20_000 {
+                        cp += tree.nodes[at].value.clamp(-0.999, 0.999).atanh() * PROBE_SCALE - crate::probe::material(&tree.cold[at].board) as f32;
+                    }
+                    let v = (cp / PROBE_SCALE).tanh();
                     match tree.nodes[0].edges.iter().find(|e| e.child as usize == at && at != 0) {
                         Some(e) => {
                             let mv = e.mv;
@@ -2185,6 +2205,33 @@ mod tree_rules {
         let after = t.nodes[0].edges.iter().find(|e| e.mv == castle).unwrap().visits;
         assert!(after - before < 100, "{before} {after}");
         assert_eq!(t.finish().best_move, Some(other));
+    }
+
+    /// The probe inside the driver: with a reused tree, and at a root that is
+    /// proven already, the search still ends with a legal, sensible move.
+    #[test]
+    fn probing_works_with_reuse_and_proven_roots() {
+        let ev = noise(true);
+        for pe in [0, 2] {
+            let c = Config { probe_nodes: 0.5, probe_eval: pe, ..cfg(2000) };
+            let b = Board::from_fen_plain(MID).unwrap();
+            let (r, t) = search_reuse(c.clone(), &b, vec![], &ev, None);
+            assert!(!t.probed.is_empty());
+            let (m1, key) = { let e = t.nodes[0].edges.iter().max_by_key(|e| e.visits).unwrap(); (e.mv, t.nodes[e.child as usize].key) };
+            assert!(r.best_move.is_some());
+            let t = Tree::reuse(t, c.clone(), key).unwrap();
+            assert!(t.probed.is_empty());
+            let next = b.play(m1);
+            let (r, t) = search_reuse(c.clone(), &next, vec![b.hash()], &ev, Some(t));
+            check_counts(&t);
+            assert!(next.legal_moves().contains(&r.best_move.unwrap()));
+            // mate in one: proven, played, and the next probes do no harm
+            let m = Board::from_fen_plain("6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1").unwrap();
+            let c = Config { early_stop: false, ..c };
+            let (r, t) = search_reuse(c, &m, vec![], &ev, None);
+            assert_eq!(Board::uci(r.best_move.unwrap()), "a1a8");
+            assert_eq!(t.nodes[0].proven, 1);
+        }
     }
 
     /// Graph mode: with values that depend only on the position, one node per
