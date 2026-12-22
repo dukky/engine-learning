@@ -257,6 +257,84 @@ pub fn unquiet(size: usize) {
     }
 }
 
+/// Material capture search from `p` with stand-pat, `depth` plies: the gain for the side to
+/// move and the line that gets it (the same moves as `material_q` of gumbel-search, no window).
+fn capture_line(p: &mut Position, depth: u32) -> (i32, Vec<chesscore::Move>) {
+    let value = |k: chesscore::PieceType| match k {
+        chesscore::PieceType::Pawn => 100,
+        chesscore::PieceType::Knight => 320,
+        chesscore::PieceType::Bishop => 330,
+        chesscore::PieceType::Rook => 500,
+        chesscore::PieceType::Queen => 900,
+        chesscore::PieceType::King => 0,
+    };
+    let mut best = (0, Vec::new());
+    if depth == 0 {
+        return best;
+    }
+    let mut caps = Vec::new();
+    p.captures_into(&mut caps);
+    for mv in caps {
+        let victim = p.board().squares[mv.to() as usize].map(|q| value(q.kind));
+        if (victim.is_none() && !mv.is_en_passant()) || chesscore::see(p.board(), mv) < 0 {
+            continue;
+        }
+        let gain = victim.unwrap_or(100) + mv.promotion().map_or(0, |k| value(k) - 100);
+        let undo = p.make(mv);
+        let (reply, line) = capture_line(p, depth - 1);
+        p.unmake(mv, undo);
+        if gain - reply > best.0 {
+            best = (gain - reply, std::iter::once(mv).chain(line).collect());
+        }
+    }
+    best
+}
+
+/// Each record (stdin, 320 bytes) with the position at the end of its best capture line, in the
+/// frame of the side to move there. Bytes 52..54: material gain (i16, side to move at the start),
+/// 54: 1 if the other side is to move at the end, 55: captures played. The move list is dropped.
+pub fn resolve() {
+    let mut f = std::io::BufReader::with_capacity(1 << 22, std::io::stdin().lock());
+    let mut out = BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
+    let mut rec = [0u8; 320];
+    while f.read_exact(&mut rec).is_ok() {
+        let mut p = position(&board_of(&rec), rec[32], rec[33]).expect("position");
+        let (gain, line) = capture_line(&mut p, 8);
+        for &mv in &line {
+            p = p.play(mv);
+        }
+        let black = p.side_to_move() == chesscore::Color::Black;
+        let mut r = [0u8; 320];
+        for (sq, color, kind) in p.pieces() {
+            let s = if black { sq ^ 56 } else { sq } as usize;
+            let k = match kind {
+                chesscore::PieceType::Pawn => 1,
+                chesscore::PieceType::Knight => 2,
+                chesscore::PieceType::Bishop => 3,
+                chesscore::PieceType::Rook => 4,
+                chesscore::PieceType::Queen => 5,
+                chesscore::PieceType::King => 6,
+            };
+            r[s / 2] |= (k + 6 * (color != p.side_to_move()) as u8) << (4 * (s % 2));
+        }
+        // castling rights only get lost: keep those whose king and rook are still at home
+        let b = board_of(&r);
+        let old = if black { rec[32] >> 2 & 3 | (rec[32] & 3) << 2 } else { rec[32] };
+        for (i, (k, c, rook, q)) in [(4, 6, 7, 4), (4, 6, 0, 4), (60, 12, 63, 10), (60, 12, 56, 10)].into_iter().enumerate() {
+            if old >> i & 1 != 0 && b[k] == c && b[rook] == q {
+                r[32] |= 1 << i;
+            }
+        }
+        r[33] = if line.is_empty() { rec[33] } else { 0 };
+        r[36..52].copy_from_slice(&rec[36..52]);
+        r[52..54].copy_from_slice(&(gain as i16).to_le_bytes());
+        r[54] = black as u8;
+        r[55] = line.len() as u8;
+        r[56..60].copy_from_slice(&rec[56..60]);
+        out.write_all(&r).unwrap();
+    }
+}
+
 /// Add the threat bytes to the first `n` records of a T80P file (stdout).
 pub fn widen(inp: &str, n: usize) {
     let mut f = std::io::BufReader::with_capacity(1 << 22, File::open(inp).unwrap());
