@@ -618,13 +618,16 @@ pub struct McNetEvaluator<'a> {
     /// The net judges the position after the best capture line (`resolve`)
     /// instead of the leaf; the NNUE part stays leaf + gain.
     pub vresolve: bool,
+    /// The NNUE too judges the position after the best capture line, in place
+    /// of leaf + gain (`qmode` 1 only).
+    pub nresolve: bool,
     /// Reused NNUE position for leaf evaluation (no per-leaf allocation).
     pub scratch: std::cell::RefCell<Option<Board>>,
 }
 
 impl<'a> McNetEvaluator<'a> {
     pub fn new(net: &'a McNet) -> Self {
-        McNetEvaluator { net, vnet: None, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, vresolve: false, scratch: Default::default() }
+        McNetEvaluator { net, vnet: None, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, vresolve: false, nresolve: false, scratch: Default::default() }
     }
 }
 
@@ -649,24 +652,49 @@ fn exact_value(end: &chesscore::Position) -> Option<f32> {
     (!end.has_legal_move()).then(|| if end.is_in_check() { -1.0 } else { 0.0 })
 }
 
+/// The end of a leaf's best capture line.
+struct LineEnd {
+    /// `None`: no capture gains anything, the leaf itself counts.
+    pos: Option<chesscore::Position>,
+    gain: i32,
+    /// The other side is to move at the end.
+    odd: bool,
+    /// Result for the side to move at the end, if the game is over there.
+    exact: Option<f32>,
+}
+
+impl LineEnd {
+    fn new(leaf: &chesscore::Position, depth: u32) -> LineEnd {
+        let (gain, line) = crate::policy::material_line(leaf, depth);
+        let pos = (!line.is_empty()).then(|| line.iter().fold(*leaf, |p, &mv| p.play(mv)));
+        LineEnd { gain, odd: line.len() % 2 == 1, exact: pos.as_ref().and_then(exact_value), pos }
+    }
+}
+
 impl McNetEvaluator<'_> {
-    /// The material gain of the best capture line from `board`, and W/D/L of
-    /// the net at the end of that line, for the side to move at `board`.
-    /// `None` in place of W/D/L: the line is empty, the leaf itself counts.
-    fn resolve(&self, board: &Board) -> (i32, Option<[f32; 3]>) {
-        let (gain, line) = crate::policy::material_line(board.core(), self.qdepth);
-        if line.is_empty() {
-            return (gain, None);
-        }
-        let core = line.iter().fold(*board.core(), |p, &mv| p.play(mv));
-        let mut w = match exact_value(&core) {
+    /// W/D/L of the value net at the end of the line, for the side to move at
+    /// the leaf. `None`: the leaf itself counts.
+    fn net_at_end(&self, end: &LineEnd) -> Option<[f32; 3]> {
+        let pos = end.pos?;
+        let mut w = match end.exact {
             Some(v) => [(v == 1.0) as u8 as f32, (v == 0.0) as u8 as f32, (v == -1.0) as u8 as f32],
-            None => self.vnet.unwrap_or(self.net).wdl(&Board::from_core_plain(core)),
+            None => self.vnet.unwrap_or(self.net).wdl(&Board::from_core_plain(pos)),
         };
-        if line.len() % 2 == 1 {
+        if end.odd {
             w.swap(0, 2);
         }
-        (gain, Some(w))
+        Some(w)
+    }
+
+    /// The NNUE's centipawns for the side to move at `pos`.
+    fn nnue_cp(&self, pos: &chesscore::Position) -> i32 {
+        self.scratch.borrow_mut().get_or_insert_with(|| Board::from_core(*pos)).evaluate_as(pos)
+    }
+
+    /// The same with the NNUE: its value in -1..1 at the end of the line.
+    fn nnue_at_end(&self, leaf: &chesscore::Position, end: &LineEnd) -> f32 {
+        let v = end.exact.unwrap_or_else(|| (self.nnue_cp(end.pos.as_ref().unwrap_or(leaf)) as f32 / self.nnue_scale).tanh());
+        if end.odd { -v } else { v }
     }
 }
 
@@ -674,13 +702,13 @@ impl Evaluator for McNetEvaluator<'_> {
     fn evaluate(&self, board: &Board, moves: &[Move]) -> EvalOut {
         use std::sync::atomic::Ordering::Relaxed;
         let t0 = prof_now();
-        let (gain, end) = if self.vresolve && self.value_mode != 1 {
-            let (g, w) = self.resolve(board);
-            (Some(g), w)
-        } else {
-            (None, None)
-        };
-        let o = match (self.vnet, end) {
+        let vresolve = self.vresolve && self.value_mode != 1;
+        let nresolve = self.nresolve && self.value_mode != 0 && self.qmode == 1;
+        let end = (vresolve || nresolve).then(|| LineEnd::new(board.core(), self.qdepth));
+        let at_end = end.as_ref().filter(|_| vresolve).and_then(|e| self.net_at_end(e));
+        let o = match (self.vnet, at_end) {
+            // the NNUE alone gives the value: the value net has nothing to say
+            (Some(_), _) if self.value_mode == 1 && !dumping() => NetOut { logits: Vec::new(), wdl: [0.0, 1.0, 0.0] },
             (Some(_), Some(wdl)) => NetOut { logits: Vec::new(), wdl },
             (Some(v), None) => NetOut { logits: Vec::new(), wdl: v.wdl(board) },
             (None, Some(wdl)) => NetOut { logits: self.net.policy(board, moves), wdl },
@@ -696,13 +724,16 @@ impl Evaluator for McNetEvaluator<'_> {
         } else {
             // Tree positions carry no NNUE state (cheap clones); attach a fresh
             // accumulator here, so the cost is one refresh per leaf.
-            let cp = if self.qmode == 1 {
-                let g = gain.unwrap_or_else(|| crate::policy::material_q(board.core(), 0, 30_000, self.qdepth));
+            let mut resolved = None;
+            let cp = if let Some(e) = end.as_ref().filter(|_| nresolve) {
+                resolved = Some(self.nnue_at_end(board.core(), e));
+                (resolved.unwrap().clamp(-0.9999, 0.9999).atanh() * self.nnue_scale) as i32 // for the dump
+            } else if self.qmode == 1 {
+                let g = end.as_ref().map(|e| e.gain).unwrap_or_else(|| crate::policy::material_q(board.core(), 0, 30_000, self.qdepth));
                 if board.has_net() {
                     board.evaluate() + g // materialises the node's accumulator too
                 } else {
-                    let mut sb = self.scratch.borrow_mut();
-                    sb.get_or_insert_with(|| Board::from_core(board.core().clone())).evaluate_as(board.core()) + g
+                    self.nnue_cp(board.core()) + g
                 }
             } else {
             // Tree positions with a net attached evaluate incrementally from the
@@ -725,7 +756,7 @@ impl Evaluator for McNetEvaluator<'_> {
             if let Some(t) = t1 {
                 PROF_Q_NS.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
             }
-            let nv = (cp as f32 / self.nnue_scale).tanh();
+            let nv = resolved.unwrap_or_else(|| (cp as f32 / self.nnue_scale).tanh());
             dump_leaf(board, netv, cp, &o.wdl);
             if self.value_mode == 1 { nv } else { let w = vmix(); w * netv + (1.0 - w) * nv }
         };
@@ -760,6 +791,12 @@ fn add_check_bonus(logits: &mut [f32], board: &Board, moves: &[Move]) {
             }
         }
     }
+}
+
+/// Is a leaf dump asked for (see `dump_leaf`)?
+fn dumping() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("MCTS_DUMP").is_ok())
 }
 
 /// Leaf dump for value-net data (MCTS_DUMP=prefix, MCTS_DUMP_RATE, default
@@ -895,7 +932,10 @@ mod tests {
                 d.extend(rnd(scale).to_le_bytes());
             }
         }
-        let p = std::env::temp_dir().join(format!("mcnet-test-{}-{threat}-{h1}-{h2}.mcn", std::process::id()));
+        // tests run in parallel: a file of its own for every call
+        static CALL: AtomicU64 = AtomicU64::new(0);
+        let call = CALL.fetch_add(1, Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("mcnet-test-{}-{call}.mcn", std::process::id()));
         std::fs::write(&p, d).unwrap();
         let net = McNet::load(&p).unwrap();
         std::fs::remove_file(&p).unwrap();
@@ -1046,6 +1086,51 @@ mod tests {
         // i8 weights in layer 2: near the quantised trunk, not equal to the f32 one
         assert!(off(&got, &quantised) < 0.1, "{}", off(&got, &quantised));
         assert!(got != float);
+    }
+
+    /// MCTS_NRESOLVE: the NNUE's value at the end of the line, turned to the
+    /// side to move at the leaf, exact for finished games; alone and mixed.
+    #[test]
+    fn resolved_nnue() {
+        let net = random_net(true, 128, 32);
+        let mut e = McNetEvaluator::new(&net);
+        e.vnet = Some(&net);
+        (e.nresolve, e.qdepth, e.qmode, e.value_mode) = (true, 8, 1, 1);
+        let (mut resolved, mut odd) = (0, 0);
+        for p in sample_positions(2000) {
+            let moves = p.legal_moves();
+            if moves.is_empty() {
+                continue;
+            }
+            let (_, line) = crate::policy::material_line(p.core(), 8);
+            let end = line.iter().fold(*p.core(), |q, &mv| q.play(mv));
+            let sign = if line.len() % 2 == 1 { -1.0 } else { 1.0 };
+            let want = sign * if !end.has_legal_move() {
+                -(end.is_in_check() as u8 as f32)
+            } else if end.insufficient_material() {
+                0.0
+            } else {
+                (Board::from_core(end).evaluate() as f32 / 300.0).tanh()
+            };
+            (e.value_mode, e.vresolve) = (1, false);
+            assert!((e.evaluate(&p, &moves).value - want).abs() < 1e-6, "{}", p.to_fen());
+            // both nets at the end of the same line
+            (e.value_mode, e.vresolve) = (0, true);
+            let own = e.evaluate(&p, &moves).value;
+            e.value_mode = 2;
+            let mix = e.evaluate(&p, &moves).value;
+            assert!((mix - (vmix() * own + (1.0 - vmix()) * want)).abs() < 1e-5, "{}", p.to_fen());
+            resolved += !line.is_empty() as usize;
+            odd += (line.len() % 2) as usize;
+        }
+        assert!(resolved > 200 && odd > 100);
+        (e.value_mode, e.vresolve) = (1, false);
+        let value = |fen: &str| {
+            let p = Board::from_fen_plain(fen).unwrap();
+            e.evaluate(&p, &p.legal_moves()).value
+        };
+        assert_eq!(value("4r1k1/5ppp/8/8/8/8/8/K3R3 w - - 0 1"), 1.0, "Rxe8 mates");
+        assert_eq!(value("k3r3/8/8/8/8/8/5PPP/4R1K1 b - - 0 1"), 1.0, "the same for Black");
     }
 
     /// The cached trunk equals a plain computation from scratch, bit for bit,
