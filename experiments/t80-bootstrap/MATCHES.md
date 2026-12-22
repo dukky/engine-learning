@@ -16,6 +16,7 @@ Scores are per opening pair (`match/pairs.py`), 95% intervals.
 | 6 | Value net after the captures are resolved (`MCTS_VRESOLVE=1`): (b) in the mix with net weight 0.65, (c) alone, without the NNUE (`MCTS_VALUE=0`) | 2250-2849, both arms | 10+0.1, 1,200 games each against today's engine | (b) as in 5. (c) adopt over (b) only if its lower bound is above 0.500; if its interval includes 0.500 it still counts as "the NNUE can go", to be decided with the coordinator | |
 | 7 | Spend the clock faster: `MCTS_TMDIV=6` instead of 8 | 2850-3449 | 10+0.1, 1,200 games against today's engine, same build and nets | adopt if the lower bound is above 0.500, else keep 8; any time loss by our side is a failure whatever the score. One value, no second try with another divisor on this block | |
 | 8 | The NNUE too at the end of the capture line (`MCTS_NRESOLVE=1`), not leaf + gain: (a) alone (`MCTS_VALUE=1`), (b) both nets resolved, half and half (`MCTS_VRESOLVE=1 MCTS_VMIX=0.5`) | `openings-c.txt` 0-499, both arms | 16k simulations, 1,000 games each against today's engine; an arm whose lower bound is above 0.500 is then played timed, 1,200 games on `openings-c.txt` 500-1099 | fixed simulations only decide what is timed. Timed: adopt if the lower bound is above 0.500; if several of 6b, 6c, 8a, 8b pass, the best two meet on a new block before one is adopted | |
+| 9 | Activation limit 3 instead of 2 in the int8 trunk (`MCTS_XCLIP=3`, both nets) | `openings-c.txt` 1100-1599 | 16k simulations, 1,000 games, p1b + v1 against itself; after question 6 | adopt if the score is above 0.500 and the lower bound above 0.485, and the search is not slower: it only brings the engine closer to the trained net. Drop if the upper bound is below 0.500 | |
 | G1 | mcts-gpu: Elo cost of batching, 8, 32, 128, 512 leaves in flight | 2000-2199 | 16k simulations, on the servers, run by mcts-gpu | none, a measurement | |
 
 Notes
@@ -58,3 +59,6 @@ Notes
   of softmax(value/T) over all legal moves against Lc0's visit shares, lower is better: today's mix 2.384, NNUE + gain 2.425,
   v1 2.634, v1 resolved 2.468, v1 resolved at 0.65 + NNUE 2.351, NNUE resolved alone 2.360, both resolved half and half 2.338. It ranks
   question 3 correctly. Its forecast for question 6, given before the games: 6b better than today's mix, 6c worse.
+- Question 9 was added on 22 Dec, 12:40 UTC, before its games. The review of the 18-state inputs found that activations above the limit of
+  2 are cut in today's policy net. Agreement of the top move with the f32 net on 2,043 game positions, p1b: 93.0% at 2, 95.4% at 2.5, 96.0% at
+  3, 96.3% at 4; mean logit error lowest at 3. The value net v1 does not change (mean value error 0.0024 at 2 and at 3).
