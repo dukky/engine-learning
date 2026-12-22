@@ -83,10 +83,21 @@ impl Engine {
         let mk = || McNetEvaluator { vnet, value_mode, qdepth, qprune, qmode, ..McNetEvaluator::new(net) };
         let t = Instant::now();
         let setup = self.setup();
-        if setup.threads > 1 || setup.inflight > 1 || envf("MCTS_PAR", 0.0) != 0.0 {
+        let shared = setup.threads > 1 || setup.inflight > 1 || envf("MCTS_PAR", 0.0) != 0.0;
+        // what the shared tree cannot do falls back to one thread, and says so
+        let refused = par::unsupported(&cfg)
+            .or((envf("MCTS_TMEXT", 0.0) > 0.0).then_some("MCTS_TMEXT"))
+            .or(std::env::var("MCTS_DUMP").is_ok().then_some("MCTS_DUMP"))
+            .or(pos.has_net().then_some("MCTS_NNUE_TREE"));
+        if let (true, Some(x)) = (shared, refused) {
+            println!("info string {x} works with one thread only: searching with one thread");
+        }
+        if shared && refused.is_none() {
             let cap = envf("MCTS_CACHE", 400000.0) as usize * setup.threads;
-            let (tree, cache) = self.shared.get_or_insert_with(|| (par::ParTree::new(pos), par::SharedCache::new(cap)));
-            if envf("MCTS_REUSE", 1.0) != 0.0 { tree.advance_to(pos); } else { *tree = par::ParTree::new(pos); }
+            // about 1 KB a node; the same limit however many threads
+            let nodes = envf("MCTS_MAXNODES", 4_000_000.0) as usize;
+            let (tree, cache) = self.shared.get_or_insert_with(|| (par::ParTree::new(pos, nodes), par::SharedCache::new(cap)));
+            if envf("MCTS_REUSE", 1.0) != 0.0 { tree.advance_to(pos); } else { *tree = par::ParTree::new(pos, nodes); }
             let reuse_ms = t.elapsed().as_secs_f64() * 1000.0;
             let rep = par::search(tree, &cfg, setup, hist, &|| par::Cached { inner: mk(), cache });
             let ms = t.elapsed().as_secs_f64() * 1000.0;
@@ -95,7 +106,7 @@ impl Engine {
                 let r = st.evals as f64 / ms;
                 self.rate = if self.rate <= 0.0 { r } else { 0.7 * self.rate + 0.3 * r };
             }
-            if std::env::var("MCTS_PROF").is_ok() {
+            if std::env::var("MCTS_PROF").is_ok() || std::env::var("MCTS_PARSTAT").is_ok() {
                 eprintln!("par: {st:?} ms {ms:.1} reuse {reuse_ms:.2} waiting {:.2}% of thread time, mean depth {:.1}, nodes {}", st.wait_ns as f64 / 1e4 / ms / setup.threads as f64, st.depth as f64 / st.sims.max(1) as f64, tree.capacity());
             }
             let info = info_line(&rep, ms);
@@ -381,7 +392,7 @@ fn main() {
                     _ => (None, true),
                 };
                 let sims = if limit.0.is_some() {
-                    4_000_000 * eng.threads as u32 // memory cap
+                    if eng.threads > 1 { u32::MAX / 2 } else { 4_000_000 } // memory cap (the shared tree has its own)
                 } else if let Some(n) = num("nodes") {
                     n as u32
                 } else if let Some(ms) = budget_ms {

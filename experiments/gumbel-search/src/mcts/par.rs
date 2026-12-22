@@ -85,6 +85,8 @@ const MAX_CHUNKS: usize = 1 << 15;
 struct Arena {
     chunks: Box<[AtomicPtr<Node>]>,
     used: AtomicUsize,
+    /// Most chunks to allocate.
+    limit: usize,
 }
 
 // SAFETY: nodes are shared under the protocol above: atomics, and `cold`
@@ -95,8 +97,9 @@ unsafe impl Send for Arena {}
 unsafe impl Sync for Arena {}
 
 impl Arena {
-    fn new() -> Self {
-        Arena { chunks: (0..MAX_CHUNKS).map(|_| AtomicPtr::new(null_mut())).collect(), used: AtomicUsize::new(0) }
+    fn new(max_nodes: usize) -> Self {
+        let limit = max_nodes.div_ceil(CHUNK).clamp(1, MAX_CHUNKS);
+        Arena { chunks: (0..limit).map(|_| AtomicPtr::new(null_mut())).collect(), used: AtomicUsize::new(0), limit }
     }
 
     #[inline(always)]
@@ -110,7 +113,7 @@ impl Arena {
     /// A new chunk's index range, or `None` when the arena is full.
     fn grow(&self) -> Option<std::ops::Range<u32>> {
         let k = self.used.fetch_add(1, Relaxed);
-        if k >= MAX_CHUNKS {
+        if k >= self.limit {
             self.used.fetch_sub(1, Relaxed);
             return None;
         }
@@ -639,9 +642,11 @@ fn create(arena: &Arena, c: u32, mut board: Board, repeated: bool, root: bool) -
 pub struct Stores(Store);
 
 impl ParTree {
-    pub fn new(root: &Board) -> Self {
+    /// `max_nodes` bounds the memory (about 1 KB a node): a search that needs
+    /// more nodes ends early, with the result so far.
+    pub fn new(root: &Board, max_nodes: usize) -> Self {
         assert!(!root.has_net(), "the parallel tree needs positions without NNUE state");
-        let arena = Arena::new();
+        let arena = Arena::new(max_nodes);
         let mut store = Store::default();
         let i = store.node(&arena).expect("an empty arena has room");
         create(&arena, i, root.clone(), false, true);
@@ -762,11 +767,41 @@ impl ParTree {
     }
 }
 
+/// Why the parallel tree cannot search with these settings, if it cannot.
+pub fn unsupported(cfg: &Config) -> Option<&'static str> {
+    [
+        (!cfg.root_puct || cfg.full_gumbel_interior, "Gumbel selection"),
+        (cfg.graph, "the transposition graph"),
+        (cfg.vspread != 0.0, "vspread"),
+        (cfg.best_mix != 0.0, "best_mix"),
+        (cfg.lcb != 0.0, "lcb"),
+    ]
+    .iter()
+    .find(|x| x.0)
+    .map(|x| x.1)
+}
+
+/// Says so if its thread panics, so that the others do not wait for a node
+/// that will never be finished.
+struct Alarm<'a>(&'a AtomicBool);
+
+impl Drop for Alarm<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.store(true, Relaxed);
+        }
+    }
+}
+
 /// Search the root of `tree` (made by `ParTree::new` or `advance_to`) with
 /// `setup.threads` threads. `mk` makes each thread its own evaluator.
-/// `cfg.simulations`, `deadline` and `early_stop` as for `search_reuse`.
+/// `cfg.simulations`, `deadline` and `early_stop` as for `search_reuse`. If an
+/// evaluator panics the other threads stop too and the panic goes on to the
+/// caller; the tree must not be used after that.
 pub fn search<E: Evaluator>(tree: &mut ParTree, cfg: &Config, setup: Setup, history: &[u64], mk: &(dyn Fn() -> E + Sync)) -> SearchReport {
-    assert!(cfg.root_puct && !cfg.full_gumbel_interior && !cfg.graph && cfg.vspread == 0.0 && cfg.best_mix == 0.0 && cfg.lcb == 0.0, "setting not supported by the parallel tree");
+    if let Some(x) = unsupported(cfg) {
+        panic!("the parallel tree does not support {x}: check with `unsupported`");
+    }
     let threads = setup.threads.max(1);
     let start = Instant::now();
     tree.share(threads);
@@ -774,12 +809,13 @@ pub fn search<E: Evaluator>(tree: &mut ParTree, cfg: &Config, setup: Setup, hist
     let spare = stores.split_off(threads);
     let total = Mutex::new(Stats::default());
     let tickets = AtomicU32::new(0);
-    let stop = AtomicBool::new(false);
+    let (stop, dead) = (AtomicBool::new(false), AtomicBool::new(false));
     {
         let s = Search { tree, cfg, history, vloss: setup.vloss };
         let work = |first: bool, store: &mut Stores| {
+            let _alarm = Alarm(&dead);
             let eval = mk();
-            let st = s.work(first, store, &eval, if threads == 1 { setup.inflight.max(1) } else { 1 }, threads, start, &tickets, &stop);
+            let st = s.work(first, store, &eval, if threads == 1 { setup.inflight.max(1) } else { 1 }, threads, start, &tickets, &stop, &dead);
             let mut t = total.lock().unwrap();
             t.sims += st.sims;
             t.evals += st.evals;
@@ -809,7 +845,7 @@ impl Search<'_> {
     /// `k` simulations are kept in flight, each evaluated only after the
     /// others have moved on.
     #[allow(clippy::too_many_arguments)]
-    fn work(&self, first: bool, store: &mut Stores, eval: &dyn Evaluator, k: usize, threads: usize, start: Instant, tickets: &AtomicU32, stop: &AtomicBool) -> Stats {
+    fn work(&self, first: bool, store: &mut Stores, eval: &dyn Evaluator, k: usize, threads: usize, start: Instant, tickets: &AtomicU32, stop: &AtomicBool, dead: &AtomicBool) -> Stats {
         let mut st = Stats::default();
         // The first thread evaluates a new root (it gets no visit); the others
         // wait for it like for any other node.
@@ -828,6 +864,9 @@ impl Search<'_> {
         let budget = self.cfg.simulations;
         let early = self.cfg.early_stop;
         loop {
+            if dead.load(Relaxed) {
+                return st;
+            }
             // start new simulations up to k
             while sims.len() < k && !stop.load(Relaxed) {
                 let t = tickets.fetch_add(1, Relaxed);
@@ -870,6 +909,9 @@ impl Search<'_> {
                         let t = Instant::now();
                         let mut spins = 0u32;
                         while step == Step::Busy {
+                            if dead.load(Relaxed) {
+                                return st;
+                            }
                             spins += 1;
                             if spins % 64 == 0 {
                                 std::thread::yield_now();
@@ -1002,6 +1044,8 @@ mod tests {
         "4k3/8/8/8/8/8/3QP3/4K3 w - - 90 90", // the 50-move limit
     ];
 
+    const NODES: usize = 1 << 22;
+
     fn setup(threads: usize, inflight: usize, vloss: f32) -> Setup {
         Setup { threads, inflight, vloss }
     }
@@ -1097,7 +1141,7 @@ mod tests {
                         let c = super::super::Config { early_stop: early, mate1, ..cfg(6000) };
                         // `search_reuse` holds the stop rule
                         let (r, s) = super::super::search_reuse(c.clone(), &b, vec![], &ev, None);
-                        let mut t = ParTree::new(&b);
+                        let mut t = ParTree::new(&b, NODES);
                         let q = search(&mut t, &c, setup(1, 1, 0.0), &[], &|| noise(lazy));
                         same_tree(&t, &s);
                         check(&t);
@@ -1116,7 +1160,7 @@ mod tests {
                 for fen in FENS {
                     for lazy in [false, true] {
                         let b = Board::from_fen_plain(fen).unwrap();
-                        let mut t = ParTree::new(&b);
+                        let mut t = ParTree::new(&b, NODES);
                         search(&mut t, &cfg(20_000), setup(threads, inflight, vloss), &[], &|| noise(lazy));
                         let (_, evaluated, ends) = check(&t);
                         assert_eq!(t.stats.sims, 20_000);
@@ -1134,7 +1178,7 @@ mod tests {
     fn reuse_with_threads_over_a_game() {
         for threads in [1, 6] {
             let mut b = Board::from_fen_plain(MID).unwrap();
-            let mut t = ParTree::new(&b);
+            let mut t = ParTree::new(&b, NODES);
             let mut hist = vec![];
             for ply in 0..60 {
                 let before = t.root_visits();
@@ -1173,7 +1217,7 @@ mod tests {
         let ev = noise(true);
         for plies in [1, 2] {
             let b = Board::from_fen_plain(MID).unwrap();
-            let mut t = ParTree::new(&b);
+            let mut t = ParTree::new(&b, NODES);
             search(&mut t, &cfg(5000), setup(1, 1, 0.0), &[], &|| noise(true));
             let s = run(MID, cfg(5000), vec![], &ev);
             let mut at = 0;
@@ -1198,7 +1242,7 @@ mod tests {
         let b = Board::from_fen_plain(fen).unwrap();
         for threads in [2, 8] {
             for _ in 0..20 {
-                let mut t = ParTree::new(&b);
+                let mut t = ParTree::new(&b, NODES);
                 let c = super::super::Config { early_stop: true, ..cfg(200_000) };
                 search(&mut t, &c, setup(threads, 1, 0.0), &[], &|| noise(true));
                 check(&t);
@@ -1212,7 +1256,7 @@ mod tests {
     fn a_single_legal_move_and_a_mated_root() {
         for threads in [1, 8] {
             for (fen, some) in [("k7/8/8/8/8/8/1r6/K7 w - - 0 1", true), ("rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3", false)] {
-                let mut t = ParTree::new(&Board::from_fen_plain(fen).unwrap());
+                let mut t = ParTree::new(&Board::from_fen_plain(fen).unwrap(), NODES);
                 let r = search(&mut t, &cfg(500), setup(threads, 1, 0.0), &[], &|| noise(true));
                 assert_eq!(r.best_move.is_some(), some, "{fen}");
             }
@@ -1221,11 +1265,65 @@ mod tests {
 
     #[test]
     fn the_deadline_is_kept() {
-        let mut t = ParTree::new(&Board::from_fen_plain(MID).unwrap());
+        let mut t = ParTree::new(&Board::from_fen_plain(MID).unwrap(), NODES);
         let start = Instant::now();
         let c = super::super::Config { deadline: Some(start + std::time::Duration::from_millis(100)), ..cfg(u32::MAX) };
         search(&mut t, &c, setup(4, 1, 0.0), &[], &|| Cached { inner: noise(true), cache: Box::leak(Box::new(SharedCache::new(1000))) });
         assert!(start.elapsed().as_millis() < 400, "{:?}", start.elapsed());
         check(&t);
+    }
+
+    /// A full tree ends the search cleanly, and the next move has room again.
+    #[test]
+    fn a_full_tree_ends_the_search() {
+        for threads in [1, 6] {
+            let mut b = Board::from_fen_plain(MID).unwrap();
+            let mut t = ParTree::new(&b, 10 * CHUNK);
+            for _ in 0..6 {
+                let r = search(&mut t, &cfg(1_000_000), setup(threads, 1, 0.0), &[], &|| noise(true));
+                assert!(t.stats.sims < 1_000_000);
+                assert!(t.capacity() <= 10 * CHUNK);
+                check(&t);
+                b = b.play(r.best_move.expect("a move"));
+                t.advance_to(&b);
+                let before = t.root_visits();
+                search(&mut t, &cfg(500), setup(threads, 1, 0.0), &[], &|| noise(true));
+                assert!(t.root_visits() > before, "room again");
+                check(&t);
+            }
+        }
+    }
+
+    /// A panic in one thread's evaluator reaches the caller instead of
+    /// leaving the other threads waiting for its node.
+    #[test]
+    fn a_panic_ends_all_threads() {
+        struct Bad<E>(E, AtomicU32);
+        impl<E: Evaluator> Evaluator for Bad<E> {
+            fn evaluate(&self, b: &Board, m: &[Move]) -> EvalOut {
+                if self.1.fetch_add(1, Relaxed) == 50 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    panic!("(expected by this test)");
+                }
+                self.0.evaluate(b, m)
+            }
+            fn lazy(&self) -> bool {
+                true
+            }
+            fn policy(&self, b: &Board, m: &[Move]) -> Vec<f32> {
+                self.0.policy(b, m)
+            }
+        }
+        // the second: six moves in all, so the threads crowd on the same nodes
+        for fen in [MID, "7k/8/8/8/8/p7/P6P/K7 w - - 0 1"] {
+            let made = AtomicU32::new(0);
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut t = ParTree::new(&Board::from_fen_plain(fen).unwrap(), NODES);
+                // only the first evaluator made fails
+                let mk = || Bad(noise(true), AtomicU32::new(if made.fetch_add(1, Relaxed) == 0 { 0 } else { 1000 }));
+                search(&mut t, &cfg(20_000_000), setup(6, 1, 0.0), &[], &mk);
+            }));
+            assert!(r.is_err());
+        }
     }
 }

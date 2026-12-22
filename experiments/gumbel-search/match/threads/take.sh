@@ -1,15 +1,17 @@
 #!/bin/bash
 # take.sh LOG COMMAND...: hold every job lock of the shared desktop, check that the machine is
 # quiet, run COMMAND, and note every 30 s what else used a cpu. Exits 75 without running
-# COMMAND if something else is active. The locks go with the process, whatever happens.
-A=$HOME/agent-runs; LOG=$1; shift
+# COMMAND if something else is active. COMMAND does not inherit the locks; when this
+# script is told to stop (or ends in any way it can trap) it ends COMMAND first, then
+# the locks go.
+A=${LOCKS:-$HOME/agent-runs}; LOG=$1; shift
 i=20
 for l in nets-gpu.lock cpuslots/0 cpuslots/1 cpuslots/2 cpuslots/3 speed/slot8.lock speed/slot10.lock; do
   eval "exec $i>$A/$l"
   flock -w "${WAIT_S:-3600}" $i || { echo "$(date -u +%T) $l is still held: not run"; exit 75; }
   echo "$(date -u +%T) holds $l"; i=$((i + 1))
 done
-trap 'kill $W 2>/dev/null; echo "$(date -u +%T) released"' EXIT
+trap '[ -n "$C" ] && kill -TERM -- -$C 2>/dev/null; kill $W 2>/dev/null; echo "$(date -u +%T) released"' EXIT
 trap 'exit 130' INT TERM HUP
 # processes above 2% of one cpu over 10 s that are not ours: "cpu% pid command"
 others() {
@@ -44,4 +46,9 @@ for try in 1 2 3 4 5 6; do o=$(others 10); [ -z "$o" ] && break; sleep 20; done
 echo "$(date -u +%T) quiet, load $(cut -d' ' -f1-3 /proc/loadavg)"
 (while :; do o=$(others 10 | tr '\n' ';'); echo "$(date -u +%FT%T) load $(cut -d' ' -f1 /proc/loadavg) others: ${o:-none}"; sleep 20; done >> "$LOG") 20>&- 21>&- 22>&- 23>&- 24>&- 25>&- 26>&- &
 W=$!
-FORCE=1 "$@"
+# its own process group, so that all of it can be ended; the wait can be interrupted
+FORCE=1 setsid "$@" 20>&- 21>&- 22>&- 23>&- 24>&- 25>&- 26>&- &
+C=$!
+wait $C; R=$?
+C=
+exit $R
