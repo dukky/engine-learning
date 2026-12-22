@@ -265,21 +265,8 @@ impl McNet {
     fn codes(&self, board: &Board) -> (Codes, u8) {
         let b = board.core().board();
         let black = board.side_to_move() == Color::Black;
-        let flip = if black { 56 } else { 0 };
-        let st = if self.threat { chesscore::threat_states(b) } else { [0; 64] };
         let mut c = Codes([0; 64]);
-        for (side, kinds) in b.pieces_by_color().iter().enumerate() {
-            let them = (side == 1) != black;
-            for (kind, &bits) in kinds.iter().enumerate() {
-                let base = 1 + (them as usize * 6 + kind) as u8;
-                let mut m = bits;
-                while m != 0 {
-                    let s = m.trailing_zeros() as usize;
-                    m &= m - 1;
-                    c.0[s ^ flip] = base + 12 * st[s];
-                }
-            }
-        }
+        chesscore::piece_codes(b, self.threat, &mut c.0);
         let r = b.castling_rights();
         (c, if black { r >> 2 | (r & 3) << 2 } else { r })
     }
@@ -653,29 +640,13 @@ fn prof_now() -> Option<std::time::Instant> {
     ON.get_or_init(|| std::env::var("MCTS_PROF").is_ok()).then(std::time::Instant::now)
 }
 
-thread_local! {
-    static QBUFS: RefCell<Vec<crate::policy::QBuf>> = const { RefCell::new(Vec::new()) };
-    static REPLIES: RefCell<Vec<Move>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Run `f` with the capture search's buffers for `depth` plies.
-fn with_qbufs<T>(depth: u32, f: impl FnOnce(&mut [crate::policy::QBuf]) -> T) -> T {
-    QBUFS.with_borrow_mut(|b| {
-        b.resize_with(b.len().max(depth as usize + 1), Default::default);
-        f(b)
-    })
-}
-
 /// The result of a finished game for the side to move: -1 mated, 0 stalemate
 /// or too little material to win, `None` if the game goes on.
-fn exact_value(end: &mut chesscore::Position) -> Option<f32> {
+fn exact_value(end: &chesscore::Position) -> Option<f32> {
     if end.insufficient_material() {
         return Some(0.0);
     }
-    REPLIES.with_borrow_mut(|m| {
-        end.legal_moves_into(m);
-        m.is_empty().then(|| if end.is_in_check() { -1.0 } else { 0.0 })
-    })
+    (!end.has_legal_move()).then(|| if end.is_in_check() { -1.0 } else { 0.0 })
 }
 
 impl McNetEvaluator<'_> {
@@ -683,22 +654,16 @@ impl McNetEvaluator<'_> {
     /// the net at the end of that line, for the side to move at `board`.
     /// `None` in place of W/D/L: the line is empty, the leaf itself counts.
     fn resolve(&self, board: &Board) -> (i32, Option<[f32; 3]>) {
-        let mut core = board.core().clone();
-        let (gain, plies) = with_qbufs(self.qdepth, |b| {
-            let (gain, line) = crate::policy::material_line(&mut core, self.qdepth, b);
-            for &mv in line {
-                core.make(mv);
-            }
-            (gain, line.len())
-        });
-        if plies == 0 {
+        let (gain, line) = crate::policy::material_line(board.core(), self.qdepth);
+        if line.is_empty() {
             return (gain, None);
         }
-        let mut w = match exact_value(&mut core) {
+        let core = line.iter().fold(*board.core(), |p, &mv| p.play(mv));
+        let mut w = match exact_value(&core) {
             Some(v) => [(v == 1.0) as u8 as f32, (v == 0.0) as u8 as f32, (v == -1.0) as u8 as f32],
             None => self.vnet.unwrap_or(self.net).wdl(&Board::from_core_plain(core)),
         };
-        if plies % 2 == 1 {
+        if line.len() % 2 == 1 {
             w.swap(0, 2);
         }
         (gain, Some(w))
@@ -732,10 +697,7 @@ impl Evaluator for McNetEvaluator<'_> {
             // Tree positions carry no NNUE state (cheap clones); attach a fresh
             // accumulator here, so the cost is one refresh per leaf.
             let cp = if self.qmode == 1 {
-                let g = gain.unwrap_or_else(|| {
-                    let mut core = board.core().clone();
-                    with_qbufs(self.qdepth, |b| crate::policy::material_q(&mut core, 0, 30_000, self.qdepth, b))
-                });
+                let g = gain.unwrap_or_else(|| crate::policy::material_q(board.core(), 0, 30_000, self.qdepth));
                 if board.has_net() {
                     board.evaluate() + g // materialises the node's accumulator too
                 } else {
@@ -986,31 +948,30 @@ mod tests {
     /// changes the result, and how often the mirrored position gives another line.
     #[test]
     fn capture_line_earns_the_gain() {
-        use crate::policy::{material_line, material_q, QBuf};
+        use crate::policy::{material_line, material_q};
         let (mut n, mut lines, mut pruned, mut ties, mut more, mut mirrored) = (0, 0, 0, 0, 0, 0);
         let place = |fen: &str| fen.split(' ').next().unwrap().to_string();
         for p in sample_positions(10_000) {
             let mut core = p.core().clone();
-            let mut b: Vec<QBuf> = (0..9).map(|_| QBuf::default()).collect();
-            let want = material_q(&mut core, 0, 30_000, 8, &mut b);
-            let (gain, line) = material_line(&mut core, 8, &mut b);
+            let want = material_q(&core, 0, 30_000, 8);
+            let (gain, line) = material_line(&core, 8);
             assert_eq!(gain, want);
-            let (sum, mut end) = line_sum(p.core(), line);
+            let (sum, end) = line_sum(p.core(), &line);
             assert_eq!(sum, gain, "{}", p.to_fen());
-            let (line, end_fen) = (line.to_vec(), end.to_fen());
+            let end_fen = end.to_fen();
             n += 1;
             lines += !line.is_empty() as usize;
-            more += (!line.is_empty() && material_q(&mut end, 0, 30_000, 8, &mut b) > 0) as usize;
+            more += (!line.is_empty() && material_q(&end, 0, 30_000, 8) > 0) as usize;
             let (g, plain) = plain_line(&mut core, 8);
             if g != gain {
                 pruned += 1;
             } else {
                 ties += (place(&line_sum(p.core(), &plain).1.to_fen()) != place(&end_fen)) as usize;
             }
-            let mut m = chesscore::Position::from_fen(&mirror(&p.to_fen())).unwrap();
-            let (g, l) = material_line(&mut m, 8, &mut b);
+            let m = chesscore::Position::from_fen(&mirror(&p.to_fen())).unwrap();
+            let (g, l) = material_line(&m, 8);
             assert_eq!(g, gain);
-            let (_, end) = line_sum(&m, l);
+            let (_, end) = line_sum(&m, &l);
             mirrored += (place(&end.to_fen()) != place(&mirror(&end_fen))) as usize;
         }
         println!("{n} positions, {lines} with a line. Against the unpruned search: other gain {pruned}, same gain but other end position {ties}. Lines ending where a capture still gains {more}; mirrored positions ending elsewhere {mirrored}");
@@ -1041,9 +1002,8 @@ mod tests {
             if moves.is_empty() {
                 continue;
             }
-            let mut b: Vec<crate::policy::QBuf> = (0..9).map(|_| Default::default()).collect();
-            let (_, line) = crate::policy::material_line(&mut p.core().clone(), 8, &mut b);
-            let (_, end) = line_sum(p.core(), line);
+            let (_, line) = crate::policy::material_line(p.core(), 8);
+            let (_, end) = line_sum(p.core(), &line);
             let sign = if line.len() % 2 == 1 { -1.0 } else { 1.0 };
             let over = end.legal_moves().is_empty();
             let want = if over { end.is_in_check() as u8 as f32 * -1.0 } else { net.value(&Board::from_core_plain(end)) };

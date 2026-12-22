@@ -372,71 +372,78 @@ fn qf(pos: &mut Board, mut alpha: i32, beta: i32, depth: u32, bufs: &mut [Vec<Mo
     alpha
 }
 
-/// Move lists of one ply of `material_q`, reused between calls.
-#[derive(Default)]
-pub struct QBuf {
-    moves: Vec<Move>,
-    caps: Vec<(i32, Move)>,
-    /// The best line from this ply (only `material_line` keeps it).
-    line: Vec<Move>,
-}
-
 /// Material-only capture search (centipawns gained by the side to move from
 /// here, >= 0 by stand-pat), with SEE and delta pruning; no NNUE calls. The
 /// leaf value is then NNUE(leaf) + this gain: one network evaluation per leaf.
-pub fn material_q(pos: &mut chesscore::Position, alpha: i32, beta: i32, depth: u32, bufs: &mut [QBuf]) -> i32 {
-    material_search::<false>(pos, alpha, beta, depth, bufs)
+pub fn material_q(pos: &chesscore::Position, alpha: i32, beta: i32, depth: u32) -> i32 {
+    material_search::<false>(pos, alpha, beta, depth, &mut Vec::new())
 }
 
 /// `material_q` over the full window, and the captures that earn the gain.
 /// Every line is cut at `depth`, and a line may stop early where delta pruning
 /// skipped a further capture; the moves given always sum to the gain.
-pub fn material_line<'a>(pos: &mut chesscore::Position, depth: u32, bufs: &'a mut [QBuf]) -> (i32, &'a [Move]) {
-    let gain = material_search::<true>(pos, 0, 30_000, depth, bufs);
-    (gain, &bufs[0].line)
+pub fn material_line(pos: &chesscore::Position, depth: u32) -> (i32, Vec<Move>) {
+    let mut line = Vec::new();
+    let gain = material_search::<true>(pos, 0, 30_000, depth, &mut line);
+    (gain, line)
 }
 
-fn material_search<const LINE: bool>(pos: &mut chesscore::Position, alpha: i32, beta: i32, depth: u32, bufs: &mut [QBuf]) -> i32 {
-    if LINE {
-        bufs[0].line.clear();
-    }
-    Q_NODES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+/// Copies the 80-byte position for each move; allocates only for a `LINE`,
+/// which is left in `line` (empty unless a capture raised alpha).
+fn material_search<const LINE: bool>(pos: &chesscore::Position, alpha: i32, beta: i32, depth: u32, line: &mut Vec<Move>) -> i32 {
+    // a count for one search thread: load and store, not a locked add
+    use std::sync::atomic::Ordering::Relaxed;
+    Q_NODES.store(Q_NODES.load(Relaxed) + 1, Relaxed);
     // stand pat = 0 (no further gain); the gain so far is carried by the caller's window
     if depth == 0 || 0 >= beta {
         return 0;
     }
     let mut alpha = alpha.max(0);
-    let (mine, rest) = bufs.split_first_mut().unwrap();
-    pos.captures_into(&mut mine.moves);
     let board = pos.board();
-    let floor = alpha;
-    mine.caps.clear();
-    mine.caps.extend(mine.moves.iter()
-        .filter(|mv| board.piece_on(mv.to()).is_some() || mv.is_en_passant())
-        .map(|&mv| {
-            let victim = board.piece_on(mv.to()).map_or(100, |p| value_of(p.kind));
-            let promo = mv.promotion().map_or(0, |p| value_of(p) - 100);
-            (victim + promo, mv)
-        })
-        .filter(|&(gain, _)| gain + 200 > floor));
-    mine.caps.sort_by(|a, b| b.0.cmp(&a.0));
-    for &(gain, mv) in &mine.caps {
-        // looked at only when its turn comes: a cutoff before it saves the exchange
-        if chesscore::see(pos.board(), mv) < 0 {
+    let moves = pos.capture_list();
+    if moves.is_empty() {
+        return alpha;
+    }
+    // `gain * 256 + 255 - index` of the captures that can lift alpha, sorted
+    // downwards: best gain first, equal gains in generation order. 16 pieces
+    // give at most 128 captures, promotion choices included.
+    let mut caps = [0u32; 128];
+    let mut n = 0;
+    for (i, &mv) in moves.iter().enumerate() {
+        let Some(victim) = chesscore::captured_kind(board, mv) else { continue };
+        let gain = value_of(victim) + mv.promotion().map_or(0, |p| value_of(p) - 100);
+        if gain + 200 <= alpha {
             continue;
         }
-        let undo = pos.make(mv);
-        let score = gain - material_search::<LINE>(pos, gain - beta, gain - alpha, depth - 1, rest);
-        pos.unmake(mv, undo);
+        let mut at = n;
+        let entry = (gain as u32) << 8 | (255 - i as u32);
+        while at > 0 && caps[at - 1] < entry {
+            caps[at] = caps[at - 1];
+            at -= 1;
+        }
+        caps[at] = entry;
+        n += 1;
+    }
+    let mut reply = Vec::new();
+    for &entry in &caps[..n] {
+        let (gain, mv) = ((entry >> 8) as i32, moves[255 - (entry & 255) as usize]);
+        // looked at only when its turn comes: a cutoff before it saves the exchange
+        if !chesscore::see_ge(board, mv, 0) {
+            continue;
+        }
+        if LINE {
+            reply.clear();
+        }
+        let score = gain - material_search::<LINE>(&pos.play(mv), gain - beta, gain - alpha, depth - 1, &mut reply);
         if score >= beta {
             return score;
         }
         if score > alpha {
             alpha = score;
             if LINE {
-                mine.line.clear();
-                mine.line.push(mv);
-                mine.line.extend_from_slice(&rest[0].line);
+                line.clear();
+                line.push(mv);
+                line.extend_from_slice(&reply);
             }
         }
     }
