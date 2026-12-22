@@ -138,6 +138,10 @@ impl Engine {
             eprintln!("prof: evaluated {ev}, expanded again {ex} ({:.3})", ex as f64 / ev.max(1) as f64);
         }
         let sims_run = tree.sims_done();
+        if let Ok(p) = std::env::var("MCTS_LEAFDUMP") {
+            let mut f = std::io::BufWriter::new(std::fs::OpenOptions::new().create(true).append(true).open(p).expect("MCTS_LEAFDUMP"));
+            tree.dump_leaves(&pos.to_fen(), 100, 12, &mut f);
+        }
         if reuse {
             self.last = Some(tree);
         }

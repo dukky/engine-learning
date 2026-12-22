@@ -581,6 +581,44 @@ impl Tree {
             copies as f64 / all.max(1) as f64, edges as f64 / self.nodes.len().max(1) as f64, sum as f64 / self.nodes.len().max(1) as f64, maxd, self.free_sims, self.mates)
     }
 
+    /// Measurement only (vnet-need): evaluated leaves of this tree as lines
+    /// `tag \t kind \t root move \t child visits \t child mean for the root side \t depth \t fen`.
+    /// Kind U: `uniform` leaves drawn from the whole tree; kind S: `per` leaves
+    /// from the subtree of each of the four most visited root moves with 200 visits or more.
+    pub fn dump_leaves(&self, tag: &str, uniform: usize, per: usize, out: &mut dyn std::io::Write) {
+        let n = self.nodes.len();
+        let mut from = vec![(u32::MAX, 0u32); n]; // root edge, depth
+        let mut stack = vec![(0usize, u32::MAX, 0u32)];
+        while let Some((i, e, d)) = stack.pop() {
+            from[i] = (e, d);
+            for (k, x) in self.nodes[i].edges.iter().enumerate() {
+                if x.child != NO_CHILD {
+                    stack.push((x.child as usize, if i == 0 { k as u32 } else { e }, d + 1));
+                }
+            }
+        }
+        let mut rng = Rng::new(0x5EED ^ self.nodes[0].key);
+        let mut line = |kind: &str, i: usize| {
+            let (e, d) = from[i];
+            let x = &self.nodes[0].edges[e as usize];
+            let _ = writeln!(out, "{tag}\t{kind}\t{}\t{}\t{:.4}\t{d}\t{}", Board::uci(x.mv), x.visits, x.q(0.0), self.cold[i].board.to_fen());
+        };
+        let live: Vec<usize> = (1..n).filter(|&i| !self.nodes[i].terminal && from[i].0 != u32::MAX).collect();
+        for _ in 0..uniform.min(live.len()) {
+            line("U", live[(rng.next_u64() % live.len() as u64) as usize]);
+        }
+        let mut top: Vec<usize> = (0..self.nodes[0].edges.len()).filter(|&k| self.nodes[0].edges[k].visits >= 200).collect();
+        top.sort_by_key(|&k| std::cmp::Reverse(self.nodes[0].edges[k].visits));
+        for k in top.into_iter().take(4) {
+            let mut sub: Vec<usize> = live.iter().copied().filter(|&i| from[i].0 == k as u32).collect();
+            for j in 0..per.min(sub.len()) {
+                let r = j + (rng.next_u64() % (sub.len() - j) as u64) as usize;
+                sub.swap(j, r);
+                line("S", sub[j]);
+            }
+        }
+    }
+
     /// Simulations run so far in this search.
     pub fn sims_done(&self) -> usize {
         self.next_sim
