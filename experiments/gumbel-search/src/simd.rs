@@ -10,6 +10,9 @@
 //! * [`layer2`]: u8 activations x i8 weights as i32 sums, visiting only the
 //!   nonzero groups (weights stored per group: `[group][output][4]`).
 //!
+//! * [`dots`]: u8 activations times chosen i8 rows (the policy head: one row
+//!   per legal move).
+//!
 //! No sum saturates: activations and weights are at most 127 in size, so a
 //! `maddubs` pair is at most 32258.
 
@@ -203,6 +206,43 @@ pub fn layer2(k: Kernel, x: &[u8], nnz: &[u32], w: &[i8], scale: &[f32], bias: &
     }
 }
 
+/// `out[i] = x . row rows[i]` of `w` (rows of `x.len()`, a
+/// multiple of 64). `x` is at most 127.
+#[inline]
+pub fn dots(k: Kernel, x: &[u8], w: &[i8], rows: &[u16], out: &mut [i32]) {
+    let n = x.len();
+    assert!(n % 64 == 0 && out.len() == rows.len() && rows.iter().all(|&r| (r as usize + 1) * n <= w.len()));
+    match k {
+        Kernel::Scalar => {
+            for (o, &r) in out.iter_mut().zip(rows) {
+                *o = x.iter().zip(&w[r as usize * n..]).map(|(&a, &b)| a as i32 * b as i32).sum();
+            }
+        }
+        // SAFETY (all arms): features as in `nearest`; the rows are checked above.
+        #[cfg(target_arch = "aarch64")]
+        Kernel::Neon => unsafe { neon::dots(x, w, rows, out) },
+        #[cfg(target_arch = "x86_64")]
+        Kernel::Avx2 => unsafe { avx2::dots(x, w, rows, out) },
+        #[cfg(target_arch = "x86_64")]
+        Kernel::Avx512 => unsafe { avx512::dots(x, w, rows, out) },
+    }
+}
+
+/// How many rows ahead `dots` prefetches (moves pick rows all over the table).
+#[cfg(target_arch = "x86_64")]
+const AHEAD: usize = 4;
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+unsafe fn prefetch_ahead(w: &[i8], rows: &[u16], i: usize, n: usize) {
+    use std::arch::x86_64::{_mm_prefetch, _MM_HINT_T0};
+    if let Some(&r) = rows.get(i + AHEAD) {
+        for o in (0..n).step_by(64) {
+            _mm_prefetch::<_MM_HINT_T0>(w.as_ptr().add(r as usize * n + o));
+        }
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 mod avx512 {
     use super::Codes;
@@ -273,6 +313,24 @@ mod avx512 {
             c += m.count_ones() as usize;
         }
         c
+    }
+
+    #[target_feature(enable = "avx512f,avx512bw,avx512vnni")]
+    pub unsafe fn dots(x: &[u8], w: &[i8], rows: &[u16], out: &mut [i32]) {
+        let n = x.len();
+        let ld = |p: *const u8| _mm512_loadu_si512(p as *const __m512i);
+        for (i, &r) in rows.iter().enumerate() {
+            super::prefetch_ahead(w, rows, i, n);
+            let p = w.as_ptr().add(r as usize * n) as *const u8;
+            let mut a = [_mm512_setzero_si512(); 4];
+            let mut o = 0;
+            while o < n {
+                let s = o / 64 % 4;
+                a[s] = _mm512_dpbusd_epi32(a[s], ld(x.as_ptr().add(o)), ld(p.add(o)));
+                o += 64;
+            }
+            out[i] = _mm512_reduce_add_epi32(_mm512_add_epi32(_mm512_add_epi32(a[0], a[1]), _mm512_add_epi32(a[2], a[3])));
+        }
     }
 
     #[target_feature(enable = "avx512f,avx512bw,avx512vnni")]
@@ -433,6 +491,24 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2")]
+    pub unsafe fn dots(x: &[u8], w: &[i8], rows: &[u16], out: &mut [i32]) {
+        let n = x.len();
+        let ones = _mm256_set1_epi16(1);
+        for (i, &r) in rows.iter().enumerate() {
+            super::prefetch_ahead(w, rows, i, n);
+            let p = w.as_ptr().add(r as usize * n);
+            let mut a = _mm256_setzero_si256();
+            for o in (0..n).step_by(32) {
+                let m = _mm256_maddubs_epi16(_mm256_loadu_si256(x.as_ptr().add(o) as *const __m256i), _mm256_loadu_si256(p.add(o) as *const __m256i));
+                a = _mm256_add_epi32(a, _mm256_madd_epi16(m, ones));
+            }
+            let s = _mm_add_epi32(_mm256_castsi256_si128(a), _mm256_extracti128_si256::<1>(a));
+            let s = _mm_add_epi32(s, _mm_shuffle_epi32::<0b01_00_11_10>(s));
+            out[i] = _mm_cvtsi128_si32(_mm_add_epi32(s, _mm_shuffle_epi32::<0b10_11_00_01>(s)));
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
     pub unsafe fn layer2(x: &[u8], nnz: &[u32], w: &[i8], scale: &[f32], bias: &[f32], out: &mut [f32]) {
         let mut j = 0;
         while out.len() - j >= 64 {
@@ -538,6 +614,23 @@ mod neon {
     }
 
     #[target_feature(enable = "neon,dotprod")]
+    pub unsafe fn dots(x: &[u8], w: &[i8], rows: &[u16], out: &mut [i32]) {
+        let n = x.len();
+        for (i, &r) in rows.iter().enumerate() {
+            let p = w.as_ptr().add(r as usize * n);
+            let mut a = [vdupq_n_s32(0); 4];
+            for o in (0..n).step_by(64) {
+                for (k, a) in a.iter_mut().enumerate() {
+                    let xv = vreinterpretq_s8_u8(vld1q_u8(x.as_ptr().add(o + 16 * k)));
+                    let wv = vld1q_s8(p.add(o + 16 * k));
+                    asm!("sdot {0:v}.4s, {1:v}.16b, {2:v}.16b", inout(vreg) *a, in(vreg) xv, in(vreg) wv, options(pure, nomem, nostack));
+                }
+            }
+            out[i] = vaddvq_s32(vaddq_s32(vaddq_s32(a[0], a[1]), vaddq_s32(a[2], a[3])));
+        }
+    }
+
+    #[target_feature(enable = "neon,dotprod")]
     pub unsafe fn layer2(x: &[u8], nnz: &[u32], w: &[i8], scale: &[f32], bias: &[f32], out: &mut [f32]) {
         let mut j = 0;
         while out.len() - j >= 64 {
@@ -635,6 +728,26 @@ mod tests {
                     if t > 3 {
                         break;
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dots_match_scalar() {
+        let mut rnd = rng();
+        for &n in &[64usize, 128, 256, 320, 512] {
+            for t in 0..30 {
+                let w: Vec<i8> = (0..n * 50).map(|_| if t == 0 { -127 } else { ((rnd() % 255) as i32 - 127) as i8 }).collect();
+                let x: Vec<u8> = (0..n).map(|_| if t == 0 { 127 } else { (rnd() % 128) as u8 }).collect();
+                let rows: Vec<u16> = (0..1 + t).map(|_| (rnd() % 50) as u16).collect();
+                let run = |k: Kernel| {
+                    let mut o = vec![0; rows.len()];
+                    dots(k, &x, &w, &rows, &mut o);
+                    o
+                };
+                for k in available() {
+                    assert_eq!(run(k), run(Kernel::Scalar), "n {n} t {t} {k:?}");
                 }
             }
         }

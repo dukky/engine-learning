@@ -63,6 +63,13 @@ pub struct McNet {
     w2q: Buf<i8>,
     w2s: Vec<f32>, // per output: 1 / (weight scale * x_scale)
     b2p: Vec<f32>,
+    /// Quantised policy head (MCTS_QHEAD, default on, only with `quant`): rows
+    /// of i8 weights padded to `h2w`, a scale per row. The trunk output goes
+    /// in as u8, scaled by its own maximum.
+    quant_head: bool,
+    h2w: usize,
+    wpq: Buf<i8>,
+    wps: Vec<f32>,
 }
 
 /// Recently evaluated positions kept with their layer-1 sums (per net and
@@ -368,6 +375,24 @@ impl McNet {
 
     fn policy_head(&self, h: &[f32], board: &Board, moves: &[Move]) -> Vec<f32> {
         let black = board.side_to_move() == Color::Black;
+        if self.quant && self.quant_head && self.h2w <= 1024 && moves.len() <= 256 {
+            #[repr(align(64))]
+            struct X([u8; 1024]);
+            let mut x = X([0; 1024]);
+            let top = h.iter().fold(1e-12f32, |m, &v| if v > m { v } else { m });
+            let k = 127.0 / top;
+            for (q, &v) in x.0.iter_mut().zip(h) {
+                *q = (v * k + 0.5) as u8;
+            }
+            let (mut rows, mut sums) = ([0u16; 256], [0i32; 256]);
+            for (r, &mv) in rows.iter_mut().zip(moves) {
+                *r = move_index(mv, black) as u16;
+            }
+            let (rows, sums) = (&rows[..moves.len()], &mut sums[..moves.len()]);
+            simd::dots(self.kernel, &x.0[..self.h2w], &self.wpq, rows, sums);
+            let back = top / 127.0;
+            return rows.iter().zip(sums.iter()).map(|(&j, &s)| self.bp[j as usize] + s as f32 * back * self.wps[j as usize]).collect();
+        }
         moves
             .iter()
             .map(|&mv| {
@@ -430,6 +455,10 @@ impl McNet {
             w2q: Buf::zeroed(0),
             w2s: Vec::new(),
             b2p: Vec::new(),
+            quant_head: std::env::var("MCTS_QHEAD").map(|v| v != "0").unwrap_or(true),
+            h2w: h2.div_ceil(64) * 64,
+            wpq: Buf::zeroed(0),
+            wps: Vec::new(),
         };
         net.quantise(127.0 / x_clip);
         Ok(net)
@@ -471,6 +500,16 @@ impl McNet {
                 self.w2q[(to / 4 * m + j) * 4 + to % 4] = (self.w2[u * h2 + j] / top * 127.0).round().clamp(-127.0, 127.0) as i8;
             }
             self.w2s[j] = top / 127.0 / x_scale;
+        }
+        self.wpq = Buf::zeroed(self.bp.len() * self.h2w);
+        self.wps = vec![0.0; self.bp.len()];
+        for j in 0..self.bp.len() {
+            let row = &self.wp[j * h2..][..h2];
+            let top = row.iter().fold(1e-12f32, |m, &x| m.max(x.abs()));
+            for (q, &x) in self.wpq[j * self.h2w..].iter_mut().zip(row) {
+                *q = (x / top * 127.0).round() as i8;
+            }
+            self.wps[j] = top / 127.0;
         }
     }
 
