@@ -32,3 +32,8 @@ Notes
   and the slower build, a fifth of the clock per move was no better than an eighth (0.472 and 0.486 vs v2-engine, 400 games each).
 - Question 5 was moved from block 1650-2249 to 3450-3999 on 22 Dec, 10:10 UTC, before any of its games, because G1 uses
   2000-2199. Free blocks: 1650-1999 and 2200-2249; then `openings-b.txt` is used up and a new set is needed.
+- r5 is not one engine across 296e0a3 (first speedup): from there until 1504732, positions with 33-36 active inputs ran its
+  layer 2 in f32 (independent review; 5 of 60 positions gave another search). Never pool r5 results from before and after.
+  Question 3 at fixed simulations uses one build for all its arms, so its comparison stands. Its timed half will use a
+  build with the fix, so that r5 is not charged for slower float layers.
+- Both sides of question 6 were cleared by the independent review on 22 Dec (b1903e1, b7d2644).
