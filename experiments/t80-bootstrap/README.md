@@ -186,6 +186,11 @@ both colours) unless noted. Equal simulations, so speed does not count; CI at 10
 | net r5, CPUCT 1.8: net weight in the value (`MCTS_VMIX`) 0.35 vs 0.5 | 0.569 | **+48 +-35** |
 | same, 0.65 vs 0.5 | 0.400 | -70 +-35 (no) |
 | same, no check bonus vs bonus 1 | 0.386 | -80 +-35 (the bonus stays) |
+| net weight 0.2 vs 0.35 | 0.486 | -10 +-34 (no) |
+| check bonus 2 vs 1 (net weight 0.35) | 0.444 | -39 +-34 (no) |
+
+**v2, first reading (CI, 10+0.1, run 50953588224; r5, net weight still 0.5): 400 games, 75W 174D 151L,
+0.405 [0.369, 0.441], Elo -67 [-93, -41].**
 
 **v1 beaten at equal time (CI, 10+0.1, run 50950866033): r5, both fixes, CPUCT 1.8 (now the
 default): 400 games, 148W 163D 89L, 0.574 [0.537, 0.611], Elo +52 [+26, +78].** All decisive games
