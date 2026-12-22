@@ -12,11 +12,13 @@ result): `PLAN.md`. Data licence: `CREDITS.md` (Lc0 test80, ODbL 1.0 / DbCL 1.0)
   engine used ~47 of the 50 ms and v2-engine ~40 (audit, 22 Dec), and 49 of the 50 draws are games cut at 200 plies,
   because that runner has no repetition or 50-move rule. Not an official CCRL rating. To be replaced by
   question 4 in `MATCHES.md` (10+0.1, normal draw rules, anchors to 3273).
-- **v2-engine at 10+0.1: 0.550 [0.522, 0.578]** over 800 games of the same configuration on the same 200
+- **v2-engine at 10+0.1, confirmed on fresh openings: 0.5283 [0.5086, 0.5481], +20 Elo [+6, +33]**, 1,200 games
+  (question 1 in `MATCHES.md`, rule fixed beforehand; build with the first mcts-simd speedup). This is the number to quote.
+- Earlier, on the reused openings: 0.550 [0.522, 0.578] over 800 games of the same configuration on the same 200
   openings (0.527, then 0.573 with the AVX-512 build). The kernel is only 0-3% faster on the runners, worth
   2-3 Elo, so the difference between the two runs is mostly chance.
 - **Selection bias:** all ~31 CI configurations up to here used the same 200 openings, and 12 of them played
-  v2-engine, with the best one quoted. Question 1 in `MATCHES.md` is the confirmation on new openings.
+  v2-engine, with the best one quoted. The confirmation above came out lower, as expected.
 - **v2-engine is not an independent yardstick:** v1-engine, v2-engine and this engine all embed the identical
   Rustduck NNUE file, which makes up 65% of our leaf value.
 

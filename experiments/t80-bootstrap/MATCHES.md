@@ -8,7 +8,7 @@ Scores are per opening pair (`match/pairs.py`), 95% intervals.
 
 | # | Question | Block | Setup | Rule, fixed beforehand | Result |
 |---|---|---|---|---|---|
-| 1 | Is p1 + v1 (build with the merged mcts-simd speed work) stronger than v2-engine? | 0-599 | 10+0.1, 1,200 games | yes if the lower bound is above 0.500; no if the upper bound is below 0.500; else "not separated" | |
+| 1 | Is p1 + v1 (build with the merged mcts-simd speed work) stronger than v2-engine? | 0-599 | 10+0.1, 1,200 games | yes if the lower bound is above 0.500; no if the upper bound is below 0.500; else "not separated" | **Yes. 0.5283 [0.5086, 0.5481], +20 Elo [+6, +33]**, +346 =576 -278, pairs [29, 127, 238, 159, 47], no time losses (run 51017222302) |
 | 2 | What are twice the simulations worth? p1 + v1 against itself: 32k vs 16k, 64k vs 32k, 128k vs 64k | 600-1099 | fixed simulations, 1,000 games each (same block for the three) | none, a measurement: Elo per doubling, prices all speed work | |
 | 3 | Policy or value first? Policies r5, p1b x values NNUE only, our net only, mix 0.35; each against p1 + v1 mix | 1100-1599 | 16k simulations, 1,000 games each, then the same timed | the factor with the larger spread between its levels gets the GPU; "no decision" if the intervals of the two spreads overlap | |
 | 4 | Rating at 10+0.1 | 1600-1649 per anchor | 7 anchors 2932..3273, normal draw rules, 100 games each, for p1 + v1 and v2-engine | none, a measurement | |
@@ -24,3 +24,5 @@ Notes
 - Questions 5 and 6 were added on 22 Dec, ~09:45 UTC, before any of their games. The offline reason for 6: rank
   correlation of v1 with 100k-node labels on 3,000 leaves rises from 0.817 to 0.880 when it is evaluated at the
   end of the best capture line (NNUE + captures: 0.893). That metric has failed to predict games before.
+- Time use in question 1 (mean per move, ours / v2-engine): moves 1-10 464 / 598 ms, 11-20 282 / 358, 21-40 201 / 202,
+  41-70 143 / 112; left on the clock at the end, median 1.27 / 0.12 s. Our clock use is a candidate for a later question.
