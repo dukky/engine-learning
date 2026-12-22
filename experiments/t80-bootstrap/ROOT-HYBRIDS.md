@@ -63,6 +63,12 @@ shuffle of `openings-c.txt` (16 paired openings, 32 games). Report the
 paired score and interval. This comparison asks if the whole hybrid can
 beat spending the entire budget on ordinary Rustduck search.
 
+[Run 51120835555](https://github.com/dukky/engine-learning/actions/runs/51120835555)
+finished 0–21–11 for the hybrid, 32.8% [23.1%, 42.5%] across 16 pairs.
+Both sides had a median measured turn of 80 ms and p95 of 81 ms. There
+were no time or illegal-move losses. The reciprocal hybrid helped the
+pilot MCTS player but lost the direct comparison with ordinary Rustduck.
+
 ## Model first, then limited search
 
 Start with p1b as the searchless baseline. Rank all legal moves, play the
