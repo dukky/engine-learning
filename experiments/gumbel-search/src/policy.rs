@@ -404,10 +404,14 @@ fn material_search<const LINE: bool>(pos: &chesscore::Position, alpha: i32, beta
     if moves.is_empty() {
         return alpha;
     }
-    // `gain * 256 + 255 - index` of the captures that can lift alpha, sorted
-    // downwards: best gain first, equal gains in generation order. 16 pieces
-    // give at most 128 captures, promotion choices included.
-    let mut caps = [0u32; 128];
+    // The captures that can lift alpha, sorted downwards: best gain first,
+    // equal gains by cheapest capturing piece, then by lowest from- and
+    // to-square as the side to move sees the board. So the line found depends
+    // neither on the order of generation nor on the colour. Entry: gain,
+    // 7 - piece kind, 4095 - squares, index (promotions of one pawn to one
+    // square differ in gain). 16 pieces give at most 128 captures.
+    let flip = if pos.side_to_move() == chesscore::Color::Black { 56 } else { 0 };
+    let mut caps = [0u64; 128];
     let mut n = 0;
     for (i, &mv) in moves.iter().enumerate() {
         let Some(victim) = chesscore::captured_kind(board, mv) else { continue };
@@ -416,7 +420,9 @@ fn material_search<const LINE: bool>(pos: &chesscore::Position, alpha: i32, beta
             continue;
         }
         let mut at = n;
-        let entry = (gain as u32) << 8 | (255 - i as u32);
+        let squares = ((mv.from() ^ flip) as u64) << 6 | (mv.to() ^ flip) as u64;
+        let kind = board.piece_on(mv.from()).map_or(0, |p| chesscore::position::kind_index(p.kind)) as u64;
+        let entry = (gain as u64) << 24 | (7 - kind) << 20 | (4095 - squares) << 8 | i as u64;
         while at > 0 && caps[at - 1] < entry {
             caps[at] = caps[at - 1];
             at -= 1;
@@ -426,7 +432,7 @@ fn material_search<const LINE: bool>(pos: &chesscore::Position, alpha: i32, beta
     }
     let mut reply = Vec::new();
     for &entry in &caps[..n] {
-        let (gain, mv) = ((entry >> 8) as i32, moves[255 - (entry & 255) as usize]);
+        let (gain, mv) = ((entry >> 24) as i32, moves[(entry & 255) as usize]);
         // looked at only when its turn comes: a cutoff before it saves the exchange
         if !chesscore::see_ge(board, mv, 0) {
             continue;

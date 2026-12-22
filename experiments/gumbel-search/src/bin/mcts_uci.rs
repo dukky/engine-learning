@@ -59,6 +59,18 @@ impl Engine {
         }
     }
 
+    /// Can these nets play? A net without a policy head cannot guide the
+    /// search, and one without a value head needs a value net or the NNUE alone.
+    fn check(net: &McNet, vnet: Option<&McNet>, value_mode: u32) -> Result<(), String> {
+        if !net.has_policy {
+            return Err("the net has no policy head (a value net belongs in MCTS_VNET)".into());
+        }
+        if value_mode != 1 && !vnet.unwrap_or(net).has_value {
+            return Err("no value head: give a value net in MCTS_VNET, or MCTS_VALUE=1 for the NNUE alone".into());
+        }
+        Ok(())
+    }
+
     /// Use another net from now on. Evaluations, tree and speed estimate
     /// belong to the old one.
     fn set_net(&mut self, net: Option<McNet>) {
@@ -180,6 +192,12 @@ fn main() {
         std::env::var("MCTS_NET").ok().and_then(|p| McNet::load(p).map_err(|e| eprintln!("{e}")).ok()),
         std::env::var("MCTS_VNET").ok().map(|p| McNet::load(p).expect("MCTS_VNET")),
     );
+    // parity, netbench and the like take any net; playing does not
+    let plays = args.len() < 2 || args[1] == "bench";
+    if let Some(Err(e)) = eng.net.as_ref().filter(|_| plays).map(|n| Engine::check(n, eng.vnet.as_ref(), eng.value_mode)) {
+        eprintln!("MCTS_NET: {e}");
+        std::process::exit(2);
+    }
     if args.get(1).map(|s| s.as_str()) == Some("parity") {
         // float vs quantised net over FENs from stdin: top-1 policy agreement,
         // mean |delta logit| (centred), mean and max |delta value|
@@ -315,7 +333,12 @@ fn main() {
                 let name = line.split(" name ").nth(1).and_then(|r| r.split(" value ").next()).unwrap_or("").trim().to_string();
                 let v = line.split(" value ").nth(1).unwrap_or("").trim().to_string();
                 match name.as_str() {
-                    "EvalFile" => eng.set_net(McNet::load(&v).map_err(|e| eprintln!("{e}")).ok()),
+                    "EvalFile" => match McNet::load(&v).and_then(|n| Engine::check(&n, eng.vnet.as_ref(), eng.value_mode).map(|_| n)) {
+                        Ok(n) => eng.set_net(Some(n)),
+                        Err(e) => {
+                            writeln!(out, "info string EvalFile refused, net unchanged: {e}").ok();
+                        }
+                    },
                     "Sims" => eng.sims = v.parse().unwrap_or(eng.sims),
                     "ValueScale" => eng.vscale = v.parse().unwrap_or(eng.vscale),
                     "MaxConsidered" => eng.considered = v.parse().unwrap_or(eng.considered),
@@ -446,5 +469,20 @@ mod tests {
         e.set_net(load("r3.mcn"));
         assert_eq!(ask(&mut e), fresh);
         assert_ne!(old, fresh);
+    }
+    /// Net combinations that cannot play are refused with a reason.
+    #[test]
+    fn unplayable_nets_are_refused() {
+        let nets = concat!(env!("CARGO_MANIFEST_DIR"), "/../t80-bootstrap/nets/");
+        let load = |n: &str| McNet::load(format!("{nets}{n}")).unwrap();
+        let (both, policy, value) = (load("r3.mcn"), load("p1.mcn"), load("v1.mcn"));
+        assert!(Engine::check(&both, None, 2).is_ok());
+        assert!(Engine::check(&policy, Some(&value), 2).is_ok());
+        assert!(Engine::check(&policy, Some(&value), 0).is_ok());
+        assert!(Engine::check(&policy, None, 1).is_ok());
+        assert!(Engine::check(&policy, None, 2).is_err());
+        assert!(Engine::check(&policy, None, 0).is_err());
+        assert!(Engine::check(&value, Some(&value), 2).is_err());
+        assert!(Engine::check(&policy, Some(&policy), 2).is_err());
     }
 }

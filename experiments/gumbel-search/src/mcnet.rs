@@ -976,6 +976,7 @@ mod tests {
         }
         println!("{n} positions, {lines} with a line. Against the unpruned search: other gain {pruned}, same gain but other end position {ties}. Lines ending where a capture still gains {more}; mirrored positions ending elsewhere {mirrored}");
         assert!(lines > n / 10);
+        assert_eq!(mirrored, 0, "equal lines are ordered by piece and square, not by generation");
     }
 
     /// The FEN with colours swapped and the board turned upside down.
