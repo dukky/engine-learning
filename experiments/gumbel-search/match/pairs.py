@@ -37,6 +37,10 @@ def main():
         print(f"- {name}: {len(full)} pairs ({len(g)} games, +{res.count(1.0)} ={res.count(0.5)} -{res.count(0.0)}), "
               f"score {m:.4f} [{lo:.4f}, {hi:.4f}], Elo {elo(m):+.0f} [{elo(lo):+.0f}, {elo(hi):+.0f}], "
               f"pairs 0..1 {penta}, time/illegal/hung losses {dict(bad)}")
+        n = [r["nodes"] for r in g if "nodes" in r]
+        if n:
+            mean = [sum(x[k] for x in n) / max(1, sum(x["moves_" + k] for x in n)) for k in "ab"]
+            print(f"  nodes a move, as each engine reports them: {mean[0]:.0f} against {mean[1]:.0f}")
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ class Uci:
     def __init__(self, cmd):
         self.p = subprocess.Popen(shlex.split(cmd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, text=True, bufsize=1)
-        self.hung = False
+        self.hung, self.nodes = False, 0  # nodes: of the last search, as the engine reports them
         self.send("uci"); self.wait("uciok"); self.send("isready"); self.wait("readyok")
 
     def send(self, line):
@@ -33,6 +33,8 @@ class Uci:
             for line in self.p.stdout:
                 if "works with one thread only" in line:
                     raise RuntimeError(f"not the threads asked for: {line.strip()}")
+                if line.startswith("info ") and " nodes " in line:
+                    self.nodes = int(line.split(" nodes ")[1].split()[0])
                 if line.startswith(prefix):
                     return line
         finally:
@@ -68,6 +70,7 @@ def play(job):
     eng = {chess.WHITE: ea if a_white else eb, chess.BLACK: eb if a_white else ea}
     for e in (ea, eb):
         e.send("ucinewgame")
+    nodes_of = {ea: [], eb: []}  # reported nodes per search (our engine: positions evaluated)
     ms = []  # wall time of every move in ms, from the first engine move
     res_w, reason = None, None
     while res_w is None:
@@ -91,6 +94,8 @@ def play(job):
             res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), "hung"; break
         used = time.perf_counter() - t0
         ms.append(round(used * 1000))
+        nodes_of[e].append(e.nodes)
+        e.nodes = 0
         clock[board.turn] -= 0 if nodes else used
         if clock[board.turn] < -grace:
             res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), "time"; break
@@ -105,7 +110,8 @@ def play(job):
         board.push(mv); moves.append(bm)
     ea.close(); eb.close()
     res_a = res_w if a_white else 1.0 - res_w
-    return {"start": start, "clock_left": {"a": round(clock[a_white], 2), "b": round(clock[not a_white], 2)}, "a_white": a_white, "res_a": res_a, "reason": reason, "plies": len(moves), "moves": moves, "ms": ms, "first_mover_a": (start_turn == chess.WHITE) == a_white}
+    return {"start": start, "clock_left": {"a": round(clock[a_white], 2), "b": round(clock[not a_white], 2)}, "a_white": a_white, "res_a": res_a, "reason": reason, "plies": len(moves), "moves": moves, "ms": ms,
+            "nodes": {"a": sum(nodes_of[ea]), "b": sum(nodes_of[eb]), "moves_a": len(nodes_of[ea]), "moves_b": len(nodes_of[eb])}, "first_mover_a": (start_turn == chess.WHITE) == a_white}
 
 
 def main():
