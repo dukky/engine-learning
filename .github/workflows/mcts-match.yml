@@ -22,6 +22,7 @@ jobs:
       matrix: ${{ steps.m.outputs.matrix }}
       tc: ${{ steps.m.outputs.tc }}
       pairs: ${{ steps.m.outputs.pairs }}
+      openings: ${{ steps.m.outputs.openings }}
     steps:
       - uses: actions/checkout@v4
       - id: m
@@ -29,10 +30,13 @@ jobs:
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json
           r = json.load(open("experiments/t80-bootstrap/ci-match.json"))
-          inc = [dict(c, shard=s) for c in r["configs"] for s in range(r.get("shards", 4))]
+          # "skip": first opening of this request (every question gets openings not used before)
+          pp, sk = r.get("pairs_per_shard", 25), r.get("skip", 0)
+          inc = [dict(c, shard=s, skip=sk + s * pp) for s in range(r.get("shards", 4)) for c in r["configs"]]
           print("matrix=" + json.dumps({"include": inc}))
           print("tc=" + r.get("tc", "10+0.1"))
-          print("pairs=" + str(r.get("pairs_per_shard", 25)))
+          print("pairs=" + str(pp))
+          print("openings=" + r.get("openings", "openings-b.txt"))
           PY
 
   games:
@@ -53,8 +57,28 @@ jobs:
         env:
           RUSTFLAGS: "-C target-cpu=native"
         run: |
-          if [ "${{ matrix.opp }}" != "mcts" ]; then cargo build --release --manifest-path ${{ matrix.opp || 'v0' }}-engine/Cargo.toml; fi
+          case "${{ matrix.opp || 'v0' }}" in
+            mcts|anchor) ;;
+            *) cargo build --release --manifest-path ${{ matrix.opp || 'v0' }}-engine/Cargo.toml ;;
+          esac
+          if [ -n "${{ matrix.a_engine }}" ]; then cargo build --release --manifest-path ${{ matrix.a_engine }}-engine/Cargo.toml; fi
           cargo build --release --manifest-path experiments/gumbel-search/Cargo.toml --bin mcts_uci
+      - name: Build the rated anchor
+        if: matrix.opp == 'anchor'
+        run: |
+          python3 - "${{ matrix.anchor }}" <<'PY' > anchor.env
+          import json, sys
+          a = next(x for x in json.load(open("experiments/t80-bootstrap/anchors-tc.json"))["anchors"] if x["name"] == sys.argv[1])
+          print("\n".join(f"{k.upper()}={a.get(k, '')}" for k in ("repo", "ref", "kind", "pkg", "bin")))
+          PY
+          . ./anchor.env
+          git clone --quiet --depth 1 --branch "$REF" "https://github.com/$REPO.git" anchor-src
+          if [ "$KIND" = stash ]; then
+            CFLAGS=-Wno-discarded-qualifiers make -C anchor-src/src -j4 EXE=anchor && cp anchor-src/src/anchor anchor-engine
+          else
+            cargo build --release --manifest-path anchor-src/Cargo.toml -p "$PKG" && cp "anchor-src/target/release/$BIN" anchor-engine
+          fi
+          (printf 'uci\nisready\nposition startpos\ngo depth 4\n'; sleep 2; echo quit) | ./anchor-engine | grep bestmove
       - name: SIMD kernel parity (AVX2 vs scalar) and speed
         run: |
           cargo test --release --manifest-path experiments/gumbel-search/Cargo.toml --lib simd
@@ -69,12 +93,20 @@ jobs:
         working-directory: experiments/gumbel-search
         run: |
           pip install --quiet chess
+          W=$GITHUB_WORKSPACE
+          A="env MCTS_NET=$W/${{ matrix.net }} ${{ matrix.env }} ./target/release/mcts_uci"
+          if [ -n "${{ matrix.a_engine }}" ]; then A="$W/${{ matrix.a_engine }}-engine/target/release/${{ matrix.a_engine }}-engine"; fi
+          case "${{ matrix.opp || 'v0' }}" in
+            mcts) B="env MCTS_NET=$W/${{ matrix.b_net }} ${{ matrix.b_env }} ./target/release/mcts_uci" ;;
+            anchor) B="$W/anchor-engine" ;;
+            *) B="$W/${{ matrix.opp || 'v0' }}-engine/target/release/${{ matrix.opp || 'v0' }}-engine" ;;
+          esac
+          echo "A: $A"; echo "B: $B"
           python3 match/tc_match.py \
-            --a "env MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} ${{ matrix.env }} ./target/release/mcts_uci" \
-            --b "${{ matrix.opp == 'mcts' && format('env MCTS_NET={0}/{1} {2} ./target/release/mcts_uci', github.workspace, matrix.b_net, matrix.b_env) || format('{0}/{1}-engine/target/release/{1}-engine', github.workspace, matrix.opp || 'v0') }}" \
-            --nodes ${{ matrix.nodes || 0 }} \
-            --tc ${{ needs.setup.outputs.tc }} --openings ../t80-bootstrap/openings-t80.txt \
-            --pairs ${{ needs.setup.outputs.pairs }} --skip $(( ${{ matrix.shard }} * ${{ needs.setup.outputs.pairs }} )) \
+            --a "$A" --b "$B" \
+            --nodes ${{ matrix.nodes || 0 }} --nodes-b ${{ matrix.b_nodes || 0 }} \
+            --tc ${{ needs.setup.outputs.tc }} --openings ../t80-bootstrap/${{ needs.setup.outputs.openings }} \
+            --pairs ${{ needs.setup.outputs.pairs }} --skip ${{ matrix.skip }} \
             --concurrency 2 --jsonl games-${{ matrix.name }}-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v4
         with:
@@ -85,21 +117,9 @@ jobs:
     needs: games
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
+        with:
+          path: results
       - name: Combine
-        run: |
-          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          import glob, json, math, collections
-          by = collections.defaultdict(list)
-          for f in glob.glob("games-*/*.jsonl"):
-              name = f.split("/")[-1][len("games-"):].rsplit("-", 1)[0]
-              by[name] += [json.loads(l)["res_a"] for l in open(f)]
-          elo = lambda p: -400 * math.log10(1 / min(max(p, 1e-4), 1 - 1e-4) - 1)
-          print("## mcts matches (config name says the opponent)")
-          for name, rs in sorted(by.items()):
-              n = len(rs); w = rs.count(1.0); d = rs.count(0.5); l = rs.count(0.0)
-              s = (w + 0.5 * d) / n
-              var = sum((r - s) ** 2 for r in rs) / n
-              lo, hi = s - 1.96 * math.sqrt(var / n), s + 1.96 * math.sqrt(var / n)
-              print(f"- {name}: {n} games, +{w} ={d} -{l}, score {s:.3f} [{lo:.3f}, {hi:.3f}], Elo {elo(s):+.0f} [{elo(lo):+.0f}, {elo(hi):+.0f}]")
-          PY
+        run: python3 experiments/gumbel-search/match/pairs.py results/games-*/*.jsonl | tee -a "$GITHUB_STEP_SUMMARY"

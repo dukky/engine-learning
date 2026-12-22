@@ -1,0 +1,60 @@
+{
+ "_comment": "Anchors for ratings at 10+0.1 with normal draw rules (CCRL Blitz ratings, from Rustduck's scripts/anchors-elite.json).",
+ "anchors": [
+  {
+   "name": "reckless-0.4.0",
+   "ccrl": 2932,
+   "repo": "codedeliveryservice/Reckless",
+   "ref": "v0.4.0",
+   "kind": "cargo",
+   "pkg": "reckless",
+   "bin": "reckless"
+  },
+  {
+   "name": "inanis-1.4.0",
+   "ccrl": 2956,
+   "repo": "Tearth/Inanis",
+   "ref": "v1.4.0",
+   "kind": "cargo",
+   "pkg": "inanis",
+   "bin": "inanis"
+  },
+  {
+   "name": "viridithas-4.0.0",
+   "ccrl": 3024,
+   "repo": "cosmobobak/viridithas",
+   "ref": "v4.0.0",
+   "kind": "cargo",
+   "pkg": "viridithas",
+   "bin": "viridithas"
+  },
+  {
+   "name": "stash-28.0",
+   "ccrl": 3082,
+   "repo": "mhouppin/stash-bot",
+   "ref": "v28.0",
+   "kind": "stash"
+  },
+  {
+   "name": "stash-30.0",
+   "ccrl": 3153,
+   "repo": "mhouppin/stash-bot",
+   "ref": "v30.0",
+   "kind": "stash"
+  },
+  {
+   "name": "stash-31.0",
+   "ccrl": 3208,
+   "repo": "mhouppin/stash-bot",
+   "ref": "v31.0",
+   "kind": "stash"
+  },
+  {
+   "name": "stash-33.0",
+   "ccrl": 3273,
+   "repo": "mhouppin/stash-bot",
+   "ref": "v33.0",
+   "kind": "stash"
+  }
+ ]
+}

@@ -5,14 +5,21 @@ result): `PLAN.md`. Data licence: `CREDITS.md` (Lc0 test80, ODbL 1.0 / DbCL 1.0)
 
 ## State (22 Dec 2026, 07:00 UTC)
 
-**Best engine: policy net p1 + value net v1. Anchored Elo 3032 [2974, 3090]** (CI job
-`anchored-elo.yml`, `engine=mcts`, run 50994181102: 192 games, 50 ms a move, the six anchors and
-settings used for v1-engine, 2705 [2650, 2760], and v2-engine, 2954 [2900, 3009]). Not an official
-CCRL rating. Per anchor (W/D/L): Velvet 1.1.0 (2654) 22/10/0, Stash 21 (2714) 26/5/1, Velvet 1.2.0
-(2765) 25/3/4, Reckless 0.4.0 (2932) 11/13/8, Inanis 1.4.0 (2956) 19/6/7, Viridithas 4.0.0 (3024)
-11/13/8. 49 of the draws are games cut at 200 plies. One loss was a missing move (the root was
-probably a dead draw by material; fixed after the run, the moves are not logged).
-At 10+0.1: v2-engine 0.527 [0.493, 0.562] over 400 games; v1-engine was beaten earlier with r5 alone.
+**Best engine: policy net p1 + value net v1.** Read these numbers with their caveats:
+
+- **Anchored 3032 [2974, 3090]** (CI job `anchored-elo.yml`, run 50994181102, 192 games at 50 ms a move;
+  v2-engine 2954 [2900, 3009] and v1-engine 2705 [2650, 2760] on the same job). Probably flattering: our
+  engine used ~47 of the 50 ms and v2-engine ~40 (audit, 22 Dec), and 49 of the 50 draws are games cut at 200 plies,
+  because that runner has no repetition or 50-move rule. Not an official CCRL rating. To be replaced by
+  question 4 in `MATCHES.md` (10+0.1, normal draw rules, anchors to 3273).
+- **v2-engine at 10+0.1: 0.550 [0.522, 0.578]** over 800 games of the same configuration on the same 200
+  openings (0.527, then 0.573 with the AVX-512 build). The kernel is only 0-3% faster on the runners, worth
+  2-3 Elo, so the difference between the two runs is mostly chance.
+- **Selection bias:** all ~31 CI configurations up to here used the same 200 openings, and 12 of them played
+  v2-engine, with the best one quoted. Question 1 in `MATCHES.md` is the confirmation on new openings.
+- **v2-engine is not an independent yardstick:** v1-engine, v2-engine and this engine all embed the identical
+  Rustduck NNUE file, which makes up 65% of our leaf value.
+
 Run it with `MCTS_NET=nets/p1.mcn MCTS_VNET=nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 mcts_uci`.
 
 ## What was built
@@ -95,7 +102,7 @@ Hybrid signal (exploratory): where Rustduck at 200k nodes disagrees with T80 (29
 positions), MCTS-3200 picks the T80 move 25.3%, Rustduck at 20k 24.7%, the policy alone
 19.9%. No selector exists that knows when to trust the MCTS, so this is not yet a gain.
 
-## Verdict against the kill criterion (PLAN.md)
+## Verdict against the kill criterion (PLAN.md) (21 Dec, before the search fixes; v0 was beaten later that day)
 
 1. >= 55% vs v0 in 200 games at 10+0.1: **fail** (7.5% in 100 games; more games would not
    change it).
@@ -106,7 +113,7 @@ So the T80 bootstrap fixed the policy (2.2x the old top-1) and made the search s
 CPU MCTS with these nets is far from alpha-beta per unit time. Per the plan: park the
 "MCTS engine beats v0 at equal time" question; keep the hybrid track open.
 
-## Next decisions (owner)
+## Next decisions (owner) (21 Dec, overtaken: see State above)
 
 - Hybrid: the cheap tests are (a) the T80 policy as a root/ALL-node move-ordering prior in
   Rustduck (one bench-changing SPRT), (b) a short MCTS at the root only when Rustduck's root
@@ -298,7 +305,7 @@ interval) or on the laptop (2 games at a time). The desktop is closed to this wo
 The r1 net is committed (`nets/r1.mcn`, 6.4 MB) so CI can use it; the NNUE value net comes from
 Rustduck commit c4d48286, md5-checked.
 
-## Where the running jobs were (21 Dec, ~20:40 UTC; finished or stopped)
+## Old: where the running jobs were (21 Dec, ~20:40 UTC; finished or stopped)
 
 - Desktop `~/agent-runs/mcts/`: `nm-r1-mixq-c64-12800.log`, `nm-r1-mixq-c64-puct-12800.log`,
   `nm-r2-mixq-c64-puct-800.log` (1 thread each; `tail -n1` shows the running score, FINAL

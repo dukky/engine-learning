@@ -1,7 +1,8 @@
 """Opening suite: ply-16 positions of held-out T80 games that began from the standard start.
 
-usage: make_openings.py VAL.t80p N OUT  -> lines "fen <FEN>" (for match.py / tc_match.py)
-Keeps positions whose |root Q| < 0.3 (roughly balanced) and skips duplicates.
+usage: make_openings.py VAL.t80p N OUT [EXCLUDE ...]  -> lines "fen <FEN>" (for match.py / tc_match.py)
+Keeps positions whose |root Q| < 0.3 (roughly balanced), skips duplicates and every position in
+the EXCLUDE files (earlier opening sets; the move counters are ignored).
 """
 import sys
 import numpy as np
@@ -11,7 +12,11 @@ REC = 320
 raw = np.memmap(sys.argv[1], dtype=np.uint8, mode="r").reshape(-1, REC)
 n, out = int(sys.argv[2]), sys.argv[3]
 PT = [chess.PAWN, chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN, chess.KING]
+key = lambda fen: " ".join(fen.split()[:4])
 seen, lines = set(), []
+for p in sys.argv[4:]:
+    seen |= {key(l[4:]) for l in open(p) if l.startswith("fen ")}
+print(len(seen), "positions excluded")
 
 
 def decode_fen(r):
@@ -49,8 +54,8 @@ for i in range(len(raw)):
     w_oo, w_ooo, b_oo, b_ooo = (th_oo, th_ooo, us_oo, us_ooo) if black else (us_oo, us_ooo, th_oo, th_ooo)
     b.castling_rights = (chess.BB_H1 if w_oo else 0) | (chess.BB_A1 if w_ooo else 0) | (chess.BB_H8 if b_oo else 0) | (chess.BB_A8 if b_ooo else 0)
     fen = b.fen()
-    if b.is_valid() and fen not in seen:
-        seen.add(fen)
+    if b.is_valid() and key(fen) not in seen:
+        seen.add(key(fen))
         lines.append("fen " + fen)
     if len(lines) >= n:
         break
