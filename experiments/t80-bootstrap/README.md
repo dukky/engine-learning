@@ -5,7 +5,8 @@ result): `PLAN.md`. Data licence: `CREDITS.md` (Lc0 test80, ODbL 1.0 / DbCL 1.0)
 
 ## State (22 Dec 2026, 07:00 UTC)
 
-**Best engine: policy net p1 + value net v1.** Read these numbers with their caveats:
+**Best engine: policy net p1b + value net v1** (p1b is p1 trained longer: +23 Elo [+11, +35] over p1 at equal simulations, same
+cost; question 3). The numbers below were measured with p1. Read them with their caveats:
 
 - **Anchored 3032 [2974, 3090]** (CI job `anchored-elo.yml`, run 50994181102, 192 games at 50 ms a move;
   v2-engine 2954 [2900, 3009] and v1-engine 2705 [2650, 2760] on the same job). Probably flattering: our
@@ -22,7 +23,7 @@ result): `PLAN.md`. Data licence: `CREDITS.md` (Lc0 test80, ODbL 1.0 / DbCL 1.0)
 - **v2-engine is not an independent yardstick:** v1-engine, v2-engine and this engine all embed the identical
   Rustduck NNUE file, which makes up 65% of our leaf value.
 
-Run it with `MCTS_NET=nets/p1.mcn MCTS_VNET=nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 mcts_uci`.
+Run it with `MCTS_NET=nets/p1b.mcn MCTS_VNET=nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 mcts_uci`.
 
 ## What was built
 

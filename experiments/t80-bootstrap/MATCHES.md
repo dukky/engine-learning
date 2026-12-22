@@ -10,7 +10,7 @@ Scores are per opening pair (`match/pairs.py`), 95% intervals.
 |---|---|---|---|---|---|
 | 1 | Is p1 + v1 (build with the merged mcts-simd speed work) stronger than v2-engine? | 0-599 | 10+0.1, 1,200 games | yes if the lower bound is above 0.500; no if the upper bound is below 0.500; else "not separated" | **Yes. 0.5283 [0.5086, 0.5481], +20 Elo [+6, +33]**, +346 =576 -278, pairs [29, 127, 238, 159, 47], no time losses (run 51017222302) |
 | 2 | What are twice the simulations worth? p1 + v1 against itself: 32k vs 16k, 64k vs 32k, 128k vs 64k | 600-1099 | fixed simulations, 1,000 games each (same block for the three) | none, a measurement: Elo per doubling, prices all speed work | **32k vs 16k +138 [+126, +150]; 64k vs 32k +119 [+108, +131]; 128k vs 64k +97 [+86, +107]** (scores 0.6885, 0.6650, 0.6355; self-play, so gains against others are likely smaller) |
-| 3 | Policy or value first? Policies r5, p1b x values NNUE only, our net only, mix 0.35; each against p1 + v1 mix | 1100-1599 | 16k simulations, 1,000 games each, then the same timed | the factor with the larger spread between its levels gets the GPU; "no decision" if the intervals of the two spreads overlap | |
+| 3 | Policy or value first? Policies r5, p1b x values NNUE only, our net only, mix 0.35; each against p1 + v1 mix | 1100-1599 | 16k simulations, 1,000 games each, then the same timed | the factor with the larger spread between its levels gets the GPU; "no decision" if the intervals of the two spreads overlap | Fixed simulations done, Elo vs p1 + v1 mix: **p1b mix +23 [+11, +35]**, p1b NNUE only -57 [-70, -43], p1b own only -326 [-351, -303]; r5 mix -84 [-99, -69], r5 NNUE only -156 [-174, -138], r5 own only -354 [-382, -328] |
 | 4 | Rating at 10+0.1 | 1600-1649 per anchor | 7 anchors 2932..3273, normal draw rules, 100 games each, for p1 + v1 and v2-engine | none, a measurement | |
 | 5 | Rustduck's newer NNUE (cc39ca13, `MCTS_NNUE_SCALE=309`, fitted on positions beforehand) instead of c4d48286? | 3450-3999 | 10+0.1, 1,100 games, p1 + v1 on both sides, same code | adopt if the lower bound is above 0.500; drop if the score is below 0.500; else keep the old net and repeat once on a new block only if the score is 0.515 or more | |
 | 6 | Value net after the captures are resolved (`MCTS_VRESOLVE=1`): (b) in the mix with net weight 0.65, (c) alone, without the NNUE (`MCTS_VALUE=0`) | 2250-2849, both arms | 10+0.1, 1,200 games each against today's engine | (b) as in 5. (c) adopt over (b) only if its lower bound is above 0.500; if its interval includes 0.500 it still counts as "the NNUE can go", to be decided with the coordinator | |
@@ -42,3 +42,10 @@ Notes
   [-0.0124, -0.0045]. (c) shows no clear difference offline; its case is speed.
 - Since 587bd94 equal capture lines have a fixed order, so question 6 must run on that commit or later, both sides one build.
 - The batch after questions 1-3 is sent in two halves: 6 and 4 first, then 5 and 7.
+- Question 3, fixed simulations, paired by opening (score differences): policy p1b - r5: +0.151 +-0.026 with the mix, +0.129 +-0.028 with
+  the NNUE only, +0.018 +-0.022 with our value alone. Value mix - NNUE only: +0.114 +-0.025 (p1b), +0.092 +-0.029 (r5); mix - own
+  only: +0.400 +-0.023, +0.267 +-0.026. **By the rule as written, value has the larger spread and gets the GPU.** The rule was badly
+  chosen: most of that spread is "drop the NNUE", which is not a training step. What to train is decided with the coordinator, openly
+  against the rule if so.
+- p1b replaces p1 as the policy net from here on (same shape and cost; +23 above). Questions 4 to 7 use p1b + v1 as "today's
+  engine", changed on 22 Dec, 12:15 UTC, before any of their games.

@@ -7,9 +7,9 @@
    "name": "q6b-resolve-mix65",
    "opp": "mcts",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_VRESOLVE=1 MCTS_VMIX=0.65",
-   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
-   "b_net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "b_net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "shards": 24,
    "skip": 2250
   },
@@ -17,9 +17,9 @@
    "name": "q6c-resolve-own",
    "opp": "mcts",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_VRESOLVE=1 MCTS_VALUE=0",
-   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
-   "b_net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "b_net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "shards": 24,
    "skip": 2250
   },
@@ -28,7 +28,7 @@
    "opp": "anchor",
    "anchor": "reckless-0.4.0",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
-   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "shards": 2,
    "skip": 1600
   },
@@ -37,7 +37,7 @@
    "opp": "anchor",
    "anchor": "reckless-0.4.0",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
-   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "shards": 2,
    "skip": 1600,
    "a_engine": "v2"
@@ -47,7 +47,7 @@
    "opp": "anchor",
    "anchor": "inanis-1.4.0",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
-   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "shards": 2,
    "skip": 1600
   },
@@ -56,7 +56,7 @@
    "opp": "anchor",
    "anchor": "inanis-1.4.0",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
-   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "shards": 2,
    "skip": 1600,
    "a_engine": "v2"
@@ -66,7 +66,7 @@
    "opp": "anchor",
    "anchor": "viridithas-4.0.0",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
-   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "shards": 2,
    "skip": 1600
   },
@@ -75,7 +75,7 @@
    "opp": "anchor",
    "anchor": "viridithas-4.0.0",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
-   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "shards": 2,
    "skip": 1600,
    "a_engine": "v2"
@@ -85,7 +85,7 @@
    "opp": "anchor",
    "anchor": "stash-28.0",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
-   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "shards": 2,
    "skip": 1600
   },
@@ -94,7 +94,7 @@
    "opp": "anchor",
    "anchor": "stash-28.0",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
-   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "shards": 2,
    "skip": 1600,
    "a_engine": "v2"
@@ -104,7 +104,7 @@
    "opp": "anchor",
    "anchor": "stash-30.0",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
-   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "shards": 2,
    "skip": 1600
   },
@@ -113,7 +113,7 @@
    "opp": "anchor",
    "anchor": "stash-30.0",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
-   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "shards": 2,
    "skip": 1600,
    "a_engine": "v2"
@@ -123,7 +123,7 @@
    "opp": "anchor",
    "anchor": "stash-31.0",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
-   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "shards": 2,
    "skip": 1600
   },
@@ -132,7 +132,7 @@
    "opp": "anchor",
    "anchor": "stash-31.0",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
-   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "shards": 2,
    "skip": 1600,
    "a_engine": "v2"
@@ -142,7 +142,7 @@
    "opp": "anchor",
    "anchor": "stash-33.0",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
-   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "shards": 2,
    "skip": 1600
   },
@@ -151,7 +151,7 @@
    "opp": "anchor",
    "anchor": "stash-33.0",
    "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1",
-   "net": "experiments/t80-bootstrap/nets/p1.mcn",
+   "net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "shards": 2,
    "skip": 1600,
    "a_engine": "v2"
