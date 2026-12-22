@@ -3,6 +3,7 @@ name: mcts-match
 # Clock match: experiments/gumbel-search mcts_uci vs v0/v1/v2-engine (config "opp", default v0), sharded over
 # runners (each plays its openings 2 games at a time). Triggered by a push that
 # changes experiments/t80-bootstrap/ci-match.json on an mcts-* branch:
+# "concurrency": 1 in a config plays one game at a time (engines with several threads).
 # {"tc": "10+0.1", "pairs_per_shard": 25, "shards": 4,
 #  "configs": [{"name": "base", "env": "MCTS_QMODE=0", "net": "experiments/t80-bootstrap/nets/r1.mcn"}]}
 on:
@@ -131,7 +132,7 @@ jobs:
             --nodes ${{ matrix.nodes || 0 }} --nodes-b ${{ matrix.b_nodes || 0 }} \
             --tc ${{ needs.setup.outputs.tc }} --openings ../t80-bootstrap/${{ matrix.openings }} \
             --pairs ${{ matrix.pairs }} --skip ${{ matrix.skip }} \
-            --concurrency 2 --jsonl games-${{ matrix.name }}-${{ matrix.shard }}.jsonl
+            --concurrency ${{ matrix.concurrency || 2 }} --jsonl games-${{ matrix.name }}-${{ matrix.shard }}.jsonl
       - uses: actions/upload-artifact@v4
         with:
           name: games-${{ matrix.name }}-${{ matrix.shard }}
@@ -148,8 +149,8 @@ jobs:
       - name: Combine
         run: |
           python3 experiments/gumbel-search/match/pairs.py results/games-*/*.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
-          for who in mcts v2; do
-            if ls results/games-q4-$who-* > /dev/null 2>&1; then
-              python3 experiments/gumbel-search/match/fit_anchors.py experiments/t80-bootstrap/anchors-tc.json q4-$who results/games-*/*.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
+          for who in q4-mcts q4-v2 t4-mcts t1-mcts; do
+            if ls results/games-$who-* > /dev/null 2>&1; then
+              python3 experiments/gumbel-search/match/fit_anchors.py experiments/t80-bootstrap/anchors-tc.json $who results/games-*/*.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
             fi
           done

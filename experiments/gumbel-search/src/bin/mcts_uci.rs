@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use chesscore_nnue::Position;
 use gumbel_search::mcnet::{McNet, McNetEvaluator};
-use gumbel_search::mcts::{search_with_history, Config};
+use gumbel_search::mcts::{par, Config};
 
 /// Positions carry no NNUE state: the net does all evaluation, so moves stay cheap.
 const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
@@ -40,6 +40,9 @@ struct Engine {
     qdepth: u32,
     cache: std::cell::RefCell<gumbel_search::mcnet::EvalCache>,
     last: Option<gumbel_search::mcts::Tree>,
+    /// Threads > 1 (or MCTS_INFLIGHT > 1, MCTS_PAR=1): the shared tree of `mcts::par`.
+    threads: usize,
+    shared: Option<(par::ParTree, par::SharedCache)>,
 }
 
 impl Engine {
@@ -56,6 +59,8 @@ impl Engine {
             qdepth: envf("MCTS_QDEPTH", 8.0) as u32,
             cache: Default::default(),
             last: None,
+            threads: envf("MCTS_THREADS", 1.0).max(1.0) as usize,
+            shared: None,
         }
     }
 
@@ -77,6 +82,7 @@ impl Engine {
         self.net = net;
         self.cache.borrow_mut().clear();
         self.last = None;
+        self.shared = None;
         self.rate = 0.0;
     }
 
@@ -117,22 +123,44 @@ impl Engine {
             early_stop: limit.1,
             ..Config::default()
         };
-        let mut eval = McNetEvaluator::new(net);
-        eval.vnet = self.vnet.as_ref();
-        eval.value_mode = self.value_mode;
-        eval.qdepth = self.qdepth;
-        eval.qprune = envf("MCTS_QPRUNE", 1.0) != 0.0;
-        eval.qmode = envf("MCTS_QMODE", 0.0) as u32;
-        if envf("MCTS_NRESOLVE", 0.0) != 0.0 && eval.qmode != 1 {
-            // resolving the NNUE is defined for the one-evaluation leaf only
-            static TOLD: std::sync::Once = std::sync::Once::new();
-            TOLD.call_once(|| eprintln!("MCTS_NRESOLVE needs MCTS_QMODE=1: switched on with it"));
-            eval.qmode = 1;
-        }
-        eval.vresolve = envf("MCTS_VRESOLVE", 0.0) != 0.0;
-        eval.nresolve = envf("MCTS_NRESOLVE", 0.0) != 0.0;
-        eval.nnue_scale = envf("MCTS_NNUE_SCALE", 300.0);
+        let (vnet, value_mode, qdepth) = (self.vnet.as_ref(), self.value_mode, self.qdepth);
+        // the one place where an evaluator is made, for the one-thread search and for every thread
+        let mk = || evaluator(net, vnet, value_mode, qdepth);
         let t = Instant::now();
+        let setup = self.setup();
+        let shared = setup.threads > 1 || setup.inflight > 1 || envf("MCTS_PAR", 0.0) != 0.0;
+        // what the shared tree cannot do falls back to one thread, and says so
+        let refused = par::unsupported(&cfg)
+            .or((envf("MCTS_TMEXT", 0.0) > 0.0).then_some("MCTS_TMEXT"))
+            .or(std::env::var("MCTS_DUMP").is_ok().then_some("MCTS_DUMP"))
+            .or(pos.has_net().then_some("MCTS_NNUE_TREE"));
+        if let (true, Some(x)) = (shared, refused) {
+            println!("info string {x} works with one thread only: searching with one thread");
+        }
+        // the memory cap of the one-thread search (`go` leaves it to the shared tree)
+        let cfg = Config { simulations: if shared && refused.is_some() { cfg.simulations.min(4_000_000) } else { cfg.simulations }, ..cfg };
+        if shared && refused.is_none() {
+            let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
+            let cap = envf("MCTS_CACHE", 400000.0) as usize * setup.threads;
+            // about 1 KB a node; the same limit however many threads
+            let nodes = envf("MCTS_MAXNODES", 4_000_000.0) as usize;
+            let (tree, cache) = self.shared.get_or_insert_with(|| (par::ParTree::new(pos, nodes), par::SharedCache::new(cap)));
+            if envf("MCTS_REUSE", 1.0) != 0.0 { tree.advance_to(pos); } else { tree.reset(pos); }
+            let reuse_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let rep = par::search(tree, &cfg, setup, hist, &|| par::Cached { inner: mk(), cache });
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            let st = tree.stats;
+            if st.evals >= 64 && ms > 1.0 {
+                let r = st.evals as f64 / ms;
+                self.rate = if self.rate <= 0.0 { r } else { 0.7 * self.rate + 0.3 * r };
+            }
+            if std::env::var("MCTS_PROF").is_ok() || std::env::var("MCTS_PARSTAT").is_ok() {
+                eprintln!("par: {st:?} ms {ms:.1} reuse {reuse_ms:.2} waiting {:.2}% of thread time, mean depth {:.1}, nodes {}", st.wait_ns as f64 / 1e4 / ms / setup.threads as f64, st.depth as f64 / st.sims.max(1) as f64, tree.capacity());
+            }
+            let info = info_line(&rep, ms);
+            return (rep.best_move, info);
+        }
+        let eval = mk();
         let cap = envf("MCTS_CACHE", 400000.0) as usize;
         let reuse = cfg.root_puct && envf("MCTS_REUSE", 1.0) != 0.0;
         let prior = if reuse { self.last.take().and_then(|t| gumbel_search::mcts::Tree::reuse(t, cfg.clone(), pos.hash())) } else { None };
@@ -172,8 +200,6 @@ impl Engine {
             }
             eprintln!("  root value {:.3}", rep.root_value);
         }
-        let q = rep.edges.iter().max_by_key(|e| e.visits).map(|e| e.q_value).unwrap_or(rep.root_value);
-        let cp = (q.clamp(-0.999, 0.999) as f64).atanh() * 250.0;
         if std::env::var("MCTS_PROF").is_ok() {
             use std::sync::atomic::Ordering::Relaxed;
             let n = gumbel_search::mcnet::PROF_NET_NS.swap(0, Relaxed) as f64 / 1e6;
@@ -182,9 +208,54 @@ impl Engine {
             let p = gumbel_search::mcnet::PROF_P_NS.swap(0, Relaxed) as f64 / 1e6;
             eprintln!("prof: total {ms:.0} ms, net {n:.0} ms, lazy policy {p:.0} ms, nnue+q {q:.0} ms, other {:.0} ms, q nodes {qn} ({:.1}/leaf)", ms - n - p - q, qn as f64 / sims as f64);
         }
-        let info = format!("info depth 1 nodes {} time {} score cp {} nps {}", rep.leaf_evals, ms as u64, cp as i32, (rep.leaf_evals as f64 / ms.max(1.0) * 1000.0) as u64);
+        let info = info_line(&rep, ms);
         (rep.best_move, info)
     }
+
+    fn setup(&self) -> par::Setup {
+        par::Setup { threads: self.threads, inflight: envf("MCTS_INFLIGHT", 1.0) as usize, vloss: envf("MCTS_VLOSS", 0.0) }
+    }
+
+    /// Forget the game: tree and evaluations.
+    fn forget(&mut self) {
+        self.cache.borrow_mut().clear();
+        self.last = None;
+        if let Some((tree, cache)) = &mut self.shared {
+            tree.reset(&mkpos(START).unwrap());
+            cache.clear();
+        }
+    }
+}
+
+/// The leaf evaluator with the options from the environment. No `..` here: a new
+/// setting that is not filled in does not compile.
+fn evaluator<'a>(net: &'a McNet, vnet: Option<&'a McNet>, value_mode: u32, qdepth: u32) -> McNetEvaluator<'a> {
+    let nresolve = envf("MCTS_NRESOLVE", 0.0) != 0.0;
+    let mut qmode = envf("MCTS_QMODE", 0.0) as u32;
+    if nresolve && qmode != 1 {
+        // resolving the NNUE is defined for the one-evaluation leaf only
+        static TOLD: std::sync::Once = std::sync::Once::new();
+        TOLD.call_once(|| eprintln!("MCTS_NRESOLVE needs MCTS_QMODE=1: switched on with it"));
+        qmode = 1;
+    }
+    McNetEvaluator {
+        net,
+        vnet,
+        value_mode,
+        qdepth,
+        nnue_scale: envf("MCTS_NNUE_SCALE", 300.0),
+        qprune: envf("MCTS_QPRUNE", 1.0) != 0.0,
+        qmode,
+        vresolve: envf("MCTS_VRESOLVE", 0.0) != 0.0,
+        nresolve,
+        scratch: Default::default(),
+    }
+}
+
+fn info_line(rep: &gumbel_search::mcts::SearchReport, ms: f64) -> String {
+    let q = rep.edges.iter().max_by_key(|e| e.visits).map(|e| e.q_value).unwrap_or(rep.root_value);
+    let cp = (q.clamp(-0.999, 0.999) as f64).atanh() * 250.0;
+    format!("info depth 1 nodes {} time {} score cp {} nps {}", rep.leaf_evals, ms as u64, cp as i32, (rep.leaf_evals as f64 / ms.max(1.0) * 1000.0) as u64)
 }
 
 /// Tree positions carry NNUE state when the value uses it (incremental per child;
@@ -299,7 +370,7 @@ fn main() {
         let mut total = 0u64;
         for f in BENCH_FENS {
             let p = mkpos(f).unwrap();
-            let (mv, info) = eng.search(&p, &[], sims, (None, true));
+            let (mv, info) = eng.search(&p, &[], sims, (None, envf("MCTS_EARLYSTOP", 1.0) != 0.0));
             println!("{f}: {} {info}", mv.map(Position::uci).unwrap_or_default());
             total += sims as u64;
         }
@@ -324,20 +395,18 @@ fn main() {
                 writeln!(out, "option name MaxConsidered type spin default 16 min 1 max 256").ok();
                 writeln!(out, "option name GumbelScale type string default 1.0").ok();
                 writeln!(out, "option name Hash type spin default 16 min 1 max 65536").ok();
-                writeln!(out, "option name Threads type spin default 1 min 1 max 1").ok();
+                writeln!(out, "option name Threads type spin default 1 min 1 max 256").ok();
                 writeln!(out, "uciok").ok();
             }
             "isready" => {
                 // load the nets into memory before the first clock starts
                 let _ = eng.search(&mkpos(START).unwrap(), &[], 64, (None, true));
-                eng.cache.borrow_mut().clear();
-                eng.last = None;
+                eng.forget();
                 eng.rate = 0.0;
                 writeln!(out, "readyok").ok();
             }
             "ucinewgame" => {
-                eng.cache.borrow_mut().clear();
-                eng.last = None;
+                eng.forget();
                 pos = mkpos(START).unwrap();
                 hist.clear();
             }
@@ -354,6 +423,10 @@ fn main() {
                     "Sims" => eng.sims = v.parse().unwrap_or(eng.sims),
                     "ValueScale" => eng.vscale = v.parse().unwrap_or(eng.vscale),
                     "MaxConsidered" => eng.considered = v.parse().unwrap_or(eng.considered),
+                    "Threads" => {
+                        eng.threads = v.parse().unwrap_or(eng.threads).max(1);
+                        eng.shared = None; // its cache is sized by the threads
+                    }
                     "GumbelScale" => eng.gscale = v.parse().unwrap_or(eng.gscale),
                     _ => {}
                 }
@@ -398,7 +471,7 @@ fn main() {
                     _ => (None, true),
                 };
                 let sims = if limit.0.is_some() {
-                    4_000_000 // memory cap
+                    if eng.threads > 1 { u32::MAX / 2 } else { 4_000_000 } // memory cap (the shared tree has its own)
                 } else if let Some(n) = num("nodes") {
                     n as u32
                 } else if let Some(ms) = budget_ms {
@@ -406,7 +479,7 @@ fn main() {
                         // calibrate on a small search of this position; with the probe
                         // on, one large enough (400) for it to run and be timed too
                         let n = if envf("MCTS_PROBE", 0.0) > 0.0 { 800 } else { 256 };
-                        let _ = eng.search(&pos, &hist, n, (None, true));
+                        let _ = eng.search(&pos, &hist, if eng.threads > 1 { 512 * eng.threads as u32 } else { n }, (None, true));
                     }
                     ((ms.max(1.0) * eng.rate) as u32).max(16)
                 } else {
@@ -463,10 +536,14 @@ fn parse_position(tokens: &[&str]) -> (Position, Vec<u64>) {
 mod tests {
     use super::*;
 
+    /// Held by tests that depend on the environment.
+    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// After EvalFile the engine answers as one that never had the old net:
     /// no evaluation and no tree of it survives.
     #[test]
     fn a_new_net_starts_clean() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
         let nets = concat!(env!("CARGO_MANIFEST_DIR"), "/../t80-bootstrap/nets/");
         let load = |n: &str| Some(McNet::load(format!("{nets}{n}")).unwrap());
         let pos = Position::from_fen_plain(BENCH_FENS[2]).unwrap();
@@ -483,6 +560,41 @@ mod tests {
         e.set_net(load("r3.mcn"));
         assert_eq!(ask(&mut e), fresh);
         assert_ne!(old, fresh);
+        // nor on the shared tree of several threads
+        e.threads = 2;
+        ask(&mut e);
+        assert!(e.shared.is_some());
+        e.set_net(load("r1.mcn"));
+        assert!(e.shared.is_none());
+    }
+    /// The evaluator's settings reach every thread: what four threads
+    /// evaluated is what one thread computes for the same positions.
+    /// (`tests/options.rs` checks every option, with one thread on the shared tree.)
+    #[test]
+    fn all_threads_evaluate_with_the_options() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let nets = concat!(env!("CARGO_MANIFEST_DIR"), "/../t80-bootstrap/nets/");
+        let load = |n: &str| Some(McNet::load(format!("{nets}{n}")).unwrap());
+        let pos = Position::from_fen_plain(BENCH_FENS[2]).unwrap();
+        std::env::set_var("MCTS_ROOTPUCT", "1");
+        let mut before = gumbel_search::mcnet::EvalCache::default();
+        for (k, v) in [("MCTS_QMODE", "1"), ("MCTS_NNUE_SCALE", "200"), ("MCTS_VRESOLVE", "1"), ("MCTS_NRESOLVE", "1")] {
+            std::env::set_var(k, v); // on top of the ones before
+            let mut e = Engine::new(load("p1b.mcn"), load("v1.mcn"));
+            e.search(&pos, &[], 5000, (None, false));
+            e.threads = 4;
+            e.search(&pos, &[], 5000, (None, false));
+            let shared = &e.shared.as_ref().expect("the shared tree was used").1;
+            let one = e.cache.borrow();
+            let both: Vec<(f32, f32)> = one.iter().filter_map(|(k, x)| Some((x.value, shared.value(*k)?))).collect();
+            assert!(both.len() > 2000, "{k}: {}", both.len());
+            assert!(both.iter().all(|(a, b)| a == b), "{k}");
+            assert!(before.is_empty() || one.iter().any(|(k, x)| before.get(k).is_some_and(|y| x.value != y.value)), "{k} changes nothing");
+            before = one.clone();
+        }
+        for k in ["MCTS_QMODE", "MCTS_NNUE_SCALE", "MCTS_VRESOLVE", "MCTS_NRESOLVE"] {
+            std::env::remove_var(k);
+        }
     }
     /// Net combinations that cannot play are refused with a reason.
     #[test]
