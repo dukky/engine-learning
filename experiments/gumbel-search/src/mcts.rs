@@ -69,6 +69,9 @@ pub struct Config {
     /// share towards its most visited move's value, as visits exceed `best_k`.
     pub best_mix: f32,
     pub best_k: f32,
+    /// When a node gets its policy, look for a checkmating move; if there is
+    /// one it takes all the prior, so the next simulation proves the win.
+    pub mate1: bool,
     /// Positions reached by several move orders share one node (PUCT root only).
     pub graph: bool,
     /// An edge that has fallen behind its shared child is brought level (a
@@ -106,6 +109,7 @@ impl Default for Config {
             vref: 0.15,
             best_mix: 0.0,
             best_k: 50.0,
+            mate1: false,
             graph: false,
             graph_eps: 0.02,
             lcb: 0.0,
@@ -342,6 +346,8 @@ pub struct Tree {
     index: KeyMap<u32>,
     /// Simulations that ended without an evaluation at a shared node.
     pub free_sims: u32,
+    /// Nodes where `mate1` found a mate.
+    pub mates: u32,
 }
 
 enum Pending {
@@ -375,6 +381,7 @@ impl Tree {
             history: Vec::new(),
             index: KeyMap::default(),
             free_sims: 0,
+            mates: 0,
         };
         if tree.begin_node(root.clone()) {
             tree.root_idx = tree.nodes.len() - 1;
@@ -464,6 +471,7 @@ impl Tree {
             history: Vec::new(),
             index,
             free_sims: 0,
+            mates: 0,
         })
     }
 
@@ -560,8 +568,8 @@ impl Tree {
         let all: u64 = best.values().map(|b| b.1).sum();
         let sd: Vec<f32> = self.nodes.iter().filter(|n| n.visits >= 100).map(|n| { let k = n.visits as f32; (n.vsq / k - (n.vsum / k).powi(2)).max(0.0).sqrt() }).collect();
         let rsd = self.nodes.first().map_or(0.0, |n| { let k = n.visits.max(1) as f32; (n.vsq / k - (n.vsum / k).powi(2)).max(0.0).sqrt() });
-        format!("sd root {rsd:.3} mean {:.3} nodes {} distinct {} visits-on-copies {:.3} edges/node {:.1} mean depth {:.1} max {} free {}", sd.iter().sum::<f32>() / sd.len().max(1) as f32, self.nodes.len(), best.len(),
-            copies as f64 / all.max(1) as f64, edges as f64 / self.nodes.len().max(1) as f64, sum as f64 / self.nodes.len().max(1) as f64, maxd, self.free_sims)
+        format!("sd root {rsd:.3} mean {:.3} nodes {} distinct {} visits-on-copies {:.3} edges/node {:.1} mean depth {:.1} max {} free {} mates {}", sd.iter().sum::<f32>() / sd.len().max(1) as f32, self.nodes.len(), best.len(),
+            copies as f64 / all.max(1) as f64, edges as f64 / self.nodes.len().max(1) as f64, sum as f64 / self.nodes.len().max(1) as f64, maxd, self.free_sims, self.mates)
     }
 
     /// Simulations run so far in this search.
@@ -782,6 +790,21 @@ impl Tree {
 
     /// Create the edges of an evaluated node from its policy logits.
     fn expand(&mut self, idx: usize, logits: &[f32]) {
+        if self.cfg.mate1 {
+            let c = &mut self.cold[idx];
+            let checks = chesscore::checking_flags(c.board.core().board(), &c.legal);
+            let mate = (0..c.legal.len()).find(|&i| checks[i] && c.board.play(c.legal[i]).legal_moves_mut().is_empty());
+            if let Some(i) = mate {
+                let mut only = vec![-30.0; logits.len()];
+                only[i] = 0.0;
+                self.mates += 1;
+                return self.expand_with(idx, &only);
+            }
+        }
+        self.expand_with(idx, logits)
+    }
+
+    fn expand_with(&mut self, idx: usize, logits: &[f32]) {
         let temp = self.cfg.ptemp;
         let node = &mut self.nodes[idx];
         let priors = if temp == 1.0 { softmax_shifted(logits) } else { softmax_shifted(&logits.iter().map(|l| l / temp).collect::<Vec<_>>()) };
@@ -1922,6 +1945,19 @@ mod tree_rules {
             }
             assert!(unexpanded > 100);
         }
+    }
+
+    #[test]
+    fn a_mate_in_one_is_seen_whatever_its_prior() {
+        // without the check the prior 1/400 hides the mate from 4000 simulations
+        let ev = Fake { value: |b: &Board| if b.side_to_move() == chesscore::Color::Black { -0.99 } else { 0.99 }, logit: |_: &Board, m| if Board::uci(m) == "a1b1" { 6.0 } else { 0.0 }, lazy: false };
+        let fen = "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1";
+        let t = run(fen, cfg(4000), vec![], &ev);
+        assert_eq!(t.nodes[0].proven, 0);
+        let t = run(fen, Config { mate1: true, ..cfg(4000) }, vec![], &ev);
+        assert_eq!(t.finish().best_move.map(Board::uci).unwrap(), "a1a8");
+        assert_eq!(t.nodes[0].proven, 1);
+        check_solver(&t);
     }
 
     /// Graph mode: with values that depend only on the position, one node per

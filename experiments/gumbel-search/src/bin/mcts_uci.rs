@@ -66,6 +66,7 @@ impl Engine {
             vref: envf("MCTS_VREF", 0.15),
             best_mix: envf("MCTS_BEST", 0.0),
             best_k: envf("MCTS_BESTK", 50.0),
+            mate1: envf("MCTS_MATE1", 0.0) != 0.0,
             graph: envf("MCTS_GRAPH", 0.0) != 0.0,
             graph_eps: envf("MCTS_GRAPHEPS", 0.02),
             lcb: envf("MCTS_LCB", 0.0),
