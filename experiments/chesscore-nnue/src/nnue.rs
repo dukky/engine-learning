@@ -37,7 +37,8 @@ use std::sync::Arc;
 use chesscore::{Board, Color, Move, Piece, PieceType};
 
 pub(crate) const INPUTS: usize = 768;
-pub(crate) const H: usize = 1536;
+/// Accumulator width per side, set by the crate (`own-net` compiles this file at other widths).
+pub(crate) const H: usize = crate::H;
 pub(crate) const QA: i32 = 255;
 pub(crate) const QB: i32 = 64;
 pub(crate) const SCALE: i32 = 400;
@@ -241,7 +242,7 @@ pub(crate) const LAYOUT_KB32M: KingLayout = KingLayout {
 /// blocks of 768 feature rows): embed a net trained with the same layout.
 /// Here the embedded file decides: the 38.6 MB net of Rustduck c4d48286 has
 /// plain king buckets, later ones four material experts per bucket.
-pub(crate) const KING_LAYOUT: KingLayout = if crate::EMBEDDED_NET_FILE.len() < 50_000_000 { LAYOUT_KB16M } else { LAYOUT_KB16M_S4 };
+pub(crate) const KING_LAYOUT: KingLayout = if crate::PLAIN_KING_BUCKETS { LAYOUT_KB16M } else { LAYOUT_KB16M_S4 };
 
 /// Datagen label scale, in 1/1024: multiplies this net's search scores (net
 /// units) so training labels sit on one fixed scale across nets. Reference:
@@ -330,7 +331,7 @@ pub(crate) const NET_BYTES: usize = net_bytes(KB);
 // kernels unroll for it); a net of another width needs `H` changed with it,
 // which `netloop.py embed` does. A mismatch fails the build, not startup.
 const _: () = assert!(
-    crate::EMBEDDED_NET_FILE.len() == NET_BYTES || crate::EMBEDDED_NET_FILE.len() == packed_i8_bytes(KB),
+    crate::EMBEDDED_NET_FILE.is_empty() || crate::EMBEDDED_NET_FILE.len() == NET_BYTES || crate::EMBEDDED_NET_FILE.len() == packed_i8_bytes(KB),
     "net/nnue.bin does not match H / KING_LAYOUT / HEAD in src/nnue.rs"
 );
 

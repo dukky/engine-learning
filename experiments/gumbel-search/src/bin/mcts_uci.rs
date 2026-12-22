@@ -12,7 +12,7 @@ use std::io::{self, BufRead, Write};
 use std::time::Instant;
 
 use chesscore_nnue::Position;
-use gumbel_search::mcnet::{McNet, McNetEvaluator};
+use gumbel_search::mcnet::{McNet, McNetEvaluator, ValueNet};
 use gumbel_search::mcts::{par, Config};
 
 /// Positions carry no NNUE state: the net does all evaluation, so moves stay cheap.
@@ -30,7 +30,9 @@ const BENCH_FENS: [&str; 6] = [
 struct Engine {
     net: Option<McNet>,
     /// MCTS_VNET: a value net for every leaf; `net` then only gives policies.
-    vnet: Option<McNet>,
+    vnet: Option<ValueNet>,
+    /// MCTS_VSHADOW: evaluated beside `vnet` and thrown away (timing only).
+    shadow: Option<ValueNet>,
     sims: u32,
     vscale: f32,
     considered: usize,
@@ -46,10 +48,11 @@ struct Engine {
 }
 
 impl Engine {
-    fn new(net: Option<McNet>, vnet: Option<McNet>) -> Engine {
+    fn new(net: Option<McNet>, vnet: Option<ValueNet>) -> Engine {
         Engine {
             net,
             vnet,
+            shadow: std::env::var("MCTS_VSHADOW").ok().map(|p| ValueNet::load(&p).expect("MCTS_VSHADOW")),
             sims: 800,
             vscale: envf("MCTS_VSCALE", 0.1),
             considered: envf("MCTS_CONSIDERED", 64.0) as usize,
@@ -66,11 +69,11 @@ impl Engine {
 
     /// Can these nets play? A net without a policy head cannot guide the
     /// search, and one without a value head needs a value net or the NNUE alone.
-    fn check(net: &McNet, vnet: Option<&McNet>, value_mode: u32) -> Result<(), String> {
+    fn check(net: &McNet, vnet: Option<&ValueNet>, value_mode: u32) -> Result<(), String> {
         if !net.has_policy {
             return Err("the net has no policy head (a value net belongs in MCTS_VNET)".into());
         }
-        if value_mode != 1 && !vnet.unwrap_or(net).has_value {
+        if value_mode != 1 && vnet.is_none() && !net.has_value {
             return Err("no value head: give a value net in MCTS_VNET, or MCTS_VALUE=1 for the NNUE alone".into());
         }
         Ok(())
@@ -123,9 +126,9 @@ impl Engine {
             early_stop: limit.1,
             ..Config::default()
         };
-        let (vnet, value_mode, qdepth) = (self.vnet.as_ref(), self.value_mode, self.qdepth);
+        let (vnet, shadow, value_mode, qdepth) = (self.vnet.as_ref(), self.shadow.as_ref(), self.value_mode, self.qdepth);
         // the one place where an evaluator is made, for the one-thread search and for every thread
-        let mk = || evaluator(net, vnet, value_mode, qdepth);
+        let mk = || evaluator(net, vnet, shadow, value_mode, qdepth);
         let t = Instant::now();
         let setup = self.setup();
         let shared = setup.threads > 1 || setup.inflight > 1 || envf("MCTS_PAR", 0.0) != 0.0;
@@ -229,7 +232,7 @@ impl Engine {
 
 /// The leaf evaluator with the options from the environment. No `..` here: a new
 /// setting that is not filled in does not compile.
-fn evaluator<'a>(net: &'a McNet, vnet: Option<&'a McNet>, value_mode: u32, qdepth: u32) -> McNetEvaluator<'a> {
+fn evaluator<'a>(net: &'a McNet, vnet: Option<&'a ValueNet>, shadow: Option<&'a ValueNet>, value_mode: u32, qdepth: u32) -> McNetEvaluator<'a> {
     let nresolve = envf("MCTS_NRESOLVE", 0.0) != 0.0;
     let mut qmode = envf("MCTS_QMODE", 0.0) as u32;
     if nresolve && qmode != 1 {
@@ -241,6 +244,7 @@ fn evaluator<'a>(net: &'a McNet, vnet: Option<&'a McNet>, value_mode: u32, qdept
     McNetEvaluator {
         net,
         vnet,
+        shadow,
         value_mode,
         qdepth,
         nnue_scale: envf("MCTS_NNUE_SCALE", 300.0),
@@ -273,7 +277,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut eng = Engine::new(
         std::env::var("MCTS_NET").ok().and_then(|p| McNet::load(p).map_err(|e| eprintln!("{e}")).ok()),
-        std::env::var("MCTS_VNET").ok().map(|p| McNet::load(p).expect("MCTS_VNET")),
+        std::env::var("MCTS_VNET").ok().map(|p| ValueNet::load(&p).expect("MCTS_VNET")),
     );
     // parity, netbench and the like take any net; playing does not
     let plays = args.len() < 2 || args[1] == "bench";
@@ -353,6 +357,15 @@ fn main() {
         v.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let q = |p: f64| v[((v.len() as f64 - 1.0) * p) as usize];
         println!("n {} p50 {:.3} p90 {:.3} p99 {:.3} p99.9 {:.3} max {:.3}", v.len(), q(0.5), q(0.9), q(0.99), q(0.999), q(1.0));
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("values") {
+        // win - loss of MCTS_VNET for each FEN on stdin (check against the trainer)
+        let v = eng.vnet.as_ref().expect("MCTS_VNET");
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            let w = v.wdl(&Position::from_fen_plain(line.trim()).expect("FEN"));
+            println!("{}|{:.5}", line.trim(), w[0] - w[2]);
+        }
         return;
     }
     if args.get(1).map(|s| s.as_str()) == Some("netbench") {
@@ -595,7 +608,7 @@ mod tests {
         let mut before = gumbel_search::mcnet::EvalCache::default();
         for (k, v) in [("MCTS_QMODE", "1"), ("MCTS_NNUE_SCALE", "200"), ("MCTS_VRESOLVE", "1"), ("MCTS_NRESOLVE", "1")] {
             std::env::set_var(k, v); // on top of the ones before
-            let mut e = Engine::new(load("p1b.mcn"), load("v1.mcn"));
+            let mut e = Engine::new(load("p1b.mcn"), load("v1.mcn").map(ValueNet::Mc));
             e.search(&pos, &[], 5000, (None, false));
             e.threads = 4;
             e.search(&pos, &[], 5000, (None, false));
@@ -617,13 +630,15 @@ mod tests {
         let nets = concat!(env!("CARGO_MANIFEST_DIR"), "/../t80-bootstrap/nets/");
         let load = |n: &str| McNet::load(format!("{nets}{n}")).unwrap();
         let (both, policy, value) = (load("r3.mcn"), load("p1.mcn"), load("v1.mcn"));
+        let as_value = ValueNet::Mc(load("v1.mcn"));
         assert!(Engine::check(&both, None, 2).is_ok());
-        assert!(Engine::check(&policy, Some(&value), 2).is_ok());
-        assert!(Engine::check(&policy, Some(&value), 0).is_ok());
+        assert!(Engine::check(&policy, Some(&as_value), 2).is_ok());
+        assert!(Engine::check(&policy, Some(&as_value), 0).is_ok());
         assert!(Engine::check(&policy, None, 1).is_ok());
         assert!(Engine::check(&policy, None, 2).is_err());
         assert!(Engine::check(&policy, None, 0).is_err());
-        assert!(Engine::check(&value, Some(&value), 2).is_err());
-        assert!(Engine::check(&policy, Some(&policy), 2).is_err());
+        assert!(Engine::check(&value, Some(&as_value), 2).is_err());
+        // A net without a value head is refused when it is loaded as one.
+        assert!(ValueNet::load(&format!("{nets}p1.mcn")).is_err());
     }
 }

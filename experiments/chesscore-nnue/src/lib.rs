@@ -14,6 +14,13 @@ pub use position::Position;
 /// Rustduck's compact 8-bit form. Its size selects the king layout.
 pub(crate) const EMBEDDED_NET_FILE: &[u8] = include_bytes!("../net/nnue.bin");
 
+/// Accumulator width per side of the embedded net.
+pub(crate) const H: usize = 1536;
+
+/// The older embedded net (c4d48286) has king buckets without material experts.
+pub(crate) const PLAIN_KING_BUCKETS: bool = EMBEDDED_NET_FILE.len() < 50_000_000;
+const _: () = assert!(!EMBEDDED_NET_FILE.is_empty(), "net/nnue.bin is empty");
+
 /// The embedded net as plain i16 bytes (tests).
 #[cfg(test)]
 pub(crate) static EMBEDDED_NET: EmbeddedNet = EmbeddedNet;

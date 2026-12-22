@@ -1,0 +1,18 @@
+[package]
+name = "own-net"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Our own value net: chesscore-nnue's inference at another width, with weights loaded at run time"
+
+[lib]
+# the tests inside nnue.rs belong to chesscore-nnue and its embedded net
+test = false
+doctest = false
+
+[features]
+# set by the package own-net-512 (../own-net-512), which compiles this source
+h512 = []
+
+[dependencies]
+chesscore = { path = "../chesscore" }

@@ -1623,6 +1623,7 @@ mod tests {
             simulations: 64,
             max_considered: 64, // consider every legal move
             seed: 7,
+            gumbel_scale: 0.0, // other moves already score ~0.99 here: noise would decide
             ..Config::default()
         };
         let report = search_one(cfg, &board, &evaluator);

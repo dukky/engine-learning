@@ -87,6 +87,41 @@ fn codes_of(p: &Position) -> Vec<u16> {
 
 /// The 32 bytes that make a T80P record "wide" (352 bytes): threat-state
 /// nibbles per square (`chesscore::threat_states`), side-to-move frame.
+fn extra(p: &Position, mode: Extra) -> Vec<u8> {
+    match mode {
+        Extra::None => Vec::new(),
+        Extra::Wide => threat_nibbles(p).to_vec(),
+        Extra::Fine => chesscore::threat_states_fine(p.board()).to_vec(),
+    }
+}
+
+/// What is appended to the 320-byte record: nothing, threat states as nibbles
+/// (32 bytes, "wide") or finer threat states, one byte per square (64 bytes, "fine").
+#[derive(Clone, Copy, PartialEq)]
+pub enum Extra {
+    None,
+    Wide,
+    Fine,
+}
+
+impl Extra {
+    pub fn parse(s: Option<&String>) -> Extra {
+        match s.map(|s| s.as_str()) {
+            Some("wide") => Extra::Wide,
+            Some("fine") => Extra::Fine,
+            None => Extra::None,
+            Some(x) => panic!("unknown record type {x}"),
+        }
+    }
+    fn size(self) -> usize {
+        match self {
+            Extra::None => 320,
+            Extra::Wide => 352,
+            Extra::Fine => 384,
+        }
+    }
+}
+
 fn threat_nibbles(p: &Position) -> [u8; 32] {
     let st = chesscore::threat_states(p.board());
     let mut o = [0u8; 32];
@@ -238,8 +273,117 @@ pub fn repack(inp: &str, dir: &str, seed: u64) {
     b.close();
 }
 
+/// The side to move is in check, and it has a capture or promotion that wins material
+/// (static exchange > 0). A position with neither is quiet.
+fn unquiet_flags(p: &Position) -> (bool, bool) {
+    let b = p.board();
+    let wins = p.legal_moves().into_iter().any(|m| {
+        let takes = b.piece_on(m.to()).is_some() || m.is_en_passant() || m.promotion().is_some();
+        // castling moves the king to an empty square or onto its own rook, never a capture
+        let own = b.piece_on(m.to()).map_or(false, |q| Some(q.color) == b.piece_on(m.from()).map(|x| x.color));
+        takes && !own && chesscore::see(b, m) > 0
+    });
+    (p.is_in_check(), wins)
+}
+
+/// One byte per record (stdin, `size` bytes each): bit 0 the side to move is in check,
+/// bit 1 it has a capture or promotion that wins material (static exchange > 0).
+pub fn unquiet(size: usize) {
+    let mut f = std::io::BufReader::with_capacity(1 << 22, std::io::stdin().lock());
+    let mut out = BufWriter::with_capacity(1 << 16, std::io::stdout().lock());
+    let mut rec = vec![0u8; size];
+    while f.read_exact(&mut rec).is_ok() {
+        let p = position(&board_of(&rec), rec[32], rec[33]).expect("position");
+        let (check, wins) = unquiet_flags(&p);
+        out.write_all(&[check as u8 | (wins as u8) << 1]).unwrap();
+    }
+}
+
+/// Material capture search from `p` with stand-pat, `depth` plies: the gain for the side to
+/// move and the line that gets it (the same moves as `material_q` of gumbel-search, no window).
+fn capture_line(p: &mut Position, depth: u32) -> (i32, Vec<chesscore::Move>) {
+    let value = |k: chesscore::PieceType| match k {
+        chesscore::PieceType::Pawn => 100,
+        chesscore::PieceType::Knight => 320,
+        chesscore::PieceType::Bishop => 330,
+        chesscore::PieceType::Rook => 500,
+        chesscore::PieceType::Queen => 900,
+        chesscore::PieceType::King => 0,
+    };
+    let mut best = (0, Vec::new());
+    if depth == 0 {
+        return best;
+    }
+    let mut caps = Vec::new();
+    p.captures_into(&mut caps);
+    // biggest gain first, ties in generation order: the engine's order, which decides
+    // between lines of equal gain
+    let mut caps: Vec<(i32, chesscore::Move)> = caps
+        .into_iter()
+        .filter_map(|mv| {
+            let victim = p.board().piece_on(mv.to()).map(|q| value(q.kind)).or(if mv.is_en_passant() { Some(100) } else { None })?;
+            (chesscore::see(p.board(), mv) >= 0).then(|| (victim + mv.promotion().map_or(0, |k| value(k) - 100), mv))
+        })
+        .collect();
+    caps.sort_by(|a, b| b.0.cmp(&a.0));
+    for (gain, mv) in caps {
+        let undo = p.make(mv);
+        let (reply, line) = capture_line(p, depth - 1);
+        p.unmake(mv, undo);
+        if gain - reply > best.0 {
+            best = (gain - reply, std::iter::once(mv).chain(line).collect());
+        }
+    }
+    best
+}
+
+/// Each record (stdin, 320 bytes) with the position at the end of its best capture line, in the
+/// frame of the side to move there. Bytes 52..54: material gain (i16, side to move at the start),
+/// 54: 1 if the other side is to move at the end, 55: captures played. The move list is dropped.
+pub fn resolve() {
+    let mut f = std::io::BufReader::with_capacity(1 << 22, std::io::stdin().lock());
+    let mut out = BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
+    let mut rec = [0u8; 320];
+    while f.read_exact(&mut rec).is_ok() {
+        let mut p = position(&board_of(&rec), rec[32], rec[33]).expect("position");
+        let (gain, line) = capture_line(&mut p, 8);
+        for &mv in &line {
+            p = p.play(mv);
+        }
+        let black = p.side_to_move() == chesscore::Color::Black;
+        let mut r = [0u8; 320];
+        for (sq, color, kind) in p.pieces() {
+            let s = if black { sq ^ 56 } else { sq } as usize;
+            let k = match kind {
+                chesscore::PieceType::Pawn => 1,
+                chesscore::PieceType::Knight => 2,
+                chesscore::PieceType::Bishop => 3,
+                chesscore::PieceType::Rook => 4,
+                chesscore::PieceType::Queen => 5,
+                chesscore::PieceType::King => 6,
+            };
+            r[s / 2] |= (k + 6 * (color != p.side_to_move()) as u8) << (4 * (s % 2));
+        }
+        // castling rights only get lost: keep those whose king and rook are still at home
+        let b = board_of(&r);
+        let old = if black { rec[32] >> 2 & 3 | (rec[32] & 3) << 2 } else { rec[32] };
+        for (i, (k, c, rook, q)) in [(4, 6, 7, 4), (4, 6, 0, 4), (60, 12, 63, 10), (60, 12, 56, 10)].into_iter().enumerate() {
+            if old >> i & 1 != 0 && b[k] == c && b[rook] == q {
+                r[32] |= 1 << i;
+            }
+        }
+        r[33] = if line.is_empty() { rec[33] } else { 0 };
+        r[36..52].copy_from_slice(&rec[36..52]);
+        r[52..54].copy_from_slice(&(gain as i16).to_le_bytes());
+        r[54] = black as u8;
+        r[55] = line.len() as u8;
+        r[56..60].copy_from_slice(&rec[56..60]);
+        out.write_all(&r).unwrap();
+    }
+}
+
 /// Add the threat bytes to the first `n` records of a T80P file (stdout).
-pub fn widen(inp: &str, n: usize) {
+pub fn widen(inp: &str, n: usize, mode: Extra) {
     let mut f = std::io::BufReader::with_capacity(1 << 22, File::open(inp).unwrap());
     let mut out = BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
     let mut rec = [0u8; 320];
@@ -249,11 +393,12 @@ pub fn widen(inp: &str, n: usize) {
         }
         let p = position(&board_of(&rec), rec[32], rec[33]).expect("position");
         out.write_all(&rec).unwrap();
-        out.write_all(&threat_nibbles(&p)).unwrap();
+        out.write_all(&extra(&p, mode)).unwrap();
     }
 }
 
-pub fn unpack(dir: &str, seed: u64, epochs: u64, wide: bool) {
+pub fn unpack(dir: &str, seed: u64, epochs: u64, mode: Extra, quiet_only: bool) {
+    let threads = std::env::var("UNPACK_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(1usize).max(1);
     let mut out = BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
     for ep in 0..epochs {
         let mut rng = Rng::new(seed + 1000 * ep);
@@ -277,12 +422,36 @@ pub fn unpack(dir: &str, seed: u64, epochs: u64, wide: bool) {
             for i in (1..offs.len()).rev() {
                 offs.swap(i, rng.below(i + 1));
             }
-            let mut rec = [0u8; 320];
-            for o in offs {
-                let o = o as usize;
-                let p = expand(&data[o + 1..o + 1 + data[o] as usize], &mut rec);
-                if out.write_all(&rec).is_err() || (wide && out.write_all(&threat_nibbles(&p)).is_err()) {
-                    return; // the reader has closed the pipe
+            // expand in parallel, write in order: the stream is the same for any thread count
+            let size = mode.size();
+            for group in offs.chunks(4096 * threads) {
+                let parts: Vec<Vec<u8>> = std::thread::scope(|s| {
+                    let work: Vec<_> = group
+                        .chunks(4096)
+                        .map(|c| {
+                            let data = &data;
+                            s.spawn(move || {
+                                let mut v = Vec::with_capacity(c.len() * size);
+                                let mut rec = [0u8; 320];
+                                for &o in c {
+                                    let o = o as usize;
+                                    let p = expand(&data[o + 1..o + 1 + data[o] as usize], &mut rec);
+                                    if quiet_only && unquiet_flags(&p) != (false, false) {
+                                        continue;
+                                    }
+                                    v.extend_from_slice(&rec);
+                                    v.extend_from_slice(&extra(&p, mode));
+                                }
+                                v
+                            })
+                        })
+                        .collect();
+                    work.into_iter().map(|h| h.join().unwrap()).collect()
+                });
+                for v in parts {
+                    if out.write_all(&v).is_err() {
+                        return; // the reader has closed the pipe
+                    }
                 }
             }
         }
@@ -321,4 +490,180 @@ pub fn packtest(inp: &str, n: usize) {
         }
     }
     println!("kept {kept} skipped {skipped}, {:.1} B/record, top move same {:.4}, max |dp| {maxdp:.4}", bytes as f64 / kept as f64, top as f64 / kept as f64);
+}
+
+/// Rustduck's 32-byte training record (`tools/nnue-trainer`) from a T80P record and its position.
+/// The mover is "white" there as here; the trainer is colour-symmetric, so nothing is lost.
+/// Score: 400 ln((1 + q) / (1 - q)), whose sigmoid(score / 400) is Lc0's expected score exactly.
+/// The trainer ignores the last four bytes: draw probability x 255, flags (1 in check, 2 a capture
+/// that wins material, 4 seven men or fewer), plies left (up to 255), rule-50 count.
+fn rec32(rec: &[u8; 320], p: &Position) -> [u8; 32] {
+    let mut r = [0u8; 32];
+    let (mut occ, mut n) = (0u64, 0);
+    for (s, &c) in board_of(rec).iter().enumerate() {
+        if c != 0 {
+            let c = c - 1; // 0..=5 ours, 6..=11 theirs, both P N B R Q K
+            occ |= 1 << s;
+            r[8 + n / 2] |= (c % 6 | (c / 6) << 3) << (4 * (n % 2));
+            n += 1;
+        }
+    }
+    r[..8].copy_from_slice(&occ.to_le_bytes());
+    let q = f32_at(rec, 44) as f64;
+    let cp = 400.0 * ((1.0 + q) / (1.0 - q)).ln();
+    r[24..26].copy_from_slice(&(cp.clamp(-32000.0, 32000.0).round() as i16).to_le_bytes());
+    r[26] = (f32_at(rec, 36) + 1.0).round() as u8; // 0 loss, 1 draw, 2 win
+    let (check, wins) = unquiet_flags(p);
+    r[28] = (f32_at(rec, 48).clamp(0.0, 1.0) * 255.0).round() as u8;
+    r[29] = check as u8 | (wins as u8) << 1 | ((n <= 7) as u8) << 2;
+    r[30] = u16_at(rec, 56).min(255) as u8;
+    r[31] = rec[33];
+    r
+}
+
+/// What went into a set of 32-byte records.
+#[derive(Default)]
+struct Census {
+    n: u64,
+    kinds: [u64; 3],
+    quiet: u64,
+    results: [u64; 3],
+    draw_sum: f64,
+}
+
+impl Census {
+    fn add(&mut self, r: &[u8; 32]) {
+        self.n += 1;
+        (0..3).for_each(|i| self.kinds[i] += (r[29] >> i & 1) as u64);
+        self.quiet += (r[29] & 3 == 0) as u64;
+        self.results[r[26] as usize] += 1;
+        self.draw_sum += r[28] as f64 / 255.0;
+    }
+    fn print(&self) {
+        let pc = |x: u64| 100.0 * x as f64 / self.n.max(1) as f64;
+        println!(
+            "{} records: in check {:.2}%, winning capture {:.2}%, quiet {:.2}%, seven men or fewer {:.2}%; loss/draw/win {:.2}/{:.2}/{:.2}%, mean draw probability {:.4}",
+            self.n, pc(self.kinds[0]), pc(self.kinds[1]), pc(self.quiet), pc(self.kinds[2]), pc(self.results[0]), pc(self.results[1]), pc(self.results[2]),
+            self.draw_sum / self.n.max(1) as f64
+        );
+    }
+}
+
+/// `own32 SETS OUT SEED THREADS [CHECKS]`: all packed records as one shuffled file of 32-byte
+/// records, every kind of position kept; positions in check CHECKS times (default 1). Written to
+/// OUT.part and renamed when whole, so an interrupted run never looks finished.
+pub fn own32(dir: &str, out: &str, seed: u64, threads: usize, checks: usize) {
+    let part = format!("{out}.part");
+    let mut f = BufWriter::with_capacity(1 << 22, File::create(&part).unwrap());
+    let (mut rng, mut census) = (Rng::new(seed), Census::default());
+    for k in 0..NB {
+        let mut data = Vec::new();
+        for d in dir.split(',') {
+            File::open(format!("{d}/{k:02}.pk")).unwrap().read_to_end(&mut data).unwrap();
+        }
+        let (mut offs, mut o) = (Vec::new(), 0);
+        while o < data.len() {
+            offs.push(o);
+            o += 1 + data[o] as usize;
+        }
+        assert_eq!(o, data.len(), "bucket {k}: a cut record");
+        // records of one game sit in random buckets already; within a bucket the order is that of the games
+        let mut recs: Vec<[u8; 32]> = std::thread::scope(|s| {
+            let work: Vec<_> = offs
+                .chunks(offs.len().div_ceil(threads).max(1))
+                .map(|c| {
+                    let data = &data;
+                    s.spawn(move || {
+                        let (mut v, mut rec) = (Vec::with_capacity(c.len()), [0u8; 320]);
+                        for &o in c {
+                            let p = expand(&data[o + 1..o + 1 + data[o] as usize], &mut rec);
+                            let r = rec32(&rec, &p);
+                            v.extend(std::iter::repeat(r).take(if r[29] & 1 != 0 { checks } else { 1 }));
+                        }
+                        v
+                    })
+                })
+                .collect();
+            work.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        });
+        for i in (1..recs.len()).rev() {
+            recs.swap(i, rng.below(i + 1));
+        }
+        for r in &recs {
+            census.add(r);
+            f.write_all(r).unwrap();
+        }
+    }
+    f.flush().unwrap();
+    drop(f);
+    std::fs::rename(&part, out).unwrap();
+    census.print();
+}
+
+/// `val32 FILE SIZE OUT`: the same from a file of T80P records of SIZE bytes (320, 352 or 384), in order.
+pub fn val32(inp: &str, size: usize, out: &str) {
+    let data = std::fs::read(inp).unwrap();
+    assert!(size >= 320 && data.len() % size == 0);
+    let (mut v, mut census) = (Vec::with_capacity(data.len() / size * 32), Census::default());
+    for c in data.chunks_exact(size) {
+        let rec: &[u8; 320] = c[..320].try_into().unwrap();
+        let p = position(&board_of(rec), rec[32], rec[33]).expect("position");
+        let r = rec32(rec, &p);
+        census.add(&r);
+        v.extend_from_slice(&r);
+    }
+    std::fs::write(out, v).unwrap();
+    census.print();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A T80P record without moves.
+    fn t80p(fen: &str, result: f32, q: f32, d: f32) -> [u8; 320] {
+        let p = Position::from_fen(fen).unwrap();
+        let mut r = [0u8; 320];
+        for (sq, color, kind) in p.pieces() {
+            let k = 1 + chesscore::position::kind_index(kind) as u8 + 6 * (color == chesscore::Color::Black) as u8;
+            r[sq as usize / 2] |= k << (4 * (sq % 2));
+        }
+        r[33] = p.halfmove_clock() as u8;
+        for (k, v) in [result, 1.0 - result.abs(), q, d].iter().enumerate() {
+            r[36 + 4 * k..40 + 4 * k].copy_from_slice(&v.to_le_bytes());
+        }
+        r[56..58].copy_from_slice(&300u16.to_le_bytes());
+        r
+    }
+
+    #[test]
+    fn rec32_fields() {
+        // fen, result, q, draw -> result byte, flags
+        for (fen, res, q, d, want, flags) in [
+            ("4k3/8/8/8/8/8/4q3/4K3 w - - 3 9", -1.0, -0.9, 0.05, 0, 7),
+            ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1", 0.0, 0.1, 0.7, 1, 0),
+            ("rnb1kbnr/pppp1ppp/8/4q3/8/5N2/PPPP1PPP/RNBQKB1R w - - 12 5", 1.0, 0.8, 0.1, 2, 3),
+            ("4k3/8/8/3p4/8/8/8/3QK3 w - - 7 1", 1.0, 1.0, 0.0, 2, 6),
+        ] {
+            let rec = t80p(fen, res, q, d);
+            let p = Position::from_fen(fen).unwrap();
+            let r = rec32(&rec, &p);
+            // the board, read back as the trainer does: piece = black << 3 | pnbrqk
+            let occ = u64::from_le_bytes(r[..8].try_into().unwrap());
+            let (mut n, mut left) = (0, occ);
+            while left != 0 {
+                let sq = left.trailing_zeros() as u8;
+                left &= left - 1;
+                let c = r[8 + n / 2] >> (4 * (n % 2)) & 15;
+                let (_, color, kind) = p.pieces().find(|x| x.0 == sq).expect("a piece there");
+                assert_eq!(c, (color as u8) << 3 | chesscore::position::kind_index(kind) as u8);
+                n += 1;
+            }
+            assert_eq!(n, p.pieces().count());
+            let e = 1.0 / (1.0 + (-(i16::from_le_bytes([r[24], r[25]]) as f64) / 400.0).exp());
+            assert!((e - (1.0 + q as f64) / 2.0).abs() < 1e-3, "{fen}: {e}");
+            assert_eq!((r[26], r[27], r[29], r[30], r[31]), (want, 0, flags, 255, p.halfmove_clock() as u8), "{fen}");
+            assert_eq!(r[28], (d * 255.0).round() as u8);
+        }
+    }
 }
