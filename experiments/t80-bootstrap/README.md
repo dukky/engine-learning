@@ -33,7 +33,7 @@ and 7, `MATCHES.md`), the policy net with 18 threat states (`arms.sh policy-18`,
 
 Parked, one line each on how to resume (branches of this repository):
 
-- **Tactical probe** (`mcts-probe`, 16cde6b, `MCTS_PROBE`): a small alpha-beta beside the tree; on 32 positions from lost
+- **Tactical probe** (`mcts-probe`, 9c5a12b, `MCTS_PROBE`; `MCTS_PROBEEVAL` picks its evaluation): a small alpha-beta beside the tree; on 32 positions from lost
   games 3 -> 14 good moves, ~12% of the time. Resume: 1,000 ordinary positions at equal time, on top of `MCTS_VRESOLVE`; then review, then 1,200 games.
 - **Mate in one at expansion** (`mcts-search`, `MCTS_MATE1`): correct on 18,400 hits and 19,558 non-hits. Resume: measure its cost on the
   desktop; take it if under 1%.
@@ -42,7 +42,7 @@ Parked, one line each on how to resume (branches of this repository):
   evaluation gets much more expensive.
 - **Exploration by value spread or visits** (`MCTS_VSPREAD`, `MCTS_CGROW`, `MCTS_BEST`, `MCTS_LCB`): built, never tested. Resume: at 40,000 simulations
   or real time, one switch per question.
-- **GPU search** (`mcts-gpu`): with today's nets about 1.3x the simulations on Metal against a batching cost of about the same size; the CPU half is the
+- **GPU search** (`mcts-gpu`, branch to be pushed): with today's nets about 1.3x the simulations on Metal against a batching cost of about the same size; the CPU half is the
   limit. Resume only with a policy net 10x larger or more (4096/1024 ran at 153k positions/s).
 - **Multi-threaded search** (`mcts-threads`, `par.rs`): shared tree with virtual loss, one thread unchanged. Resume: equal total simulations for 1, 2, 4 and
   6 threads, then speed, then timed games.
