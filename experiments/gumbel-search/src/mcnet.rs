@@ -511,10 +511,10 @@ fn dump_leaf(board: &Board, netv: f32, cp: i32, wdl: &[f32; 3]) {
     });
 }
 
-/// Weight of the net value in the mixed value (MCTS_VMIX, default 0.5).
+/// Weight of the net value in the mixed value (MCTS_VMIX, default 0.35).
 fn vmix() -> f32 {
     static W: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *W.get_or_init(|| std::env::var("MCTS_VMIX").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5))
+    *W.get_or_init(|| std::env::var("MCTS_VMIX").ok().and_then(|v| v.parse().ok()).unwrap_or(0.35))
 }
 
 /// Policy logit bonus for checking moves (MCTS_CHECKBONUS, default 1: +38 Elo vs v1 on CI, 0.260 vs 0.220 over 200 games each): the
