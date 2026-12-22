@@ -1,4 +1,5 @@
 use super::*;
+use crate::fill::pawn_attacks;
 
 #[cfg(test)]
 pub(crate) fn generate_pseudo_moves(board: &Board, captures_only: bool, moves: &mut Vec<Move>) {
@@ -193,34 +194,17 @@ pub(crate) fn generate_pseudo_moves(board: &Board, captures_only: bool, moves: &
 /// Upper bound on the legal moves of a position (218 is the known maximum).
 const MAX_LEGAL_MOVES: usize = 256;
 
-/// Capacity the generator reserves in its output buffer (moves plus the
-/// vector writers' scratch slots); buffers created at this size never grow.
-pub(crate) const MOVE_BUF_CAPACITY: usize = MAX_LEGAL_MOVES + crate::emit::MAX_EMIT_SLACK;
-
-/// Piece destination sets (knights, sliders) also go through the vector writer
-/// with AVX-512; the NEON table writer loses on sparse sets over many ranks.
-const SIMD_PIECE_SETS: bool = cfg!(target_arch = "x86_64");
-
-/// Sets with fewer moves than this use the scalar loop (3 measured worse
-/// than 1 with the NEON writer).
-const SIMD_MIN_MOVES: usize = 1;
-
-/// Move writers: the scalar bit loop, AVX-512 compress, or the NEON table.
-pub(crate) const EMIT_SCALAR: u8 = 0;
-pub(crate) const EMIT_AVX512: u8 = 1;
-pub(crate) const EMIT_NEON: u8 = 2;
-
 /// A list of legal moves on the stack: no allocation and no initialisation.
 pub struct MoveList {
     len: usize,
-    buf: [std::mem::MaybeUninit<Move>; MOVE_BUF_CAPACITY],
+    buf: [std::mem::MaybeUninit<Move>; MAX_LEGAL_MOVES],
 }
 
 impl MoveList {
     #[inline(always)]
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
-        MoveList { len: 0, buf: [const { std::mem::MaybeUninit::uninit() }; MOVE_BUF_CAPACITY] }
+        MoveList { len: 0, buf: [const { std::mem::MaybeUninit::uninit() }; MAX_LEGAL_MOVES] }
     }
 }
 
@@ -234,189 +218,90 @@ impl std::ops::Deref for MoveList {
     }
 }
 
-/// Append-only writer into a `MoveList`'s buffer, without
-/// the per-push capacity check; the generator commits the length at the end.
-/// `V` picks the kernel that writes whole destination sets (`emit`).
-struct MoveSink<const V: u8> {
-    ptr: *mut Move,
-    len: usize,
-}
-
-impl<const V: u8> MoveSink<V> {
+impl MoveList {
     #[inline(always)]
     fn push(&mut self, mv: Move) {
-        assert!(self.len < MAX_LEGAL_MOVES);
-        // SAFETY: the buffer has capacity for MAX_LEGAL_MOVES moves slots and len < MAX_LEGAL_MOVES.
-        unsafe { self.ptr.add(self.len).write(mv) };
+        self.buf[self.len].write(mv);
         self.len += 1;
     }
 
-    /// One move per square of `targets`: `base + (sq << 6)`, plus `sq` when
-    /// `with_sq` (see `emit.rs`). Every value written has bit 15 set, as
-    /// `Move` requires: `base` carries it and the additions never carry
-    /// out of the low 15 bits for squares in `targets`.
-    ///
-    /// `dense` marks sets whose squares tend to share ranks (pawn moves):
-    /// the vector writers are used for those only, unless every set is
-    /// routed to them (`SIMD_PIECE_SETS`).
+    /// One move from `from` to each square of `targets`, in square order.
     #[inline(always)]
-    fn emit(&mut self, targets: u64, base: u16, with_sq: bool, dense: bool) {
-        let count = targets.count_ones() as usize;
-        let v = if (dense || SIMD_PIECE_SETS) && count >= SIMD_MIN_MOVES { V } else { EMIT_SCALAR };
-        let end = self.len + count;
-        assert!(end <= MAX_LEGAL_MOVES);
-        // `Move` is `repr(transparent)` over `NonZeroU16`, so its slots are u16s.
-        // SAFETY: the buffer has MAX_LEGAL_MOVES + MAX_EMIT_SLACK slots and
-        // end <= MAX_LEGAL_MOVES, so every kernel's writes (at most
-        // count + MAX_EMIT_SLACK slots from `len`) stay in the reservation.
-        // Slots past `end` hold scratch values and are never read as moves.
-        let dst = unsafe { self.ptr.add(self.len) } as *mut u16;
-        match v {
-            #[cfg(target_arch = "x86_64")]
-            // SAFETY: V == EMIT_AVX512 only in builds with the features enabled, and
-            // in tests after `emit::avx512::available()` returned true.
-            EMIT_AVX512 => unsafe {
-                crate::emit::avx512::write(dst, targets, base, with_sq);
-            },
-            #[cfg(target_arch = "aarch64")]
-            // SAFETY: as above; NEON needs no runtime check on aarch64.
-            EMIT_NEON => unsafe {
-                crate::emit::neon::write(dst, targets, base, with_sq);
-            },
-            // SAFETY: as above.
-            _ => unsafe {
-                crate::emit::write_scalar(dst, targets, base, with_sq);
-            },
+    fn push_all(&mut self, from: u8, mut targets: u64) {
+        while targets != 0 {
+            let to = targets.trailing_zeros() as u8;
+            targets &= targets - 1;
+            self.push(Move::new(from, to, None, false, false));
         }
-        self.len = end;
     }
-}
 
-use crate::fill::{NOT_A_FILE, NOT_H_FILE};
-
-/// Push one move from `from` to each square of `targets`.
-#[inline(always)]
-fn emit_from<const V: u8>(sink: &mut MoveSink<V>, from: u8, targets: u64) {
-    sink.emit(targets, 0x8000 | from as u16, false, false);
-}
-
-/// Push one move per square of `targets`, the origin being `to - delta`
-/// (`delta` is the signed square offset of the move), with move-kind bits
-/// `kind` (0 = normal, 1..4 = N/B/R/Q promotion).
-#[inline(always)]
-fn emit_shifted<const V: u8>(sink: &mut MoveSink<V>, targets: u64, delta: i32, kind: u16) {
-    sink.emit(targets, (0x8000u16 | (kind << 12)).wrapping_sub(delta as u16), true, true);
-}
-
-/// All four promotions (queen first, as `push_promos`) per target square.
-#[inline(always)]
-fn emit_promos<const V: u8>(sink: &mut MoveSink<V>, mut targets: u64, delta: i32) {
-    while targets != 0 {
-        let to = targets.trailing_zeros();
-        targets &= targets - 1;
-        let base = 0x8000 | (to as i32 - delta) as u16 | ((to as u16) << 6);
-        for kind in [4u16, 3, 2, 1] {
-            sink.push(Move::from_raw(base | (kind << 12)));
+    #[inline(always)]
+    fn push_promotions(&mut self, from: u8, to: u8) {
+        for kind in [PieceType::Queen, PieceType::Rook, PieceType::Bishop, PieceType::Knight] {
+            self.push(Move::new(from, to, Some(kind), false, false));
         }
     }
 }
 
-/// Set-wise legal pawn moves. Unpinned pawns only need the check-evasion
-/// mask, which applies to whole destination sets; pinned pawns (rare) keep
-/// the per-pawn path with their pin ray. En passant moves come from
-/// `Board::ep_legal_sources`.
+/// Legal pawn moves, pawn by pawn in square order: push, double push,
+/// captures, en passant.
 #[inline(always)]
-fn gen_pawns_setwise<const V: u8>(
-    board: &Board,
-    captures_only: bool,
-    st: &LegalState,
-    non_king: bool,
-    sink: &mut MoveSink<V>,
-) {
+fn gen_pawns(board: &Board, captures_only: bool, st: &LegalState, moves: &mut MoveList) {
     use crate::bitboard::PAWN_ATTACKERS;
 
-    let white = board.side_to_move == Color::White;
-    let c = color_index(board.side_to_move);
-    let bb = &board.view();
-    let them = bb.occ[1 - c];
-    let empty = !(bb.occ[c] | them);
-    let pawns = bb.pieces[c][0];
+    let us = board.side_to_move;
+    let white = us == Color::White;
+    let them = board.occ[us.opposite() as usize];
+    let empty = !board.occ_all();
+    let promo_rank = if white { 0xffu64 << 48 } else { 0xffu64 << 8 };
+    let third_rank = if white { 0xffu64 << 16 } else { 0xffu64 << 40 };
+    let forward = |b: u64| if white { b << 8 } else { b >> 8 };
+    let en_passant = board.ep_legal_sources();
 
-    if non_king {
-        let ev = st.evasion_mask;
-        let (promo_rank, third_rank) = if white {
-            (0xffu64 << 48, 0xffu64 << 16)
-        } else {
-            (0xffu64 << 8, 0xffu64 << 40)
-        };
-        // Square offsets: forward one rank, and the captures toward the a-file
-        // (west) and h-file (east).
-        let (fwd, west, east) = if white { (8, 7, 9) } else { (-8, -9, -7) };
-        let shift = |b: u64, d: i32| if d > 0 { b << d } else { b >> -d };
-
-        let free = pawns & !st.pinned;
-        let normal = free & !promo_rank;
-        let promo = free & promo_rank;
-
-        if !captures_only {
-            let single = shift(normal, fwd) & empty;
-            let double = shift(single & third_rank, fwd) & empty & ev;
-            emit_shifted(sink, single & ev, fwd, 0);
-            emit_shifted(sink, double, 2 * fwd, 0);
-        }
-        emit_shifted(sink, shift(normal & NOT_A_FILE, west) & them & ev, west, 0);
-        emit_shifted(sink, shift(normal & NOT_H_FILE, east) & them & ev, east, 0);
-
-        if promo != 0 {
-            let push = shift(promo, fwd) & empty & ev;
-            if captures_only {
-                // Quiescence set: quiet queen promotions only.
-                emit_shifted(sink, push, fwd, 4);
-            } else {
-                emit_promos(sink, push, fwd);
-            }
-            emit_promos(sink, shift(promo & NOT_A_FILE, west) & them & ev, west);
-            emit_promos(sink, shift(promo & NOT_H_FILE, east) & them & ev, east);
-        }
-
-        // Pinned pawns: destinations limited to the pin ray (and evasions).
-        let mut pinned = pawns & st.pinned;
-        while pinned != 0 {
-            let sq = pinned.trailing_zeros() as u8;
-            pinned &= pinned - 1;
-            let bit = 1u64 << sq;
-            let allowed = st.allowed(sq);
-            let is_promo = bit & promo_rank != 0;
-            let one = shift(bit, fwd) & empty;
-            if !captures_only {
-                if is_promo {
-                    emit_promos(sink, one & allowed, fwd);
-                } else {
-                    emit_shifted(sink, one & allowed, fwd, 0);
-                    let two = shift(one & third_rank, fwd) & empty & allowed;
-                    emit_shifted(sink, two, 2 * fwd, 0);
-                }
-            } else if is_promo {
-                emit_shifted(sink, one & allowed, fwd, 4);
-            }
-            let caps = PAWN_ATTACKERS[1 - c][sq as usize] & them & allowed;
-            for (d, files) in [(west, NOT_A_FILE), (east, NOT_H_FILE)] {
-                let t = shift(bit & files, d) & caps;
-                if is_promo {
-                    emit_promos(sink, t, d);
-                } else {
-                    emit_shifted(sink, t, d, 0);
-                }
-            }
-        }
+    let mut pawns = board.kinds[0] & board.occ[us as usize];
+    if captures_only {
+        // pawns with something to capture, on the last rank before promotion, or taking en passant
+        pawns &= pawn_attacks(them, us.opposite()) | promo_rank | en_passant;
     }
-
-    if let Some(ep) = board.en_passant() {
-        let mut from = board.ep_legal_sources();
-        while from != 0 {
-            let sq = from.trailing_zeros() as u8;
-            from &= from - 1;
-            sink.push(Move::new(sq, ep, None, true, false));
+    while pawns != 0 {
+        let sq = pawns.trailing_zeros() as u8;
+        let bit = 1u64 << sq;
+        pawns &= pawns - 1;
+        // Double check: only the king moves (and en passant, tested on its own).
+        let allowed = if st.check_count < 2 { st.allowed(sq) } else { 0 };
+        let one = forward(bit) & empty;
+        let captures = PAWN_ATTACKERS[us.opposite() as usize][sq as usize] & them & allowed;
+        if bit & promo_rank != 0 {
+            if one & allowed != 0 {
+                let to = one.trailing_zeros() as u8;
+                if captures_only {
+                    // Quiescence set: a quiet promotion to a queen only.
+                    moves.push(Move::new(sq, to, Some(PieceType::Queen), false, false));
+                } else {
+                    moves.push_promotions(sq, to);
+                }
+            }
+            let mut targets = captures;
+            while targets != 0 {
+                moves.push_promotions(sq, targets.trailing_zeros() as u8);
+                targets &= targets - 1;
+            }
+        } else {
+            if !captures_only {
+                let two = forward(one & third_rank) & empty;
+                let ahead = (one | two) & allowed;
+                // the single push first: the lower square for White only
+                if white {
+                    moves.push_all(sq, ahead);
+                } else {
+                    moves.push_all(sq, ahead & one);
+                    moves.push_all(sq, ahead & two);
+                }
+            }
+            moves.push_all(sq, captures);
+        }
+        if en_passant & bit != 0 {
+            moves.push(Move::new(sq, board.ep, None, true, false));
         }
     }
 }
@@ -426,7 +311,7 @@ fn gen_pawns_setwise<const V: u8>(
 /// uses the same map (a slider reaching a transit square through the king's
 /// square would also attack the king, which is not in check).
 #[inline(always)]
-fn gen_king_moves<const V: u8>(board: &Board, captures_only: bool, st: &LegalState, target_mask: u64, sink: &mut MoveSink<V>) {
+fn gen_king_moves(board: &Board, captures_only: bool, st: &LegalState, target_mask: u64, moves: &mut MoveList) {
     use crate::bitboard::KING_ATTACKS;
 
     let us = board.side_to_move;
@@ -444,38 +329,27 @@ fn gen_king_moves<const V: u8>(board: &Board, captures_only: bool, st: &LegalSta
     }
     let occ = board.occ_all();
     let danger = crate::fill::attack_map(board, us.opposite(), occ & !kings);
-    emit_from(sink, sq, targets & !danger);
+    moves.push_all(sq, targets & !danger);
     if castling {
         let rook = board.kinds[3] & own;
         let clear = |b: u64| occ & (b << base) == 0;
         let safe = |b: u64| danger & (b << base) == 0;
         if rights & 1 != 0 && rook & (0x80 << base) != 0 && clear(0x60) && safe(0x60) {
-            sink.push(Move::new(sq, base + 6, None, false, true));
+            moves.push(Move::new(sq, base + 6, None, false, true));
         }
         if rights & 2 != 0 && rook & (1 << base) != 0 && clear(0x0e) && safe(0x0c) {
-            sink.push(Move::new(sq, base + 2, None, false, true));
+            moves.push(Move::new(sq, base + 2, None, false, true));
         }
     }
 }
 
-/// Legal move generation: the same moves as `generate_pseudo_moves` followed
-/// by the legality filter (pawn moves come in a different order), with the
-/// check and pin masks applied per piece instead of per move.
+/// Legal move generation: exactly the list of `generate_pseudo_moves` (tests)
+/// followed by the legality filter, in the same order, with the check and pin
+/// masks applied per piece instead of per move. Ties in the search (equal
+/// priors, equal captures) and the root noise depend on this order.
 #[inline]
 pub(crate) fn generate(board: &Board, captures_only: bool, moves: &mut MoveList) {
-    let st = board.legal_state(board.side_to_move);
-    #[cfg(all(
-        target_arch = "x86_64",
-        target_feature = "avx512f",
-        target_feature = "avx512bw",
-        target_feature = "avx512vbmi2",
-        not(feature = "scalar")
-    ))]
-    return generate_with::<EMIT_AVX512>(board, captures_only, &st, moves);
-    #[cfg(all(target_arch = "aarch64", not(feature = "scalar")))]
-    return generate_with::<EMIT_NEON>(board, captures_only, &st, moves);
-    #[allow(unreachable_code)]
-    generate_with::<EMIT_SCALAR>(board, captures_only, &st, moves)
+    generate_with(board, captures_only, &board.legal_state(board.side_to_move), moves)
 }
 
 /// Whether the side to move has a legal move: false is mate or stalemate.
@@ -493,58 +367,48 @@ pub(crate) fn has_legal_move(board: &Board) -> bool {
         }
     }
     let mut list = MoveList::new();
-    generate_with::<EMIT_SCALAR>(board, false, &st, &mut list);
+    generate_with(board, false, &st, &mut list);
     !list.is_empty()
 }
 
-/// The generator with move writer `V` (`EMIT_*`).
 #[inline(always)]
-pub(crate) fn generate_with<const V: u8>(board: &Board, captures_only: bool, st: &LegalState, moves: &mut MoveList) {
+fn generate_with(board: &Board, captures_only: bool, st: &LegalState, moves: &mut MoveList) {
     use crate::bitboard::{bishop_attacks, rook_attacks, KNIGHT_ATTACKS};
 
-    let mut sink = MoveSink::<V> { ptr: moves.buf.as_mut_ptr() as *mut Move, len: 0 };
+    moves.len = 0;
+    let own = board.occ[board.side_to_move as usize];
+    let occ = board.occ_all();
+    let target_mask = if captures_only { occ & !own } else { !own };
 
-    let c = color_index(board.side_to_move);
-    let bb = &board.view();
-    let own = bb.occ[c];
-    let them = bb.occ[1 - c];
-    let occ = own | them;
-    let target_mask = if captures_only { them } else { !own };
+    gen_pawns(board, captures_only, st, moves);
 
-    // Double check: only king moves (and en passant, tested on its own) can be legal.
-    let non_king = st.check_count < 2;
-
-    gen_pawns_setwise(board, captures_only, st, non_king, &mut sink);
-
-    if non_king {
+    // Double check: only the king moves.
+    if st.check_count < 2 {
         // A pinned knight never has a legal move.
-        let mut knights = bb.pieces[c][1] & !st.pinned;
+        let mut knights = board.kinds[1] & own & !st.pinned;
         while knights != 0 {
             let sq = knights.trailing_zeros() as u8;
             knights &= knights - 1;
-            emit_from(&mut sink, sq, KNIGHT_ATTACKS[sq as usize] & target_mask & st.evasion_mask);
+            moves.push_all(sq, KNIGHT_ATTACKS[sq as usize] & target_mask & st.evasion_mask);
         }
-
-        let p = &bb.pieces[c];
-        let mut sliders = p[2] | p[3] | p[4];
-        while sliders != 0 {
-            let sq = sliders.trailing_zeros() as u8;
-            let bit = sliders & sliders.wrapping_neg();
-            sliders &= sliders - 1;
-            let mut attacks = 0;
-            if bit & (p[2] | p[4]) != 0 {
-                attacks |= bishop_attacks(sq as usize, occ);
+        for kind in 2..5 {
+            let mut sliders = board.kinds[kind] & own;
+            while sliders != 0 {
+                let sq = sliders.trailing_zeros() as u8;
+                sliders &= sliders - 1;
+                let mut attacks = 0;
+                if kind != 3 {
+                    attacks |= bishop_attacks(sq as usize, occ);
+                }
+                if kind != 2 {
+                    attacks |= rook_attacks(sq as usize, occ);
+                }
+                moves.push_all(sq, attacks & target_mask & st.allowed(sq));
             }
-            if bit & (p[3] | p[4]) != 0 {
-                attacks |= rook_attacks(sq as usize, occ);
-            }
-            emit_from(&mut sink, sq, attacks & target_mask & st.allowed(sq));
         }
     }
 
-    gen_king_moves(board, captures_only, st, target_mask, &mut sink);
-    // The sink wrote `sink.len` moves from the start of the buffer.
-    moves.len = sink.len;
+    gen_king_moves(board, captures_only, st, target_mask, moves);
 }
 
 /// Squares attacked by `piece` standing on `sq`, given occupancy `occ`.
@@ -568,13 +432,14 @@ pub(crate) fn piece_attacks(sq: u8, piece: Piece, occ: u64) -> u64 {
 }
 
 /// Squares attacked by one side, accumulated by attacker value: `pawn` holds
-/// pawn attacks, `minor` adds knights and bishops, `rook` adds rooks, `all`
-/// adds queens and the king.
+/// pawn attacks, `minor` adds knights and bishops, `rook` adds rooks, `queen`
+/// adds queens, `all` adds the king.
 #[derive(Copy, Clone, Default)]
 pub(crate) struct ThreatMaps {
     pub(crate) pawn: u64,
     pub(crate) minor: u64,
     pub(crate) rook: u64,
+    pub(crate) queen: u64,
     pub(crate) all: u64,
 }
 
@@ -588,8 +453,8 @@ pub(crate) fn threat_maps(board: &Board, by: Color) -> ThreatMaps {
     let minor = pawn | crate::fill::knight_attacks(p[1]) | bishops;
     let rook = minor | rooks;
     let king = if p[5] != 0 { crate::bitboard::KING_ATTACKS[p[5].trailing_zeros() as usize] } else { 0 };
-    let all = rook | king | crate::fill::slider_map(p[4], p[4], occ);
-    ThreatMaps { pawn, minor, rook, all }
+    let queen = rook | crate::fill::slider_map(p[4], p[4], occ);
+    ThreatMaps { pawn, minor, rook, queen, all: queen | king }
 }
 
 /// Per-node data for a gives-check test without make_move (side to move =
@@ -800,10 +665,14 @@ mod tests {
                 piece_codes(&board, true, &mut with);
                 piece_codes(&board, false, &mut without);
                 let states = threat_states(&board);
+                let mut with_fine = [0u8; 64];
+                piece_codes_fine(&board, &mut with_fine);
+                let fine = threat_states_fine(&board);
                 for sq in 0..64u8 {
                     let at = (sq ^ flip) as usize;
                     let Some(p) = board.piece_on(sq) else {
                         assert_eq!((with[at], without[at], states[sq as usize]), (0, 0, 0));
+                        assert_eq!((with_fine[at], fine[sq as usize]), (0, 0));
                         continue;
                     };
                     // attackers of the square, worth less than the piece standing there
@@ -821,6 +690,35 @@ mod tests {
                         + 3 * is_square_attacked(&board, sq, p.color) as u8;
                     let piece = 1 + 6 * (p.color != us) as u8 + p.kind as u8;
                     assert_eq!(states[sq as usize], state);
+                    // the finer state, by class of the cheapest attacker and defender
+                    let class = |k: PieceType| [1, 2, 2, 3, 4, 5][k as usize];
+                    let cheapest = |by: Color| {
+                        (0..64u8)
+                            .filter_map(|a| board.piece_on(a).map(|q| (a, q)))
+                            .filter(|&(a, q)| q.color == by && piece_attacks(a, q, board.occ_all()) >> sq & 1 == 1)
+                            .map(|(_, q)| class(q.kind))
+                            .min()
+                            .unwrap_or(0)
+                    };
+                    let (att, def) = (cheapest(p.color.opposite()), cheapest(p.color).min(2));
+                    // pinned: without the piece, a slider would attack its king
+                    let king = board.king_square(p.color).unwrap();
+                    let pinned = p.kind != PieceType::King && {
+                        let without = board.occ_all() & !(1u64 << sq);
+                        (0..64u8).any(|a| {
+                            board.piece_on(a).is_some_and(|q| {
+                                q.color != p.color
+                                    && matches!(q.kind, PieceType::Bishop | PieceType::Rook | PieceType::Queen)
+                                    && piece_attacks(a, q, without) >> king & 1 == 1
+                                    && piece_attacks(a, q, board.occ_all()) >> king & 1 == 0
+                            })
+                        })
+                    };
+                    assert_eq!(fine[sq as usize], att + 6 * def + 18 * pinned as u8);
+                    assert_eq!(with_fine[at], piece + 12 * (att + 6 * def));
+                    // the coarse state follows from the fine one
+                    let lesser_up_to = [0, 1, 1, 2, 3, 0][p.kind as usize];
+                    assert_eq!(state, (att > 0) as u8 + (att > 0 && att <= lesser_up_to) as u8 + 3 * (def > 0) as u8);
                     assert_eq!(without[at], piece);
                     assert_eq!(with[at], piece + 12 * state);
                 }
@@ -835,8 +733,8 @@ mod tests {
         }
     }
 
-    /// The fused generator must produce exactly the move set of the
-    /// pseudo-legal generator plus the reference legality filter, for both
+    /// The fused generator must produce exactly the move list of the
+    /// pseudo-legal generator plus the reference legality filter, in order, for both
     /// move sets, along random games from positions rich in pins, checks,
     /// promotions and en passant.
     #[test]
@@ -862,11 +760,7 @@ mod tests {
                     for captures_only in [false, true] {
                         board.generate_legal_moves(captures_only, &mut fast);
                         board.generate_legal_moves_reference(captures_only, &mut slow);
-                        let mut a: Vec<u16> = fast.iter().map(|m| m.raw()).collect();
-                        let mut b: Vec<u16> = slow.iter().map(|m| m.raw()).collect();
-                        a.sort_unstable();
-                        b.sort_unstable();
-                        assert_eq!(a, b, "captures_only={captures_only} in a line from {fen}");
+                        assert_eq!(fast, slow, "captures_only={captures_only} in a line from {fen}");
                     }
                     positions += 1;
                     board.generate_legal_moves(false, &mut fast);
@@ -888,57 +782,6 @@ mod tests {
             }
         }
         assert!(positions > 10_000, "{positions}");
-    }
-
-    /// Every vector move writer available on this machine must produce the
-    /// scalar writer's moves in the same order, for both move sets.
-    #[test]
-    fn simd_writers_match_scalar() {
-        let fens = [
-            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
-            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
-            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
-            "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1",
-            "R6R/3Q4/1Q4Q1/4Q3/2Q4Q/Q4Q2/pp1Q4/kBNN1KB1 w - - 0 1",
-            "r3k2r/1P4P1/8/2pPp3/8/8/1p4p1/R3K2R w KQkq e6 0 1",
-        ];
-        let mut writers: Vec<(&str, fn(&Board, bool, &LegalState, &mut MoveList))> =
-            vec![("scalar", generate_with::<EMIT_SCALAR>)];
-        #[cfg(target_arch = "aarch64")]
-        writers.push(("neon", generate_with::<EMIT_NEON>));
-        #[cfg(target_arch = "x86_64")]
-        if crate::emit::avx512::available() {
-            writers.push(("avx512", generate_with::<EMIT_AVX512>));
-        }
-        eprintln!("move writers tested: {:?}", writers.iter().map(|w| w.0).collect::<Vec<_>>());
-        let mut rng = 0x0bad_5eed_1234_5678u64;
-        let (mut want, mut got) = (MoveList::new(), MoveList::new());
-        let mut max_moves = 0;
-        for fen in fens {
-            for _ in 0..40 {
-                let mut board = Board::new();
-                board.set_fen(fen);
-                for _ in 0..80 {
-                    let st = board.legal_state(board.side_to_move);
-                    for captures_only in [false, true] {
-                        generate_with::<EMIT_SCALAR>(&board, captures_only, &st, &mut want);
-                        max_moves = max_moves.max(want.len());
-                        for (name, f) in &writers {
-                            f(&board, captures_only, &st, &mut got);
-                            assert_eq!(want[..], got[..], "{name} captures_only={captures_only} in a line from {fen}");
-                        }
-                    }
-                    generate(&board, false, &mut want);
-                    if want.is_empty() {
-                        break;
-                    }
-                    let r = crate::tt::splitmix64(&mut rng);
-                    let mv = want[(r >> 8) as usize % want.len()];
-                    board.make_move(mv);
-                }
-            }
-        }
-        assert!(max_moves >= 100, "{max_moves}");
     }
 
     #[test]
@@ -1101,9 +944,54 @@ pub fn piece_codes(board: &Board, threats: bool, out: &mut [u8; 64]) {
     write_planes(&planes, out);
 }
 
+/// Finer threat state of every occupied square, 0..36:
+/// cheapest attacker (0 none, 1 pawn, 2 minor, 3 rook, 4 queen, 5 king only)
+/// + 6 * cheapest defender (0 none, 1 pawn, 2 other) + 18 * pinned to its own
+/// king. Attacks and defences by pinned pieces count, as in `threat_states`.
+pub fn threat_states_fine(board: &Board) -> [u8; 64] {
+    let mut codes = [0u8; 64];
+    piece_codes_fine(board, &mut codes);
+    let flip = if board.side_to_move == Color::Black { 56 } else { 0 };
+    let pinned = board.legal_state(Color::White).pinned | board.legal_state(Color::Black).pinned;
+    std::array::from_fn(|sq| codes[sq ^ flip].saturating_sub(1) / 12 + 18 * (pinned >> sq & 1) as u8)
+}
+
+/// `piece_codes` with the 18 finer states: 0 = empty, else
+/// `1 + theirs * 6 + kind + 12 * (threat_states_fine % 18)`, at most 216.
+#[inline]
+pub fn piece_codes_fine(board: &Board, out: &mut [u8; 64]) {
+    let us = board.side_to_move;
+    let turn = |b: u64| if us == Color::Black { b.swap_bytes() } else { b };
+    let (own, opp) = (board.occ[us as usize], board.occ[us.opposite() as usize]);
+    let (m, t) = (threat_maps(board, us), threat_maps(board, us.opposite()));
+    let attacked = |f: fn(&ThreatMaps) -> u64| turn((own & f(&t)) | (opp & f(&m)));
+    let defended = |f: fn(&ThreatMaps) -> u64| turn((own & f(&m)) | (opp & f(&t)));
+    // The maps are nested, so each cheaper class of attacker takes one state
+    // off the 5 of "attacked", and a pawn takes one off the 2 of "defended"
+    // (bytes wrap; the sums do not).
+    const LESS: u8 = 0u8.wrapping_sub(12);
+    let planes = [
+        (turn(own | opp), 1u8),
+        (turn(opp), 6),
+        (turn(board.kinds[1]), 1),
+        (turn(board.kinds[2]), 2),
+        (turn(board.kinds[3]), 3),
+        (turn(board.kinds[4]), 4),
+        (turn(board.kinds[5]), 5),
+        (attacked(|m| m.all), 5 * 12),
+        (attacked(|m| m.queen), LESS),
+        (attacked(|m| m.rook), LESS),
+        (attacked(|m| m.minor), LESS),
+        (attacked(|m| m.pawn), LESS),
+        (defended(|m| m.all), 2 * 6 * 12),
+        (defended(|m| m.pawn), 0u8.wrapping_sub(6 * 12)),
+    ];
+    write_planes(&planes, out);
+}
+
 #[cfg(all(target_arch = "x86_64", target_feature = "avx512f", target_feature = "avx512bw"))]
 #[inline(always)]
-fn write_planes(planes: &[(u64, u8); 10], out: &mut [u8; 64]) {
+fn write_planes<const N: usize>(planes: &[(u64, u8); N], out: &mut [u8; 64]) {
     use std::arch::x86_64::*;
     // SAFETY: AVX-512F/BW are enabled for the whole build (cfg above); `out` is 64 bytes.
     unsafe {
@@ -1117,13 +1005,13 @@ fn write_planes(planes: &[(u64, u8); 10], out: &mut [u8; 64]) {
 
 #[cfg(not(all(target_arch = "x86_64", target_feature = "avx512f", target_feature = "avx512bw")))]
 #[inline(always)]
-fn write_planes(planes: &[(u64, u8); 10], out: &mut [u8; 64]) {
+fn write_planes<const N: usize>(planes: &[(u64, u8); N], out: &mut [u8; 64]) {
     *out = [0; 64];
     let mut left = planes[0].0;
     while left != 0 {
         let sq = left.trailing_zeros();
         left &= left - 1;
-        out[sq as usize] = planes.iter().map(|&(b, v)| ((b >> sq) & 1) as u8 * v).sum();
+        out[sq as usize] = planes.iter().fold(0, |c, &(b, v)| c.wrapping_add(((b >> sq) & 1) as u8 * v));
     }
 }
 

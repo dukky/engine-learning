@@ -17,10 +17,11 @@ needs the list of legal moves only once per node that gets a policy. So:
   the bitboards), and undoing a move is putting the old copy back.
 - `has_legal_move` answers "mate or stalemate?" for a new leaf without making
   the list. `legal_list` and `capture_list` write the moves on the stack.
+- The order of the generated moves is part of the contract: equal priors, equal
+  captures and the root noise fall back on it.
 - With AVX-512, a whole side's slider attacks are filled in one register
-  (`fill.rs`; king danger, threat states), destination sets are written with
-  one compress instruction (`emit.rs`), and the net's input codes come from bit
-  planes (`piece_codes`). Every vector path has a scalar twin and a test that
+  (`fill.rs`; king danger, threat states), and the net's input codes come from
+  bit planes (`piece_codes`). Every vector path has a scalar twin and a test that
   compares them. The choice is made at compile time: build with
   `-C target-cpu=native`.
 

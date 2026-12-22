@@ -25,13 +25,17 @@ cost; question 3). The numbers below were measured with p1. Read them with their
 - **v2-engine is not an independent yardstick:** v1-engine, v2-engine and this engine all embed the identical
   Rustduck NNUE file, which makes up 65% of our leaf value.
 
-Run it with `MCTS_NET=nets/p1b.mcn MCTS_VNET=nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 mcts_uci`.
+Adopted since that rating, each at 10+0.1 on fresh openings: Rustduck's newer NNUE cc39ca13 (+15 [+6, +25], question 5) and the NNUE judging
+the position after the best capture line (`MCTS_NRESOLVE=1`, +17 [+7, +27], question 8). Whether the two add up: question 12.
+
+Run it with `MCTS_NET=nets/p1b.mcn MCTS_VNET=nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 mcts_uci`, built with
+`chesscore-nnue/net/nnue.bin` from Rustduck cc39ca13 (md5 3eb4bf08f6136d78f61c6a3077b9324e; the scale belongs to that net).
 
 ## In progress and parked (22 Dec 2026, 12:20 UTC)
 
 The project continues with about two agents (lead and nets). In progress: the match batch (questions 6 and 4, then 5
-and 7, `MATCHES.md`), the policy net with 18 threat states (`arms.sh policy-18`, branch `nets-cuda`, f1cf9fe; engine side on
-`mcts-core-fine`), and the plan for our own main evaluation net, to replace Rustduck's NNUE.
+and 7, `MATCHES.md`), the policy net with 18 threat states (`arms.sh policy-18`, branch `nets-cuda`, f1cf9fe; engine side
+merged), and the plan for our own main evaluation net, to replace Rustduck's NNUE.
 
 Parked, one line each on how to resume (branches of this repository):
 
