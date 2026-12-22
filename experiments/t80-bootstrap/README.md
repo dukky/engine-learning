@@ -25,6 +25,31 @@ cost; question 3). The numbers below were measured with p1. Read them with their
 
 Run it with `MCTS_NET=nets/p1b.mcn MCTS_VNET=nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 mcts_uci`.
 
+## In progress and parked (22 Dec 2026, 12:40 UTC)
+
+The project continues with about two agents (lead and nets). In progress: the match batch (questions 6 and 4, then 5
+and 7, `MATCHES.md`), the policy net with 18 threat states (`arms.sh policy-18`, branch `nets-cuda`, f1cf9fe; engine side on
+`mcts-core-fine`), and the plan for our own main evaluation net, to replace Rustduck's NNUE.
+
+Parked, one line each on how to resume (branches of this repository):
+
+- **Tactical probe** (`mcts-probe`, 16cde6b, `MCTS_PROBE`): a small alpha-beta beside the tree; on 32 positions from lost
+  games 3 -> 14 good moves, ~12% of the time. Resume: 1,000 ordinary positions at equal time, on top of `MCTS_VRESOLVE`; then review, then 1,200 games.
+- **Mate in one at expansion** (`mcts-search`, `MCTS_MATE1`): correct on 18,400 hits and 19,558 non-hits. Resume: measure its cost on the
+  desktop; take it if under 1%.
+- **Loss ledger** (`mcts-search`): 66 of 100 lost games classified, 40 of them value errors. Resume: the remaining 34, by the same written rules.
+- **Transposition graph** (`MCTS_GRAPH`): 9-15% of visits go to second copies of a position; ceiling about 10 Elo. Not worth resuming unless the
+  evaluation gets much more expensive.
+- **Exploration by value spread or visits** (`MCTS_VSPREAD`, `MCTS_CGROW`, `MCTS_BEST`, `MCTS_LCB`): built, never tested. Resume: at 40,000 simulations
+  or real time, one switch per question.
+- **GPU search** (`mcts-gpu`): with today's nets about 1.3x the simulations on Metal against a batching cost of about the same size; the CPU half is the
+  limit. Resume only with a policy net 10x larger or more (4096/1024 ran at 153k positions/s).
+- **Multi-threaded search** (`mcts-threads`, `par.rs`): shared tree with virtual loss, one thread unchanged. Resume: equal total simulations for 1, 2, 4 and
+  6 threads, then speed, then timed games.
+- **Policy net 2048 wide**: loss 2.350 against 2.379 in short runs, 15-21% slower search. Resume after policy-18, on the same inputs.
+- **Value net trained on quiet positions** (`nets-cuda`): prepared, not run; may be replaced by the main-net plan.
+- **int8 policy head** (`mcts-simd-head`): no gain that a match could show. Resume only if the policy head grows.
+
 ## What was built
 
 - `v6format.py`, `check_format.py`: our reader for raw Lc0 v6 training records, written
