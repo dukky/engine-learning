@@ -79,7 +79,8 @@ struct Node {
 struct Cold {
     key: u64,
     board: Option<Board>,
-    /// Legal moves; in the order of the edges once there are edges.
+    /// Legal moves, from the time the policy is asked for (most leaves are
+    /// never visited again); in the order of the edges once there are edges.
     moves: Vec<Move>,
 }
 
@@ -293,6 +294,9 @@ pub struct Stats {
 #[derive(Default)]
 pub struct Sim {
     path: Vec<(u32, u16)>,
+    /// Visits of the edges of the node it stands at, those in flight included
+    /// (read off the edge it came by; not used at the root).
+    below: u32,
     keys: Vec<u64>,
     at: u32,
     running: bool,
@@ -356,7 +360,17 @@ impl Search<'_> {
         unsafe { &*n.cold.get() }
     }
 
-    /// The position and moves the simulation wants evaluated.
+    /// Generate the moves of the node that `s`, and no other simulation, works on.
+    fn load_moves(&self, s: &Sim) {
+        // SAFETY: `s` set the node to WAITS_VALUE or WAITS_POLICY, so it alone
+        // uses `moves` until it publishes the node with a Release store.
+        let cold = unsafe { &mut *self.node(s.at).cold.get() };
+        cold.moves.clear();
+        cold.moves.extend_from_slice(&cold.board.as_ref().expect("a node in use has a board").core().legal_list());
+    }
+
+    /// The position the simulation wants evaluated, and its moves (none yet
+    /// for `Step::Value`, unless `load_moves` came first).
     pub fn position(&self, s: &Sim) -> (&Board, &[Move]) {
         let c = self.cold(self.node(s.at));
         (c.board.as_ref().expect("a node in use has a board"), &c.moves)
@@ -380,6 +394,7 @@ impl Search<'_> {
                 }
                 HAS_VALUE => {
                     if node.state.compare_exchange(HAS_VALUE, WAITS_POLICY, AcqRel, Relaxed).is_ok() {
+                        self.load_moves(s);
                         return Step::Policy;
                     }
                     continue;
@@ -388,7 +403,8 @@ impl Search<'_> {
             }
             let edges = self.edges(node);
             let cold = self.cold(node);
-            let (i, first) = self.pick(node, edges);
+            let all = if s.path.is_empty() { None } else { Some(s.below) };
+            let (i, first) = self.pick(node, edges, all);
             let e = &edges[i];
             let take = |s: &mut Sim| {
                 s.path.push((s.at, i as u16));
@@ -399,7 +415,9 @@ impl Search<'_> {
                 if c == NO_CHILD {
                     return Step::Busy; // handed out a moment ago; the child appears shortly
                 }
-                e.fly.fetch_add(1, Relaxed);
+                // all visits through the edge but the one that evaluated the child
+                let fly = e.fly.fetch_add(1, Relaxed) as u32;
+                s.below = (unpack(e.stat.load(Relaxed)).0 + fly).saturating_sub(1);
                 take(s);
                 s.at = c;
                 continue;
@@ -432,11 +450,12 @@ impl Search<'_> {
 
     /// PUCT choice: (edge, is it the first visit). Same rule as
     /// `Tree::pick_puct_edge`, with the simulations in flight counted in.
-    fn pick(&self, node: &Node, edges: &[Edge]) -> (usize, bool) {
+    /// `visits`: of all edges together, if known.
+    fn pick(&self, node: &Node, edges: &[Edge], visits: Option<u32>) -> (usize, bool) {
         let n = node.seen.load(Acquire) as usize;
-        // (summed here rather than counted in the node: one atomic less that
-        // every simulation through the node would have to write)
-        let visits: u32 = edges[..n].iter().map(|e| unpack(e.stat.load(Relaxed)).0 + e.fly.load(Relaxed) as u32).sum();
+        // (not counted in the node: one atomic less that every simulation
+        // through the node would have to write)
+        let visits = visits.unwrap_or_else(|| edges[..n].iter().map(|e| unpack(e.stat.load(Relaxed)).0 + e.fly.load(Relaxed) as u32).sum());
         let mut c = self.cfg.cpuct;
         if self.cfg.cgrow != 0.0 {
             c += self.cfg.cgrow * (1.0 + visits as f32 / self.cfg.cbase).ln();
@@ -487,6 +506,9 @@ impl Search<'_> {
         if eval.logits.is_empty() {
             node.state.store(HAS_VALUE, Release);
         } else {
+            if self.position(s).1.is_empty() {
+                self.load_moves(s); // a cached policy came with the value
+            }
             self.open(s.at, &eval.logits, store);
         }
         self.backup(s, v);
@@ -653,13 +675,12 @@ impl Search<'_> {
 
 /// Fill the fresh node `c`, which nobody else can reach yet. True if it needs
 /// an evaluation. The root is searched even if it could be claimed drawn.
-fn create(arena: &Arena, c: u32, mut board: Board, repeated: bool, root: bool) -> bool {
+fn create(arena: &Arena, c: u32, board: Board, repeated: bool, root: bool) -> bool {
     let node = arena.get(c);
     // SAFETY: the index came from a Store and is not linked into the tree yet.
     let cold = unsafe { &mut *node.cold.get() };
     cold.moves.clear();
-    board.legal_moves_into(&mut cold.moves);
-    let mated = cold.moves.is_empty();
+    let mated = !board.core().has_legal_move(); // or stalemated
     let draw = !mated && !root && (repeated || board.halfmove_clock() >= 100 || board.insufficient_material());
     let value = if mated { terminal_value(&board) } else { 0.0 };
     let terminal = mated || draw;
@@ -929,6 +950,7 @@ impl Search<'_> {
         let root = self.node(self.tree.root);
         if first && root.state.load(Acquire) == WAITS_VALUE {
             let mut s = Sim { at: self.tree.root, running: true, ..Sim::default() };
+            self.load_moves(&s);
             let out = { let (b, m) = self.position(&s); eval.evaluate(b, m) };
             self.give_value(&mut s, &out, store);
             st.evals += 1;
@@ -961,6 +983,9 @@ impl Search<'_> {
             loop {
                 match step {
                     Step::Value => {
+                        if !eval.lazy() {
+                            self.load_moves(&s);
+                        }
                         let out = { let (b, m) = self.position(&s); eval.evaluate(b, m) };
                         self.give_value(&mut s, &out, store);
                         st.evals += 1;
