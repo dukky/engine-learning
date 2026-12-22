@@ -1,0 +1,192 @@
+today: info depth 1 nodes 4621 score cp 435
+today: bestmove e5d6
+today: info depth 1 nodes 4632 score cp 466
+today: bestmove e5d6
+today: info depth 1 nodes 4327 score cp -402
+today: bestmove c4c6
+today: info depth 1 nodes 4959 score cp -392
+today: bestmove c6c3
+today: info depth 1 nodes 1159 score cp -16
+today: bestmove g6e4
+today: info depth 1 nodes 2494 score cp 267
+today: bestmove g6f5
+today: info depth 1 nodes 4801 score cp -13
+today: bestmove d8c7
+today: info depth 1 nodes 4032 score cp -5
+today: bestmove a8b8
+today: info depth 1 nodes 4657 score cp -541
+today: bestmove h7g7
+today: info depth 1 nodes 4729 score cp -568
+today: bestmove g8f7
+today: info depth 1 nodes 4536 score cp 51
+today: bestmove g1h1
+today: info depth 1 nodes 2942 score cp 86
+today: bestmove b3b4
+today: info depth 1 nodes 4097 score cp 24
+today: bestmove c8e6
+today: info depth 1 nodes 4479 score cp 21
+today: bestmove c8f5
+today: info depth 1 nodes 3265 score cp -28
+today: bestmove d1d3
+today: info depth 1 nodes 3392 score cp -22
+today: bestmove e1g1
+today: info depth 1 nodes 4028 score cp -19
+today: bestmove e2f3
+today: info depth 1 nodes 2108 score cp -2
+today: bestmove c1c3
+today: info depth 1 nodes 4498 score cp 0
+today: bestmove c3a5
+today: info depth 1 nodes 3997 score cp 6
+today: bestmove b2c1
+today: info depth 1 nodes 4031 score cp -55
+today: bestmove f3f4
+today: info depth 1 nodes 3770 score cp -60
+today: bestmove d1d3
+today: info depth 1 nodes 3141 score cp 284
+today: bestmove e4f5
+today: info depth 1 nodes 2922 score cp 490
+today: bestmove f5g5
+today: info depth 1 nodes 3713 score cp -20
+today: bestmove e8g8
+today: info depth 1 nodes 2880 score cp -12
+today: bestmove g4d7
+today: info depth 1 nodes 4831 score cp 0
+today: bestmove a1a7
+today: info depth 1 nodes 4733 score cp -1
+today: bestmove a7a5
+today: info depth 1 nodes 4830 score cp -452
+today: bestmove c3e5
+today: info depth 1 nodes 4950 score cp -445
+today: bestmove a1d4
+today: info depth 1 nodes 4916 score cp 245
+today: bestmove f6e4
+today: info depth 1 nodes 2536 score cp 263
+today: bestmove e4d2
+resolve mix: info depth 1 nodes 3992 score cp 469
+resolve mix: bestmove e5d6
+resolve mix: info depth 1 nodes 4627 score cp 500
+resolve mix: bestmove e5d6
+resolve mix: info depth 1 nodes 4071 score cp -374
+resolve mix: bestmove c4c6
+resolve mix: info depth 1 nodes 4640 score cp -366
+resolve mix: bestmove c6c3
+resolve mix: info depth 1 nodes 728 score cp -13
+resolve mix: bestmove g6e4
+resolve mix: info depth 1 nodes 2501 score cp 225
+resolve mix: bestmove g6f5
+resolve mix: info depth 1 nodes 4865 score cp -1
+resolve mix: bestmove d8b8
+resolve mix: info depth 1 nodes 3456 score cp 5
+resolve mix: bestmove b6b5
+resolve mix: info depth 1 nodes 4532 score cp -509
+resolve mix: bestmove h7g7
+resolve mix: info depth 1 nodes 4728 score cp -546
+resolve mix: bestmove g8f7
+resolve mix: info depth 1 nodes 4913 score cp 43
+resolve mix: bestmove g1h1
+resolve mix: info depth 1 nodes 2939 score cp 77
+resolve mix: bestmove b3b4
+resolve mix: info depth 1 nodes 4864 score cp 20
+resolve mix: bestmove e5e4
+resolve mix: info depth 1 nodes 3968 score cp 19
+resolve mix: bestmove b7b6
+resolve mix: info depth 1 nodes 3521 score cp -25
+resolve mix: bestmove d1d3
+resolve mix: info depth 1 nodes 3390 score cp -23
+resolve mix: bestmove e1g1
+resolve mix: info depth 1 nodes 2751 score cp -7
+resolve mix: bestmove d2c4
+resolve mix: info depth 1 nodes 1406 score cp -11
+resolve mix: bestmove c1c3
+resolve mix: info depth 1 nodes 4684 score cp 0
+resolve mix: bestmove c3a5
+resolve mix: info depth 1 nodes 4165 score cp 5
+resolve mix: bestmove b2c1
+resolve mix: info depth 1 nodes 2944 score cp -46
+resolve mix: bestmove f3f4
+resolve mix: info depth 1 nodes 3962 score cp -53
+resolve mix: bestmove d1d3
+resolve mix: info depth 1 nodes 3464 score cp 287
+resolve mix: bestmove e4f5
+resolve mix: info depth 1 nodes 3104 score cp 514
+resolve mix: bestmove f5g5
+resolve mix: info depth 1 nodes 3393 score cp -15
+resolve mix: bestmove e8g8
+resolve mix: info depth 1 nodes 3008 score cp -9
+resolve mix: bestmove g4d7
+resolve mix: info depth 1 nodes 4839 score cp 0
+resolve mix: bestmove a1a5
+resolve mix: info depth 1 nodes 4677 score cp 0
+resolve mix: bestmove a7a5
+resolve mix: info depth 1 nodes 4827 score cp -420
+resolve mix: bestmove c3e5
+resolve mix: info depth 1 nodes 4949 score cp -388
+resolve mix: bestmove c6c7
+resolve mix: info depth 1 nodes 4090 score cp 228
+resolve mix: bestmove f6e4
+resolve mix: info depth 1 nodes 2848 score cp 242
+resolve mix: bestmove e4d2
+resolve own: info depth 1 nodes 3990 score cp 458
+resolve own: bestmove e5d6
+resolve own: info depth 1 nodes 4499 score cp 499
+resolve own: bestmove e5d6
+resolve own: info depth 1 nodes 4323 score cp -352
+resolve own: bestmove c4c6
+resolve own: info depth 1 nodes 4837 score cp -351
+resolve own: bestmove c6c3
+resolve own: info depth 1 nodes 642 score cp -11
+resolve own: bestmove g6e4
+resolve own: info depth 1 nodes 2491 score cp 199
+resolve own: bestmove g6f5
+resolve own: info depth 1 nodes 4033 score cp -3
+resolve own: bestmove d8c7
+resolve own: info depth 1 nodes 3648 score cp 5
+resolve own: bestmove b6b5
+resolve own: info depth 1 nodes 4532 score cp -484
+resolve own: bestmove h7g7
+resolve own: info depth 1 nodes 4729 score cp -526
+resolve own: bestmove g8f7
+resolve own: info depth 1 nodes 3125 score cp 39
+resolve own: bestmove g1h1
+resolve own: info depth 1 nodes 2935 score cp 69
+resolve own: bestmove b3b4
+resolve own: info depth 1 nodes 3504 score cp 15
+resolve own: bestmove e5e4
+resolve own: info depth 1 nodes 3904 score cp 17
+resolve own: bestmove b7b6
+resolve own: info depth 1 nodes 3649 score cp -19
+resolve own: bestmove d1d3
+resolve own: info depth 1 nodes 3840 score cp -21
+resolve own: bestmove e1g1
+resolve own: info depth 1 nodes 2752 score cp -22
+resolve own: bestmove f1e1
+resolve own: info depth 1 nodes 2558 score cp -16
+resolve own: bestmove c1c3
+resolve own: info depth 1 nodes 4568 score cp 0
+resolve own: bestmove c3b2
+resolve own: info depth 1 nodes 4673 score cp 0
+resolve own: bestmove d2e2
+resolve own: info depth 1 nodes 3390 score cp -37
+resolve own: bestmove f3f4
+resolve own: info depth 1 nodes 4409 score cp -37
+resolve own: bestmove d1d3
+resolve own: info depth 1 nodes 3387 score cp 284
+resolve own: bestmove e4f5
+resolve own: info depth 1 nodes 3163 score cp 542
+resolve own: bestmove f5g5
+resolve own: info depth 1 nodes 3969 score cp -13
+resolve own: bestmove e8g8
+resolve own: info depth 1 nodes 3392 score cp -11
+resolve own: bestmove g4d7
+resolve own: info depth 1 nodes 4827 score cp 0
+resolve own: bestmove g7f6
+resolve own: info depth 1 nodes 4671 score cp 1
+resolve own: bestmove a7a5
+resolve own: info depth 1 nodes 4824 score cp -401
+resolve own: bestmove c3e5
+resolve own: info depth 1 nodes 4891 score cp -372
+resolve own: bestmove c6c7
+resolve own: info depth 1 nodes 3518 score cp 211
+resolve own: bestmove f6e4
+resolve own: info depth 1 nodes 2534 score cp 228
+resolve own: bestmove e4d2

@@ -45,7 +45,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 12  # coordinator cap, 22 Dec (Rustduck CI shares the account limit)
+      max-parallel: 12  # coordinator cap, 22 Dec; fewer while a Rustduck SPRT needs the shared runners
       matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
@@ -104,6 +104,15 @@ jobs:
             echo "kernel $k: $(MCTS_SIMD=$k MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} ${{ matrix.env }} experiments/gumbel-search/mcts_a bench 20000 | tail -1)"
           done
           nproc; grep -m1 'model name' /proc/cpuinfo; grep -c avx512_vnni /proc/cpuinfo || true
+      # The kernels are chosen at run time, whatever the build flags. No game is played on a runner
+      # whose results differ from its own run without AVX-512, or from the stored reference of a
+      # machine that has none (searches), or from the known perft counts.
+      - name: "Gate: same results on this CPU"
+        if: matrix.a_engine == ''
+        run: |
+          (cd experiments/chesscore && RUSTFLAGS="-C target-cpu=native" cargo build --release --bin perft_bench)
+          python3 experiments/gumbel-search/match/gate.py experiments/gumbel-search/mcts_b \
+            experiments/chesscore/target/release/perft_bench experiments/t80-bootstrap/nets
       - name: Games
         working-directory: experiments/gumbel-search
         run: |

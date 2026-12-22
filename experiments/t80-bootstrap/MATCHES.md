@@ -53,3 +53,8 @@ Notes
   them yet. New questions take their blocks from here (`"openings": "openings-c.txt"` in `ci-match.json`); reserve a block in
   the table before using it.
 - G2 (mcts-gpu, batched search at the simulations a GPU would get, against 40k) uses 1650-1849 of `openings-b.txt`.
+- **CPU paths, question 6 and later:** the engine picks its kernels at run time, so building for AVX2 does not switch AVX-512 off. Every CI
+  job therefore first runs `match/gate.py` on its own CPU: 96 fixed-simulation searches (default settings, 6b, 6c) must equal both its own
+  run with the AVX-512 kernels off and a stored reference from a server without AVX-512 (Broadwell; the M3 laptop gives the same 192
+  lines), and perft must give the known counts. If anything differs, that job plays no games and names the CPU.
+- Question 6 is played on the reviewed engine code 587bd94 (this branch adds only tests, match tools and notes), sent alone; question 4 follows as its own request.
