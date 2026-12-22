@@ -3,6 +3,8 @@
 
 pub mod buf;
 pub mod endgame;
+#[cfg(unix)]
+pub mod gpu;
 pub mod mcnet;
 pub mod mcts;
 pub mod policy;

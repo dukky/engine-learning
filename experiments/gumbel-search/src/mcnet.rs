@@ -251,7 +251,49 @@ pub fn threat_features(board: &Board) -> Vec<usize> {
     v
 }
 
+/// `threat_features` into a fixed array, 0xffff after the last one.
+pub fn threat_inputs(board: &Board, out: &mut [u16; 36]) {
+    let b = board.core().board();
+    let black = board.side_to_move() == Color::Black;
+    let flip = if black { 56 } else { 0 };
+    let st = chesscore::threat_states(b);
+    let mut n = 0;
+    for (side, kinds) in b.bb.pieces.iter().enumerate() {
+        let them = (side == 1) != black;
+        for (kind, &bits) in kinds.iter().enumerate() {
+            let mut m = bits;
+            while m != 0 {
+                let s = m.trailing_zeros() as usize;
+                m &= m - 1;
+                out[n] = (768 * st[s] as usize + (them as usize * 6 + kind) * 64 + (s ^ flip)) as u16;
+                n += 1;
+            }
+        }
+    }
+    let r = b.castling_rights();
+    let r = if black { r >> 2 | (r & 3) << 2 } else { r };
+    for i in 0..4 {
+        if r >> i & 1 != 0 {
+            out[n] = 6 * 768 + i;
+            n += 1;
+        }
+    }
+    out[n..].fill(0xffff);
+}
+
 impl McNet {
+    /// The float weights in file order (policy rows transposed), for the GPU: trunk, then the heads present.
+    pub fn float_weights(&self) -> Vec<*const f32> {
+        let mut v = vec![self.w1.as_ptr(), self.b1.as_ptr(), self.w2.as_ptr(), self.b2.as_ptr()];
+        if self.has_policy {
+            v.extend([self.wp.as_ptr(), self.bp.as_ptr()]);
+        }
+        if self.has_value {
+            v.extend([self.wv1.as_ptr(), self.bv1.as_ptr(), self.wv2.as_ptr(), self.bv2.as_ptr()]);
+        }
+        v
+    }
+
     fn inputs(&self, board: &Board) -> Vec<usize> {
         if self.threat { threat_features(board) } else { features(board) }
     }
@@ -613,6 +655,43 @@ pub struct McNetEvaluator<'a> {
 impl<'a> McNetEvaluator<'a> {
     pub fn new(net: &'a McNet) -> Self {
         McNetEvaluator { net, vnet: None, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, scratch: Default::default() }
+    }
+}
+
+/// The parts of `evaluate` for a value net, for an evaluator that gets the nets' outputs elsewhere.
+impl McNetEvaluator<'_> {
+    /// Value from the NNUE plus the material capture search (value modes 1 and 2, `qmode` 1).
+    pub fn nnue_value(&self, board: &Board) -> f32 {
+        if self.value_mode == 0 {
+            return 0.0;
+        }
+        assert!(self.qmode == 1 && !board.has_net(), "only MCTS_QMODE=1 on plain positions");
+        thread_local! {
+            static BUFS: RefCell<Vec<crate::policy::QBuf>> = const { RefCell::new(Vec::new()) };
+        }
+        let mut core = board.core().clone();
+        let g = BUFS.with_borrow_mut(|b| {
+            b.resize_with(b.len().max(self.qdepth as usize + 1), Default::default);
+            crate::policy::material_q(&mut core, 0, 30_000, self.qdepth, b)
+        });
+        let mut sb = self.scratch.borrow_mut();
+        let cp = sb.get_or_insert_with(|| Board::from_core(board.core().clone())).evaluate_as(board.core()) + g;
+        (cp as f32 / self.nnue_scale).tanh()
+    }
+
+    pub fn mix(&self, netv: f32, nnue: f32) -> f32 {
+        match self.value_mode {
+            0 => netv,
+            1 => nnue,
+            _ => vmix() * netv + (1.0 - vmix()) * nnue,
+        }
+    }
+
+    /// Appends the check bonus of each move.
+    pub fn check_bonuses(&self, board: &Board, moves: &[Move], out: &mut Vec<f32>) {
+        let at = out.len();
+        out.resize(at + moves.len(), 0.0);
+        add_check_bonus(&mut out[at..], board, moves);
     }
 }
 

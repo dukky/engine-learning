@@ -36,6 +36,8 @@ struct Engine {
     considered: usize,
     gscale: f32,
     rate: f64, // simulations per ms, running estimate
+    /// MCTS_GPU: library that evaluates the nets (with MCTS_BATCH and MCTS_VNET).
+    gpu: Option<gumbel_search::gpu::Gpu>,
     value_mode: u32,
     qdepth: u32,
     cache: std::cell::RefCell<gumbel_search::mcnet::EvalCache>,
@@ -97,9 +99,19 @@ impl Engine {
                 collisions: envf("MCTS_COLL", batch as f32) as usize,
                 ramp: envf("MCTS_BRAMP", 0.0) as u32,
             };
-            let cached = gumbel_search::mcnet::CachedEval { inner: &eval, cache: &self.cache, cap: cap.max(1) };
-            let mut be = CpuBackend { eval: &cached, done: Default::default() };
-            let (rep, tree, st) = search_batched(cfg, bc, pos, hist.to_vec(), &mut be, prior);
+            let (rep, tree, st) = if let Some(g) = &self.gpu {
+                let mut cache = self.cache.borrow_mut();
+                let mut be = gumbel_search::gpu::GpuBackend::new(g, &eval, &mut cache, cap.max(1));
+                let r = search_batched(cfg, bc, pos, hist.to_vec(), &mut be, prior);
+                if std::env::var("MCTS_DEBUG").is_ok() {
+                    eprintln!("  {:?}", be.stats);
+                }
+                r
+            } else {
+                let cached = gumbel_search::mcnet::CachedEval { inner: &eval, cache: &self.cache, cap: cap.max(1) };
+                let mut be = CpuBackend { eval: &cached, done: Default::default() };
+                search_batched(cfg, bc, pos, hist.to_vec(), &mut be, prior)
+            };
             if std::env::var("MCTS_DEBUG").is_ok() {
                 eprintln!("  {st:?} mean batch {:.1}", st.leaves as f64 / st.batches.max(1) as f64);
             }
@@ -174,11 +186,45 @@ fn main() {
         considered: envf("MCTS_CONSIDERED", 64.0) as usize,
         gscale: envf("MCTS_GUMBEL", 1.0),
         rate: 0.0,
+        gpu: None,
         value_mode: envf("MCTS_VALUE", 2.0) as u32,
         qdepth: envf("MCTS_QDEPTH", 8.0) as u32,
         cache: Default::default(),
         last: None,
     };
+    if let Ok(path) = std::env::var("MCTS_GPU") {
+        let (p, v) = (eng.net.as_ref().expect("MCTS_NET"), eng.vnet.as_ref().expect("MCTS_VNET"));
+        eng.gpu = Some(gumbel_search::gpu::Gpu::open(&path, p, v, (envf("MCTS_BATCH", 32.0) as usize).max(16)).unwrap_or_else(|e| panic!("MCTS_GPU: {e}")));
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("gpuparity") {
+        // logits and values of the GPU against the float nets on the CPU, over random-walk positions
+        use gumbel_search::mcts::batch::BatchBackend;
+        let (mut p, mut v) = (McNet::load(std::env::var("MCTS_NET").unwrap()).unwrap(), McNet::load(std::env::var("MCTS_VNET").unwrap()).unwrap());
+        p.set_quant(false);
+        v.set_quant(false);
+        let mut ev = McNetEvaluator::new(&p);
+        ev.vnet = Some(&v);
+        let ps = gumbel_search::mcnet::sample_positions(2000);
+        let mv: Vec<Vec<chesscore::Move>> = ps.iter().map(|p| p.legal_moves()).collect();
+        let mut cache = Default::default();
+        let mut be = gumbel_search::gpu::GpuBackend::new(eng.gpu.as_ref().expect("MCTS_GPU"), &ev, &mut cache, 1 << 20);
+        let (mut dl, mut dv, mut n) = (0f32, 0f32, 0);
+        for chunk in (0..ps.len()).collect::<Vec<_>>().chunks(envf("MCTS_BATCH", 32.0) as usize) {
+            be.submit(&chunk.iter().map(|&i| (&ps[i], &mv[i][..])).collect::<Vec<_>>());
+            for (&i, o) in chunk.iter().zip(be.collect()) {
+                let mut want = p.policy(&ps[i], &mv[i]);
+                let mut b = Vec::new();
+                ev.check_bonuses(&ps[i], &mv[i], &mut b);
+                want.iter_mut().zip(b).for_each(|(w, b)| *w += b);
+                assert_eq!(want.len(), o.logits.len());
+                dl = want.iter().zip(&o.logits).map(|(a, b)| (a - b).abs()).fold(dl, f32::max);
+                dv = dv.max((v.value(&ps[i]) - o.value).abs());
+                n += 1;
+            }
+        }
+        println!("positions {n}, largest difference: logit {dl:.4}, value {dv:.5}");
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("parity") {
         // float vs quantised net over FENs from stdin: top-1 policy agreement,
         // mean |delta logit| (centred), mean and max |delta value|
