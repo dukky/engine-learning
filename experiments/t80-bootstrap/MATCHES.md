@@ -23,6 +23,7 @@ Scores are per opening pair (`match/pairs.py`), 95% intervals.
 | 13 | Rating of the new head at 10+0.1 | `openings-b.txt` 1600-1649 per anchor, the same as question 4 on purpose | the seven anchors of question 4, 100 games each, one thread, with every setting adopted when it starts | none, a measurement. Quoted as in question 4 (interval widened by 15%), and the change since question 4 from the paired openings | |
 | 14 | Does MCTS add anything to a move that Rustduck finally chooses? | none used | hybrid against plain Rustduck with the same share of the time | - | **Dropped before any game** (owner, 22 Dec): the MCTS engine makes its own decisions |
 | 15 | Rating with 4 threads at 10+0.1 | `openings-b.txt` 1600-1649 per anchor, as questions 4 and 13 | the head of question 13 with `MCTS_THREADS=4`, 100 games per anchor, one game at a time on a GitHub runner; after an independent review of branch `threads-lead` | none, a measurement, compared with question 13 (not question 4). The runner has 4 vCPUs, probably 2 cores: not a figure for 4 real cores | |
+| 16 | Exploration that follows the spread of a node's values (`MCTS_VSPREAD`, `MCTS_VREF=0.25`): (a) half, 0.5, (b) full, 1.0; or its visits: (c) `MCTS_CGROW=0.4`; control: (d) flat `MCTS_CPUCT=2.2` | `openings-c.txt` 3250-3749, all arms | 16k simulations, 1,000 games each against the head of question 13 | an arm goes on to a timed match (1,200 games, new openings) if its lower bound is above 0.500; (c) also needs a higher score than (d), else the gain is only "more exploration". If several pass, the best one is played. If only (d) passes, `MCTS_CPUCT` is the question. Nothing is adopted from this screen | |
 | G1 | mcts-gpu: Elo cost of batching, 8, 32, 128, 512 leaves in flight | 2000-2199 | 16k simulations, on the servers, run by mcts-gpu | none, a measurement | |
 
 Notes
@@ -113,3 +114,7 @@ Notes
 - Question 11, stricter reading fixed on 22 Dec, 17:36 UTC, before its result was read: a gain near zero means the probe is left out. If it is adopted, its
   overrule of the most visited move at the end is removed and the version without it is tested again.
 - Question 15 was added on 22 Dec, 18:18 UTC, before its games. Question 13 runs on 2315e2b's engine code (= 6897e05, reviewed), the probe off.
+- Question 16 was added on 22 Dec, 18:22 UTC, before its games. `MCTS_VREF` was set by measurement, not by games: with its default 0.15 the switch raises the
+  exploration constant 1.5-1.6 times on average (60 searches of 16k simulations from 30 games of question 12), which would test the constant, not the spread. At 0.25
+  the average factor is about 1.0 for both strengths; it is about 0.87 in nodes under 30 visits and 1.1 to 1.2 in nodes over 1,000. `MCTS_CGROW=0.4` makes the constant 1.81
+  at 100 visits, 2.08 at 4,000 and 2.44 at 16,000, hence the control (d). The block was reserved for the dropped question 14 and is unused.
