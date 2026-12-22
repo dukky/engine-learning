@@ -518,13 +518,15 @@ mod tests {
         let nets = concat!(env!("CARGO_MANIFEST_DIR"), "/../t80-bootstrap/nets/");
         let load = |n: &str| McNet::load(format!("{nets}{n}")).unwrap();
         let (both, policy, value) = (load("r3.mcn"), load("p1.mcn"), load("v1.mcn"));
+        let as_value = ValueNet::Mc(load("v1.mcn"));
         assert!(Engine::check(&both, None, 2).is_ok());
-        assert!(Engine::check(&policy, Some(&value), 2).is_ok());
-        assert!(Engine::check(&policy, Some(&value), 0).is_ok());
+        assert!(Engine::check(&policy, Some(&as_value), 2).is_ok());
+        assert!(Engine::check(&policy, Some(&as_value), 0).is_ok());
         assert!(Engine::check(&policy, None, 1).is_ok());
         assert!(Engine::check(&policy, None, 2).is_err());
         assert!(Engine::check(&policy, None, 0).is_err());
-        assert!(Engine::check(&value, Some(&value), 2).is_err());
-        assert!(Engine::check(&policy, Some(&policy), 2).is_err());
+        assert!(Engine::check(&value, Some(&as_value), 2).is_err());
+        // A net without a value head is refused when it is loaded as one.
+        assert!(ValueNet::load(&format!("{nets}p1.mcn")).is_err());
     }
 }
