@@ -5,7 +5,7 @@
 pub mod bitboard;
 pub mod hugemem;
 pub mod movegen;
-pub use movegen::{checking_flags, see, threat_states};
+pub use movegen::{checking_flags, see, threat_states, threat_states_fine};
 pub mod tt;
 
 pub mod position;

@@ -8,7 +8,7 @@ plus a per-state one; the export holds the sums.
 Net: inputs -> H1 -> H2 (ReLU); policy head H2 -> 4162 (move indexing of train.py),
 value head H2 -> 32 -> 3 (W/D/L).
 
-Export (.mcn): b"MCNET2\\0\\0", u32 inputs (0 plain, 1 threat), u32 heads (1 policy, 2 value,
+Export (.mcn): b"MCNET2\\0\\0", u32 inputs (index in STATES), u32 heads (1 policy, 2 value,
 3 both), u32 H1, H2, then f32 W1[in,H1] b1 W2[H1,H2] b2, [Wp[H2,4162] bp], [Wv1[H2,32] bv1
 Wv2[32,3] bv2].
 """
@@ -19,24 +19,26 @@ import torch.nn as nn
 import torch.nn.functional as F
 from train import NPOL, _up_lut, auc
 
-REC = 352
+REC = 352  # record size with coarse threat states; "fine" ones take 384
+STATES = {"plain": 0, "threat": 6, "fine": 18, "finepin": 36}  # chesscore::threat_states, threat_states_fine (without and with the pin)
 MAXF = 36
 
 
 class Stream:
-    def __init__(self, pack_dir, seed):
+    def __init__(self, pack_dir, seed, fine, quiet=False):
+        self.rec = 384 if fine else REC
         exe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "target/release/convert")
-        self.p = subprocess.Popen([exe, "unpack", pack_dir, str(seed), "1000", "wide"], stdout=subprocess.PIPE, bufsize=0)
+        self.p = subprocess.Popen([exe, "unpack", pack_dir, str(seed), "1000", "fine" if fine else "wide"] + ["quiet"] * quiet, stdout=subprocess.PIPE, bufsize=0)
 
     def batch(self, b):
-        buf = bytearray(b * REC)
+        buf = bytearray(b * self.rec)
         v, o = memoryview(buf), 0
         while o < len(buf):
             k = self.p.stdout.readinto(v[o:])
             if not k:
                 raise RuntimeError("unpack ended")
             o += k
-        return np.frombuffer(buf, dtype=np.uint8).reshape(b, REC)
+        return np.frombuffer(buf, dtype=np.uint8).reshape(b, self.rec)
 
 
 def decode(raw, device, lam, want_policy=True):
@@ -44,8 +46,11 @@ def decode(raw, device, lam, want_policy=True):
     B = r.shape[0]
     nib = r[:, :32].long()
     pc = torch.stack([nib & 15, nib >> 4], 2).reshape(B, 64)
-    tn = r[:, 320:352].long()
-    st = torch.stack([tn & 15, tn >> 4], 2).reshape(B, 64)
+    if r.shape[1] == 384:
+        st, nst = r[:, 320:384].long(), 36
+    else:
+        tn = r[:, 320:352].long()
+        st, nst = torch.stack([tn & 15, tn >> 4], 2).reshape(B, 64), 6
     sq = torch.arange(64, device=device)
     base = torch.where(pc > 0, (pc - 1) * 64 + sq, torch.full_like(pc, 772))  # 772 = padding
     # occupied squares first, at most 32
@@ -55,8 +60,8 @@ def decode(raw, device, lam, want_policy=True):
     c = r[:, 32].long()
     cast = torch.stack([torch.where((c >> i) & 1 > 0, 768 + i, 772) for i in range(4)], 1)
     base = torch.cat([base, cast], 1)
-    # state index: threat rows 0..4607, castling and padding -> 4608
-    thr = torch.where(base[:, :32] < 768, st * 768 + base[:, :32], torch.full_like(st, 4608))
+    # state index: threat rows 0..nst*768-1, castling and padding -> the row after them
+    thr = torch.where(base[:, :32] < 768, st * 768 + base[:, :32], torch.full_like(st, nst * 768))
     fl = r[:, 36:52].contiguous().view(torch.float32)
     def wdl(q, d):
         return torch.stack([(1 + q - d) / 2, d, (1 - q - d) / 2], 1).clamp(0, 1)
@@ -71,6 +76,16 @@ def decode(raw, device, lam, want_policy=True):
     return base, thr, head, probs, vt
 
 
+def mid_rows(n):
+    """Row of threat_states (6 per piece-square) for each fine row; the last entry is the padding row."""
+    row = torch.arange(n * 768)
+    st, kind = row // 768, row % 768 // 64 % 6  # kind: pawn, knight, bishop, rook, queen, king
+    att, dfd = st % 6, st // 6 % 3
+    limit = torch.tensor([0, 1, 1, 2, 3, 0])[kind]  # cheapest attacker up to this class is a lesser piece
+    coarse = (att > 0).long() + ((att > 0) & (att <= limit)).long() + 3 * (dfd > 0).long()
+    return torch.cat([coarse * 768 + row % 768, torch.tensor([4608])])
+
+
 class Net(nn.Module):
     def __init__(self, inputs, heads, h1, h2):
         super().__init__()
@@ -79,8 +94,12 @@ class Net(nn.Module):
         s = 1 / math.sqrt(772)
         self.base = nn.Parameter(torch.empty(772, h1).uniform_(-s, s))
         self.b1 = nn.Parameter(torch.empty(h1).uniform_(-s, s))
-        if inputs == "threat":
-            self.thr = nn.Parameter(torch.zeros(4608, h1))
+        self.nthr = STATES[inputs] * 768
+        if self.nthr:
+            self.thr = nn.Parameter(torch.zeros(self.nthr, h1))
+        if self.nthr > 4608:  # middle level: a rare fine state falls back on its coarse state
+            self.mid = nn.Parameter(torch.zeros(4608, h1))
+            self.register_buffer("mid_of", mid_rows(self.nthr // 768), persistent=False)
         self.l2 = nn.Linear(h1, h2)
         if heads & 1:
             self.pol = nn.Linear(h2, NPOL)
@@ -90,19 +109,26 @@ class Net(nn.Module):
 
     def forward(self, base, thr):
         B = base.shape[0]
+        if self.nthr > 4608:
+            n, pad = self.nthr // 768, base[:, :32] == 772
+            thr = (thr // 768 % n * 768 + thr % 768).masked_fill(pad, self.nthr)
+            mid = self.mid_of[thr]
         if self.sum_rows:
             def rows(w, idx):  # the last row (padding) is zero
                 w = torch.cat([w, w.new_zeros(1, w.shape[1])])
                 return F.embedding_bag(idx, w, mode="sum")
             a = rows(self.base, base) + self.b1
-            if self.inputs == "threat":
+            if self.nthr:
                 a = a + rows(self.thr, thr)
+            if self.nthr > 4608:
+                a = a + rows(self.mid, mid)
             return self.heads_of(a)
+        assert self.nthr <= 4608, "fine inputs need --input-layer rows"
         # multi-hot x weights: scatter the active inputs, then one matmul
         x = torch.zeros(B, 773, device=base.device).scatter_(1, base, 1.0)[:, :772]
         a = x @ self.base + self.b1
-        if self.inputs == "threat":
-            t = torch.zeros(B, 4609, device=base.device).scatter_(1, thr, 1.0)[:, :4608]
+        if self.nthr:
+            t = torch.zeros(B, self.nthr + 1, device=base.device).scatter_(1, thr, 1.0)[:, :-1]
             a = a + t @ self.thr
         return self.heads_of(a)
 
@@ -158,10 +184,12 @@ def evaluate(net, val, device):
 def export(net, path):
     n = lambda t: t.detach().cpu().float().numpy().astype("<f4").tobytes()
     with open(path + ".tmp", "wb") as f:
-        thr = net.inputs == "threat"
-        f.write(b"MCNET2\0\0" + struct.pack("<IIII", int(thr), net.heads, net.h1, net.h2))
+        thr = net.nthr > 0
+        f.write(b"MCNET2\0\0" + struct.pack("<IIII", list(STATES).index(net.inputs), net.heads, net.h1, net.h2))
         if thr:
-            w = net.base[:768].repeat(6, 1) + net.thr
+            w = net.base[:768].repeat(net.nthr // 768, 1) + net.thr
+            if net.nthr > 4608:
+                w = w + net.mid[net.mid_of[:-1]]
             f.write(n(torch.cat([w, net.base[768:]])))
         else:
             f.write(n(net.base))
@@ -197,7 +225,7 @@ def main():
     ap.add_argument("--pack", required=True)
     ap.add_argument("--val", required=True, help="wide records (convert widen)")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--inputs", choices=["plain", "threat"], default="threat")
+    ap.add_argument("--inputs", choices=list(STATES), default="threat")
     ap.add_argument("--heads", type=int, default=3)
     ap.add_argument("--h1", type=int, default=512)
     ap.add_argument("--h2", type=int, default=256)
@@ -210,16 +238,17 @@ def main():
     ap.add_argument("--device", default="mps")
     ap.add_argument("--eval-every", type=int, default=10000)
     ap.add_argument("--input-layer", choices=["matmul", "rows"], default="matmul", help="rows: sum the active weight rows")
+    ap.add_argument("--quiet", action="store_true", help="train only on quiet positions (not in check, no winning capture)")
     ap.add_argument("--bench", action="store_true", help="time --steps steps on 16 batches held in memory, both input layers, then stop")
     args = ap.parse_args()
     torch.set_num_threads(2)
     torch.manual_seed(args.seed)
-    val = np.memmap(args.val, dtype=np.uint8, mode="r").reshape(-1, REC)
-    tr = Stream(args.pack, args.seed)
+    val = np.memmap(args.val, dtype=np.uint8, mode="r").reshape(-1, 384 if args.inputs.startswith("fine") else REC)
+    tr = Stream(args.pack, args.seed, args.inputs.startswith("fine"), args.quiet)
     net = Net(args.inputs, args.heads, args.h1, args.h2).to(args.device)
     if args.init:
         net.load_state_dict(torch.load(args.init, map_location=args.device))
-    net.sum_rows = args.input_layer == "rows"
+    net.sum_rows = args.input_layer == "rows" or net.nthr > 4608
     if args.bench:
         return bench(net, tr, args)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-5)

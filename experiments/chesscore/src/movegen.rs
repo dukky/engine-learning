@@ -731,6 +731,30 @@ mod tests {
     }
 
     #[test]
+    fn fine_threat_states() {
+        // white knight e4 pinned by the rook e8 to the king e1, defended by the pawn d3
+        let mut b = Board::new();
+        b.set_fen("4r1k1/8/8/3p4/4N3/3P4/8/4K3 w - - 0 1");
+        let s = super::threat_states_fine(&b);
+        assert_eq!(s[28], 1 + 6 + 18); // attacked by the pawn d5 first
+        assert_eq!(s[35], 0); // pawn d5: not attacked, not defended
+        assert_eq!(s[19], 0); // pawn d3: neither
+        assert_eq!(s[60], 0 + 6 * 0); // rook e8: not attacked (the knight is in the way), king g8 is two files away
+        b.set_fen("6k1/8/8/8/1q6/8/3BP3/3RK3 w - - 0 1");
+        let s = super::threat_states_fine(&b);
+        assert_eq!(s[11], 4 + 6 * 2 + 18); // bishop d2: queen attacks, rook and king defend, pinned
+        assert_eq!(s[25], 2); // queen b4: attacked by the bishop, undefended
+        // the coarse state follows from the fine one
+        for fen in ["r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3"] {
+            b.set_fen(fen);
+            let (c, f) = (super::threat_states(&b), super::threat_states_fine(&b));
+            for q in 0..64 {
+                assert_eq!((c[q] % 3 > 0, c[q] >= 3), (f[q] % 6 > 0, f[q] / 6 % 3 > 0), "{fen} {q}");
+            }
+        }
+    }
+
+    #[test]
     fn castling_requires_rook_on_rook_square() {
         let mut board = Board::new();
         let mut moves = Vec::new();
@@ -872,6 +896,69 @@ pub fn threat_states(board: &Board) -> [u8; 64] {
             (m[1 - us].all & bit != 0) as u8
         };
         out[s] = att + 3 * (m[us].all & bit != 0) as u8;
+    }
+    out
+}
+
+/// Finer threat state of every occupied square, 0..36:
+/// cheapest attacker (0 none, 1 pawn, 2 minor, 3 rook, 4 queen, 5 king only)
+/// + 6 * cheapest defender (0 none, 1 pawn, 2 other) + 18 * pinned to its own king.
+/// Attacks and defences by pinned pieces count, as in `threat_states`.
+pub fn threat_states_fine(board: &Board) -> [u8; 64] {
+    use crate::bitboard::{bishop_attacks, rook_attacks};
+    let maps = [threat_maps(board, Color::White), threat_maps(board, Color::Black)];
+    let bb = &board.bb;
+    let occ = bb.occ_all();
+    let own = |c: usize| bb.pieces[c].iter().fold(0u64, |a, &x| a | x);
+    let mut queens = [0u64; 2];
+    let mut pinned = 0u64;
+    for c in 0..2 {
+        let mut q = bb.pieces[c][4];
+        while q != 0 {
+            let s = q.trailing_zeros() as usize;
+            q &= q - 1;
+            queens[c] |= bishop_attacks(s, occ) | rook_attacks(s, occ);
+        }
+        if bb.pieces[c][5] == 0 {
+            continue;
+        }
+        // a piece is pinned if it is the only one between its king and an enemy slider
+        let k = bb.pieces[c][5].trailing_zeros() as usize;
+        let e = &bb.pieces[1 - c];
+        for (rays, sliders) in [(bishop_attacks as fn(usize, u64) -> u64, e[2] | e[4]), (rook_attacks as fn(usize, u64) -> u64, e[3] | e[4])] {
+            let mut near = rays(k, occ) & own(c);
+            while near != 0 {
+                let bit = near & near.wrapping_neg();
+                near ^= bit;
+                if rays(k, occ ^ bit) & !rays(k, occ) & sliders != 0 {
+                    pinned |= bit;
+                }
+            }
+        }
+    }
+    let mut out = [0u8; 64];
+    let mut o = occ;
+    while o != 0 {
+        let s = o.trailing_zeros() as usize;
+        o &= o - 1;
+        let Some(p) = board.squares[s] else { continue };
+        let (us, bit) = (color_index(p.color), 1u64 << s);
+        let a = &maps[1 - us];
+        let att = if a.pawn & bit != 0 {
+            1
+        } else if a.minor & bit != 0 {
+            2
+        } else if a.rook & bit != 0 {
+            3
+        } else if queens[1 - us] & bit != 0 {
+            4
+        } else if a.all & bit != 0 {
+            5
+        } else {
+            0
+        };
+        let def = if maps[us].pawn & bit != 0 { 1 } else { 2 * (maps[us].all & bit != 0) as u8 };
+        out[s] = att + 6 * def + 18 * (pinned & bit != 0) as u8;
     }
     out
 }

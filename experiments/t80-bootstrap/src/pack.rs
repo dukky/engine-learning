@@ -87,6 +87,41 @@ fn codes_of(p: &Position) -> Vec<u16> {
 
 /// The 32 bytes that make a T80P record "wide" (352 bytes): threat-state
 /// nibbles per square (`chesscore::threat_states`), side-to-move frame.
+fn extra(p: &Position, mode: Extra) -> Vec<u8> {
+    match mode {
+        Extra::None => Vec::new(),
+        Extra::Wide => threat_nibbles(p).to_vec(),
+        Extra::Fine => chesscore::threat_states_fine(p.board()).to_vec(),
+    }
+}
+
+/// What is appended to the 320-byte record: nothing, threat states as nibbles
+/// (32 bytes, "wide") or finer threat states, one byte per square (64 bytes, "fine").
+#[derive(Clone, Copy, PartialEq)]
+pub enum Extra {
+    None,
+    Wide,
+    Fine,
+}
+
+impl Extra {
+    pub fn parse(s: Option<&String>) -> Extra {
+        match s.map(|s| s.as_str()) {
+            Some("wide") => Extra::Wide,
+            Some("fine") => Extra::Fine,
+            None => Extra::None,
+            Some(x) => panic!("unknown record type {x}"),
+        }
+    }
+    fn size(self) -> usize {
+        match self {
+            Extra::None => 320,
+            Extra::Wide => 352,
+            Extra::Fine => 384,
+        }
+    }
+}
+
 fn threat_nibbles(p: &Position) -> [u8; 32] {
     let st = chesscore::threat_states(p.board());
     let mut o = [0u8; 32];
@@ -238,6 +273,19 @@ pub fn repack(inp: &str, dir: &str, seed: u64) {
     b.close();
 }
 
+/// The side to move is in check, and it has a capture or promotion that wins material
+/// (static exchange > 0). A position with neither is quiet.
+fn unquiet_flags(p: &Position) -> (bool, bool) {
+    let b = p.board();
+    let wins = p.legal_moves().into_iter().any(|m| {
+        let takes = b.squares[m.to() as usize].is_some() || m.is_en_passant() || m.promotion().is_some();
+        // castling moves the king to an empty square or onto its own rook, never a capture
+        let own = b.squares[m.to() as usize].map_or(false, |q| Some(q.color) == b.squares[m.from() as usize].map(|x| x.color));
+        takes && !own && chesscore::see(b, m) > 0
+    });
+    (p.is_in_check(), wins)
+}
+
 /// One byte per record (stdin, `size` bytes each): bit 0 the side to move is in check,
 /// bit 1 it has a capture or promotion that wins material (static exchange > 0).
 pub fn unquiet(size: usize) {
@@ -246,14 +294,8 @@ pub fn unquiet(size: usize) {
     let mut rec = vec![0u8; size];
     while f.read_exact(&mut rec).is_ok() {
         let p = position(&board_of(&rec), rec[32], rec[33]).expect("position");
-        let b = p.board();
-        let wins = p.legal_moves().into_iter().any(|m| {
-            let takes = b.squares[m.to() as usize].is_some() || m.is_en_passant() || m.promotion().is_some();
-            // castling moves the king to an empty square or onto its own rook, never a capture
-            let own = b.squares[m.to() as usize].map_or(false, |q| Some(q.color) == b.squares[m.from() as usize].map(|x| x.color));
-            takes && !own && chesscore::see(b, m) > 0
-        });
-        out.write_all(&[p.is_in_check() as u8 | (wins as u8) << 1]).unwrap();
+        let (check, wins) = unquiet_flags(&p);
+        out.write_all(&[check as u8 | (wins as u8) << 1]).unwrap();
     }
 }
 
@@ -274,12 +316,17 @@ fn capture_line(p: &mut Position, depth: u32) -> (i32, Vec<chesscore::Move>) {
     }
     let mut caps = Vec::new();
     p.captures_into(&mut caps);
-    for mv in caps {
-        let victim = p.board().squares[mv.to() as usize].map(|q| value(q.kind));
-        if (victim.is_none() && !mv.is_en_passant()) || chesscore::see(p.board(), mv) < 0 {
-            continue;
-        }
-        let gain = victim.unwrap_or(100) + mv.promotion().map_or(0, |k| value(k) - 100);
+    // biggest gain first, ties in generation order: the engine's order, which decides
+    // between lines of equal gain
+    let mut caps: Vec<(i32, chesscore::Move)> = caps
+        .into_iter()
+        .filter_map(|mv| {
+            let victim = p.board().squares[mv.to() as usize].map(|q| value(q.kind)).or(if mv.is_en_passant() { Some(100) } else { None })?;
+            (chesscore::see(p.board(), mv) >= 0).then(|| (victim + mv.promotion().map_or(0, |k| value(k) - 100), mv))
+        })
+        .collect();
+    caps.sort_by(|a, b| b.0.cmp(&a.0));
+    for (gain, mv) in caps {
         let undo = p.make(mv);
         let (reply, line) = capture_line(p, depth - 1);
         p.unmake(mv, undo);
@@ -336,7 +383,7 @@ pub fn resolve() {
 }
 
 /// Add the threat bytes to the first `n` records of a T80P file (stdout).
-pub fn widen(inp: &str, n: usize) {
+pub fn widen(inp: &str, n: usize, mode: Extra) {
     let mut f = std::io::BufReader::with_capacity(1 << 22, File::open(inp).unwrap());
     let mut out = BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
     let mut rec = [0u8; 320];
@@ -346,11 +393,11 @@ pub fn widen(inp: &str, n: usize) {
         }
         let p = position(&board_of(&rec), rec[32], rec[33]).expect("position");
         out.write_all(&rec).unwrap();
-        out.write_all(&threat_nibbles(&p)).unwrap();
+        out.write_all(&extra(&p, mode)).unwrap();
     }
 }
 
-pub fn unpack(dir: &str, seed: u64, epochs: u64, wide: bool) {
+pub fn unpack(dir: &str, seed: u64, epochs: u64, mode: Extra, quiet_only: bool) {
     let threads = std::env::var("UNPACK_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(1usize).max(1);
     let mut out = BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
     for ep in 0..epochs {
@@ -376,7 +423,7 @@ pub fn unpack(dir: &str, seed: u64, epochs: u64, wide: bool) {
                 offs.swap(i, rng.below(i + 1));
             }
             // expand in parallel, write in order: the stream is the same for any thread count
-            let size = if wide { 352 } else { 320 };
+            let size = mode.size();
             for group in offs.chunks(4096 * threads) {
                 let parts: Vec<Vec<u8>> = std::thread::scope(|s| {
                     let work: Vec<_> = group
@@ -389,10 +436,11 @@ pub fn unpack(dir: &str, seed: u64, epochs: u64, wide: bool) {
                                 for &o in c {
                                     let o = o as usize;
                                     let p = expand(&data[o + 1..o + 1 + data[o] as usize], &mut rec);
-                                    v.extend_from_slice(&rec);
-                                    if wide {
-                                        v.extend_from_slice(&threat_nibbles(&p));
+                                    if quiet_only && unquiet_flags(&p) != (false, false) {
+                                        continue;
                                     }
+                                    v.extend_from_slice(&rec);
+                                    v.extend_from_slice(&extra(&p, mode));
                                 }
                                 v
                             })
