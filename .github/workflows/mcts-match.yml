@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 12  # coordinator cap, 22 Dec; fewer while a Rustduck SPRT needs the shared runners
+      max-parallel: 4  # 22 Dec evening: Rustduck gates have priority on the shared runners (cap otherwise 12)
       matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
