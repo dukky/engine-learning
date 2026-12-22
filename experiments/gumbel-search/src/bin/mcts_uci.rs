@@ -60,6 +60,13 @@ impl Engine {
             root_puct: envf("MCTS_ROOTPUCT", 0.0) != 0.0,
             ptemp: envf("MCTS_PTEMP", 1.0),
             fpu: envf("MCTS_FPU", 0.3),
+            cgrow: envf("MCTS_CGROW", 0.0),
+            cbase: envf("MCTS_CBASE", 4000.0),
+            vspread: envf("MCTS_VSPREAD", 0.0),
+            vref: envf("MCTS_VREF", 0.15),
+            best_mix: envf("MCTS_BEST", 0.0),
+            best_k: envf("MCTS_BESTK", 50.0),
+            lcb: envf("MCTS_LCB", 0.0),
             solver: envf("MCTS_SOLVER", 1.0) != 0.0,
             deadline: limit.0,
             early_stop: limit.1,
@@ -75,6 +82,7 @@ impl Engine {
         let cap = envf("MCTS_CACHE", 400000.0) as usize;
         let reuse = cfg.root_puct && envf("MCTS_REUSE", 1.0) != 0.0;
         let prior = if reuse { self.last.take().and_then(|t| gumbel_search::mcts::Tree::reuse(t, cfg.clone(), pos.hash())) } else { None };
+        let reuse_ms = t.elapsed().as_secs_f64() * 1000.0;
         let reused = prior.as_ref().map_or(0, |t| t.root_visits());
         let (rep, tree) = if cap > 0 {
             let cached = gumbel_search::mcnet::CachedEval { inner: &eval, cache: &self.cache, cap };
@@ -83,6 +91,7 @@ impl Engine {
             gumbel_search::mcts::search_reuse(cfg, pos, hist.to_vec(), &eval, prior)
         };
         if std::env::var("MCTS_PROF").is_ok() {
+            eprintln!("tree: {} ({} ms so far, reuse {reuse_ms:.1} ms)", tree.shape(), t.elapsed().as_millis());
             let (ev, ex) = tree.expansion_stats();
             eprintln!("prof: evaluated {ev}, expanded again {ex} ({:.3})", ex as f64 / ev.max(1) as f64);
         }

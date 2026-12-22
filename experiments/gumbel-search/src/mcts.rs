@@ -58,6 +58,19 @@ pub struct Config {
     pub fpu: f32,
     /// Policy temperature: priors are softmax(logits / temp).
     pub ptemp: f32,
+    /// Exploration grows with the visits of a node: cpuct + cgrow * ln(1 + visits / cbase).
+    pub cgrow: f32,
+    pub cbase: f32,
+    /// Share of the exploration constant that follows the spread of the values
+    /// backed up through the node, relative to `vref` (0 = off).
+    pub vspread: f32,
+    pub vref: f32,
+    /// Backed-up value of a node: mean of its simulations, moved by up to this
+    /// share towards its most visited move's value, as visits exceed `best_k`.
+    pub best_mix: f32,
+    pub best_k: f32,
+    /// Final move by mean - lcb * standard error among well visited moves (0 = most visited).
+    pub lcb: f32,
     /// Stop at this time instead of after `simulations` (PUCT root only).
     pub deadline: Option<Instant>,
     /// Stop once the most visited root move cannot be overtaken.
@@ -81,6 +94,13 @@ impl Default for Config {
             solver: false,
             fpu: 0.0,
             ptemp: 1.0,
+            cgrow: 0.0,
+            cbase: 4000.0,
+            vspread: 0.0,
+            vref: 0.15,
+            best_mix: 0.0,
+            best_k: 50.0,
+            lcb: 0.0,
             deadline: None,
             early_stop: true,
         }
@@ -221,6 +241,11 @@ struct Node {
     seen: u16,
     seen_prior: f32,
     edge_visits: u32,
+    /// Sum and sum of squares of the values backed up through this node (its
+    /// side to move), and its most visited edge.
+    vsum: f32,
+    vsq: f32,
+    best: u16,
     /// MCTS-solver state from this node's side to move: 1 proven win (a move
     /// to a proven loss exists), -1 proven loss (checkmated, or every move
     /// leads to a proven win), 0 unknown. Draws are never proven (repetitions
@@ -464,6 +489,33 @@ impl Tree {
         (ev.clone().count(), ev.filter(|n| n.edges.iter().any(|e| e.visits > 0)).count())
     }
 
+    /// Profile line: nodes, distinct positions, visits spent on copies of a
+    /// position other than its most visited one, edges, mean and max depth.
+    pub fn shape(&self) -> String {
+        let mut best: std::collections::HashMap<u64, (u32, u64)> = std::collections::HashMap::new();
+        let mut depth = vec![0u32; self.nodes.len()];
+        let (mut edges, mut sum, mut maxd) = (0usize, 0u64, 0u32);
+        for (i, n) in self.nodes.iter().enumerate() {
+            let b = best.entry(n.key).or_default();
+            b.0 = b.0.max(n.visits);
+            b.1 += n.visits as u64;
+            edges += n.edges.len();
+            sum += depth[i] as u64;
+            maxd = maxd.max(depth[i]);
+            for e in &n.edges {
+                if e.child != NO_CHILD {
+                    depth[e.child as usize] = depth[i] + 1;
+                }
+            }
+        }
+        let copies: u64 = best.values().map(|b| b.1 - b.0 as u64).sum();
+        let all: u64 = best.values().map(|b| b.1).sum();
+        let sd: Vec<f32> = self.nodes.iter().filter(|n| n.visits >= 100).map(|n| { let k = n.visits as f32; (n.vsq / k - (n.vsum / k).powi(2)).max(0.0).sqrt() }).collect();
+        let rsd = self.nodes.first().map_or(0.0, |n| { let k = n.visits.max(1) as f32; (n.vsq / k - (n.vsum / k).powi(2)).max(0.0).sqrt() });
+        format!("sd root {rsd:.3} mean {:.3} nodes {} distinct {} visits-on-copies {:.3} edges/node {:.1} mean depth {:.1} max {}", sd.iter().sum::<f32>() / sd.len().max(1) as f32, self.nodes.len(), best.len(),
+            copies as f64 / all.max(1) as f64, edges as f64 / self.nodes.len().max(1) as f64, sum as f64 / self.nodes.len().max(1) as f64, maxd)
+    }
+
     /// Simulations run so far in this search.
     pub fn sims_done(&self) -> usize {
         self.next_sim
@@ -601,6 +653,24 @@ impl Tree {
                 best = Some(i);
             }
         }
+        if self.cfg.lcb > 0.0 && max_visits > 0 {
+            let se = |e: &Edge| {
+                let c = &self.nodes[e.child as usize];
+                let n = c.visits.max(1) as f32;
+                let m = c.vsum / n;
+                (((c.vsq / n - m * m).max(0.0) + 1e-4) / n).sqrt()
+            };
+            let mut top = f32::NEG_INFINITY;
+            for (i, e) in self.nodes[root_idx].edges.iter().enumerate() {
+                if e.visits * 4 >= max_visits && e.child != NO_CHILD {
+                    let s = e.mean - self.cfg.lcb * se(e);
+                    if s > top {
+                        top = s;
+                        best = Some(i);
+                    }
+                }
+            }
+        }
         if self.cfg.solver && self.cfg.root_puct && !self.nodes[root_idx].edges.is_empty() {
             let r = &self.nodes[root_idx];
             let pv = |i: usize| {
@@ -697,6 +767,9 @@ impl Tree {
             seen: 0,
             seen_prior: 0.0,
             edge_visits: 0,
+            vsum: 0.0,
+            vsq: 0.0,
+            best: 0,
             proven: if terminal && value <= -1.0 { -1 } else { 0 },
         });
         self.cold.push(Cold { board, legal: if terminal { Vec::new() } else { legal } });
@@ -707,12 +780,22 @@ impl Tree {
     fn backup(&mut self, path: Vec<(usize, usize)>, leaf: usize, leaf_value: f32) {
         // `v` is the value from the side-to-move perspective at the current node.
         let mut v = leaf_value;
-        self.nodes[leaf].visits += 1;
+        {
+            let l = &mut self.nodes[leaf];
+            l.visits += 1;
+            l.vsum += v;
+            l.vsq += v * v;
+        }
+        let (bm, bk) = (self.cfg.best_mix, self.cfg.best_k);
+        // the child's value from its own side to move, when it is not the plain mean
+        let mut child_v: Option<f32> = None;
         for &(n, e) in path.iter().rev() {
             v = -v; // now from the perspective of the mover at node n
             let node = &mut self.nodes[n];
             node.visits += 1;
             node.edge_visits += 1;
+            node.vsum += v;
+            node.vsq += v * v;
             let edge = &mut node.edges[e];
             if edge.visits == 0 {
                 node.seen += 1;
@@ -720,8 +803,19 @@ impl Tree {
             }
             edge.visits += 1;
             edge.value_sum += v;
-            edge.mean = edge.value_sum / edge.visits as f32;
+            edge.mean = match child_v {
+                Some(cv) => -cv,
+                None => edge.value_sum / edge.visits as f32,
+            };
             edge.pu = edge.prior / (1.0 + edge.visits as f32);
+            if bm > 0.0 {
+                let ev = edge.visits;
+                if e != node.best as usize && ev > node.edges[node.best as usize].visits {
+                    node.best = e as u16;
+                }
+                let w = bm * node.visits as f32 / (node.visits as f32 + bk);
+                child_v = Some((1.0 - w) * node.vsum / node.visits as f32 + w * node.edges[node.best as usize].mean);
+            }
         }
         if self.cfg.solver {
             for &(n, e) in path.iter().rev() {
@@ -857,7 +951,20 @@ impl Tree {
             node.edges.swap(n, m);
             node.next_ready = true;
         }
-        let c = self.cfg.cpuct * (node.edge_visits.max(1) as f32).sqrt();
+        let mut c = self.cfg.cpuct;
+        if self.cfg.cgrow != 0.0 {
+            c += self.cfg.cgrow * (1.0 + node.edge_visits as f32 / self.cfg.cbase).ln();
+        }
+        if self.cfg.vspread > 0.0 {
+            // spread with a prior of 8 visits at the reference
+            let n = node.visits as f32;
+            let m = node.vsum / n.max(1.0);
+            let var = (node.vsq / n.max(1.0) - m * m).max(0.0);
+            let r2 = self.cfg.vref * self.cfg.vref;
+            let sd = ((var * n + 8.0 * r2) / (n + 8.0)).sqrt();
+            c *= 1.0 - self.cfg.vspread + self.cfg.vspread * sd / self.cfg.vref;
+        }
+        let c = c * (node.edge_visits.max(1) as f32).sqrt();
         // First-play value: the node's value, less `fpu` times the root of the
         // prior mass already visited (0 = off).
         let fpu = node.value - self.cfg.fpu * node.seen_prior.sqrt();
