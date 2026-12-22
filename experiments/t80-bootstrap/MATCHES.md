@@ -14,6 +14,7 @@ Scores are per opening pair (`match/pairs.py`), 95% intervals.
 | 4 | Rating at 10+0.1 | 1600-1649 per anchor | 7 anchors 2932..3273, normal draw rules, 100 games each, for p1 + v1 and v2-engine | none, a measurement | |
 | 5 | Rustduck's newer NNUE (cc39ca13, `MCTS_NNUE_SCALE=309`, fitted on positions beforehand) instead of c4d48286? | 1650-2249 | 10+0.1, 1,200 games, p1 + v1 on both sides, same code | adopt if the lower bound is above 0.500; drop if the score is below 0.500; else keep the old net and repeat once on a new block only if the score is 0.515 or more | |
 | 6 | Value net after the captures are resolved (`MCTS_VRESOLVE=1`): (b) in today's mix, (c) alone, without the NNUE (`MCTS_VALUE=0`) | 2250-2849, both arms | 10+0.1, 1,200 games each against today's engine | (b) as in 5. (c) adopt over (b) only if its lower bound is above 0.500; if its interval includes 0.500 it still counts as "the NNUE can go", to be decided with the coordinator | |
+| 7 | Spend the clock faster: `MCTS_TMDIV=6` instead of 8 | 2850-3449 | 10+0.1, 1,200 games against today's engine, same build and nets | adopt if the lower bound is above 0.500, else keep 8; any time loss by our side is a failure whatever the score. One value, no second try with another divisor on this block | |
 
 Notes
 - Requested together on 22 Dec, ~09:05 UTC, before any of these games was played. The timed half of question 3
@@ -26,3 +27,5 @@ Notes
   end of the best capture line (NNUE + captures: 0.893). That metric has failed to predict games before.
 - Time use in question 1 (mean per move, ours / v2-engine): moves 1-10 464 / 598 ms, 11-20 282 / 358, 21-40 201 / 202,
   41-70 143 / 112; left on the clock at the end, median 1.27 / 0.12 s. Our clock use is a candidate for a later question.
+- Question 7 was added on 22 Dec, ~10:05 UTC, before its games, because of the time use in question 1. Against it: with r5 + v1
+  and the slower build, a fifth of the clock per move was no better than an eighth (0.472 and 0.486 vs v2-engine, 400 games each).
