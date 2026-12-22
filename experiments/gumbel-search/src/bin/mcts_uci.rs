@@ -221,7 +221,9 @@ impl Engine {
     }
 
     /// Forget the game: tree and evaluations.
+    /// The speed estimate goes too: an endgame's would give the next game's first move far too much time.
     fn forget(&mut self) {
+        self.rate = 0.0;
         self.cache.borrow_mut().clear();
         self.last = None;
         if let Some((tree, cache)) = &mut self.shared {
@@ -433,7 +435,6 @@ fn main() {
                 if !eng.warm {
                     let _ = eng.search(&mkpos(START).unwrap(), &[], 64, (None, true));
                     eng.forget();
-                    eng.rate = 0.0;
                     eng.warm = true;
                 }
                 writeln!(out, "readyok").ok();
@@ -628,6 +629,17 @@ mod tests {
         for k in ["MCTS_QMODE", "MCTS_NNUE_SCALE", "MCTS_VRESOLVE", "MCTS_NRESOLVE"] {
             std::env::remove_var(k);
         }
+    }
+    /// A new game measures its speed again.
+    #[test]
+    fn a_new_game_forgets_the_speed() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let nets = concat!(env!("CARGO_MANIFEST_DIR"), "/../t80-bootstrap/nets/");
+        let mut e = Engine::new(Some(McNet::load(format!("{nets}r3.mcn")).unwrap()), None);
+        e.search(&Position::from_fen_plain(BENCH_FENS[2]).unwrap(), &[], 2000, (None, false));
+        assert!(e.rate > 0.0);
+        e.forget();
+        assert_eq!(e.rate, 0.0);
     }
     /// Net combinations that cannot play are refused with a reason.
     #[test]

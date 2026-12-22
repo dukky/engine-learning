@@ -1753,9 +1753,23 @@ mod tree_rules {
     #[test]
     fn first_play_value_follows_the_mean() {
         let root = Board::from_fen_plain(MID).unwrap().hash();
-        let ev = Fake { value: |b: &Board| if b.hash() == root { -0.9 } else { 0.0 }, logit: |_: &Board, _| 0.0, lazy: true };
+        let ev = Fake { value: |b: &Board| if b.hash() == root { -0.9 } else if b.side_to_move() == chesscore::Color::White { 0.5 } else { -0.5 }, logit: |_: &Board, _| 0.0, lazy: true };
         let seen = |fpu_mean| run(MID, Config { fpu_mean, ..cfg(300) }, vec![], &ev).nodes[0].seen;
         assert!(seen(true) > 2 * seen(false), "{} {}", seen(true), seen(false));
+    }
+
+    /// An early stop leaves a lead over the share of what was left.
+    #[test]
+    fn stop_share_leaves_the_lead_it_asks_for() {
+        for share in [0.1f32, 0.25, 0.5, 1.0] {
+            let ev = noise(true);
+            let (_, t) = search_reuse(Config { stop_share: share, early_stop: true, ..cfg(6000) }, &Board::from_fen_plain(MID).unwrap(), vec![], &ev, None);
+            let mut v: Vec<u32> = t.nodes[0].edges.iter().map(|e| e.visits).collect();
+            v.sort_unstable_by(|a, b| b.cmp(a));
+            let left = 6000 - t.sims_done() as u32;
+            eprintln!("share {share} {} {} left {left}", v[0], v[1]);
+            assert!(left == 0 || v[0] > v[1] + (left as f32 * share) as u32, "{share}: {} {} {left}", v[0], v[1]);
+        }
     }
 
     /// Counts and sums agree between edges, children and nodes.
