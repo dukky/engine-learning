@@ -194,7 +194,7 @@ both colours) unless noted. Equal simulations, so speed does not count; CI at 10
 -58 [-84, -33], the same within noise. More clock per move (run 50958625953): t/12 0.419 [0.386, 0.452], -57;
 **t/8 0.472 [0.437, 0.508], -19 [-44, +5]**, no time losses.
 **With the value net v1 (run 50966002348): t/8 0.486 [0.451, 0.522], -10 [-34, +15]**; t/5 0.472 [0.437, 0.508],
--19. t/8 is the default now.
+-19. t/8 is the default now. CPUCT 2.5 instead of 1.8 (run 50972926707): 0.494 [0.460, 0.528], no difference.
 
 **v1 beaten at equal time (CI, 10+0.1, run 50950866033): r5, both fixes, CPUCT 1.8 (now the
 default): 400 games, 148W 163D 89L, 0.574 [0.537, 0.611], Elo +52 [+26, +78].** All decisive games
@@ -223,7 +223,10 @@ broken first selection, so they may not hold any more.
   1.145x as many simulations. int8 parity: mean value difference 0.004, max 0.025. Self-play at 3200 sims vs r5
   alone: 0.539, +27 +-34 (400 games), before counting the speed. CI vs v2 at t/12 (run 50960715728): 0.459 [0.423, 0.494], -29, against
   0.419 for r5 alone. Net weight 0.55 vs 0.35 with it: 0.466 (no).
-- p1 (policy net, threat inputs, 1024/256, 50k steps): training.
+- **p1 (policy net, threat inputs, 1024/256, 50k steps x 4096 on 100-170M positions):** held-out top-1
+  40.2%, plies 20-79 38.2% (r5: 37.1%, 34.9%), policy loss 2.291. int8 vs float top-1 agreement 94.7%.
+  Search ~6% slower than with r5 as the policy. Its 30k-step snapshot vs r5 as the policy at equal
+  simulations: 0.570, +49 +-35 (400 games). CI vs v2: queued.
 - Clock use: with t/25 a move the engine kept 7-8 of its 10 s after 40 moves (decided searches stop
   early); with t/12 about 5 s. `MCTS_TMDIV`, CI test of 12 and 8 vs v2 queued.
 
