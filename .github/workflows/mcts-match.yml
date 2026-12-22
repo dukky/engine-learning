@@ -50,10 +50,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: NNUE value net (Rustduck c4d48286, the net chesscore-nnue was built with)
-        run: |
-          curl -sL -o experiments/chesscore-nnue/net/nnue.bin https://raw.githubusercontent.com/dukky/rustduck/c4d48286b90a31033ba9aa671cbacca7b1499fd3/net/nnue.bin
-          echo "f4c51e836044d3ae2186b06559ae5002  experiments/chesscore-nnue/net/nnue.bin" | md5sum -c
       - name: Build
         env:
           RUSTFLAGS: "-C target-cpu=native"
@@ -63,7 +59,25 @@ jobs:
             *) cargo build --release --manifest-path ${{ matrix.opp || 'v0' }}-engine/Cargo.toml ;;
           esac
           if [ -n "${{ matrix.a_engine }}" ]; then cargo build --release --manifest-path ${{ matrix.a_engine }}-engine/Cargo.toml; fi
-          cargo build --release --manifest-path experiments/gumbel-search/Cargo.toml --bin mcts_uci
+          # One mcts build per NNUE file (Rustduck commit; the file is embedded and its size fixes
+          # the king layout): "a_nnue" / "b_nnue", default the net chesscore-nnue was built with.
+          build() {
+            case "$1" in
+              c4d48286*) md5=f4c51e836044d3ae2186b06559ae5002 ;;
+              cc39ca13*) md5=3eb4bf08f6136d78f61c6a3077b9324e ;;
+              *) echo "unknown NNUE $1"; exit 1 ;;
+            esac
+            curl -sfL -o experiments/chesscore-nnue/net/nnue.bin "https://raw.githubusercontent.com/dukky/rustduck/$1/net/nnue.bin"
+            echo "$md5  experiments/chesscore-nnue/net/nnue.bin" | md5sum -c
+            touch experiments/chesscore-nnue/src/lib.rs
+            cargo build --release --manifest-path experiments/gumbel-search/Cargo.toml --bin mcts_uci
+            cp experiments/gumbel-search/target/release/mcts_uci "experiments/gumbel-search/$2"
+          }
+          OLD=c4d48286b90a31033ba9aa671cbacca7b1499fd3
+          A_NNUE="${{ matrix.a_nnue }}"; B_NNUE="${{ matrix.b_nnue }}"
+          build "${B_NNUE:-$OLD}" mcts_b
+          if [ "${A_NNUE:-$OLD}" = "${B_NNUE:-$OLD}" ]; then cp experiments/gumbel-search/mcts_b experiments/gumbel-search/mcts_a
+          else build "${A_NNUE:-$OLD}" mcts_a; fi
       - name: Build the rated anchor
         if: matrix.opp == 'anchor'
         run: |
@@ -83,11 +97,11 @@ jobs:
       - name: SIMD kernel parity (AVX2 vs scalar) and speed
         run: |
           cargo test --release --manifest-path experiments/gumbel-search/Cargo.toml --lib simd
-          MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} experiments/gumbel-search/target/release/mcts_uci netbench
-          MCTS_QUANT=0 MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} experiments/gumbel-search/target/release/mcts_uci netbench
-          MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} ${{ matrix.env }} experiments/gumbel-search/target/release/mcts_uci bench 4000 | tail -1
+          MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} experiments/gumbel-search/mcts_a netbench
+          MCTS_QUANT=0 MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} experiments/gumbel-search/mcts_a netbench
+          MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} ${{ matrix.env }} experiments/gumbel-search/mcts_a bench 4000 | tail -1
           for k in avx2 best avx2 best; do
-            echo "kernel $k: $(MCTS_SIMD=$k MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} ${{ matrix.env }} experiments/gumbel-search/target/release/mcts_uci bench 20000 | tail -1)"
+            echo "kernel $k: $(MCTS_SIMD=$k MCTS_NET=$GITHUB_WORKSPACE/${{ matrix.net }} ${{ matrix.env }} experiments/gumbel-search/mcts_a bench 20000 | tail -1)"
           done
           nproc; grep -m1 'model name' /proc/cpuinfo; grep -c avx512_vnni /proc/cpuinfo || true
       - name: Games
@@ -95,10 +109,10 @@ jobs:
         run: |
           pip install --quiet chess
           W=$GITHUB_WORKSPACE
-          A="env MCTS_NET=$W/${{ matrix.net }} ${{ matrix.env }} ./target/release/mcts_uci"
+          A="env MCTS_NET=$W/${{ matrix.net }} ${{ matrix.env }} ./mcts_a"
           if [ -n "${{ matrix.a_engine }}" ]; then A="$W/${{ matrix.a_engine }}-engine/target/release/${{ matrix.a_engine }}-engine"; fi
           case "${{ matrix.opp || 'v0' }}" in
-            mcts) B="env MCTS_NET=$W/${{ matrix.b_net }} ${{ matrix.b_env }} ./target/release/mcts_uci" ;;
+            mcts) B="env MCTS_NET=$W/${{ matrix.b_net }} ${{ matrix.b_env }} ./mcts_b" ;;
             anchor) B="$W/anchor-engine" ;;
             *) B="$W/${{ matrix.opp || 'v0' }}-engine/target/release/${{ matrix.opp || 'v0' }}-engine" ;;
           esac

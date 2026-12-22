@@ -12,6 +12,8 @@ Scores are per opening pair (`match/pairs.py`), 95% intervals.
 | 2 | What are twice the simulations worth? p1 + v1 against itself: 32k vs 16k, 64k vs 32k, 128k vs 64k | 600-1099 | fixed simulations, 1,000 games each (same block for the three) | none, a measurement: Elo per doubling, prices all speed work | |
 | 3 | Policy or value first? Policies r5, p1b x values NNUE only, our net only, mix 0.35; each against p1 + v1 mix | 1100-1599 | 16k simulations, 1,000 games each, then the same timed | the factor with the larger spread between its levels gets the GPU; "no decision" if the intervals of the two spreads overlap | |
 | 4 | Rating at 10+0.1 | 1600-1649 per anchor | 7 anchors 2932..3273, normal draw rules, 100 games each, for p1 + v1 and v2-engine | none, a measurement | |
+| 5 | Rustduck's newer NNUE (cc39ca13, `MCTS_NNUE_SCALE=309`, fitted on positions beforehand) instead of c4d48286? | 1650-2249 | 10+0.1, 1,200 games, p1 + v1 on both sides, same code | adopt if the lower bound is above 0.500; drop if the score is below 0.500; else keep the old net and repeat once on a new block only if the score is 0.515 or more | |
+| 6 | Value net after the captures are resolved (`MCTS_VRESOLVE=1`): (b) in today's mix, (c) alone, without the NNUE (`MCTS_VALUE=0`) | 2250-2849, both arms | 10+0.1, 1,200 games each against today's engine | (b) as in 5. (c) adopt over (b) only if its lower bound is above 0.500; if its interval includes 0.500 it still counts as "the NNUE can go", to be decided with the coordinator | |
 
 Notes
 - Requested together on 22 Dec, ~09:05 UTC, before any of these games was played. The timed half of question 3
@@ -19,3 +21,6 @@ Notes
 - From here on every game record holds the time of each move (`ms`).
 - r5 is an old-format net: with more than 32 active inputs (mostly the first moves) it uses f32 instead of int8,
   which changes its searches slightly since the speed merge. p1, p1b, v1 and v2 are not affected.
+- Questions 5 and 6 were added on 22 Dec, ~09:45 UTC, before any of their games. The offline reason for 6: rank
+  correlation of v1 with 100k-node labels on 3,000 leaves rises from 0.817 to 0.880 when it is evaluated at the
+  end of the best capture line (NNUE + captures: 0.893). That metric has failed to predict games before.
