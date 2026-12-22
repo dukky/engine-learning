@@ -1,15 +1,15 @@
-name: Rustduck root hybrid pilot
+name: MCTS with Rustduck verification vs plain Rustduck
 
 on:
   push:
-    branches: [rustduck-root-hybrids]
+    branches: [rustduck-root-hybrids-direct]
     paths: [.github/workflows/root-hybrids.yml]
 
 permissions:
   contents: read
 
 jobs:
-  pilot:
+  direct-match:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -17,10 +17,8 @@ jobs:
       max-parallel: 2
       matrix:
         include:
-          - {candidate: runner-up, control: plain}
-          - {candidate: policy, control: runner-up}
-          - {candidate: mcts, control: runner-up}
-          - {candidate: mcts-verify, control: mcts-only}
+          - {shard: 0, skip: 5908}
+          - {shard: 1, skip: 5916}
     env:
       RUSTFLAGS: -C target-cpu=native
       MCTS_ROOTPUCT: "1"
@@ -37,7 +35,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: dukky/rustduck
-          ref: 665c913a1d52d2a236a1946e16015f207d9ff129
+          ref: 1bca86a7f87eb9c95d3e8df74bdf6d77ec44f619
           path: rustduck-src
       - uses: dtolnay/rust-toolchain@stable
       - name: Build pinned engines
@@ -49,18 +47,29 @@ jobs:
           python3 -m pip install chess==1.11.2
       - name: Play paired fixed-movetime games
         env:
-          CANDIDATE: ${{ matrix.candidate }}
-          CONTROL: ${{ matrix.control }}
+          SHARD: ${{ matrix.shard }}
+          OPENING_SKIP: ${{ matrix.skip }}
         run: |
           adapter='python3 experiments/gumbel-search/match/root_hybrid.py --rustduck rustduck-src/target/release/rustduck --mcts experiments/gumbel-search/target/release/mcts_uci'
           python3 experiments/gumbel-search/match/tc_match.py \
-            --a "$adapter --mode $CANDIDATE" --b "$adapter --mode $CONTROL" \
+            --a "$adapter --mode mcts-verify" --b "$adapter --mode plain" \
             --movetime 80 --grace 0.025 --pairs 8 --concurrency 1 --plies 240 \
-            --openings experiments/t80-bootstrap/openings-c.txt --skip 5900 \
-            --jsonl "games-$CANDIDATE-0.jsonl"
-          python3 experiments/gumbel-search/match/pairs.py "games-$CANDIDATE-0.jsonl" | tee -a "$GITHUB_STEP_SUMMARY"
+            --openings experiments/t80-bootstrap/openings-c.txt --skip "$OPENING_SKIP" \
+            --jsonl "games-mcts-verify-$SHARD.jsonl"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: games-${{ matrix.candidate }}
-          path: games-${{ matrix.candidate }}-0.jsonl
+          name: games-mcts-verify-${{ matrix.shard }}
+          path: games-mcts-verify-${{ matrix.shard }}.jsonl
+
+  summary:
+    needs: direct-match
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: games-mcts-verify-*
+          merge-multiple: true
+          path: results
+      - run: python3 experiments/gumbel-search/match/pairs.py results/*.jsonl | tee -a "$GITHUB_STEP_SUMMARY"

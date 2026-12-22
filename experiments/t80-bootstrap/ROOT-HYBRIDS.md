@@ -54,6 +54,15 @@ the reciprocal arm directly with full-budget Rustduck and the all-Rustduck
 shortlist in fresh games. Also repeat against the ordinary MCTS configuration
 under its normal clock before extrapolating the gain to that engine.
 
+### Direct comparison with Rustduck
+
+Run MCTS with Rustduck verification against plain Rustduck, using current
+Rustduck main at the pin of 1bca86a7 for both. Keep the same 80 ms/move
+budget, MCTS settings and 240-ply cap. Reserve 5908–5923 in the seed-1
+shuffle of `openings-c.txt` (16 paired openings, 32 games). Report the
+paired score and interval. This comparison asks if the whole hybrid can
+beat spending the entire budget on ordinary Rustduck search.
+
 ## Model first, then limited search
 
 Start with p1b as the searchless baseline. Rank all legal moves, play the
