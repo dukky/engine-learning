@@ -22,7 +22,10 @@ case "${1:?run name}" in
       mkdir -p "$DATA/quarter/$s"
       for i in $(seq -w 0 63); do
         f="$DATA/quarter/$s/$i.pk"
-        if [ $((10#$i)) -lt 16 ]; then [ -e "$f" ] || cp "$DATA/$s/$i.pk" "$f"; else : > "$f"; fi
+        if [ $((10#$i)) -ge 16 ]; then : > "$f"
+        elif [ "$(stat -c %s "$f" 2>/dev/null)" != "$(stat -c %s "$DATA/$s/$i.pk")" ]; then
+          cp "$DATA/$s/$i.pk" "$f.part" && mv "$f.part" "$f"  # an interrupted copy never looks complete
+        fi
       done
     done
     ln -sfn "$DATA/val200k.w" "$DATA/quarter/val200k.w"

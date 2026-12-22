@@ -175,6 +175,7 @@ impl McNet {
         // MCNET1: plain inputs, both heads. MCNET2 (train2.py): inputs, heads, H1, H2.
         let (threat, heads, h1, h2, mut off) = match data.get(..24).map(|h| &h[..8]) {
             Some(b"MCNET1\0\0") => (false, 3, word(0), word(1), 16),
+            Some(b"MCNET2\0\0") if word(0) > 1 => return Err(format!("input kind {} is not supported by this engine", word(0))),
             Some(b"MCNET2\0\0") => (word(0) == 1, word(1), word(2), word(3), 24),
             _ => return Err("not an MCNET file".into()),
         };

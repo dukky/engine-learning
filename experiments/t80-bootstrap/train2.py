@@ -233,7 +233,7 @@ def main():
     ap.add_argument("--steps", type=int, required=True)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--lam", type=float, default=0.5)
-    ap.add_argument("--init", help="start from this .pt (same shape)")
+    ap.add_argument("--init", help="start from the weights in this .pt (same shape); not a resume: schedule and optimiser start again, and the same --seed replays the same data")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--device", default="mps")
     ap.add_argument("--eval-every", type=int, default=10000)
