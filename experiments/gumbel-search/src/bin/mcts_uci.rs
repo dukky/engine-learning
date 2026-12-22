@@ -38,7 +38,7 @@ struct Engine {
     rate: f64, // simulations per ms, running estimate
     value_mode: u32,
     qdepth: u32,
-    cache: std::cell::RefCell<std::collections::HashMap<u64, gumbel_search::mcts::EvalOut>>,
+    cache: std::cell::RefCell<gumbel_search::mcnet::EvalCache>,
     last: Option<gumbel_search::mcts::Tree>,
 }
 

@@ -621,16 +621,25 @@ pub static PROF_NET_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 pub static PROF_P_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static PROF_Q_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The time, if MCTS_PROF asks for the counters above (reading the clock
+/// three times per leaf costs about 2% of a search).
+fn prof_now() -> Option<std::time::Instant> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    ON.get_or_init(|| std::env::var("MCTS_PROF").is_ok()).then(std::time::Instant::now)
+}
+
 impl Evaluator for McNetEvaluator<'_> {
     fn evaluate(&self, board: &Board, moves: &[Move]) -> EvalOut {
         use std::sync::atomic::Ordering::Relaxed;
-        let t0 = std::time::Instant::now();
+        let t0 = prof_now();
         let o = match self.vnet {
             Some(v) => NetOut { logits: Vec::new(), wdl: v.wdl(board) },
             None => self.net.eval(board, moves),
         };
-        let t1 = std::time::Instant::now();
-        PROF_NET_NS.fetch_add((t1 - t0).as_nanos() as u64, Relaxed);
+        let t1 = prof_now();
+        if let (Some(a), Some(b)) = (t0, t1) {
+            PROF_NET_NS.fetch_add((b - a).as_nanos() as u64, Relaxed);
+        }
         let netv = o.wdl[0] - o.wdl[2];
         let value = if self.value_mode == 0 {
             netv
@@ -638,16 +647,19 @@ impl Evaluator for McNetEvaluator<'_> {
             // Tree positions carry no NNUE state (cheap clones); attach a fresh
             // accumulator here, so the cost is one refresh per leaf.
             let cp = if self.qmode == 1 {
+                thread_local! {
+                    static BUFS: RefCell<Vec<crate::policy::QBuf>> = const { RefCell::new(Vec::new()) };
+                }
                 let mut core = board.core().clone();
-                let mut bufs: Vec<Vec<Move>> = (0..=self.qdepth).map(|_| Vec::with_capacity(32)).collect();
-                let g = crate::policy::material_q(&mut core, 0, 30_000, self.qdepth, &mut bufs);
+                let g = BUFS.with_borrow_mut(|b| {
+                    b.resize_with(b.len().max(self.qdepth as usize + 1), Default::default);
+                    crate::policy::material_q(&mut core, 0, 30_000, self.qdepth, b)
+                });
                 if board.has_net() {
                     board.evaluate() + g // materialises the node's accumulator too
                 } else {
                     let mut sb = self.scratch.borrow_mut();
-                    let nb = sb.get_or_insert_with(|| Board::from_core(board.core().clone()));
-                    nb.reset_to(board.core());
-                    nb.evaluate() + g
+                    sb.get_or_insert_with(|| Board::from_core(board.core().clone())).evaluate_as(board.core()) + g
                 }
             } else {
             // Tree positions with a net attached evaluate incrementally from the
@@ -662,12 +674,14 @@ impl Evaluator for McNetEvaluator<'_> {
                 &mut own
             } else {
                 let nb = sb.get_or_insert_with(|| Board::from_core(board.core().clone()));
-                nb.reset_to(board.core());
+                nb.evaluate_as(board.core());
                 nb
             };
             if self.qdepth == 0 { nb.evaluate() } else if self.qprune { crate::policy::quiesce_pruned(nb, -30_000, 30_000, self.qdepth) } else { crate::policy::quiesce_fast(nb, -30_000, 30_000, self.qdepth) }
             };
-            PROF_Q_NS.fetch_add(t1.elapsed().as_nanos() as u64, Relaxed);
+            if let Some(t) = t1 {
+                PROF_Q_NS.fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+            }
             let nv = (cp as f32 / self.nnue_scale).tanh();
             dump_leaf(board, netv, cp, &o.wdl);
             if self.value_mode == 1 { nv } else { let w = vmix(); w * netv + (1.0 - w) * nv }
@@ -684,10 +698,12 @@ impl Evaluator for McNetEvaluator<'_> {
     }
 
     fn policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
-        let t0 = std::time::Instant::now();
+        let t0 = prof_now();
         let mut l = self.net.policy(board, moves);
         add_check_bonus(&mut l, board, moves);
-        PROF_P_NS.fetch_add(t0.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        if let Some(t) = t0 {
+            PROF_P_NS.fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+        }
         l
     }
 }
@@ -749,12 +765,30 @@ impl crate::mcts::BatchEvaluator for McNetEvaluator<'_> {
     }
 }
 
+/// Zobrist keys are random already: use them as their own hash.
+#[derive(Default)]
+pub struct KeyHash(u64);
+
+impl std::hash::Hasher for KeyHash {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("only u64 keys");
+    }
+    fn write_u64(&mut self, k: u64) {
+        self.0 = k;
+    }
+}
+
+pub type EvalCache = std::collections::HashMap<u64, EvalOut, std::hash::BuildHasherDefault<KeyHash>>;
+
 /// Evaluation cache keyed by the Zobrist key, kept across moves of a game:
 /// the subtree of the move played is evaluated again next move, and
 /// transpositions inside one tree are evaluated once. Cleared when full.
 pub struct CachedEval<'a> {
     pub inner: &'a dyn Evaluator,
-    pub cache: &'a std::cell::RefCell<std::collections::HashMap<u64, EvalOut>>,
+    pub cache: &'a RefCell<EvalCache>,
     pub cap: usize,
 }
 

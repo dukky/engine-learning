@@ -57,8 +57,8 @@ const _: () = {
 
 /// Reorder both halves of each row identically. Each new group of four
 /// pair products can be skipped when all four inputs are zero.
-pub(super) fn reorder(rows: &mut [i16]) {
-    let mut old = [0; ORDER.len()];
+pub(super) fn reorder<T: Copy + Default>(rows: &mut [T]) {
+    let mut old = [T::default(); ORDER.len()];
     for half in rows.chunks_exact_mut(ORDER.len()) {
         old.copy_from_slice(half);
         for (dst, &src) in half.iter_mut().zip(&ORDER) {

@@ -782,7 +782,7 @@ pub(crate) fn is_square_attacked_occ(board: &Board, sq: u8, by: Color, occ: u64)
     false
 }
 
-pub(crate) fn parse_uci_move(board: &mut Board, s: &str) -> Option<Move> {
+pub fn parse_uci_move(board: &mut Board, s: &str) -> Option<Move> {
     if s.len() < 4 {
         return None;
     }
