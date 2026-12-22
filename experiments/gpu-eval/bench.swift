@@ -50,7 +50,13 @@ func pipe(_ name: String, _ h1: Int, _ h2: Int) -> MTLComputePipelineState {
     return try! dev.makeComputePipelineState(function: try! lib.makeFunction(name: name, constantValues: c))
 }
 
-typealias Encode = (MTLCommandBuffer) -> Void
+/// Submits one batch; the result waits for it and gives the GPU's own seconds.
+typealias Encode = () -> () -> Double
+func finish(_ c: MTLCommandBuffer) -> Double {
+    c.waitUntilCompleted()
+    if c.status == .error { print("GPU error \(String(describing: c.error))"); exit(1) }
+    return c.gpuEndTime - c.gpuStartTime
+}
 
 /// Returns the encoder of one batch and its multiply-adds per position.
 func mlp(_ h1: Int, _ h2: Int, _ B: Int) -> (Encode, Double) {
@@ -63,7 +69,8 @@ func mlp(_ h1: Int, _ h2: Int, _ B: Int) -> (Encode, Double) {
     let mm = MPSMatrixMultiplication(device: dev, transposeLeft: false, transposeRight: false, resultRows: B, resultColumns: h2, interiorColumns: h1, alpha: 1, beta: 0)
     func mat(_ b: MTLBuffer, _ r: Int, _ c: Int) -> MPSMatrix { MPSMatrix(buffer: b, descriptor: MPSMatrixDescriptor(rows: r, columns: c, rowBytes: c * 2, dataType: .float16)) }
     let mx = mat(x, B, h1), mw = mat(w2, h1, h2), my = mat(y, B, h2)
-    let e: Encode = { cb in
+    let e: Encode = {
+        let cb = queue.makeCommandBuffer()!
         var c = cb.makeComputeCommandEncoder()!
         c.setComputePipelineState(ps); c.setBuffer(idx, offset: 0, index: 0); c.setBuffer(w1, offset: 0, index: 1); c.setBuffer(x, offset: 0, index: 2)
         c.dispatchThreads(MTLSize(width: h1 / 4, height: B, depth: 1), threadsPerThreadgroup: MTLSize(width: min(h1 / 4, 256), height: 1, depth: 1)); c.endEncoding()
@@ -71,6 +78,7 @@ func mlp(_ h1: Int, _ h2: Int, _ B: Int) -> (Encode, Double) {
         c = cb.makeComputeCommandEncoder()!
         c.setComputePipelineState(ph); c.setBuffer(mv, offset: 0, index: 0); c.setBuffer(wp, offset: 0, index: 1); c.setBuffer(y, offset: 0, index: 2); c.setBuffer(out, offset: 0, index: 3)
         c.dispatchThreads(MTLSize(width: 40, height: B, depth: 1), threadsPerThreadgroup: MTLSize(width: 40, height: 4, depth: 1)); c.endEncoding()
+        cb.commit(); return { finish(cb) }
     }
     return (e, Double(28 * h1 + h1 * h2 + 40 * h2))
 }
@@ -84,7 +92,7 @@ func graphNet(_ kind: String, _ C: Int, _ L: Int, _ B: Int) -> (Encode, Double) 
         let k = shape.reduce(1, *)
         var d = [Float16](repeating: 0, count: k); let s = Float(1.0 / Double(shape.last!).squareRoot())
         for i in 0..<k { d[i] = Float16(Float.random(in: -s...s)) }
-        return g.variable(with: d.withUnsafeBytes { Data($0) }, shape: n(shape), dataType: f16, name: nil)
+        return g.constant(d.withUnsafeBytes { Data($0) }, shape: n(shape), dataType: f16)
     }
     let inp = g.placeholder(shape: n([B, 64]), dataType: .int32, name: nil)
     let mvs = g.placeholder(shape: n([B, 40]), dataType: .int32, name: nil)
@@ -137,26 +145,28 @@ func graphNet(_ kind: String, _ C: Int, _ L: Int, _ B: Int) -> (Encode, Double) 
                         targetTensors: [logits, val], targetOperations: nil, compilationDescriptor: nil)
     let order = exe.feedTensors!.map { $0 === inp ? td(bi, [B, 64], .int32) : td(bm, [B, 40], .int32) }
     let outs = [td(bl, [B, 40], f16), td(bv, [B, 3], f16)]
-    return ({ cb in _ = exe.encode(to: MPSCommandBuffer(commandBuffer: cb), inputs: order, results: outs, executionDescriptor: nil) }, macs)
+    return ({
+        let m = MPSCommandBuffer(from: queue)
+        _ = exe.encode(to: m, inputs: order, results: outs, executionDescriptor: nil)
+        let root = m.rootCommandBuffer; m.commit(); return { finish(root) }
+    }, macs)
 }
 
 /// One batch at a time: submit, wait. Then `depth` batches in flight.
 func measure(_ name: String, _ B: Int, _ e: @escaping Encode, _ macs: Double, _ secs: Double) {
-    for _ in 0..<5 { autoreleasepool { let c = queue.makeCommandBuffer()!; e(c); c.commit(); c.waitUntilCompleted() } }
+    for _ in 0..<5 { autoreleasepool { _ = e()() } }
     var lat: [Double] = []; var gpu = 0.0
     let t0 = now()
     while now() - t0 < secs { autoreleasepool {
-        let t = now(); let c = queue.makeCommandBuffer()!; e(c); c.commit(); c.waitUntilCompleted()
-        if c.status == .error { print("GPU error \(String(describing: c.error))"); exit(1) }
-        lat.append(now() - t); gpu += c.gpuEndTime - c.gpuStartTime
+        let t = now(); gpu += e()(); lat.append(now() - t)
     } }
     let one = Double(lat.count * B) / (now() - t0); lat.sort(); let gpuUs = gpu / Double(lat.count) * 1e6
-    var q: [MTLCommandBuffer] = []; var n = 0; let t1 = now(); var enc = 0.0
+    var q: [() -> Double] = []; var n = 0; let t1 = now(); var enc = 0.0
     while now() - t1 < secs { autoreleasepool {
-        let a = now(); let c = queue.makeCommandBuffer()!; e(c); c.commit(); q.append(c); enc += now() - a
-        if q.count == 3 { q.removeFirst().waitUntilCompleted(); n += 1 }
+        let a = now(); q.append(e()); enc += now() - a
+        if q.count == 3 { _ = q.removeFirst()(); n += 1 }
     } }
-    let three = Double(n * B) / (now() - t1); q.forEach { $0.waitUntilCompleted() }
+    let three = Double(n * B) / (now() - t1); q.forEach { _ = $0() }
     let f = { (x: Double) in String(format: "%.0f", x) }
     print("| \(name) | \(String(format: "%.2f", macs / 1e6)) | \(B) | \(f(lat[lat.count / 2] * 1e6)) | \(f(gpuUs)) | \(f(one)) | \(f(three)) | \(f(enc / Double(n + 2) * 1e6)) |")
     fflush(stdout)
