@@ -95,11 +95,45 @@ fn code_from_move(m: chesscore::Move) -> u16 {
     m.from() as u16 | (m.to() as u16) << 6 | promo << 12
 }
 
+mod pack;
+
+/// Where converted records go: one T80P file, or packed buckets (`pack.rs`).
+enum Sink {
+    Flat(BufWriter<std::fs::File>),
+    Packed(pack::Buckets),
+}
+
+impl Sink {
+    fn put(&mut self, rec: &[u8; 320]) {
+        match self {
+            Sink::Flat(w) => w.write_all(rec).unwrap(),
+            Sink::Packed(b) => b.put(rec),
+        }
+    }
+}
+
+/// convert OUT.t80p            raw v6 (framed, stdin) -> T80P file
+/// convert --pack DIR SEED     raw v6 (framed, stdin) -> packed buckets (appended)
+/// convert repack IN.t80p DIR SEED   T80P file -> packed buckets (appended)
+/// convert unpack DIR SEED EPOCHS    packed buckets -> shuffled T80P stream on stdout
+/// convert packtest IN.t80p N  round-trip check on the first N records
 fn main() {
-    let out_path = std::env::args().nth(1).expect("usage: convert OUT.t80p");
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(|s| s.as_str()) {
+        Some("repack") => return pack::repack(&args[2], &args[3], args[4].parse().unwrap()),
+        Some("unpack") => return pack::unpack(&args[2], args[3].parse().unwrap(), args[4].parse().unwrap()),
+        Some("packtest") => return pack::packtest(&args[2], args[3].parse().unwrap()),
+        _ => {}
+    }
+    let packed = args.get(1).map(|s| s == "--pack").unwrap_or(false);
+    let out_path = args.get(1 + packed as usize).expect("usage: convert OUT.t80p").clone();
     let idx = index_table();
     let mut inp = io::stdin().lock();
-    let mut out = BufWriter::with_capacity(1 << 22, std::fs::File::create(&out_path).unwrap());
+    let mut out = if packed {
+        Sink::Packed(pack::Buckets::open(&out_path, args[3].parse().unwrap()))
+    } else {
+        Sink::Flat(BufWriter::with_capacity(1 << 22, std::fs::File::create(&out_path).unwrap()))
+    };
     let mut stats: HashMap<&str, u64> = HashMap::new();
     let mut hdr = [0u8; 4];
     let mut buf = vec![0u8; REC];
@@ -108,7 +142,9 @@ fn main() {
         let n = u32::from_le_bytes(hdr) as usize;
         *stats.entry("games").or_default() += 1;
         for ply in 0..n {
-            inp.read_exact(&mut buf).expect("truncated game");
+            if inp.read_exact(&mut buf).is_err() {
+                break; // truncated stream: keep what was read
+            }
             *stats.entry("records").or_default() += 1;
             let ver = u32::from_le_bytes(buf[0..4].try_into().unwrap());
             let fmt = u32::from_le_bytes(buf[4..8].try_into().unwrap());
@@ -208,11 +244,14 @@ fn main() {
                 let q = (p * 65535.0).round().clamp(0.0, 65535.0) as u16;
                 rec[192 + 2 * k..194 + 2 * k].copy_from_slice(&q.to_le_bytes());
             }
-            out.write_all(&rec).unwrap();
+            out.put(&rec);
             *stats.entry("written").or_default() += 1;
         }
     }
-    out.flush().unwrap();
+    match out {
+        Sink::Flat(mut w) => w.flush().unwrap(),
+        Sink::Packed(b) => b.close(),
+    }
     let mut keys: Vec<_> = stats.iter().collect();
     keys.sort();
     eprintln!("convert {out_path}: {keys:?}");

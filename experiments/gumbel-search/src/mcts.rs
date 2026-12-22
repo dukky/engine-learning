@@ -54,6 +54,11 @@ pub struct Config {
     pub root_puct: bool,
     /// MCTS-solver: propagate proven mates and steer selection by them.
     pub solver: bool,
+    /// PUCT: exploration term sqrt(max(1, sum N)), so a node's first selection
+    /// follows the prior.
+    pub puct_floor: bool,
+    /// PUCT first-play reduction for unvisited moves (0 = off).
+    pub fpu: f32,
 }
 
 impl Default for Config {
@@ -71,6 +76,8 @@ impl Default for Config {
             cpuct: 1.5,
             root_puct: false,
             solver: false,
+            puct_floor: false,
+            fpu: 0.0,
         }
     }
 }
@@ -766,11 +773,23 @@ impl Tree {
     fn pick_puct_edge(&self, node_idx: usize) -> usize {
         let node = &self.nodes[node_idx];
         let sum_visits: u32 = node.edges.iter().map(|e| e.visits).sum();
-        let sqrt_sum = (sum_visits as f32).sqrt();
+        // With `sum_visits` alone the exploration term is 0 at a node's first
+        // selection, every move ties, and the first generated move is taken
+        // instead of the one with the highest prior. `puct_floor` counts the
+        // node's own visit too.
+        let sqrt_sum = if self.cfg.puct_floor { (sum_visits.max(1) as f32).sqrt() } else { (sum_visits as f32).sqrt() };
+        // First-play value: the node's value, less `fpu` times the root of the
+        // prior mass already visited (0 = off).
+        let fpu = if self.cfg.fpu > 0.0 {
+            let seen: f32 = node.edges.iter().filter(|e| e.visits > 0).map(|e| e.prior).sum();
+            node.value - self.cfg.fpu * seen.sqrt()
+        } else {
+            node.value
+        };
         let mut best = 0usize;
         let mut best_score = f32::NEG_INFINITY;
         for (i, e) in node.edges.iter().enumerate() {
-            let q = e.q(node.value);
+            let q = e.q(fpu);
             let u = self.cfg.cpuct * e.prior * sqrt_sum / (1.0 + e.visits as f32);
             let mut score = q + u;
             if self.cfg.solver {

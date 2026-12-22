@@ -54,6 +54,8 @@ impl Engine {
             full_gumbel_interior: envf("MCTS_PUCT", 1.0) == 0.0,
             cpuct: envf("MCTS_CPUCT", 2.5),
             root_puct: envf("MCTS_ROOTPUCT", 0.0) != 0.0,
+            puct_floor: envf("MCTS_PUCTFLOOR", 1.0) != 0.0,
+            fpu: envf("MCTS_FPU", 0.0),
             solver: envf("MCTS_SOLVER", 1.0) != 0.0,
             ..Config::default()
         };

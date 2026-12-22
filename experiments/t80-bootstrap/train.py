@@ -9,7 +9,7 @@ for the side to move), target = lam * game result + (1 - lam) * root Q/D.
 Export (.mcn): magic b"MCNET1\\0\\0", u32 H1, H2, then f32 tensors in order
 W1[772,H1] b1 W2[H1,H2] b2 Wp[H2,4162] bp Wv1[H2,32] bv1 Wv2[32,3] bv2.
 """
-import argparse, math, os, struct, time
+import argparse, math, os, struct, subprocess, time
 import numpy as np
 import torch
 import torch.nn as nn
@@ -67,6 +67,24 @@ class Data:
                 o += k
             start += s
         return out
+
+
+class Stream:
+    """Packed buckets (src/pack.rs) read through `convert unpack` as shuffled T80P rows."""
+
+    def __init__(self, pack_dir, seed=1, epochs=1000):
+        exe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "target/release/convert")
+        self.p = subprocess.Popen([exe, "unpack", pack_dir, str(seed), str(epochs)], stdout=subprocess.PIPE, bufsize=0)
+
+    def batch(self, b):
+        buf = bytearray(b * REC)
+        v, o = memoryview(buf), 0
+        while o < len(buf):
+            k = self.p.stdout.readinto(v[o:])
+            if not k:
+                raise RuntimeError("unpack ended")
+            o += k
+        return np.frombuffer(buf, dtype=np.uint8).reshape(b, REC)
 
 
 _UPT = {}
@@ -179,7 +197,8 @@ def export(net, path):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--train", nargs="+", required=True)
+    ap.add_argument("--train", nargs="+", default=[])
+    ap.add_argument("--pack", help="directory of packed buckets instead of --train")
     ap.add_argument("--val", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--h1", type=int, default=512)
@@ -198,8 +217,13 @@ def main():
     torch.set_num_threads(args.threads)
     torch.manual_seed(1)
     rng = np.random.default_rng(1)
-    tr, val = Data(args.train), Data([args.val])
-    print(f"train {tr.n} val {val.n}", flush=True)
+    val = Data([args.val])
+    if args.pack:
+        tr = Stream(args.pack)
+        print(f"train {args.pack} val {val.n}", flush=True)
+    else:
+        tr = Data(args.train)
+        print(f"train {tr.n} val {val.n}", flush=True)
     net = Net(args.h1, args.h2).to(args.device)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-5)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 500) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / args.steps))))
@@ -209,7 +233,9 @@ def main():
     tck = time.time()
     for step in range(1, args.steps + 1):
         ta = time.time()
-        if args.seq:
+        if args.pack:
+            raw = tr.batch(args.batch)
+        elif args.seq:
             # pre-shuffled single file: contiguous batches (sequential reads)
             s0 = ((step - 1) * args.batch) % max(1, tr.n - args.batch)
             raw = np.array(tr.arrs[0][s0:s0 + args.batch])
