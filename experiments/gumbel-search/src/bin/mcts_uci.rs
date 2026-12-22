@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use chesscore_nnue::Position;
 use gumbel_search::mcnet::{McNet, McNetEvaluator};
-use gumbel_search::mcts::{search_with_history, Config};
+use gumbel_search::mcts::{par, Config};
 
 /// Positions carry no NNUE state: the net does all evaluation, so moves stay cheap.
 const START: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
@@ -40,6 +40,9 @@ struct Engine {
     qdepth: u32,
     cache: std::cell::RefCell<gumbel_search::mcnet::EvalCache>,
     last: Option<gumbel_search::mcts::Tree>,
+    /// Threads > 1 (or MCTS_INFLIGHT > 1, MCTS_PAR=1): the shared tree of `mcts::par`.
+    threads: usize,
+    shared: Option<(par::ParTree, par::SharedCache)>,
 }
 
 impl Engine {
@@ -75,13 +78,30 @@ impl Engine {
             early_stop: limit.1,
             ..Config::default()
         };
-        let mut eval = McNetEvaluator::new(net);
-        eval.vnet = self.vnet.as_ref();
-        eval.value_mode = self.value_mode;
-        eval.qdepth = self.qdepth;
-        eval.qprune = envf("MCTS_QPRUNE", 1.0) != 0.0;
-        eval.qmode = envf("MCTS_QMODE", 0.0) as u32;
+        let (vnet, value_mode, qdepth) = (self.vnet.as_ref(), self.value_mode, self.qdepth);
+        let (qprune, qmode) = (envf("MCTS_QPRUNE", 1.0) != 0.0, envf("MCTS_QMODE", 0.0) as u32);
+        let mk = || McNetEvaluator { vnet, value_mode, qdepth, qprune, qmode, ..McNetEvaluator::new(net) };
         let t = Instant::now();
+        let setup = self.setup();
+        if setup.threads > 1 || setup.inflight > 1 || envf("MCTS_PAR", 0.0) != 0.0 {
+            let cap = envf("MCTS_CACHE", 400000.0) as usize * setup.threads;
+            let (tree, cache) = self.shared.get_or_insert_with(|| (par::ParTree::new(pos), par::SharedCache::new(cap)));
+            if envf("MCTS_REUSE", 1.0) != 0.0 { tree.advance_to(pos); } else { *tree = par::ParTree::new(pos); }
+            let reuse_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let rep = par::search(tree, &cfg, setup, hist, &|| par::Cached { inner: mk(), cache });
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            let st = tree.stats;
+            if st.evals >= 64 && ms > 1.0 {
+                let r = st.evals as f64 / ms;
+                self.rate = if self.rate <= 0.0 { r } else { 0.7 * self.rate + 0.3 * r };
+            }
+            if std::env::var("MCTS_PROF").is_ok() {
+                eprintln!("par: {st:?} ms {ms:.1} reuse {reuse_ms:.2} waiting {:.2}% of thread time, mean depth {:.1}, nodes {}", st.wait_ns as f64 / 1e4 / ms / setup.threads as f64, st.depth as f64 / st.sims.max(1) as f64, tree.capacity());
+            }
+            let info = info_line(&rep, ms);
+            return (rep.best_move, info);
+        }
+        let eval = mk();
         let cap = envf("MCTS_CACHE", 400000.0) as usize;
         let reuse = cfg.root_puct && envf("MCTS_REUSE", 1.0) != 0.0;
         let prior = if reuse { self.last.take().and_then(|t| gumbel_search::mcts::Tree::reuse(t, cfg.clone(), pos.hash())) } else { None };
@@ -121,8 +141,6 @@ impl Engine {
             }
             eprintln!("  root value {:.3}", rep.root_value);
         }
-        let q = rep.edges.iter().max_by_key(|e| e.visits).map(|e| e.q_value).unwrap_or(rep.root_value);
-        let cp = (q.clamp(-0.999, 0.999) as f64).atanh() * 250.0;
         if std::env::var("MCTS_PROF").is_ok() {
             use std::sync::atomic::Ordering::Relaxed;
             let n = gumbel_search::mcnet::PROF_NET_NS.swap(0, Relaxed) as f64 / 1e6;
@@ -131,9 +149,26 @@ impl Engine {
             let p = gumbel_search::mcnet::PROF_P_NS.swap(0, Relaxed) as f64 / 1e6;
             eprintln!("prof: total {ms:.0} ms, net {n:.0} ms, lazy policy {p:.0} ms, nnue+q {q:.0} ms, other {:.0} ms, q nodes {qn} ({:.1}/leaf)", ms - n - p - q, qn as f64 / sims as f64);
         }
-        let info = format!("info depth 1 nodes {} time {} score cp {} nps {}", rep.leaf_evals, ms as u64, cp as i32, (rep.leaf_evals as f64 / ms.max(1.0) * 1000.0) as u64);
+        let info = info_line(&rep, ms);
         (rep.best_move, info)
     }
+
+    fn setup(&self) -> par::Setup {
+        par::Setup { threads: self.threads, inflight: envf("MCTS_INFLIGHT", 1.0) as usize, vloss: envf("MCTS_VLOSS", 0.0) }
+    }
+
+    /// Forget the game: tree and evaluations.
+    fn forget(&mut self) {
+        self.cache.borrow_mut().clear();
+        self.last = None;
+        self.shared = None;
+    }
+}
+
+fn info_line(rep: &gumbel_search::mcts::SearchReport, ms: f64) -> String {
+    let q = rep.edges.iter().max_by_key(|e| e.visits).map(|e| e.q_value).unwrap_or(rep.root_value);
+    let cp = (q.clamp(-0.999, 0.999) as f64).atanh() * 250.0;
+    format!("info depth 1 nodes {} time {} score cp {} nps {}", rep.leaf_evals, ms as u64, cp as i32, (rep.leaf_evals as f64 / ms.max(1.0) * 1000.0) as u64)
 }
 
 /// Tree positions carry NNUE state when the value uses it (incremental per child;
@@ -161,6 +196,8 @@ fn main() {
         qdepth: envf("MCTS_QDEPTH", 8.0) as u32,
         cache: Default::default(),
         last: None,
+        threads: envf("MCTS_THREADS", 1.0).max(1.0) as usize,
+        shared: None,
     };
     if args.get(1).map(|s| s.as_str()) == Some("parity") {
         // float vs quantised net over FENs from stdin: top-1 policy agreement,
@@ -251,7 +288,7 @@ fn main() {
         let mut total = 0u64;
         for f in BENCH_FENS {
             let p = mkpos(f).unwrap();
-            let (mv, info) = eng.search(&p, &[], sims, (None, true));
+            let (mv, info) = eng.search(&p, &[], sims, (None, envf("MCTS_EARLYSTOP", 1.0) != 0.0));
             println!("{f}: {} {info}", mv.map(Position::uci).unwrap_or_default());
             total += sims as u64;
         }
@@ -276,20 +313,18 @@ fn main() {
                 writeln!(out, "option name MaxConsidered type spin default 16 min 1 max 256").ok();
                 writeln!(out, "option name GumbelScale type string default 1.0").ok();
                 writeln!(out, "option name Hash type spin default 16 min 1 max 65536").ok();
-                writeln!(out, "option name Threads type spin default 1 min 1 max 1").ok();
+                writeln!(out, "option name Threads type spin default 1 min 1 max 256").ok();
                 writeln!(out, "uciok").ok();
             }
             "isready" => {
                 // load the nets into memory before the first clock starts
                 let _ = eng.search(&mkpos(START).unwrap(), &[], 64, (None, true));
-                eng.cache.borrow_mut().clear();
-                eng.last = None;
+                eng.forget();
                 eng.rate = 0.0;
                 writeln!(out, "readyok").ok();
             }
             "ucinewgame" => {
-                eng.cache.borrow_mut().clear();
-                eng.last = None;
+                eng.forget();
                 pos = mkpos(START).unwrap();
                 hist.clear();
             }
@@ -301,6 +336,7 @@ fn main() {
                     "Sims" => eng.sims = v.parse().unwrap_or(eng.sims),
                     "ValueScale" => eng.vscale = v.parse().unwrap_or(eng.vscale),
                     "MaxConsidered" => eng.considered = v.parse().unwrap_or(eng.considered),
+                    "Threads" => eng.threads = v.parse().unwrap_or(eng.threads).max(1),
                     "GumbelScale" => eng.gscale = v.parse().unwrap_or(eng.gscale),
                     _ => {}
                 }
@@ -345,13 +381,13 @@ fn main() {
                     _ => (None, true),
                 };
                 let sims = if limit.0.is_some() {
-                    4_000_000 // memory cap
+                    4_000_000 * eng.threads as u32 // memory cap
                 } else if let Some(n) = num("nodes") {
                     n as u32
                 } else if let Some(ms) = budget_ms {
                     if eng.rate <= 0.0 {
                         // calibrate on a small search of this position
-                        let _ = eng.search(&pos, &hist, 256, (None, true));
+                        let _ = eng.search(&pos, &hist, if eng.threads > 1 { 512 * eng.threads as u32 } else { 256 }, (None, true));
                     }
                     ((ms.max(1.0) * eng.rate) as u32).max(16)
                 } else {
