@@ -100,8 +100,9 @@ static int play_games(Device& dev, const std::string& starts_path, const std::st
         host += seconds_since(t);
     }
     double took = seconds_since(begin);
+    total += dev.open_nodes();
     printf("RESULT lanes=%d nodes=%u seconds=%.1f plies=%llu mnps=%.3f plies_s=%.1f games_done=%zu evals_node=%.2f fill=%.2f host=%.0f%% "
-           "overflows=%llu frames=%d arena=%d\n", dev.count, nodes, took, plies, total / took / 1e6, plies / took, finished,
+           "overflows=%llu frames=%d arena=%d\n", dev.count, nodes, took, plies, total / took / 1e6, total / took / nodes, finished,
            (double)dev.served / std::max(total, 1ull), (double)dev.served / dev.launched / dev.count, 100 * host / took, over, max_fp, max_arena);
     if (limit && !dump.empty()) write_games(dump.c_str(), finished_games);
     return 0;
@@ -173,5 +174,66 @@ static int play_match(Device& a, Device& b, const std::string& starts_path, int 
     printf("MATCH A scores %.4f over %d pairs, Elo %+.1f (95%% %+.1f to %+.1f); depth %.2f v %.2f, %.0f plies a game, %llu overflows, %.0fs\n", mean, n,
            elo(mean), elo(mean - err), elo(mean + err), (double)depth[0] / count[0], (double)depth[1] / count[1], (double)plies / (2 * pairs), over,
            seconds_since(begin));
+    return 0;
+}
+
+// The judge of search_main.mm on the card: every position of the first `limit` games searched afresh by `dev`'s player.
+static int judge(Device& dev, const std::string& starts_path, const std::string& games_path, int limit) {
+    auto starts = read_starts(starts_path.c_str());
+    FILE* f = fopen(games_path.c_str(), "rb");
+    if (starts.empty() || !f) { fprintf(stderr, "--judge FILE needs its --starts\n"); return 1; }
+    std::vector<Pos> at;       // all positions, game after game
+    std::vector<int> begins;   // each game's first
+    u32 head[2];
+    int decisive = 0;
+    while ((!limit || (int)begins.size() < limit) && fread(head, sizeof head, 1, f) == 1) {
+        Pos p = starts[begins.size() % starts.size()];
+        begins.push_back((int)at.size());
+        at.push_back(p);
+        decisive += head[0] == WhiteWin || head[0] == BlackWin;
+        for (u32 i = 0; i < head[1]; i++) {
+            SearchResult r;
+            if (fread(&r, sizeof r, 1, f) != 1) return 1;
+            Pos next;
+            make_move(p, (u16)r.move, next);
+            at.push_back(p = next);
+        }
+    }
+    fclose(f);
+    begins.push_back((int)at.size());
+    std::vector<double> value(at.size());
+    std::vector<int> owner(dev.count);
+    std::vector<Job> jobs;
+    std::vector<Done> done;
+    size_t next = 0, finished = 0;
+    unsigned long long over = 0;
+    auto give = [&](int lane) {
+        if (next >= at.size()) return;
+        Job j;
+        j.root = packed(at[next]); j.nkeys = 0; j.count = 1; j.lane = lane;
+        owner[lane] = (int)next++;
+        jobs.push_back(j);
+    };
+    dev.count = (int)std::min((size_t)dev.count, at.size());
+    for (int l = 0; l < dev.count; l++) give(l);
+    while (finished < at.size()) {
+        dev.run(jobs, done);
+        jobs.clear();
+        for (const Done& d : done) {
+            value[owner[d.lane]] = d.r.move ? 1 / (1 + std::pow(10.0, -d.r.score / 400.0)) : d.r.score < 0 ? 0 : 0.5;
+            over += d.overflow == 1 || d.overflow == 2;
+            finished++;
+            give(d.lane);
+        }
+    }
+    double blunders = 0, mistakes = 0, lost = 0, moves = 0, games = begins.size() - 1.0;
+    for (size_t g = 0; g + 1 < begins.size(); g++)
+        for (int i = begins[g]; i + 1 < begins[g + 1]; i++) {
+            double loss = std::max(0.0, value[i] - (1 - value[i + 1]));
+            blunders += loss >= 0.2; mistakes += loss >= 0.1; lost += loss; moves++;
+        }
+    printf("JUDGED %.0f games, %.0f moves at %u nodes: %.2f blunders and %.2f mistakes a game, %.2f blunders per 100 moves, "
+           "expected score lost %.4f a move; %.1f plies a game, %.1f%% decisive, %llu overflows\n", games, moves, dev.g.node_limit, blunders / games,
+           mistakes / games, 100 * blunders / moves, lost / moves, moves / games, 100.0 * decisive / games, over);
     return 0;
 }

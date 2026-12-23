@@ -7,7 +7,7 @@ w=${2:-256}; real=""; [ "$w" != 0 ] && real=-DREAL_NET
 extra=""; [ "$w" = rd ] && { w=1536; real=-DREAL_NET; extra="-DRD_NET"; }
 if [ "$w" = rds ]; then  # Rustduck's whole search
   case $1 in
-    cuda) exec ${NVCC:-nvcc} -std=c++17 -O3 -DNETW=0 --fmad=false cuda/rdsearch.cu -o bin/rdsearch ;;
+    cuda) exec ${NVCC:-nvcc} -std=c++17 -O3 -DNETW=0 $DEFS --fmad=false cuda/rdsearch.cu -o bin/rdsearch$TAG ;;
     emu) exec ${CXX:-c++} -std=c++17 -O3 -DNETW=0 -DGPU_EMU -ffp-contract=off -x c++ cuda/rdsearch.cu -o bin/rdsearch_emu ;;
   esac
 fi

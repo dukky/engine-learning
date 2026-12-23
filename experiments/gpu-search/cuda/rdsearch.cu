@@ -82,6 +82,11 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, Cfg g, u32* ctr, u
         done[atomicAdd(&ctr[C_DONE], 1u)] = d;
     } else if (L->rq) list[atomicAdd(&ctr[C_REQ], 1u)] = id;
 }
+// Nodes of the searches still going, so that a timing can count them.
+__global__ void open_k(const Lane* lanes, u32 count, unsigned long long* sum) {
+    u32 id = blockIdx.x * blockDim.x + threadIdx.x;
+    if (id < count && lanes[id].state == 1) atomicAdd(sum, (unsigned long long)lanes[id].nodes);
+}
 __global__ void prepare_k(u32* ctr) {
     if (blockIdx.x * blockDim.x + threadIdx.x) return;
     ctr[C_SERVE] = ctr[C_REQ];
@@ -241,6 +246,15 @@ struct Device {
         jobs = (Job*)gpu_alloc((size_t)count * sizeof(Job));
     }
     static size_t bytes_a_lane(const Cfg& g) { return sizeof(Lane) + g.words * 2 + ACC_BYTES + 4 + sizeof(Done) + sizeof(Job); }
+    unsigned long long open_nodes() {
+        unsigned long long sum = 0;
+        void* d = gpu_alloc(8);
+        gpu_up(d, &sum, 8);
+        LAUNCH(open_k, count, lanes, (u32)count, (unsigned long long*)d);
+        gpu_sync();
+        gpu_down(&sum, d, 8);
+        return sum;
+    }
     // Starts the jobs, runs some rounds and returns the searches finished since the last call.
     void run(const std::vector<Job>& next, std::vector<Done>& out) {
         if (!next.empty()) {
@@ -328,6 +342,7 @@ int main(int argc, char** argv) {
             if (!(a == "--a" ? a_side : b_side).set(v)) { fprintf(stderr, "bad player: %s\n", v.c_str()); return 2; }
             continue;
         }
+        if (a == "--judge") { judge_path = v; continue; }
         if (a == "--net") net_path = v; else if (a == "--ref") ref_path = v; else if (a == "--starts") starts_path = v;
         else if (a == "--dump") games_path = v; else if (a == "--games") games = std::stoi(v);
         else if (a == "--lanes") lanes = std::stoi(v); else if (a == "--nodes") nodes = std::stoul(v);
@@ -382,6 +397,7 @@ int main(int argc, char** argv) {
         return play_match(dev, other, starts_path, games);
     }
     dev.budget = budget; dev.rounds = rounds; dev.profile = profile;
+    if (!judge_path.empty()) return judge(dev, starts_path, judge_path, games);
     if (refs.empty()) {
         int rc = play_games(dev, starts_path, games_path, games, seconds, nodes);
         if (profile) printf("kernel seconds: step %.2f, prepare %.2f, net %.2f\n", dev.t_step, dev.t_prep, dev.t_net);
