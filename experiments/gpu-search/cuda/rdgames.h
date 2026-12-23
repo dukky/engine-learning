@@ -109,9 +109,9 @@ static int play_games(Device& dev, const std::string& starts_path, const std::st
 }
 
 // A against B: `pairs` openings, each played with both colours, every player with its own lane (and state) in a game.
-static int play_match(Device& a, Device& b, const std::string& starts_path, int pairs) {
+static int play_match(Device& a, Device& b, const std::string& starts_path, int pairs, int skip) {
     auto starts = read_starts(starts_path.c_str());
-    if ((int)starts.size() < pairs || !pairs) { fprintf(stderr, "--games PAIRS and enough --starts are needed\n"); return 1; }
+    if ((int)starts.size() < pairs + skip || !pairs) { fprintf(stderr, "--games PAIRS and enough --starts are needed\n"); return 1; }
     struct Seat { Game game; std::vector<u64> keys; int index; int moves[2]; };
     std::vector<Seat> seats;
     std::vector<double> score(pairs * 2, -1);
@@ -119,7 +119,7 @@ static int play_match(Device& a, Device& b, const std::string& starts_path, int 
     int next = 0, playing = 0;
     unsigned long long nodes[2] = {0, 0}, over = 0, plies = 0, depth[2] = {0, 0}, count[2] = {0, 0};
     auto fresh = [&](int index) {  // even: A is White
-        Seat s{Game(starts[index / 2]), {}, index, {0, 0}};
+        Seat s{Game(starts[skip + index / 2]), {}, index, {0, 0}};
         s.game.adjudicate = true;
         return s;
     };
