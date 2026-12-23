@@ -1,7 +1,8 @@
 # gpu-search
 
 **Where it stands (23 December, evening):** Rustduck's whole search with its shipped net runs on a GTX 1080 Ti
-with the same moves, scores, depths and node counts as Rustduck itself. See "Rustduck's whole search on the
+with the same moves, scores, depths and node counts as Rustduck itself, at about 252,000 self-play games an hour
+of 1,000 nodes a move (0.84 of the desktop CPU's 12 threads, whose speed was not measured here). See "Rustduck's whole search on the
 card" at the end. The verdicts further up are about the earlier, simpler search and are kept as history.
 
 Experiment: can an alpha-beta search running on the Apple GPU, with thousands of
@@ -608,9 +609,17 @@ and 10% more speed is worth about 35
 Elo at this node count (from the last row).
 
 Blunders per 100 moves (0.2 or more of expected score lost), 100 self-play games each, judged by the card's full
-search at 50,000 nodes with a 1 MB table: small 2.46, full 2.17 at 1,000 nodes; small 3.02 at 500 nodes; small
-0.93 at 5,000 nodes. With about 300 blunders a sample at 1,000 nodes, the gap between small and full is within
-noise.
+search at 50,000 nodes with a 1 MB table:
+
+| nodes a move | small | full |
+|---|---|---|
+| 500 | 3.02 | - |
+| 1,000 | 2.46 (309 blunders) | 2.17 (279) |
+| 5,000 | 0.93 (142) | 0.69 (100) |
+
+At 1,000 nodes the gap is within noise. At 5,000 it is about 2.7 standard errors if blunders are independent
+(those of one game are not quite), so the small tables may blunder more often there; 300 games a side are in
+`cuda/next.sh` to settle it.
 
 ### Speed
 
@@ -627,8 +636,14 @@ noise.
 | the same, tiny tables | 48,000 | 10.3 |
 | the same, small tables, **5,000 nodes** a move, 25 s | 32,000 | 9.56 |
 
-Against about 11 M nodes/s for the desktop's 12 threads (a figure from elsewhere, not measured here) that is
-0.9. What did not help: register caps (with the
+**Whole games:** those runs are short and start from openings. Over 8 minutes with 32,000 games going, through
+middlegames and endings (`rds9`, 1,000 nodes), the card did **9.28 M nodes/s, 9,277 moves a second**. The 512
+complete games of this player averaged 132.7 plies, which gives **about 252,000 games an hour**. That is worked out:
+the run itself finished 20,610 games, a low count because all of them started together. At 5,000 nodes the short-run
+speed and 148.9 plies a game give 46,000 an hour; if long games cost the same 7% there, about 43,000.
+
+Against about 11 M nodes/s for the desktop's 12 threads (a figure from elsewhere, not measured here, and not
+known for whole games) that is 0.84 over whole games. What did not help: register caps (with the
 switch, 48 to 96 registers: 2.9 to 6.8 M; with the ordered pass, 128 and 176: 8.4 and 9.0), real function calls,
 letting the rarer steps gather over several rounds (10.0, no change), a kernel per group
 of steps (0 to -10%, measured on branch gpu-search-speed), skipping the net where the parent's value is far
@@ -644,4 +659,10 @@ The ordered pass uses 255 registers, the most a card allows, so at most 8 warps 
 How well a warp works together now, counted on the CPU (200 searches of 1,000 nodes, one pass a launch): 1.42
 passes a node; 58% of passes end at a wanted evaluation, 23% at a node that returned at once (table hit, draw).
 The common steps have 20 to 23 of 32 lanes active, move generation 6, quiet scoring 1.3.
+
+### Next
+
+`cuda/next.sh` is ready for the next free card time (nothing starts it by itself; how to start and stop it is in its
+header). It checks exactness, then firms up whole-game speed, small and tiny tables at 5,000 nodes on new
+openings, and the blunder rates on 300 games a player.
 

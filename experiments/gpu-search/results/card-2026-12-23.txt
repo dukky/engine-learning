@@ -1,0 +1,76 @@
+A: tt=9 cont=0 corr=10 nodes=1000 nodes=1000 | B: tt=14 cont=-1 corr=14 keep=7 nodes=1000 nodes=1000 MATCH A scores 0.3267 over 1024 pairs, Elo -125.7 (95% -138.9 to -112.7); depth 4.17 v 4.57, 122 plies a game, 0 overflows, 206s 
+A: tt=9 cont=0 corr=10 keep=7 nodes=1000 nodes=1000 | B: tt=14 cont=-1 corr=14 keep=7 nodes=1000 nodes=1000 MATCH A scores 0.4972 over 1800 pairs, Elo -1.9 (95% -10.6 to +6.8); depth 4.55 v 4.56, 127 plies a game, 0 overflows, 341s 
+
+A: tt=8 cont=0 corr=0 counter=0 capture=0 threat=0 keep=7 nodes=1000 nodes=1000 | B: tt=14 cont=-1 corr=14 keep=7 nodes=1000 nodes=1000 MATCH A scores 0.4572 over 1500 pairs, Elo -29.8 (95% -40.1 to -19.6); depth 4.52 v 4.56, 127 plies a game, 0 overflows, 214s 
+A: tt=9 cont=0 corr=10 keep=1 nodes=1000 nodes=1000 | B: tt=14 cont=-1 corr=14 keep=7 nodes=1000 nodes=1000 MATCH A scores 0.4013 over 1500 pairs, Elo -69.5 (95% -79.9 to -59.1); depth 4.48 v 4.55, 125 plies a game, 0 overflows, 212s 
+A: tt=9 cont=0 corr=10 keep=6 nodes=1000 nodes=1000 | B: tt=14 cont=-1 corr=14 keep=7 nodes=1000 nodes=1000 MATCH A scores 0.4217 over 1500 pairs, Elo -54.9 (95% -65.4 to -44.5); depth 4.29 v 4.56, 124 plies a game, 0 overflows, 210s 
+A: tt=8 cont=0 corr=10 counter=0 capture=0 threat=0 keep=7 nodes=1000 nodes=1000 | B: tt=14 cont=-1 corr=14 keep=7 nodes=1000 nodes=1000 MATCH A scores 0.4875 over 1500 pairs, Elo -8.7 (95% -18.9 to +1.5); depth 4.52 v 4.54, 125 plies a game, 0 overflows, 213s 
+Q2DONE
+A: tt=9 cont=0 corr=10 keep=7 nodes=2000 nodes=2000 | B: tt=9 cont=0 corr=10 keep=7 nodes=1000 nodes=1000 MATCH A scores 0.8151 over 2500 pairs, Elo +257.7 (95% +248.1 to +267.7); depth 6.07 v 4.50, 113 plies a game, 0 overflows, 281s 
+Q4DONE
+A: tt=9 cont=0 corr=10 keep=7 nodes=500 nodes=500 | B: tt=9 cont=0 corr=10 keep=7 nodes=1000 nodes=1000 MATCH A scores 0.1757 over 2500 pairs, Elo -268.5 (95% -279.4 to -258.1); depth 3.30 v 4.53, 108 plies a game, 0 overflows, 132s 
+A: tt=9 cont=0 corr=10 keep=7 nodes=5000 nodes=5000 | B: tt=14 cont=-1 corr=14 keep=7 nodes=5000 nodes=5000 MATCH A scores 0.4860 over 1200 pairs, Elo -9.7 (95% -19.2 to -0.2); depth 7.74 v 7.80, 135 plies a game, 0 overflows, 801s 
+Q6DONE
+
+small1000 RESULT lanes=512 nodes=1000 seconds=82.5 plies=67928 mnps=0.822 plies_s=821.5 games_done=512 evals_node=0.71 fill=0.28 host=0% overflows=0 frames=23 arena=716
+small1000 JUDGED 100 games, 12563 moves at 50000 nodes: 3.09 blunders and 8.68 mistakes a game, 2.46 blunders per 100 moves, expected score lost 0.0254 a move; 125.6 plies a game, 67.0% decisive, 0 overflows
+full1000 RESULT lanes=512 nodes=1000 seconds=88.3 plies=66870 mnps=0.755 plies_s=755.5 games_done=512 evals_node=0.71 fill=0.28 host=0% overflows=0 frames=23 arena=788
+full1000 JUDGED 100 games, 12865 moves at 50000 nodes: 2.79 blunders and 8.09 mistakes a game, 2.17 blunders per 100 moves, expected score lost 0.0245 a move; 128.7 plies a game, 65.0% decisive, 0 overflows
+small500 RESULT lanes=512 nodes=500 seconds=34.8 plies=64274 mnps=0.922 plies_s=1843.7 games_done=512 evals_node=0.73 fill=0.34 host=1% overflows=0 frames=20 arena=656
+small500 JUDGED 100 games, 12370 moves at 50000 nodes: 3.73 blunders and 9.86 mistakes a game, 3.02 blunders per 100 moves, expected score lost 0.0277 a move; 123.7 plies a game, 79.0% decisive, 0 overflows
+small5000 RESULT lanes=512 nodes=5000 seconds=388.3 plies=76216 mnps=0.976 plies_s=195.2 games_done=512 evals_node=0.73 fill=0.38 host=0% overflows=0 frames=41 arena=1276
+small5000 JUDGED 100 games, 15242 moves at 50000 nodes: 1.42 blunders and 5.88 mistakes a game, 0.93 blunders per 100 moves, expected score lost 0.0170 a move; 152.4 plies a game, 57.0% decisive, 0 overflows
+full5000 RESULT lanes=512 nodes=5000 seconds=399.6 plies=77570 mnps=0.966 plies_s=193.2 games_done=512 evals_node=0.69 fill=0.38 host=0% overflows=0 frames=42 arena=1492
+full5000 JUDGED 100 games, 14466 moves at 50000 nodes: 1.00 blunders and 4.94 mistakes a game, 0.69 blunders per 100 moves, expected score lost 0.0168 a move; 144.7 plies a game, 53.0% decisive, 0 overflows
+
+# t9.log
+Wed Dec 23 22:05:21 UTC 2026
+rds9d rslong: IDENTICAL 1500 of 1500 searches (move, score, depth, nodes); 2913752 nodes in 1.11s, 0 overflows
+rds9d rs5k: IDENTICAL 512 of 512 searches (move, score, depth, nodes); 2539739 nodes in 1.85s, 0 overflows
+rds9d rsfull: IDENTICAL 128 of 128 searches (move, score, depth, nodes); 630849 nodes in 1.48s, 0 overflows
+rds9n rslong0: IDENTICAL 1500 of 1500 searches (move, score, depth, nodes); 2913752 nodes in 1.03s, 0 overflows
+rds9p rslong0: IDENTICAL 1500 of 1500 searches (move, score, depth, nodes); 2913752 nodes in 1.02s, 0 overflows
+9.745 M nodes/s fill 0.56 evals 0.83 overflows 0  rds9 lanes 24000 budget 1  151 W
+9.707 M nodes/s fill 0.56 evals 0.83 overflows 0  rds9n lanes 24000 budget 1  147 W
+9.720 M nodes/s fill 0.56 evals 0.83 overflows 0  rds9p lanes 24000 budget 1  149 W
+9.557 M nodes/s fill 0.56 evals 0.83 overflows 0  rds9d lanes 24000 budget 1  151 W
+9.962 M nodes/s fill 0.57 evals 0.84 overflows 0  rds9 lanes 32000 budget 1  149 W
+9.290 M nodes/s fill 0.56 evals 0.83 overflows 0  rds9 lanes 16384 budget 1  149 W
+9.957 M nodes/s fill 0.56 evals 0.83 overflows 0  rds9t lanes 24000 budget 1 tt=8 corr=10 counter=0 capture=0 threat=0 keep=7 148 W
+10.363 M nodes/s fill 0.58 evals 0.85 overflows 0  rds9t lanes 48000 budget 1 tt=8 corr=10 counter=0 capture=0 threat=0 keep=7 150 W
+9.748 M nodes/s fill 0.56 evals 0.83 overflows 0  rds9 lanes 24000 budget 1  150 W
+9.731 M nodes/s fill 0.56 evals 0.83 overflows 0  rds9n lanes 24000 budget 1  148 W
+9.723 M nodes/s fill 0.56 evals 0.83 overflows 0  rds9p lanes 24000 budget 1  149 W
+9.536 M nodes/s fill 0.56 evals 0.83 overflows 0  rds9d lanes 24000 budget 1  149 W
+9.974 M nodes/s fill 0.57 evals 0.84 overflows 0  rds9 lanes 32000 budget 1  151 W
+9.274 M nodes/s fill 0.56 evals 0.83 overflows 0  rds9 lanes 16384 budget 1  149 W
+9.898 M nodes/s fill 0.56 evals 0.83 overflows 0  rds9t lanes 24000 budget 1 tt=8 corr=10 counter=0 capture=0 threat=0 keep=7 148 W
+10.323 M nodes/s fill 0.58 evals 0.85 overflows 0  rds9t lanes 48000 budget 1 tt=8 corr=10 counter=0 capture=0 threat=0 keep=7 151 W
+TDONE
+# t10.log
+Wed Dec 23 22:35:27 UTC 2026
+rds10 rslong0: IDENTICAL 1500 of 1500 searches (move, score, depth, nodes); 2913752 nodes in 1.02s, 0 overflows
+rds10d rs5k: IDENTICAL 512 of 512 searches (move, score, depth, nodes); 2539739 nodes in 1.84s, 0 overflows
+10.037 M nodes/s fill 0.57 evals 0.84 overflows 0   rds10 32000 1
+8.379 M nodes/s fill 0.57 evals 0.84 overflows 0   rds10r128 32000 1
+9.026 M nodes/s fill 0.57 evals 0.84 overflows 0   rds10r176 32000 1
+10.094 M nodes/s fill 0.57 evals 0.84 overflows 0   rds10c 32000 1
+10.036 M nodes/s fill 0.49 evals 0.84 overflows 0   rds10 32000 1 --list 4 --root 8
+9.974 M nodes/s fill 0.46 evals 0.84 overflows 0   rds10 32000 1 --gen 2 --list 4 --root 8
+9.380 M nodes/s fill 0.57 evals 0.84 overflows 0 kernel seconds: step 3.48, prepare 0.24, net 4.02   rds10 32000 1 --profile 1
+timeout: failed to run command 'bin/--profile': No such file or directory
+  --profile
+timeout: failed to run command 'bin/1': No such file or directory
+  1
+TDONE
+# t11.log
+Wed Dec 23 22:47:09 UTC 2026
+9.575 M nodes/s fill 0.50 evals 0.84 overflows 0   rds10 32000 1 nodes 5000
+9.219 M nodes/s fill 0.49 evals 0.85 overflows 0   rds10 24000 1 nodes 5000
+9.544 M nodes/s fill 0.50 evals 0.84 overflows 0   rds10 32000 1 nodes 5000
+9.189 M nodes/s fill 0.49 evals 0.85 overflows 0   rds10 24000 1 nodes 5000
+TDONE
+# long.log
+bytes a lane: 222996 (search 41392, tables 143360, accumulators 37312)
+RESULT lanes=32000 nodes=1000 seconds=480.0 plies=4440962 mnps=9.277 plies_s=9276.9 games_done=20610 evals_node=0.75 fill=0.48 host=2% overflows=0 frames=29 arena=860
+LONGDONE
