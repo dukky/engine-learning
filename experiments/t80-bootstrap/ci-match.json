@@ -1,12 +1,12 @@
 {
  "tc": "10+0.1",
  "pairs_per_shard": 25,
- "request": "question 17, net A",
+ "request": "question 17, net B",
  "configs": [
   {
-   "name": "q17-own-A",
+   "name": "q17-own-B",
    "opp": "mcts",
-   "env": "MCTS_VNET=$GITHUB_WORKSPACE/own/own-A.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/own/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25",
    "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25",
    "net": "experiments/t80-bootstrap/nets/p1b.mcn",
    "b_net": "experiments/t80-bootstrap/nets/p1b.mcn",
@@ -16,7 +16,7 @@
    "shards": 20,
    "skip": 3750,
    "openings": "openings-c.txt",
-   "fetch_net": "own-A.bin 7d05240a695ba62f2bb8dd22e8c112d0b04d712f11f7d563560fd7d4b5c10d8f"
+   "fetch_net": "own-B.bin c8720da0d39e59be4447d0655a2d5747e7d9e21238705fb2421dfb4de8f2bc7e"
   }
  ]
 }
