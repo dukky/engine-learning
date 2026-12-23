@@ -44,7 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 8  # coordinator cap, 23 Dec
+      max-parallel: 4  # lowest priority (question 37)
       matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
@@ -89,6 +89,12 @@ jobs:
           if [ $# = 0 ]; then curl -sfL -o "own/$f" "$U"; else for x in "$@"; do curl -sfL "$U.$x"; done > "own/$f"; fi
           echo "$h  own/$f" | sha256sum -c
           done
+      - name: Build Rustduck (question 37)
+        if: matrix.rustduck
+        run: |
+          git init -q rustduck-src && cd rustduck-src && git fetch -q --depth 1 https://github.com/${{ github.repository_owner }}/rustduck.git ${{ matrix.rustduck }} && git checkout -q FETCH_HEAD
+          RUSTFLAGS="-C target-cpu=native" cargo build -q --release
+          printf 'uci\nposition startpos\ngo depth 1\nquit\n' | ./target/release/rustduck | grep bestmove
       - name: Build the rated anchor
         if: matrix.opp == 'anchor'
         run: |

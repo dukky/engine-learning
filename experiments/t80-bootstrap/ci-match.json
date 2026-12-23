@@ -1,22 +1,39 @@
 {
  "tc": "10+0.1",
  "pairs_per_shard": 25,
- "request": "question 36",
+ "request": "question 37",
  "configs": [
   {
-   "name": "q36-own-B-leaf",
+   "name": "q37-depth1",
    "opp": "mcts",
-   "env": "MCTS_VNET=$GITHUB_WORKSPACE/own/own-B-leaf.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10",
+   "env": "MCTS_VNET=search:1:309:$GITHUB_WORKSPACE/rustduck-src/target/release/rustduck MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10",
    "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10",
    "net": "own/policy-2048-long.mcn",
    "b_net": "own/policy-2048-long.mcn",
    "a_nnue": "cc39ca13",
    "b_nnue": "cc39ca13",
    "nodes": 16000,
-   "shards": 20,
-   "skip": 200,
+   "shards": 10,
+   "skip": 1000,
    "openings": "openings-f.txt",
-   "fetch_net": "policy-2048-long.mcn 0d0c5e25b191068e500288ad1b9df91a2ce4e6c0512be5ad709ac69a21920a82 a b;own-B-leaf.bin ee15058d4599f4d9dcad31dd528e92ea4ebd471aa55800585219c09ce54fc0c2"
+   "fetch_net": "policy-2048-long.mcn 0d0c5e25b191068e500288ad1b9df91a2ce4e6c0512be5ad709ac69a21920a82 a b",
+   "rustduck": "e9f6670269bc5d6c8573bbc20aebf8c5542abdc6"
+  },
+  {
+   "name": "q37-100nodes",
+   "opp": "mcts",
+   "env": "MCTS_VNET=search:100:309:$GITHUB_WORKSPACE/rustduck-src/target/release/rustduck MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10",
+   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10",
+   "net": "own/policy-2048-long.mcn",
+   "b_net": "own/policy-2048-long.mcn",
+   "a_nnue": "cc39ca13",
+   "b_nnue": "cc39ca13",
+   "nodes": 16000,
+   "shards": 10,
+   "skip": 1000,
+   "openings": "openings-f.txt",
+   "fetch_net": "policy-2048-long.mcn 0d0c5e25b191068e500288ad1b9df91a2ce4e6c0512be5ad709ac69a21920a82 a b",
+   "rustduck": "e9f6670269bc5d6c8573bbc20aebf8c5542abdc6"
   }
  ]
 }
