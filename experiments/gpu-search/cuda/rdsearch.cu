@@ -45,7 +45,7 @@ constexpr size_t ACC_BYTES = NF_STRIDE * 16 + sizeof(nf::Head);
 #endif
 // Lanes wait in lists by the work they want next, so that a warp's 32 lanes all do the same. A list has two
 // buffers: a kernel empties one while lanes are added to the other; turn_k swaps them between launches.
-enum Want { L_EVALED, L_NEXT, L_OTHER, L_GEN, L_SCORE, L_NET, LISTS };  // the first three are light work
+enum Want { L_EVALED, L_NEXT, L_OTHER, L_GO, L_GEN, L_SCORE, L_FUTILE, L_RARE, L_NET, LISTS };  // the first three are light work
 struct Queue {
     u32 out[LISTS], in[LISTS], flip[LISTS];  // lanes added, lanes to serve, the buffer being filled
     u32 done, served;                        // results so far, evaluations so far
@@ -57,7 +57,14 @@ __device__ inline void add_lane(Queue* q, u32* lists, u32 cap, u32 which, u32 la
 __device__ inline u32 want_of(const Lane* L) {
     const int p = L->phase;
     if (L->rq) return L_NET;
-    return p == PH_GEN ? L_GEN : p == PH_SCORE ? L_SCORE : p == PH_NEXT || p == PH_ROOTNEXT ? L_NEXT : L_OTHER;
+    switch (group_of(p)) {
+        case W_GO: return L_GO;
+        case W_GEN: return L_GEN;
+        case W_SCORE: return L_SCORE;
+        case W_FUTILE: return L_FUTILE;
+        case W_RARE: return L_RARE;
+    }
+    return p == PH_NEXT || p == PH_ROOTNEXT || p == PH_MOVE ? L_NEXT : L_OTHER;
 }
 __global__ void turn_k(Queue* q, u32 which) {  // which: a bit for each list
     if (blockIdx.x * blockDim.x + threadIdx.x) return;
@@ -359,12 +366,23 @@ struct Device {
         }
         for (int r = 0; r < rounds; r++) {
             Clock c(profile);
-            LAUNCH(turn_k, 1, p.q, 1u << L_EVALED | 1u << L_NEXT | 1u << L_OTHER);
-            LAUNCH_BY(STEP_BLOCK, (step_k<W_LIGHT, L_EVALED, L_OTHER>), cap, mine, tab, g, p.q, p.lists, cap, p.done, budget);
+#define STEP(what, from, to) LAUNCH_BY(STEP_BLOCK, (step_k<what, from, to>), cap, mine, tab, g, p.q, p.lists, cap, p.done, budget)
+#define LIGHT()                                                                       \
+    LAUNCH(turn_k, 1, p.q, 1u << L_EVALED | 1u << L_NEXT | 1u << L_OTHER);            \
+    STEP(W_LIGHT, L_EVALED, L_OTHER)
+            // the usual way of a lane from one evaluation to the next
+            LIGHT();
+            LAUNCH(turn_k, 1, p.q, 1u << L_GEN | 1u << L_SCORE | 1u << L_FUTILE | 1u << L_RARE);
+            STEP(W_GEN, L_GEN, L_GEN);
+            STEP(W_SCORE, L_SCORE, L_SCORE);
+            STEP(W_FUTILE, L_FUTILE, L_FUTILE);
+            STEP(W_RARE, L_RARE, L_RARE);
+            LIGHT();
+            LAUNCH(turn_k, 1, p.q, 1u << L_GO);
+            STEP(W_GO, L_GO, L_GO);
+            LIGHT();
             c.lap(t_step);
-            LAUNCH(turn_k, 1, p.q, 1u << L_GEN | 1u << L_SCORE | 1u << L_NET);
-            LAUNCH_BY(STEP_BLOCK, (step_k<W_GEN, L_GEN, L_GEN>), cap, mine, tab, g, p.q, p.lists, cap, p.done, 1000);
-            LAUNCH_BY(STEP_BLOCK, (step_k<W_SCORE, L_SCORE, L_SCORE>), cap, mine, tab, g, p.q, p.lists, cap, p.done, 1000);
+            LAUNCH(turn_k, 1, p.q, 1u << L_NET);
             c.lap(t_prep);
 #ifdef GPU_EMU
             short* a = acc + (size_t)p.first * ACC_WORDS;
@@ -535,7 +553,7 @@ int main(int argc, char** argv) {
     if (!judge_path.empty()) return judge(dev, starts_path, judge_path, games);
     if (refs.empty()) {
         int rc = play_games(dev, starts_path, games_path, games, seconds, nodes);
-        if (profile) printf("kernel seconds: light %.2f, generate and score %.2f, net %.2f\n", dev.t_step, dev.t_prep, dev.t_net);
+        if (profile) printf("kernel seconds: search %.2f, turning %.2f, net %.2f\n", dev.t_step, dev.t_prep, dev.t_net);
         return rc;
     }
 
