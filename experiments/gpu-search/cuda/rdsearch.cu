@@ -247,7 +247,11 @@ struct Clock {
 // The device side: lanes that take jobs as they become free.
 struct Device {
     Lane* lanes; short* tables; short* acc;
-    static const int PARTS = 2, AHEAD = 2;  // parts of the lanes whose kernels may overlap; chunks of rounds queued
+    
+#ifndef DEV_PARTS
+#define DEV_PARTS 2
+#endif
+    static const int PARTS = DEV_PARTS, AHEAD = 2;  // parts of the lanes whose kernels may overlap; chunks of rounds queued
     struct Part {
         int first, cap;
         Queue* q; u32* lists; Done* done;
@@ -366,13 +370,31 @@ struct Device {
         }
         for (int r = 0; r < rounds; r++) {
             Clock c(profile);
-#define STEP(what, from, to) LAUNCH_BY(STEP_BLOCK, (step_k<what, from, to>), cap, mine, tab, g, p.q, p.lists, cap, p.done, budget)
-#define LIGHT()                                                                       \
-    LAUNCH(turn_k, 1, p.q, 1u << L_EVALED | 1u << L_NEXT | 1u << L_OTHER);            \
-    STEP(W_LIGHT, L_EVALED, L_OTHER)
-            // the usual way of a lane from one evaluation to the next
+#define STEP(what, from, to) LAUNCH_BY(STEP_BLOCK, (step_k<(what), from, to>), cap, mine, tab, g, p.q, p.lists, cap, p.done, budget)
+#ifndef SCHED
+#define SCHED 0
+#endif
+            const u32 light = 1u << L_EVALED | 1u << L_NEXT | 1u << L_OTHER, heavy = 1u << L_GEN | 1u << L_SCORE | 1u << L_FUTILE | 1u << L_RARE;
+#if SCHED == 0  // one kernel for everything
+            LAUNCH(turn_k, 1, p.q, light | heavy | 1u << L_GO);
+            STEP(W_ALL, L_EVALED, L_RARE);
+#elif SCHED == 1  // light and go together, the heavy ones apart
+            LAUNCH(turn_k, 1, p.q, light | 1u << L_GO);
+            STEP((W_LIGHT | W_GO), L_EVALED, L_GO);
+            LAUNCH(turn_k, 1, p.q, heavy);
+            STEP(W_GEN, L_GEN, L_GEN);
+            STEP((W_SCORE | W_FUTILE | W_RARE), L_SCORE, L_RARE);
+            LAUNCH(turn_k, 1, p.q, light | 1u << L_GO);
+            STEP((W_LIGHT | W_GO), L_EVALED, L_GO);
+#elif SCHED == 2  // light and go together looping, all heavy in one kernel
+            LAUNCH(turn_k, 1, p.q, light | 1u << L_GO);
+            STEP((W_LIGHT | W_GO), L_EVALED, L_GO);
+            LAUNCH(turn_k, 1, p.q, heavy);
+            STEP((W_GEN | W_SCORE | W_FUTILE | W_RARE), L_GEN, L_RARE);
+#elif SCHED == 3
+#define LIGHT()  LAUNCH(turn_k, 1, p.q, light); STEP(W_LIGHT, L_EVALED, L_OTHER)
             LIGHT();
-            LAUNCH(turn_k, 1, p.q, 1u << L_GEN | 1u << L_SCORE | 1u << L_FUTILE | 1u << L_RARE);
+            LAUNCH(turn_k, 1, p.q, heavy);
             STEP(W_GEN, L_GEN, L_GEN);
             STEP(W_SCORE, L_SCORE, L_SCORE);
             STEP(W_FUTILE, L_FUTILE, L_FUTILE);
@@ -381,6 +403,7 @@ struct Device {
             LAUNCH(turn_k, 1, p.q, 1u << L_GO);
             STEP(W_GO, L_GO, L_GO);
             LIGHT();
+#endif
             c.lap(t_step);
             LAUNCH(turn_k, 1, p.q, 1u << L_NET);
             c.lap(t_prep);
