@@ -128,3 +128,9 @@ Notes
 
 Openings left (22 Dec, 22:40 UTC): `openings-d.txt`, 6,000 new ones (same source and rule, none in the earlier three files), all unused: timed
 matches from question 21 on start at 0. In `openings-c.txt` 5350-5899 and 5932-5999 are unused.
+
+**Draw rule (found by a review, 23 Dec).** Until 5b7cb77 the runner ended a game as soon as the side to move *could* repeat for the third time or
+reach the hundredth ply, not when it had. All results up to question 20 were played that way. Of the 43,500 stored games 20,120 ended so; in 221
+(0.5%: 111 for side A, 110 for B) the side to move was ahead by 1.5 pawns or more (Rustduck, 30,000 nodes). Giving all of those to the side
+that was ahead moves no question by more than 2 Elo and no rating by more than 5 (v2-engine; ours by 1), and changes no decision. Not covered: early draws in level
+positions that might still have been won. From question 21 on the draw must be on the board, so ratings after it are not strictly comparable.
