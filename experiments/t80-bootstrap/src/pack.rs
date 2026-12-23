@@ -400,62 +400,76 @@ pub fn widen(inp: &str, n: usize, mode: Extra) {
 pub fn unpack(dir: &str, seed: u64, epochs: u64, mode: Extra, quiet_only: bool) {
     let threads = std::env::var("UNPACK_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(1usize).max(1);
     let mut out = BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
-    for ep in 0..epochs {
-        let mut rng = Rng::new(seed + 1000 * ep);
-        let mut order: Vec<usize> = (0..NB).collect();
-        for i in (1..NB).rev() {
-            order.swap(i, rng.below(i + 1));
-        }
-        for k in order {
-            // `dir` may name several sets, separated by commas
-            let (mut data, mut offs) = (Vec::<u8>::new(), Vec::<u32>::new());
-            for d in dir.split(',') {
-                let mut o = data.len();
-                File::open(format!("{d}/{k:02}.pk")).unwrap().read_to_end(&mut data).unwrap();
-                // a set may still be growing: stop at the last whole record
-                while o < data.len() && o + 1 + data[o] as usize <= data.len() {
-                    offs.push(o as u32);
-                    o += 1 + data[o] as usize;
+    // the next bucket is read and shuffled while this one is expanded; the order stays that of the seed
+    let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<u8>, Vec<u32>)>(0);
+    let dir = dir.to_string();
+    std::thread::spawn(move || {
+        for ep in 0..epochs {
+            let mut rng = Rng::new(seed + 1000 * ep);
+            let mut order: Vec<usize> = (0..NB).collect();
+            for i in (1..NB).rev() {
+                order.swap(i, rng.below(i + 1));
+            }
+            for k in order {
+                if tx.send(load_bucket(&dir, k, &mut rng)).is_err() {
+                    return;
                 }
-                data.truncate(o);
             }
-            for i in (1..offs.len()).rev() {
-                offs.swap(i, rng.below(i + 1));
-            }
-            // expand in parallel, write in order: the stream is the same for any thread count
-            let size = mode.size();
-            for group in offs.chunks(4096 * threads) {
-                let parts: Vec<Vec<u8>> = std::thread::scope(|s| {
-                    let work: Vec<_> = group
-                        .chunks(4096)
-                        .map(|c| {
-                            let data = &data;
-                            s.spawn(move || {
-                                let mut v = Vec::with_capacity(c.len() * size);
-                                let mut rec = [0u8; 320];
-                                for &o in c {
-                                    let o = o as usize;
-                                    let p = expand(&data[o + 1..o + 1 + data[o] as usize], &mut rec);
-                                    if quiet_only && unquiet_flags(&p) != (false, false) {
-                                        continue;
-                                    }
-                                    v.extend_from_slice(&rec);
-                                    v.extend_from_slice(&extra(&p, mode));
+        }
+    });
+    for (data, offs) in rx {
+        // expand in parallel, write in order: the stream is the same for any thread count
+        let size = mode.size();
+        for group in offs.chunks(4096 * threads) {
+            let parts: Vec<Vec<u8>> = std::thread::scope(|s| {
+                let work: Vec<_> = group
+                    .chunks(4096)
+                    .map(|c| {
+                        let data = &data;
+                        s.spawn(move || {
+                            let mut v = Vec::with_capacity(c.len() * size);
+                            let mut rec = [0u8; 320];
+                            for &o in c {
+                                let o = o as usize;
+                                let p = expand(&data[o + 1..o + 1 + data[o] as usize], &mut rec);
+                                if quiet_only && unquiet_flags(&p) != (false, false) {
+                                    continue;
                                 }
-                                v
-                            })
+                                v.extend_from_slice(&rec);
+                                v.extend_from_slice(&extra(&p, mode));
+                            }
+                            v
                         })
-                        .collect();
-                    work.into_iter().map(|h| h.join().unwrap()).collect()
-                });
-                for v in parts {
-                    if out.write_all(&v).is_err() {
-                        return; // the reader has closed the pipe
-                    }
+                    })
+                    .collect();
+                work.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            for v in parts {
+                if out.write_all(&v).is_err() {
+                    return; // the reader has closed the pipe
                 }
             }
         }
     }
+}
+
+/// Bucket `k` of every set in `dir` (names separated by commas), shuffled: the data and the record offsets.
+fn load_bucket(dir: &str, k: usize, rng: &mut Rng) -> (Vec<u8>, Vec<u32>) {
+    let (mut data, mut offs) = (Vec::<u8>::new(), Vec::<u32>::new());
+    for d in dir.split(',') {
+        let mut o = data.len();
+        File::open(format!("{d}/{k:02}.pk")).unwrap().read_to_end(&mut data).unwrap();
+        // a set may still be growing: stop at the last whole record
+        while o < data.len() && o + 1 + data[o] as usize <= data.len() {
+            offs.push(o as u32);
+            o += 1 + data[o] as usize;
+        }
+        data.truncate(o);
+    }
+    for i in (1..offs.len()).rev() {
+        offs.swap(i, rng.below(i + 1));
+    }
+    (data, offs)
 }
 
 /// Round trip: everything but the dropped fields survives, within quantisation.

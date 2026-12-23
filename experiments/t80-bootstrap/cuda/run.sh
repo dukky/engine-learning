@@ -13,5 +13,7 @@ if [ "${BENCH:-0}" = 1 ]; then
   exec nice -n 10 python3 train2.py "${common[@]}" "$@" --steps 200 --bench
 fi
 flock 9
-nice -n 10 python3 train2.py "${common[@]}" --input-layer rows "$@" > "$OUT/$name.log" 2>&1
+# FAST=1: policy nets with fine inputs through the hand-written kernels (policy/README.md), same arguments and files
+t=train2.py; if [ "${FAST:-0}" = 1 ]; then t=cuda/policy/train_policy.py; cuda/policy/build.sh; fi
+nice -n 10 python3 $t "${common[@]}" --input-layer rows "$@" > "$OUT/$name.log" 2>&1
 tail -2 "$OUT/$name.log"
