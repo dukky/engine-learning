@@ -44,7 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      max-parallel: 4  # 22 Dec evening: Rustduck gates have priority on the shared runners (cap otherwise 12)
+      max-parallel: 8  # coordinator cap, 23 Dec
       matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
@@ -118,6 +118,7 @@ jobs:
         working-directory: experiments/gumbel-search
         run: |
           pip install --quiet chess
+          python3 match/test_rules.py
           W=$GITHUB_WORKSPACE
           A="env MCTS_NET=$W/${{ matrix.net }} ${{ matrix.env }} ./mcts_a"
           if [ -n "${{ matrix.a_engine }}" ]; then A="$W/${{ matrix.a_engine }}-engine/target/release/${{ matrix.a_engine }}-engine"; fi

@@ -75,6 +75,12 @@ def load_openings(path):
     return out
 
 
+def drawn(board):
+    """A draw on the board (after the mate test). Not `can_claim_draw`: that is also true when the side to
+    move could repeat for the third time or reach the hundredth ply, and so ended games it was winning."""
+    return board.is_stalemate() or board.is_insufficient_material() or board.halfmove_clock >= 100 or board.is_repetition(3)
+
+
 def play_game(eng_w, eng_b, nodes_w, nodes_b, opening, max_plies):
     """Returns (result for white: 1, 0.5, 0, reason, moves)."""
     start, opening_moves = opening
@@ -89,10 +95,8 @@ def play_game(eng_w, eng_b, nodes_w, nodes_b, opening, max_plies):
     while True:
         if board.is_checkmate():
             return (0.0 if board.turn == chess.WHITE else 1.0), "checkmate", moves
-        if board.is_stalemate() or board.is_insufficient_material() or board.can_claim_draw():
+        if drawn(board):
             return 0.5, "draw", moves
-        if board.halfmove_clock >= 100:
-            return 0.5, "50-move", moves
         if len(moves) >= max_plies:
             return 0.5, "ply cap", moves
         eng, nodes = (eng_w, nodes_w) if board.turn == chess.WHITE else (eng_b, nodes_b)
