@@ -79,13 +79,13 @@ typedef FixedCfg<8, 0, 10, 0, 0, 0> StepCfg;
 #else
 typedef Cfg StepCfg;
 #endif
-__global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g, u32* ctr, u32* list, Done* done, int budget) {
+__global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g, u32* ctr, u32* list, Done* done, int budget, int allow) {
     u32 id = blockIdx.x * blockDim.x + threadIdx.x;
     if (id >= count) return;
     Lane* L = lanes + id;
     if (L->state != 1) return;
     short* w = tables + (size_t)id * g.words;
-    if (lane_step(L, g, (Slot*)w, w, budget)) {
+    if (lane_step(L, g, (Slot*)w, w, budget, allow)) {
         L->state = 0;
         Done d;
         d.r = L->res; d.lane = (int)id; d.overflow = L->overflow; d.max_fp = L->max_fp; d.max_arena = L->max_arena;
@@ -237,6 +237,8 @@ struct Device {
     typedef nf::Net NetT;
 #endif
     int count, budget = 12, rounds = 16, keep = 0;
+    int every_gen = 1, every_list = 1, every_root = 1;  // these steps run in every n-th round only
+    unsigned turn = 0;
     bool profile = false;
     double t_step = 0, t_prep = 0, t_net = 0;
     unsigned long long served = 0, launched = 0;
@@ -285,7 +287,9 @@ struct Device {
         const StepCfg fixed = step_cfg();
         for (int r = 0; r < rounds; r++) {
             Clock c(profile);
-            LAUNCH_BY(STEP_BLOCK, step_k, count, lanes, (u32)count, tables, fixed, ctr, list, done, budget);
+            LAUNCH_BY(STEP_BLOCK, step_k, count, lanes, (u32)count, tables, fixed, ctr, list, done, budget,
+                      (turn % every_gen ? 0 : ALLOW_GEN) | (turn % every_list ? 0 : ALLOW_LISTS) | (turn % every_root ? 0 : ALLOW_ROOT));
+            turn++;
             c.lap(t_step);
             LAUNCH(prepare_k, 1, ctr);
 #ifdef GPU_EMU
@@ -346,6 +350,7 @@ int main(int argc, char** argv) {
     std::string net_path, ref_path, starts_path, games_path;
     int games = 0;
     bool profile = false;
+    int every_gen = 1, every_list = 1, every_root = 1;
     Player a_side, b_side;  // --a "tt=9 keep=7 ...", --b for a match
     Cfg& g = a_side.g;
     bool match = false;
@@ -369,6 +374,8 @@ int main(int argc, char** argv) {
         else if (a == "--dump") games_path = v; else if (a == "--games") games = std::stoi(v);
         else if (a == "--lanes") lanes = std::stoi(v); else if (a == "--nodes") nodes = std::stoul(v);
         else if (a == "--budget") budget = std::stoi(v); else if (a == "--rounds") rounds = std::stoi(v);
+        else if (a == "--gen") every_gen = std::stoi(v); else if (a == "--list") every_list = std::stoi(v);
+        else if (a == "--root") every_root = std::stoi(v);
         else if (a == "--profile") profile = std::stoi(v);
         else if (a == "--seconds") seconds = std::stod(v); else if (a == "--depth") depth = std::stoi(v);
         else return 2;
@@ -421,6 +428,7 @@ int main(int argc, char** argv) {
         return play_match(dev, other, starts_path, games);
     }
     dev.budget = budget; dev.rounds = rounds; dev.profile = profile;
+    dev.every_gen = every_gen; dev.every_list = every_list; dev.every_root = every_root;
     if (!judge_path.empty()) return judge(dev, starts_path, judge_path, games);
     if (refs.empty()) {
         int rc = play_games(dev, starts_path, games_path, games, seconds, nodes);

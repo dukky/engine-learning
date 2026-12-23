@@ -579,6 +579,8 @@ halving at every fourth search) stays in place and costs no extra memory.
   long playouts, 512 at 5,000, and 128 at 5,000 with Rustduck's full table sizes.
 - 200 whole games played on the card with full tables and kept state, replayed by Rustduck itself: 25,756 of
   25,756 searches equal.
+- 512 whole games of the small player at 500 nodes with kept state, played by the ordered-pass build and replayed
+  by the recursive port: 64,274 of 64,274 searches equal.
 - One version (0e4878d) was wrong in 2 of 475 searches while passing the 1,000-node set: the root's moves were
   ordered before the root's evaluation had arrived. The long-playout set was added because of it.
 
@@ -598,12 +600,14 @@ entries (143 KB of tables a game).
 | tiny (1,024 entries, plain quiet history, corrections; 51 KB), kept | full | -9 (-19 to +2) | 1,500 |
 | the same without corrections (32 KB), kept | full | -30 (-40 to -20) | 1,500 |
 | small, 2,000 nodes | small, 1,000 nodes | +258 (+248 to +268) | 2,500 |
+| small, 500 nodes | small, 1,000 nodes | -269 (-279 to -258) | 2,500 |
 
 So the small tables lose nothing measurable, provided the state is kept, and 10% more speed is worth about 35
 Elo at this node count (from the last row).
 
-Blunders per 100 moves, 100 games each, judged by the card's full search at 50,000 nodes: small 2.46, full 2.17.
-With about 300 blunders in each sample the gap is within noise.
+Blunders per 100 moves (0.2 or more of expected score lost), 100 self-play games each, judged by the card's full
+search at 50,000 nodes with a 1 MB table: small 2.46, full 2.17 at 1,000 nodes; small 3.02 at 500 nodes. With
+about 300 blunders a sample, the gap between small and full is within noise.
 
 ### Speed
 
@@ -627,6 +631,11 @@ outside the window, capped captures, a cheaper exchange test, no singular extens
 **Compile with care:** one form of the ordered pass took the compiler over 9 GB and ran the desktop out of
 memory, which cost OpenBench games on time there. `cuda/rds.sh` caps builds at 6 GB and 240 s; the groups in
 `lane_step` keep the compiler at about 0.2 GB.
+
+How well a warp works together now, counted on the CPU (200 searches of 1,000 nodes, one pass a launch): 1.42
+passes a node; 58% of passes end at a wanted evaluation, 23% at a node that returned at once (table hit, draw).
+The common steps have 20 to 23 of 32 lanes active, move generation 6, quiet scoring 1.3.
+
 
 ## Speed work on the card (branch gpu-search-speed)
 
