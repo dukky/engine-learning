@@ -122,3 +122,8 @@ hours. Expected loss about 2.15, +8 to +14 Elo; no cost in speed.
 6 arrived (about 30 M positions). The server's robots.txt disallows all automated access; the data is ODbL and offered for download, but no more is fetched before this has been
 decided. The run stays armed only for the complete data and ends by itself at 06:00.
 
+**22:45 UTC: the owner decided to go on, slowly**, knowing the robots.txt line and that the README of the Lc0 training repository tells people to fetch these files with wget: one connection,
+one file at a time, at least 60 seconds between files; a refusal is waited out once, a second one ends it (`fetch/fetch_slow.py`). About 13 hours. The run follows in the night of
+24 to 25 December with the rule above. What the 18 failures were stays unknown (only curl's exit 22, an HTTP error, was kept); the server's addresses are not blocked, the
+same requests got status 200 from the same machine later.
+
