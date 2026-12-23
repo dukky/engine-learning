@@ -142,6 +142,7 @@ Notes
 Openings left (22 Dec, 22:40 UTC): `openings-d.txt`, 6,000 new ones (same source and rule, none in the earlier three files), all unused: timed
 matches from question 21 on start at 0. In `openings-c.txt` 5350-5899 and 5932-5999 are unused.
 `openings-e.txt` (23 Dec): 2,166 more, unused; the held-out hour has no more balanced ones.
+`openings-f.txt` (23 Dec): 9,000 more by the same rule, from 26 July 2024 at 15:17 and 21:17, a day never used for training; all unused.
 
 **Draw rule (found by a review, 23 Dec).** Until 5b7cb77 the runner ended a game as soon as the side to move *could* repeat for the third time or
 reach the hundredth ply, not when it had. All results up to question 20 were played that way. Of the 43,500 stored games 20,120 ended so; in 221
