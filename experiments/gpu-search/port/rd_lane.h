@@ -26,6 +26,10 @@ struct Cfg {
     int max_depth;
     int tt_bits, cont_bits, corr_bits;  // as rd::Options: buckets of four; cont -1 full, 0 none; corr 0 none
     int counter, capture, threat, singular, probcut;
+    // Cuts of quality for speed; 0 is Rustduck's search. lazy: skip the net where the parent's evaluation plus the
+    // material won is outside the window by this margin. qcap: captures end this many plies into quiescence.
+    // see: only ask whether an exchange loses, not its value, when sorting captures.
+    int lazy, qcap, see;
     // offsets into a lane's table block, in 16-bit words
     u32 o_hist, o_counter, o_cont, o_cap, o_corr, o_ccorr, words;
     CycleTable cycles;
@@ -73,13 +77,14 @@ struct alignas(16) Frame {
     u64 thr_all;  // squares the opponent attacks
     short raw, se;  // the net's evaluation, and the one the node uses
     short depth, base, n;
+    short est;  // evaluation guessed from the parent's, -32768 none (only used with Cfg::lazy)
     u16 prev, best_move, tt_move, counter, k0, k1, cur;
     short null_save;
     u16 ex;  // the move a singular verification leaves out
     // the picker: unscored quiets, then priority quiets from the front and the others from the back, in
     // [base, base+nu); good captures from the front and bad ones from the back in [base+nu, base+n)
     u8 nu, pending, np, nq, ng, nb, tt_pending, idx, ntq, ntc;
-    u8 ply, mode, pick, resume, stage, check, cut, allow_null, improving, tt_pv, futile, quiet, exempt, gives, test, passed, xs, floor0, qfloor0;  // xs: extensions on the way here
+    u8 ply, mode, pick, resume, stage, check, cut, allow_null, improving, tt_pv, futile, quiet, exempt, gives, test, passed, xs, floor0, qfloor0, qd;  // xs: extensions on the way here
     // floor0, qfloor0: the node, or the quiescence search, can have a draw by repetition
     // test: PH_GO first asks whether the move wins `thr`; passed: the futility test has let the move through
     int thr;
@@ -301,6 +306,7 @@ INL void call_neg(Lane* L, int& fp, Frame& f, int resume, int depth, int alpha, 
     f.base = (short)(f.base + f.n);
     f.mode = M_NEG; f.depth = (short)depth; f.alpha = alpha; f.beta = beta; f.ply = (u8)ply; f.prev = (u16)prev;
     f.allow_null = allow; f.known = (signed char)known; f.cut = cut;
+    f.est = -32768; f.qd = 0;
 }
 INL void call_qs(Lane* L, int& fp, Frame& f, int resume, int alpha, int beta, int ply, u32 prev, bool known) {
     f.resume = (u8)resume;
@@ -308,6 +314,7 @@ INL void call_qs(Lane* L, int& fp, Frame& f, int resume, int alpha, int beta, in
     f.ex = 0;
     f.base = (short)(f.base + f.n);
     f.mode = M_QS; f.alpha = alpha; f.beta = beta; f.ply = (u8)ply; f.prev = (u16)prev; f.known = known;
+    f.est = -32768; f.qd = resume == R_QS ? f.qd + 1 : 0;
 }
 
 // ---- start of a search ----
@@ -443,7 +450,19 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
                 L->C[fp] = c;
             }
             if (e && e_eval(e) != -32768) { f.raw = (short)e_eval(e); phase = PH_EVALED; }
-            else { RG_WANT_EVAL(ply, PH_EVALWAIT, PH_EVALWAIT) }
+            else if (g.lazy && f.est != -32768 && !pv && !ex && (f.mode == M_QS || depth <= 3) && f.est - g.lazy -
+                     (f.mode == M_QS ? 0 : depth == 1 ? 43 : depth == 2 ? 82 : 257) >= beta && beta > -MATE + 1000) {
+                ret = f.est;  // far above the window: taken as it is
+                phase = PH_RETURN;
+            } else if (g.lazy && f.est != -32768 && !pv && !ex && (f.mode == M_QS || depth <= 2) && f.est + g.lazy +
+                       (f.mode == M_QS ? 0 : depth == 1 ? 117 : 226) <= alpha) {
+                f.mode = M_QS;  // far below it: only captures can help, the guess stands in for the evaluation
+                f.raw = -32768;
+                f.se = f.est;
+                f.best = imax(f.best, f.est);
+                f.pick = PK_QCAPS;
+                phase = PH_GEN;
+            } else { RG_WANT_EVAL(ply, PH_EVALWAIT, PH_EVALWAIT) }
             break;
         }
         case PH_EVALWAIT:
@@ -466,6 +485,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
                 }
                 f.best = imax(f.best, se);
                 if (se > alpha) f.alpha = se;
+                if (g.qcap && f.qd >= g.qcap) { ret = f.best; phase = PH_RETURN; break; }
                 f.pick = PK_QCAPS;
                 phase = PH_GEN;
                 break;
@@ -828,6 +848,11 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
         f.gives = gives;
         phase = PH_ENTER;
         const int alpha = f.alpha, beta = f.beta, depth = f.depth, idx = f.idx;
+        int est = -32768;
+        if (g.lazy && f.mode != M_ROOT && !f.check) {
+            const int won = mkind(mv) == 5 ? PAWN : kind_at(cur, mto(mv)), pk = promo_kind(mv);
+            est = -(f.se + (won >= 0 ? piece_value(won) : 0) + (pk >= 0 ? piece_value(pk) - 100 : 0));
+        }
         if (f.mode == M_ROOT) {
             const int red = idx >= 4 && depth >= 5;
             if (!idx) call_neg(L, fp, f, RR_FIRST, depth - 1, -beta, -alpha, 1, mv, true, gives, false);
@@ -840,6 +865,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
             if (f.quiet && !f.check && depth >= 3 && idx >= 3 && !gives) { RG_WANT_EVAL(ply + 1, PH_REDUCE, PH_REDUCE) }
             break;
         }
+        f.est = (short)iclamp(est, -32768, 32767);
         cur = d;
     } while (0);
     if ((WHAT & W_GEN) && (phase == PH_GEN || phase == PH_FIFTY || phase == PH_STALE)) do {
@@ -904,7 +930,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
                 u64 lost = mover == KNIGHT || mover == BISHOP ? lost_minor : mover == ROOK ? lost_rook : mover == QUEEN ? lost_queen : 0;
                 if ((lost >> to) & 1) continue;
             }
-            int s = see(cur, m);
+            int s = g.see ? (see_ge(cur, m, 0) ? 0 : -100) : see(cur, m);
             if (caps && s < 0) continue;
             int vk = mkind(m) == 5 ? PAWN : kind_at(cur, to);
             int victim = vk >= 0 ? piece_value(vk) : 0, attacker = piece_value(mover);
