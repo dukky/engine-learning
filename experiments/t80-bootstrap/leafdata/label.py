@@ -1,15 +1,15 @@
-"""label.py ENGINE NODES SEED OUT DUMP...: labels search leaves for Rustduck's trainer.
+"""label.py ENGINE NODES SEED OUT LIST (a file with one dump file per line): labels search leaves for Rustduck's trainer.
 
 Reads the leaves of `MCTS_DUMP` files (fen first, tab-separated), drops repeats (board, side, castling, en passant), and writes
 `FEN | score, White's view | 0.5` lines (`nnue-trainer convert` turns them into records; the result is a placeholder, train with
 --lambda 0). Score: that of a NODES-node search by ENGINE (Rustduck), one thread, 1 MB hash kept from leaf to leaf, in the units in
 which our own net's value is tanh(score / 800): the label of the step 0 match was tanh(cp / 309), so score = cp x 800 / 309.
-Files are read in an order fixed by SEED. Last line on stderr: counts and speed.
+Repeats between workers and batches are dropped by merge.py. Files are read in an order fixed by SEED. Last line on stderr: counts and speed.
 """
 import random, subprocess, sys, time
 
 K = 800 / 309
-eng, nodes, seed, out, files = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sorted(sys.argv[5:])
+eng, nodes, seed, out, files = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sorted(open(sys.argv[5]).read().split())
 random.Random(seed).shuffle(files)
 p = subprocess.Popen([eng], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1 << 16)
 
@@ -33,8 +33,9 @@ def score(fen, n):
 
 
 send("uci\nsetoption name Hash value 1\nsetoption name Threads value 1\nisready")
-while not p.stdout.readline().startswith("readyok"):
-    pass
+while not (l := p.stdout.readline()).startswith("readyok"):
+    if not l:
+        sys.exit("the engine does not start")
 seen, n, again, t0 = set(), 0, 0, time.time()
 with open(out + ".part", "w") as o:
     for f in files:
