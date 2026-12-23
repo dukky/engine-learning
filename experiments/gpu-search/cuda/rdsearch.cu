@@ -69,7 +69,17 @@ __global__ void start_k(const Job* jobs, int njobs, Lane* lanes) {
     lane_start(L, jobs[j].root, jobs[j].keys, jobs[j].nkeys, jobs[j].count);
     L->state = 1;
 }
-__global__ void step_k(Lane* lanes, u32 count, short* tables, Cfg g, u32* ctr, u32* list, Done* done, int budget) {
+// Built with -DRG_SMALL or -DRG_TINY the program can run only that player, whose options the compiler then knows.
+#if defined(RG_SMALL)
+#define RG_FIXED
+typedef FixedCfg<9, 0, 10, 1, 1, 1> StepCfg;
+#elif defined(RG_TINY)
+#define RG_FIXED
+typedef FixedCfg<8, 0, 10, 0, 0, 0> StepCfg;
+#else
+typedef Cfg StepCfg;
+#endif
+__global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g, u32* ctr, u32* list, Done* done, int budget) {
     u32 id = blockIdx.x * blockDim.x + threadIdx.x;
     if (id >= count) return;
     Lane* L = lanes + id;
@@ -230,6 +240,16 @@ struct Device {
     bool profile = false;
     double t_step = 0, t_prep = 0, t_net = 0;
     unsigned long long served = 0, launched = 0;
+    StepCfg step_cfg() const {
+#ifdef RG_FIXED
+        if (!StepCfg::fits(g)) { fprintf(stderr, "this program is built for another player\n"); exit(2); }
+        StepCfg c;
+        static_cast<CfgBase&>(c) = g;
+        return c;
+#else
+        return g;
+#endif
+    }
     Device(const Cfg& cfg, const NetT& net, int count) : g(cfg), net(net), count(count) {
         lanes = (Lane*)gpu_alloc((size_t)count * sizeof(Lane));
         tables = (short*)gpu_alloc((size_t)count * g.words * 2);
@@ -262,9 +282,10 @@ struct Device {
             LAUNCH(tables_k, next.size() * 32, jobs, (int)next.size(), tables, g, keep);
             LAUNCH(start_k, next.size(), jobs, (int)next.size(), lanes);
         }
+        const StepCfg fixed = step_cfg();
         for (int r = 0; r < rounds; r++) {
             Clock c(profile);
-            LAUNCH_BY(STEP_BLOCK, step_k, count, lanes, (u32)count, tables, g, ctr, list, done, budget);
+            LAUNCH_BY(STEP_BLOCK, step_k, count, lanes, (u32)count, tables, fixed, ctr, list, done, budget);
             c.lap(t_step);
             LAUNCH(prepare_k, 1, ctr);
 #ifdef GPU_EMU
