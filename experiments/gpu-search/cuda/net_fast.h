@@ -30,7 +30,10 @@ namespace nf {
 #ifndef NF_WARPS
 #define NF_WARPS 4  // warps a block
 #endif
-#define NF_SIDE 192                         // int4s in one side's accumulator
+#ifndef NF_ROUNDS
+#define NF_ROUNDS 3  // 512 neurons a round; fewer than 3 uses a part of the net, for timing narrower ones
+#endif
+#define NF_SIDE (NF_ROUNDS * 64)            // int4s in one side's accumulator
 #define NF_STRIDE (NF_SLOTS * 2 * NF_SIDE)  // int4s a lane
 
 struct alignas(16) Planes { u64 q0, q1, q2, blk; };
@@ -40,10 +43,10 @@ struct alignas(16) Head {       // what a lane's accumulators hold; set all byte
     u32 next[2], pad[2];
 };
 struct Net {
-    const int4* ft;    // [BLOCKS * 768][3][32]: 16 neurons a thread
-    const int4* bias;  // [3][2][32]: 8 neurons a thread, then their partners
-    const int4* out_w; // [OUT][2][3][2][32]
-    const int4* w1;    // [OUT][2][768 pairs][2]: 32 weights a pair
+    const int4* ft;    // [BLOCKS * 768][NF_ROUNDS][32]: 16 neurons a thread
+    const int4* bias;  // [NF_ROUNDS][2][32]: 8 neurons a thread, then their partners
+    const int4* out_w; // [OUT][2][NF_ROUNDS][2][32]
+    const int4* w1;    // [OUT][2][NF_ROUNDS * 256 pairs][2]: 32 weights a pair
     const float* tail;
     int shift;
     int out_b[rn::OUT];
@@ -60,16 +63,17 @@ static Net make_net(const rn::Net& s, UP up) {
     n.shift = s.shift;
     for (int b = 0; b < rn::OUT; b++) { n.out_b[b] = s.out_b[b]; n.out_scale[b] = s.out_scale[b]; }
     const size_t rows = (size_t)rn::BLOCKS * 768;
-    std::vector<int8_t> ft(rows * rn::H);
-    std::vector<int> from(rn::H);  // byte in a row -> neuron
-    for (int r = 0; r < 3; r++)
+    const int width = NF_ROUNDS * 512;
+    std::vector<int8_t> ft(rows * width);
+    std::vector<int> from(width);  // byte in a row -> neuron
+    for (int r = 0; r < NF_ROUNDS; r++)
         for (int t = 0; t < 32; t++)
             for (int w = 0; w < 8; w++)
                 for (int h = 0; h < 2; h++) from[(r * 32 + t) * 16 + (w / 2) * 4 + (w & 1) + 2 * h] = neuron(r, t, w, h);
     for (size_t f = 0; f < rows; f++)
-        for (int i = 0; i < rn::H; i++) ft[f * rn::H + i] = s.ft[f * rn::H + from[i]];
+        for (int i = 0; i < width; i++) ft[f * width + i] = s.ft[f * rn::H + from[i]];
     auto wide = [&](const int16_t* src, std::vector<int16_t>& out) {
-        for (int r = 0; r < 3; r++)
+        for (int r = 0; r < NF_ROUNDS; r++)
             for (int half = 0; half < 2; half++)
                 for (int t = 0; t < 32; t++)
                     for (int w = 0; w < 4; w++)
@@ -86,7 +90,7 @@ static Net make_net(const rn::Net& s, UP up) {
     }
     for (int b = 0; b < rn::OUT; b++)
         for (int j = 0; j < rn::H; j++)
-            for (int k = 0; k < rn::H1; k++) w1.push_back(s.w1[(size_t)(b * rn::H1 + k) * rn::H + j]);
+            for (int k = 0; k < rn::H1 && j % rn::HALF < width / 2; k++) w1.push_back(s.w1[(size_t)(b * rn::H1 + k) * rn::H + j]);
     n.ft = (const int4*)up(ft.data(), ft.size());
     n.bias = (const int4*)up(bias.data(), bias.size() * 2);
     n.out_w = (const int4*)up(out_w.data(), out_w.size() * 2);
@@ -152,8 +156,8 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
         } else rows = count;
         u64 d = changed(pos, from), add = d & occ, sub = d & (from.q0 | from.q1 | from.q2);
         int offset = -((128 * POPC(add) + 127 * POPC(sub)) << net.shift);
-        u32 v[3][8];
-        for (int r = 0; r < 3; r++) for (int w = 0; w < 8; w++) v[r][w] = 0;
+        u32 v[NF_ROUNDS][8];
+        for (int r = 0; r < NF_ROUNDS; r++) for (int w = 0; w < 8; w++) v[r][w] = 0;
         const u32 base = (ctx[q] & 255) * 768, flip = (q ? 56 : 0) ^ (ctx[q] & 256 ? 7 : 0);
         while (add | sub) {
             const bool plus = add != 0;
@@ -164,8 +168,8 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
             b &= b - 1;
             u32 kind = ((u32)(p.q0 >> sq) & 1) + 2 * ((u32)(p.q1 >> sq) & 1) + 4 * ((u32)(p.q2 >> sq) & 1) - 1;
             u32 f = base + (((u32)(p.blk >> sq) & 1) == (u32)q ? 0 : 384) + kind * 64 + (sq ^ flip);
-            const int4* row = net.ft + f * 96 + lane;
-            for (int r = 0; r < 3; r++) {
+            const int4* row = net.ft + f * (NF_ROUNDS * 32) + lane;
+            for (int r = 0; r < NF_ROUNDS; r++) {
                 int4 x = __ldg(row + r * 32);
                 const u32 word[4] = {(u32)x.x, (u32)x.y, (u32)x.z, (u32)x.w};
                 for (int j = 0; j < 4; j++) {
@@ -179,11 +183,11 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
         int4* dst = acc + (keep * 2 + q) * NF_SIDE;
         const int p = q ^ stm;  // 0: the side to move
         const u32 off2 = (offset & 0xffff) * 0x10001u;
-        u32 xs[6];
+        u32 xs[2 * NF_ROUNDS];
         u32 found = 0;
-        for (int r = 0; r < 3; r++) {
+        for (int r = 0; r < NF_ROUNDS; r++) {
             const int4 a0 = src[r * 64 + lane], a1 = src[r * 64 + 32 + lane];
-            const int4* ow = net.out_w + ((bucket * 2 + p) * 3 + r) * 64 + lane;
+            const int4* ow = net.out_w + ((bucket * 2 + p) * NF_ROUNDS + r) * 64 + lane;
             const int4 o0 = __ldg(ow), o1 = __ldg(ow + 32);
             u32 a[8] = {(u32)a0.x, (u32)a0.y, (u32)a0.z, (u32)a0.w, (u32)a1.x, (u32)a1.y, (u32)a1.z, (u32)a1.w};
             const int o[8] = {o0.x, o0.y, o0.z, o0.w, o1.x, o1.y, o1.z, o1.w};
@@ -208,13 +212,13 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
         }
         const u32 total = __shfl_sync(NF_ALL, at, 31);
         at -= found;
-        for (int r = 0; r < 3; r++)
+        for (int r = 0; r < NF_ROUNDS; r++)
             for (int t = 0; t < 8; t++) {
                 u32 x = (xs[2 * r + (t >> 2)] >> (8 * (t & 3))) & 255;
                 if (x) share[at++] = ((r * 32 + lane) * 8 + t) << 8 | x;
             }
         __syncwarp();
-        const int4* w1 = net.w1 + (bucket * 2 + p) * 768 * 2;
+        const int4* w1 = net.w1 + (bucket * 2 + p) * (NF_ROUNDS * 256) * 2;
         for (u32 i = lane; i < total; i += 32) {
             const u32 e = share[i];
             const int x = e & 255;
