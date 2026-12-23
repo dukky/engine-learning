@@ -197,7 +197,7 @@ impl Engine {
             println!("info string {x} works with one thread only: searching with one thread");
         }
         // the memory cap of the one-thread search (`go` leaves it to the shared tree)
-        let cfg = Config { simulations: if shared && refused.is_some() { cfg.simulations.min(4_000_000) } else { cfg.simulations }, ..cfg };
+        let cfg = Config { simulations: if shared && refused.is_some() && self.hash_mb.is_none() { cfg.simulations.min(4_000_000) } else { cfg.simulations }, ..cfg };
         if shared && refused.is_none() {
             let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
             // the same number of nodes however many threads
@@ -583,7 +583,7 @@ fn main() {
                     _ => (None, true),
                 };
                 let sims = if limit.0.is_some() {
-                    if eng.threads > 1 { u32::MAX / 2 } else { 4_000_000 } // memory cap (the shared tree has its own)
+                    if eng.threads > 1 || eng.hash_mb.is_some() { u32::MAX / 2 } else { 4_000_000 } // memory cap (the shared tree and `Hash` have their own)
                 } else if let Some(n) = num("nodes") {
                     n as u32
                 } else if let Some(ms) = budget_ms {
