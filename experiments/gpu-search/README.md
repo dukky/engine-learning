@@ -1,5 +1,9 @@
 # gpu-search
 
+**Where it stands (23 December, evening):** Rustduck's whole search with its shipped net runs on a GTX 1080 Ti
+with the same moves, scores, depths and node counts as Rustduck itself. See "Rustduck's whole search on the
+card" at the end. The verdicts further up are about the earlier, simpler search and are kept as history.
+
 Experiment: can an alpha-beta search running on the Apple GPU, with thousands of
 independent games at once, make low-node self-play games faster than 2 CPU cores
 at equal strength per game? A negative result is a possible and useful outcome.
@@ -524,8 +528,8 @@ correction tables and continuation correction), the 16 MB table, singular
 extensions, probcut, the reductions and margins, the move picker, quiescence,
 aspiration and the choice of best move. Board, move generation, make/undo, SEE,
 check detection, threat maps, repetition-cycle detection and the net are still
-Rustduck's own, called through `port/bridge_prim.rs`; **so it runs on the CPU
-only**. Not ported: time management, tablebases, threads, UCI, and pawn history
+Rustduck's own, called through `port/bridge_prim.rs`; so it runs on the CPU
+only and serves as the reference for the version below. Not ported: time management, tablebases, threads, UCI, and pawn history
 (off in the engine's defaults).
 
 ```sh
@@ -539,3 +543,42 @@ identical: 2,000 positions each at depth 7, depth 10 and 1,000, 2,000 and 5,000
 nodes; 1,500 long playouts at depth 8; 1,000 at 20,000 nodes; 100 at depth 14;
 3,000 with game histories full of repeated positions; 22 draw, mate and
 fifty-move cases. Raising one futility margin by 1 makes 176 of 500 differ.
+
+### What its tables are worth, with a cold start for every move
+
+Each reduction against the full port, 400 colour pairs at 1,000 / 2,000 / 5,000 nodes on the CPU, 95% intervals
+from nothing (identical games) to +-27 Elo (`port/ablate.sh`, `results/table-ablation-cold.txt`). None costs a
+measurable amount: 2,048 table entries instead of a million 0 / 0 / -5; no continuation history +6 / -5 / -8; no
+correction history -8 / +1 / -12; no threat split in the quiet history -5 / +3 / -4; 8,192 table entries,
+4,096 continuation and 1,024 correction entries together -7 / -2 / -7.
+
+## The prototype search with Rustduck's shipped net on the card
+
+First build, 1,000 nodes a move, final prototype search, 150 W limit reached, 30 s each (`cuda/card_run3.sh`):
+0.87 / 2.09 / 2.52 / 2.76 M nodes/s at 1,024 / 4,096 / 8,192 / 12,288 lanes; 2.58 at 5,000 nodes and 12,288
+lanes. The exact search below replaced it before any further tuning.
+
+## Rustduck's whole search on the card
+
+| file | what it is |
+|---|---|
+| `port/rd_board.h` | board, legal moves in Rustduck's order, exchange evaluation, check and threat tests, upcoming repetition, without lookup tables; 48 bytes a position |
+| `port/rd_lane.h` | the search of `rd_search.h` as a state machine that stops at every net evaluation; one `Lane` holds a search |
+| `cuda/rdsearch.cu`, `cuda/rdgames.h` | kernels, self-play, matches between two players, the blunder judge |
+| `cuda/net_fast.h` | the net kernel (from branch gpu-search-speed) |
+| `port/primcheck.cpp`, `port/lanecheck.cpp`, `port/wide.sh` | the exactness checks |
+
+Every game has its own lane, so what Rustduck keeps between moves (table, histories, corrections, with its
+halving at every fourth search) stays in place and costs no extra memory.
+
+### Exactness
+
+- Board functions: 8.5 million comparisons with Rustduck's own on 50,000 positions, none different.
+- State machine against the recursive port on the CPU: `port/wide.sh`, 1,060 searches and 24 whole games.
+- Card against the CPU: move, score, depth and nodes equal on 2,048 searches at 1,000 nodes, 1,500 at 2,000 from
+  long playouts, 512 at 5,000, and 128 at 5,000 with Rustduck's full table sizes.
+- 200 whole games played on the card with full tables and kept state, replayed by Rustduck itself: 25,756 of
+  25,756 searches equal.
+- One version (0e4878d) was wrong in 2 of 475 searches while passing the 1,000-node set: the root's moves were
+  ordered before the root's evaluation had arrived. The long-playout set was added because of it.
+
