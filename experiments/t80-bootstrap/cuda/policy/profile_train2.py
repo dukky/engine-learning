@@ -10,7 +10,7 @@ B = 4096
 raw = np.fromfile(sys.argv[1], dtype=np.uint8, count=20 * B * 384).reshape(20, B, 384)
 fast = (sys.argv[2] if len(sys.argv) > 2 else "").split(",")
 net = Net("fine", 1, 1024, 256).to("cuda")
-net.sum_rows, net.legal, net.merged = True, "legal" in fast, "merged" in fast
+net.sum_rows, net.merged = True, "merged" in fast
 opt = torch.optim.AdamW(net.parameters(), lr=1e-5, weight_decay=1e-5, fused="fused" in fast or None)
 T = {}
 def mark(k):
@@ -26,10 +26,10 @@ for step in range(-10, 60):
     h = F.relu(net.l2(F.relu(a1))); mark("4 dense forward")
     h1 = h.detach().requires_grad_()
     net.l2, l2 = torch.nn.Identity(), net.l2   # heads_of on h itself: relu(relu(h)) = h
-    p, _ = net.heads_of(h1, head if net.legal else None)
+    p, _ = net.heads_of(h1)
     net.l2 = l2
     valid = head >= 0
-    g = (p if net.legal else torch.gather(p, 1, head.clamp(min=0))).masked_fill(~valid, -1e9)
+    g = torch.gather(p, 1, head.clamp(min=0)).masked_fill(~valid, -1e9)
     pt = probs * valid; pt = pt / pt.sum(1, keepdim=True).clamp(min=1e-9)
     loss = -(pt * F.log_softmax(g, 1)).sum(1).mean(); mark("5 policy forward, loss")
     opt.zero_grad(set_to_none=True)

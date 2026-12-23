@@ -152,43 +152,38 @@ template <int Q> __global__ void policy_k(const float *z, const float *Wp, const
 
 // ---- gradient rows: an item is up to L entries of one row's list; partial sums per item, a block per item.
 // item[i] = first entry, iend[i] = end. `wt` null: sum of x[b]; otherwise sum of wt[entry] * x[b]
-// `mask` (the layer's own output) zeroes columns that were cut by the ReLU.
-__global__ void rows_k(const float *x, const float *mask, const float *wt, const int *list, const int *item, const int *iend, int width, int H, float *P, float *Pb) {
+__global__ void rows_k(const float *x, const float *wt, const int *list, const int *item, const int *iend, int width, int H, float *P, float *Pb) {
     int it = blockIdx.x, c = threadIdx.x, H4 = H >> 2;
     float4 s = make_float4(0, 0, 0, 0);
     float sb = 0;
     if (iend[it] == 0) return;
-    const float4 *X = (const float4 *)x + c, *A = (const float4 *)mask + c;
+    const float4 *X = (const float4 *)x + c;
     for (int i = item[it], e = iend[it]; i < e; i++) {
         int k = list[i];
-        size_t o = (size_t)(k / width) * H4;
-        float4 v = X[o];
+        float4 v = X[(size_t)(k / width) * H4];
         if (wt) { float g = wt[k]; fma4(s, g, v); if (c == 0) sb += g; }
-        else {
-            float4 m = A[o];
-            s.x += m.x > 0 ? v.x : 0; s.y += m.y > 0 ? v.y : 0; s.z += m.z > 0 ? v.z : 0; s.w += m.w > 0 ? v.w : 0;
-        }
+        else add(s, v);
     }
     ((float4 *)P)[(size_t)it * H4 + c] = s;
     if (wt && c == 0) Pb[it] = sb;
 }
 
-// ---- d loss / d b1: masked column sums of da; a block per 32 columns, warp q sums positions q, q + 8, ...
-__global__ void bias_k(const float *x, const float *mask, int B, int H, float *g) {
+// ---- da *= (a > 0) in place, and d loss / d b1 = its column sums; a block per 32 columns, warp q sums positions q, q + 8, ...
+__global__ void bias_k(float *x, const float *mask, int B, int H, float *g) {
     __shared__ float part[8][32];
     int w = blockIdx.x, c0 = w * 32, l = threadIdx.x & 31, q = threadIdx.x >> 5;
     float s = 0;
-    for (int b = q; b < B; b += 8) { size_t o = (size_t)b * H + c0 + l; s += mask[o] > 0 ? x[o] : 0; }
+    for (int b = q; b < B; b += 8) { size_t o = (size_t)b * H + c0 + l; float v = mask[o] > 0 ? x[o] : 0; x[o] = v; s += v; }
     part[q][l] = s;
     __syncthreads();
     if (q == 0) { for (int i = 1; i < 8; i++) s += part[i][l]; g[c0 + l] = s; }
 }
 
 // ---- AdamW as torch.optim.AdamW: decay = 1 - lr wd, step = lr / (1 - b1^t), r2 = 1 / sqrt(1 - b2^t)
-struct Adam { float decay, step, r2, b1, b2, eps; };
+struct Adam { float decay, step, r2, c1, b2, c2, eps; };  // c = 1 - b, from double precision as in torch
 __device__ __forceinline__ float upd(const Adam &a, float &m, float &v, float w, float g) {
-    m += (g - m) * (1 - a.b1);
-    v = v * a.b2 + (1 - a.b2) * g * g;
+    m += (g - m) * a.c1;
+    v = v * a.b2 + a.c2 * g * g;
     return w * a.decay - a.step * m / (sqrtf(v) * a.r2 + a.eps);
 }
 __device__ __forceinline__ float4 step4(const Adam &a, float4 *w, float4 *m, float4 *v, size_t i, float4 g) {
@@ -287,11 +282,11 @@ int k_policy(const float *z, const float *Wp, const float *bp, const u16 *head, 
     else return 1;
     CK(cudaGetLastError()); return 0;
 }
-int k_rows(const float *x, const float *mask, const float *wt, const int *list, const int *item, const int *iend, int items, int width, int H, float *P, float *Pb) {
-    if (items) rows_k<<<items, H / 4>>>(x, mask, wt, list, item, iend, width, H, P, Pb);
+int k_rows(const float *x, const float *wt, const int *list, const int *item, const int *iend, int items, int width, int H, float *P, float *Pb) {
+    if (items) rows_k<<<items, H / 4>>>(x, wt, list, item, iend, width, H, P, Pb);
     CK(cudaGetLastError()); return 0;
 }
-int k_bias(const float *x, const float *mask, int B, int H, float *g) {
+int k_bias(float *x, const float *mask, int B, int H, float *g) {
     bias_k<<<H / 32, 256>>>(x, mask, B, H, g);
     CK(cudaGetLastError()); return 0;
 }

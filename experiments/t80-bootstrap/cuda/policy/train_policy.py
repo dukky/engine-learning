@@ -19,7 +19,7 @@ REC, MF, MM, L = 384, 36, 64, 64  # record bytes, input rows and moves per posit
 
 
 class AdamC(ctypes.Structure):
-    _fields_ = [(k, ctypes.c_float) for k in ("decay", "step", "r2", "b1", "b2", "eps")]
+    _fields_ = [(k, ctypes.c_float) for k in ("decay", "step", "r2", "c1", "b2", "c2", "eps")]
 
 
 LIB = ctypes.CDLL(os.path.join(HERE, "libpolicy.so"))
@@ -136,14 +136,14 @@ class Fast:
         torch.addmm(p["l2.bias"], self.a, p["l2.weight"].T, out=self.z2)
         mark("dense")
         call("k_policy", self.z2, p["pol.weight"], p["pol.bias"], self.head, self.tgt, self.nmv, self.net.h2, B, self.h, self.dz, self.g, self.loss)
-        call("k_rows", self.h, None, self.g, P["list"], P["item"], P["iend"], P["items"], MM, self.net.h2, P["P"], P["Pb"])
+        call("k_rows", self.h, self.g, P["list"], P["item"], P["iend"], P["items"], MM, self.net.h2, P["P"], P["Pb"])
         mark("policy")
         torch.mm(self.dz.T, self.a, out=self.gw2)
         torch.sum(self.dz, 0, out=self.gb2)
         torch.mm(self.dz, p["l2.weight"], out=self.da)
         mark("dense")
         call("k_bias", self.da, self.a, B, self.net.h1, self.gb1)
-        call("k_rows", self.da, self.a, None, F["list"], F["item"], F["iend"], F["items"], MF, self.net.h1, F["P"], None)
+        call("k_rows", self.da, None, F["list"], F["item"], F["iend"], F["items"], MF, self.net.h1, F["P"], None)
         mark("input backward")
 
     def grads(self):
@@ -164,7 +164,7 @@ class Fast:
     def step(self, lr):
         self.t += 1
         (b1, b2), p, m, (F, P) = self.betas, self.par, self.mom, self.lists
-        a = AdamC(1 - lr * self.wd, lr / (1 - b1 ** self.t), 1 / math.sqrt(1 - b2 ** self.t), b1, b2, self.eps)
+        a = AdamC(1 - lr * self.wd, lr / (1 - b1 ** self.t), 1 / math.sqrt(1 - b2 ** self.t), 1 - b1, b2, 1 - b2, self.eps)
         n = self.net
         tabs = (ctypes.c_void_p * 9)(*[x.data_ptr() for k in ("base", "mid", "thr") for x in (p[k], *m[k])])
         call("k_adam_ft", tabs, F["P"], F["ri"], self.midof, self.S, n.h1, a, self.M)
@@ -192,6 +192,10 @@ def main():
     ap.add_argument("--val", required=True, help="fine records (convert widen)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--inputs", choices=["fine", "finepin"], default="fine")
+    # taken so that a train2.py command line works as it is; nothing else is possible here
+    ap.add_argument("--heads", type=int, choices=[1], default=1)
+    ap.add_argument("--device", choices=["cuda"], default="cuda")
+    ap.add_argument("--input-layer", choices=["rows"], default="rows")
     ap.add_argument("--h1", type=int, default=1024)
     ap.add_argument("--h2", type=int, default=256)
     ap.add_argument("--batch", type=int, default=4096)

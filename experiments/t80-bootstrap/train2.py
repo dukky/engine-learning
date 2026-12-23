@@ -124,7 +124,7 @@ class Net(nn.Module):
         assert sides == 1 or heads == 2, "two sides: value nets only"
         self.sides = sides
         self.inputs, self.heads, self.h1, self.h2 = inputs, heads, h1, h2
-        self.legal = self.merged = False  # speed options (--fast)
+        self.merged = False  # speed options (--fast)
         self.sum_rows = False  # input layer: False multi-hot matmul (Metal), True sum of rows (CUDA); same result
         s = 1 / math.sqrt(772)
         self.base = nn.Parameter(torch.empty(772, h1).uniform_(-s, s))
@@ -142,13 +142,13 @@ class Net(nn.Module):
             self.v1 = nn.Linear(h2, 32)
             self.v2 = nn.Linear(32, 3)
 
-    def forward(self, base, thr, head=None):
+    def forward(self, base, thr):
         a = self.sums(base, thr)
         if self.sides == 2:
             # threat rows (pieces only; rows of pinned pieces lie above nthr until `sums` folds them)
             t = torch.where(base[:, :32] < 768, other_side(thr, 1 << 30), thr)
             a = torch.cat([a, self.sums(other_side(base, 768), t)], 1)
-        return self.heads_of(a, head)
+        return self.heads_of(a)
 
     def sums(self, base, thr):
         B = base.shape[0]
@@ -180,25 +180,20 @@ class Net(nn.Module):
             a = a + t @ self.thr
         return a
 
-    def heads_of(self, a, head=None):
+    def heads_of(self, a):
         h = F.relu(self.l2(F.relu(a)))
-        if head is not None:  # logits of the listed moves only
-            m = head.clamp(min=0)
-            p = torch.bmm(F.embedding(m, self.pol.weight), h[:, :, None])[:, :, 0] + self.pol.bias[m]
-        else:
-            p = self.pol(h) if self.heads & 1 else None
+        p = self.pol(h) if self.heads & 1 else None
         v = self.v2(F.relu(self.v1(h))) if self.heads & 2 else None
         return p, v
 
 
 def losses(net, base, thr, head, probs, vt):
-    legal = net.legal and net.heads & 1
-    pl, vl = net(base, thr, head if legal else None)
+    pl, vl = net(base, thr)
     ploss = vloss = torch.zeros((), device=base.device)
     g = None
     if pl is not None:
         valid = head >= 0
-        g = (pl if legal else torch.gather(pl, 1, head.clamp(min=0))).masked_fill(~valid, -1e9)
+        g = torch.gather(pl, 1, head.clamp(min=0)).masked_fill(~valid, -1e9)
         pt = probs * valid
         pt = pt / pt.sum(1, keepdim=True).clamp(min=1e-9)
         ploss = -(pt * F.log_softmax(g, 1)).sum(1).mean()
@@ -292,7 +287,7 @@ def main():
     ap.add_argument("--device", default="mps")
     ap.add_argument("--eval-every", type=int, default=10000)
     ap.add_argument("--input-layer", choices=["matmul", "rows"], default="matmul", help="rows: sum the active weight rows")
-    ap.add_argument("--fast", default="", help="CUDA speed options, comma-separated: ahead (read ahead), fused (AdamW), legal (logits of legal moves only), merged (one table of summed rows); 'all'")
+    ap.add_argument("--fast", default="", help="CUDA speed options, comma-separated: ahead (read ahead), fused (AdamW), merged (one table of summed rows); 'all'")
     ap.add_argument("--quiet", action="store_true", help="train only on quiet positions (not in check, no winning capture)")
     ap.add_argument("--bench", action="store_true", help="time --steps steps on 16 batches held in memory, both input layers, then stop")
     args = ap.parse_args()
@@ -304,9 +299,9 @@ def main():
     if args.init:
         net.load_state_dict(torch.load(args.init, map_location=args.device))
     net.sum_rows = args.input_layer == "rows" or net.nthr > 4608
-    fast = {"ahead", "fused", "legal", "merged"} if args.fast == "all" else set(filter(None, args.fast.split(",")))
-    assert fast <= {"ahead", "fused", "legal", "merged"}, args.fast
-    net.legal, net.merged = "legal" in fast, "merged" in fast
+    fast = {"ahead", "fused", "merged"} if args.fast == "all" else set(filter(None, args.fast.split(",")))
+    assert fast <= {"ahead", "fused", "merged"}, args.fast
+    net.merged = "merged" in fast
     if args.bench:
         return bench(net, tr, args)
     opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-5, fused="fused" in fast or None)
