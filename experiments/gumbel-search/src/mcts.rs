@@ -28,6 +28,9 @@ use chesscore_nnue::Position as Board;
 use chesscore::Move;
 
 pub mod par;
+/// Several outstanding leaves in one tree.
+#[path = "batch.rs"]
+pub mod batch;
 
 const EPSILON: f32 = 1e-8;
 const LOW_LOGIT: f32 = -1e9;
@@ -260,6 +263,8 @@ struct Edge {
     child: u32,
     /// The child's `proven` state, copied here so selection reads no child node.
     proven: i8,
+    /// Outstanding simulations through this edge (`batch`).
+    vl: u32,
 }
 
 impl Edge {
@@ -310,6 +315,8 @@ struct Node {
     /// leads to a proven win), 0 unknown. Draws are never proven (repetitions
     /// depend on the path).
     proven: i8,
+    /// Outstanding simulations through its edges (`batch`).
+    vl: u32,
 }
 
 /// `vspread`: what the exploration of a node is multiplied by, from the count,
@@ -1019,7 +1026,7 @@ impl Tree {
             .legal
             .drain(..)
             .zip(priors)
-            .map(|(mv, prior)| Edge { mv, prior, visits: 0, value_sum: 0.0, mean: 0.0, pu: prior, child: NO_CHILD, proven: 0 })
+            .map(|(mv, prior)| Edge { mv, prior, visits: 0, value_sum: 0.0, mean: 0.0, pu: prior, child: NO_CHILD, proven: 0, vl: 0 })
             .collect();
     }
 
@@ -1058,6 +1065,7 @@ impl Tree {
             vsq: 0.0,
             best: 0,
             proven: if terminal && value <= -1.0 { -1 } else { 0 },
+            vl: 0,
         });
         self.cold.push(Cold { board });
         !terminal
@@ -1090,8 +1098,8 @@ impl Tree {
             node.vsum += v;
             node.vsq += v * v;
             let edge = &mut node.edges[e];
-            // (a reopened move under PUCT is among the seen ones already)
-            if edge.visits == 0 && !(self.cfg.rep_count && e < node.seen as usize) {
+            // (a reopened move under PUCT is among the seen ones already; so is one on its way, `batch`)
+            if edge.visits == 0 && edge.vl == 0 && !(self.cfg.rep_count && e < node.seen as usize) {
                 node.seen += 1;
                 node.seen_prior += edge.prior;
             }
@@ -2028,7 +2036,7 @@ mod tree_rules {
     }
 
     /// Counts and sums agree between edges, children and nodes.
-    fn check_counts(t: &Tree) {
+    pub(super) fn check_counts(t: &Tree) {
         for (i, n) in t.nodes.iter().enumerate() {
             let s: u32 = n.edges.iter().map(|e| e.visits).sum();
             assert_eq!(s, n.edge_visits, "node {i}");

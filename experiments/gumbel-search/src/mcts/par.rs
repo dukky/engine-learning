@@ -1104,7 +1104,7 @@ impl ParTree {
                 // SAFETY: an open node has n initialised edges.
                 let e = unsafe { &*r.edges.load(Relaxed).add(i) };
                 let (visits, value_sum) = unpack(e.stat.load(Relaxed));
-                super::Edge { mv: cold.moves[i], prior: e.prior, visits, value_sum, mean: f(&e.mean), pu: f(&e.pu), child: NO_CHILD, proven: e.proven.load(Relaxed) }
+                super::Edge { mv: cold.moves[i], prior: e.prior, visits, value_sum, mean: f(&e.mean), pu: f(&e.pu), child: NO_CHILD, proven: e.proven.load(Relaxed), vl: 0 }
             })
             .collect();
         t.finish()

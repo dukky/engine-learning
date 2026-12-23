@@ -1,0 +1,9 @@
+[package]
+name = "gpu-eval"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "GPU speed measurements and a batched GPU evaluator for the MCTS (Swift + Metal, or CUDA)"
+
+[profile.release]
+opt-level = 3

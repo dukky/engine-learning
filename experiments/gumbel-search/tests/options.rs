@@ -25,6 +25,11 @@ use Kind::*;
 const DUMP: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/dump");
 
 const OPTIONS: &[(&str, &str, Kind)] = &[
+    ("MCTS_BATCH", "8", Outside("another search (`batch`), one thread")),
+    ("MCTS_BDEPTH", "2", Outside("detail of MCTS_BATCH")),
+    ("MCTS_BRAMP", "8", Outside("detail of MCTS_BATCH")),
+    ("MCTS_COLL", "8", Outside("detail of MCTS_BATCH")),
+    ("MCTS_GPU", "", Outside("the library of a GPU, for MCTS_BATCH")),
     ("MCTS_BEST", "0.5", Refused),
     ("MCTS_BESTK", "10", NoEffect), // needs MCTS_BEST
     ("MCTS_CACHE", "1000", NoEffect),

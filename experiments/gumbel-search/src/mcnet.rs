@@ -292,6 +292,22 @@ fn other_codes(c: &Codes, occ: u64, castling: u8) -> (Codes, u64, u8) {
 }
 
 impl McNet {
+    pub fn n_inputs(&self) -> usize {
+        768 * self.states + 4
+    }
+
+    /// The float weights in file order (policy rows transposed), for the GPU: trunk, then the heads present.
+    pub fn float_weights(&self) -> Vec<*const f32> {
+        let mut v = vec![self.w1.as_ptr(), self.b1.as_ptr(), self.w2.as_ptr(), self.b2.as_ptr()];
+        if self.has_policy {
+            v.extend([self.wp.as_ptr(), self.bp.as_ptr()]);
+        }
+        if self.has_value {
+            v.extend([self.wv1.as_ptr(), self.bv1.as_ptr(), self.wv2.as_ptr(), self.bv2.as_ptr()]);
+        }
+        v
+    }
+
     /// Active input rows of a position, in no particular order.
     pub fn inputs(&self, board: &Board) -> Vec<usize> {
         if self.states > 1 { threat_features(board, self.states) } else { features(board) }
@@ -775,6 +791,16 @@ pub struct McNetEvaluator<'a> {
 impl<'a> McNetEvaluator<'a> {
     pub fn new(net: &'a McNet) -> Self {
         McNetEvaluator { net, vnet: None, shadow: None, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, vresolve: false, nresolve: false, scratch: Default::default() }
+    }
+}
+
+/// The parts of `evaluate` for a value net, for an evaluator that gets the nets' outputs elsewhere.
+impl McNetEvaluator<'_> {
+    /// Appends the check bonus of each move.
+    pub fn check_bonuses(&self, board: &Board, moves: &[Move], out: &mut Vec<f32>) {
+        let at = out.len();
+        out.resize(at + moves.len(), 0.0);
+        add_check_bonus(&mut out[at..], board, moves);
     }
 }
 
