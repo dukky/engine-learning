@@ -28,7 +28,7 @@ cost; question 3). The numbers below were measured with p1. Read them with their
 
 Adopted since that rating, each at 10+0.1 on fresh openings: Rustduck's newer NNUE cc39ca13 (+15 [+6, +25], question 5) and the NNUE judging
 the position after the best capture line (`MCTS_NRESOLVE=1`, +17 [+7, +27], question 8). After the rating of question 13: exploration that follows the spread of a node's values
-(`MCTS_VSPREAD=1.0 MCTS_VREF=0.25`, +18 [+9, +26], question 18; one thread only so far). Together the newer NNUE is worth +8 [-2, +17] (question 12), so do not
+(`MCTS_VSPREAD=1.0 MCTS_VREF=0.25`, +18 [+9, +26], question 18; played with one thread; the shared tree of several threads follows it, not yet rated). Together the newer NNUE is worth +8 [-2, +17] (question 12), so do not
 add the two figures; the rating of question 13 gives the total.
 
 Run it with `MCTS_NET=nets/p1b.mcn MCTS_VNET=nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 mcts_uci`, built with

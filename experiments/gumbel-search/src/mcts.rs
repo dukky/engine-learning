@@ -273,6 +273,19 @@ struct Node {
     proven: i8,
 }
 
+/// `vspread`: what the exploration of a node is multiplied by, from the count,
+/// sum and sum of squares of the values backed up through it. The spread has a
+/// prior of 8 visits at the reference `vref`.
+#[inline(always)]
+fn spread_factor(cfg: &Config, visits: u32, vsum: f32, vsq: f32) -> f32 {
+    let n = visits as f32;
+    let m = vsum / n.max(1.0);
+    let var = (vsq / n.max(1.0) - m * m).max(0.0);
+    let r2 = cfg.vref * cfg.vref;
+    let sd = ((var * n + 8.0 * r2) / (n + 8.0)).sqrt();
+    1.0 - cfg.vspread + cfg.vspread * sd / cfg.vref
+}
+
 const NO_CHILD: u32 = u32::MAX;
 /// Positions with this many plies since a capture or pawn move are not shared.
 const GRAPH_CLOCK: u32 = 60;
@@ -1121,13 +1134,7 @@ impl Tree {
             c += self.cfg.cgrow * (1.0 + node.edge_visits as f32 / self.cfg.cbase).ln();
         }
         if self.cfg.vspread > 0.0 {
-            // spread with a prior of 8 visits at the reference
-            let n = node.visits as f32;
-            let m = node.vsum / n.max(1.0);
-            let var = (node.vsq / n.max(1.0) - m * m).max(0.0);
-            let r2 = self.cfg.vref * self.cfg.vref;
-            let sd = ((var * n + 8.0 * r2) / (n + 8.0)).sqrt();
-            c *= 1.0 - self.cfg.vspread + self.cfg.vspread * sd / self.cfg.vref;
+            c *= spread_factor(&self.cfg, node.visits, node.vsum, node.vsq);
         }
         let c = c * (node.edge_visits.max(1) as f32).sqrt();
         // First-play value: the node's value (or mean), less `fpu` times the root of the
