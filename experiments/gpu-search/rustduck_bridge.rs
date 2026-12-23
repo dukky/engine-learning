@@ -204,6 +204,13 @@ pub unsafe extern "C" fn rd_full_play(ctx: *mut Full, bits: u16) {
 pub unsafe extern "C" fn rd_full_go(ctx: *mut Full, nodes: u32, depth: i32) -> ResultRow {
     let ctx = &mut *ctx;
     ctx.engine.last_search_nodes = 0;
+    // RD_COLD: forget everything but the game's positions before each search, as a lane without
+    // state from move to move does.
+    if std::env::var_os("RD_COLD").is_some() {
+        let history = ctx.engine.position_history.clone();
+        ctx.engine.clear_for_new_game();
+        ctx.engine.position_history = history;
+    }
     search::LAST_SEARCH_DEPTH.with(|d| d.set(0));
     let quiet = search::QUIET_SEARCH.with(|q| q.replace(true));
     let best = search::handle_go(

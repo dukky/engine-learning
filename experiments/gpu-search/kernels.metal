@@ -15,7 +15,8 @@ kernel void step_k(device LaneMem* lanes [[buffer(0)]], device const Pos* items 
                    device SearchResult* out [[buffer(2)]], device atomic_uint* ctr [[buffer(3)]],
                    constant StepParams& prm [[buffer(4)]], device const short* W [[buffer(5)]],
                    device short* acc [[buffer(6)]], uint gid [[thread_position_in_grid]],
-                   uint lane [[thread_index_in_simdgroup]], device const GameKeys* games [[buffer(10)]]
+                   uint lane [[thread_index_in_simdgroup]], device const GameKeys* games [[buffer(10)]],
+                   device TTEntry* games_tt [[buffer(11)]], device KeepState* keep [[buffer(12)]]
 #ifdef SPLIT_NET
                    , device uint* list [[buffer(7)]]
 #endif
@@ -29,13 +30,18 @@ kernel void step_k(device LaneMem* lanes [[buffer(0)]], device const Pos* items 
         if (i >= prm.total) { L->state = 2; alive = false; }
         else {
             Pos r = items[i];
-            search_init(L, r, prm.node_limit, (int)prm.max_depth, prm.feat, W, acc + (size_t)gid * NET_ACC_STRIDE, games + i);
+            u32 feat = prm.feat;
+            L->ttslot = games[i].slot & ~SLOT_FRESH;
+            if (prm.feat & F_KEEP) feat = keep_load(L, keep + L->ttslot, games[i].slot, feat);
+            search_init(L, r, prm.node_limit, (int)prm.max_depth, feat, W, acc + (size_t)gid * NET_ACC_STRIDE, games + i);
             L->item = (int)i; L->state = 1;
         }
     }
-    bool finished = search_step(L, prm.slice, W, acc, gid, lane, alive);
+    bool finished = search_step(L, prm.slice, W, acc, gid, lane, alive,
+                                (prm.feat & F_KEEP) ? games_tt : (device TTEntry*)nullptr);
     if (alive && finished) {
         out[L->item] = L->res;
+        if (prm.feat & F_KEEP) keep_store(L, keep + L->ttslot, prm.feat);
         atomic_fetch_add_explicit(&ctr[1], 1u, memory_order_relaxed);
         L->state = 0;
     }

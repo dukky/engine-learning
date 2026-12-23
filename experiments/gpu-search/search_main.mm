@@ -14,7 +14,8 @@
 #include "positions.h"
 static u32 parse_features(const std::string& list) {
     const char* names[] = {"tt", "order", "null", "lmr", "rfp", "qsee", "asp", "lmp", "fut", "seep",
-                           "hist", "imp", "iir", "seel", "delta"};
+                           "hist", "imp", "iir", "seel", "delta",
+                           "hlmr", "hp", "corr", "qkeep", "part", "keep", "cont"};
     u32 bits = 0;
     size_t at = 0;
     while (at <= list.size()) {
@@ -23,7 +24,7 @@ static u32 parse_features(const std::string& list) {
         std::string name = list.substr(at, end - at);
         bool found = name == "none";
         if (name == "all") { bits = 1023; found = true; }
-        for (int i = 0; i < 15; ++i)
+        for (int i = 0; i < 22; ++i)
             if (name == names[i]) { bits |= 1u << i; found = true; }
         if (!found) throw std::runtime_error("unknown feature " + name);
         at = end + 1;
@@ -116,6 +117,7 @@ class CpuSearch {
     std::unique_ptr<CpuEval> evaluator;
     std::unique_ptr<FullRustduck> full;
     u32 features;
+    bool fresh = true;  // no search yet in this game
 public:
     const Player* player = nullptr;
     CpuSearch(CpuMode mode, const RustduckApi* api, const short* weights, u32 hash, bool verify, u32 features = 0)
@@ -123,17 +125,20 @@ public:
         if (mode == CpuMode::RustduckEval) evaluator = std::make_unique<CpuEval>(*api, verify);
         if (mode == CpuMode::RustduckFull) full = std::make_unique<FullRustduck>(*api, hash);
     }
-    void reset(const Pos& p) { if (full) full->reset(p); }
+    void reset(const Pos& p) { fresh = true; if (full) full->reset(p); }
     void play(u16 move) { if (full) full->play(move); }
     SearchResult go(const Pos& p, u32 nodes, int depth, const GameKeys* game = nullptr) {
         if (player && player->is_full) return full->go(player->nodes, depth);
+        // F_KEEP needs this thread to run one game at a time, which it does
+        u32 bits = fresh ? features & ~(u32)F_KEEP : features;
+        fresh = false;
         if (player) {
             SearchResult result;
-            player->go(&p, player->nodes, depth, player->weights.data(), features, game, &result);
+            player->go(&p, player->nodes, depth, player->weights.data(), bits, game, &result);
             return result;
         }
         if (full) return full->go(nodes, depth);
-        return search_run(p, nodes, depth, weights, evaluator.get(), features, game);
+        return search_run(p, nodes, depth, weights, evaluator.get(), bits, game);
     }
 };
 
@@ -191,6 +196,7 @@ static std::vector<Game> cpu_games(const std::vector<Pos>& starts, int threads, 
         auto& game = games[i];
         auto& backend = *workers[t];
         backend.reset(game.pos);
+        if (paired) opponents[t]->reset(game.pos);
         for (;;) {
             game.prepare(max_plies);
             if (game.outcome != Playing) break;
@@ -201,6 +207,7 @@ static std::vector<Game> cpu_games(const std::vector<Pos>& starts, int threads, 
             game.play(result);
             if (game.outcome == Illegal) break;
             backend.play((u16)result.move);
+            if (paired) opponents[t]->play((u16)result.move);
         }
     });
     return games;
@@ -321,8 +328,9 @@ static void check_rustduck_eval(const RustduckApi& api) {
 }
 
 static std::vector<Game> metal_games(const std::vector<Pos>& starts, GpuBatch& batch, int max_plies,
-                                     u32 nodes, int max_depth, u32 slice, double target) {
+                                     u32 nodes, int max_depth, u32 slice, double target, bool adjudicate) {
     auto games = make_games(starts);
+    for (auto& game : games) game.adjudicate = adjudicate;
     std::vector<size_t> active;
     std::vector<Pos> positions;
     std::vector<GameKeys> histories;
@@ -336,6 +344,7 @@ static std::vector<Game> metal_games(const std::vector<Pos>& starts, GpuBatch& b
                 active.push_back(i);
                 positions.push_back(games[i].pos);
                 histories.push_back(games[i].past());
+                histories.back().slot = (u32)i | (games[i].trace.empty() ? SLOT_FRESH : 0);
             }
         }
         if (active.empty()) break;
@@ -474,7 +483,7 @@ int main(int argc, char** argv) {
                 search_init(&quiet_evasion, checking, 1000, 1, 0, weights.data(), accum.data());
                 quiet_evasion.F[0].dep = 0;  // enter quiescence directly
                 quiet_evasion.F[0].beta = -10000;  // stand pat would cut off immediately
-                search_step(&quiet_evasion, 1000, weights.data(), accum.data(), 0, 0, true);
+                search_step(&quiet_evasion, 1000, weights.data(), accum.data(), 0, 0, true, nullptr);
                 if (!quiet_evasion.res.move || quiet_evasion.res.nodes <= 1)
                     throw std::runtime_error("checked quiescence did not search a quiet evasion");
                 auto limited = search_run(pos[3], 1, maxd, weights.data());
@@ -560,12 +569,18 @@ int main(int argc, char** argv) {
             GpuBatch batch(pos.size(), lanes, tg, weights, split, eval_k);
             batch.describe();
             batch.features = features;
+            if (features & F_KEEP) {
+                if (!selfplay) throw std::runtime_error("keep needs --selfplay");
+                batch.enable_keep();
+            }
             // Compile and run the first dispatch before measuring either Metal workload.
             std::vector<Pos> warm(pos.begin(), pos.begin() + std::min(pos.size(), size_t{64}));
+            batch.features &= ~(u32)F_KEEP;
             batch.run(warm, std::min(nodes, 256), maxd, slice, target);
+            batch.features = features;
             double start = now_s();
             if (selfplay) {
-                auto games = metal_games(pos, batch, max_plies, nodes, maxd, slice, target);
+                auto games = metal_games(pos, batch, max_plies, nodes, maxd, slice, target, adjudicate);
                 ok &= report_games("gpu", games, now_s() - start);
                 if (!game_ref.empty()) {
                     size_t same = 0;

@@ -277,12 +277,8 @@ the ply. Rustduck's full search made 267k games/hour at 1,000 nodes (512
 starts, 7 capped) and 51k at 5,000 (256 starts, 5 capped), games of a quality
 the prototype does not approach.
 
-### Verdict at this point
-
-The plain GPU search is at or behind 2 CPU cores at width 512 and above once
-whole games are counted, and its search is far weaker per node than
-Rustduck's. The owner asked to carry on with two goals: a search much closer to
-Rustduck's, and the best net width.
+(This was the position after the first round of measurements. The verdict at
+the end of this file replaces it.)
 
 ## Search features
 
@@ -317,9 +313,66 @@ read from removing it from the full set (Elo the full search gains on us):
 lmr 214, tt 93, rfp 81, order 58, qsee 54, seep 48, asp 19, fut 16, lmp 8,
 null 7. `seep` is also the costly one on the GPU (most of the last row's drop).
 
-Not yet ported: repetition against the game's history, a table kept between
-moves, singular extensions, continuation and correction history, any tuning of
-margins.
+Not ported: singular extensions; Rustduck's continuation and correction
+histories in their full form; any systematic margin tuning.
+
+### Closing the gap
+
+Each row is one match against Rustduck's full search, 600 pairs (400 at 5,000
+nodes), starting from all ten features (201 Elo behind at 2,000 nodes).
+
+| change | behind by | |
+|---|---|---|
+| `hist`: the game's earlier positions count as repetitions | 181 | kept |
+| `imp`, `iir`, `delta`, `hlmr`, `hp`, `corr` | 181 to 233 | no gain |
+| `part`: keep a better root move from an unfinished iteration | 182 | kept, no gain |
+| `seel`: "a cheaper piece attacks the square" instead of exchange pruning | 245 | worth nothing (249 without any) |
+| exchange pruning to depth 2 only | 115 (from 104) | no speed gain |
+| margins (RFP, reductions, futility, late-move count, aspiration) | 170 to 204 | noise |
+| **`keep`: table and histories carry over to the game's next move** | **103** | kept |
+
+Keeping history alone gave 145, the table alone 160. With Rustduck made to
+forget its own state before each move (`RD_COLD=1`), it led by only 58 before
+`keep` (2,000 nodes): most of what was left was memory, not search.
+
+Final set `all,hist,keep,part` against Rustduck's normal search:
+
+| nodes a move | Rustduck ahead by | against Rustduck forgetting each move |
+|---|---|---|
+| 1,000 | 60 (44 to 76) | 9 (-7 to 25) |
+| 2,000 | 104 (89 to 120) | |
+| 5,000 | 159 (140 to 178) | 88 (71 to 106) |
+
+So the target of 100 Elo is met at 1,000 nodes, just missed at 2,000 and missed
+at 5,000. A four times larger table and a history keyed on the previous move did
+not move the 5,000 figure beyond noise (141 to 162).
+
+On the GPU the kept state belongs to the game, not the lane: a table per game
+(64 KB) plus histories copied in and out around each search. Games are identical
+to the CPU's, also in batched mode. Exchange pruning costs 6% of GPU speed at
+width 256 (7.23 against 7.66 M nodes/s; the much larger drop in the table above
+was with no net) for about 45 Elo, so it stays in full. Final set at width 256:
+7.23 M nodes/s on the M3 GPU, against 12.4 for the plain search.
+
+## With the prototype's own net
+
+The matches above give both sides Rustduck's net, which isolates the search.
+The GPU cannot run that net. With the width-256 net trained here, the final set
+against Rustduck with its own net (`bin/quality.sh`):
+
+| Rustduck nodes | ours, at the same nodes | 4x | 8x | 16x |
+|---|---|---|---|---|
+| 1,000: Rustduck ahead by | 609 | 411 | 313 | 250 |
+| 5,000: Rustduck ahead by | 636 | 713 | 541 (100 pairs) | - |
+
+(At 5,000 the scores are near 100%, so those figures are poorly resolved.)
+This is not an evaluation bug: all 988,188 evaluations used in 400 searches
+equal a from-scratch recompute, and the integer net reproduces the trainer's
+loss (0.03017 against 0.03016 on 20,000 validation positions). The net is what
+is weak: a plain 256-wide net trained for minutes on 75 M older self-play
+records, against a 1,536-wide net with king buckets and far more data.
+**Matching Rustduck's game quality needs a much better small net first; more
+nodes will not buy it.**
 
 Match options: `--paired --against-eval` with `--rustduck-eval` or
 `--rustduck-full`, `--opp-features`, `--opp-nodes`, `--open-plies N` (random
@@ -356,3 +409,93 @@ With these nets and the full feature set the GPU searches only 1.2 times as
 fast as 2 CPU cores at widths 64 to 256, 1.07 at 512, and slower above (seed
 21, 32768 positions, 2,000 nodes). The nets are briefly trained on one data
 slice; longer training would likely favour the wider ones somewhat.
+
+### How useful the games are
+
+1,000 self-play games a row from 8-ply openings the net calls level (seed 77),
+adjudicated; the first 200 games judged by Rustduck's search at 50,000 nodes a
+position. A blunder loses 0.2 or more in expected score, a mistake 0.1 or more.
+The judge is Rustduck, so it favours players that see positions its way.
+
+| player | decisive | plies | duplicate games | distinct positions | blunders a game (per 100 moves) | mistakes a game | score lost a move |
+|---|---|---|---|---|---|---|---|
+| ours (256 net), 1,000 nodes | 69% | 106 | 0 | 98.6% | 4.85 (4.56) | 12.3 | 0.039 |
+| Rustduck, 1,000 nodes | 66% | 133 | 0 | 98.8% | 2.67 (2.02) | 8.5 | 0.024 |
+| ours (256 net), 5,000 nodes | 62% | 116 | 0 | 98.5% | 3.19 (2.65) | 10.5 | 0.030 |
+| Rustduck, 5,000 nodes | 51% | 151 | 0 | 98.8% | 1.15 (0.80) | 4.9 | 0.016 |
+
+No game pair was identical, or even shared its position after 16 plies. The
+prototype's games are more often decisive because it blunders about twice (at
+1,000 nodes) to three times (at 5,000) as often: at 5,000 nodes it is still
+worse than Rustduck at 1,000.
+
+## CUDA build
+
+`cuda/search.cu` compiles the same `chess.h`, `search.h` and `net.h` for an
+NVIDIA card: batched mode (a search kernel and a net kernel), per-game kept
+state, no SIMD-group operations. No card or `nvcc` was at hand, so **it has not
+been compiled by nvcc or timed**. What is checked: built as plain C++ with a
+stand-in that runs each "thread" in turn (`cuda/build.sh emu W`), it returns
+the CPU search's results on all 256 positions tried, with and without the
+features and with a 256 net (`cuda/check.sh`). To time it on a card:
+
+```sh
+cuda/build.sh cuda 256
+bin/search_cuda256 --net w256.bin --n 65536 --nodes 2000 --lanes 16384 --features 526335
+```
+
+526335 is the final set without `keep` (independent positions have nothing to
+keep). The net file comes from `train.sh`. The program searches positions only;
+it has no game loop yet.
+
+## Forecast for NVIDIA cards
+
+An estimate from the M3 measurements and operation counts, not a measurement.
+
+Per node at width W: about 22W bytes of net data (read parent accumulator, 2 to
+3 weight rows a side, write child, output weights): 5.6 KB at 256, against
+roughly 0.5 KB of search state. Net arithmetic is about 6,000 integer
+operations. On the M3, with the final set, a node takes 138 ns in aggregate at
+256; without a net 79 ns, so the net's 59 ns moves 5.6 KB at 95 GB/s, the
+machine's nominal 100: memory bound.
+
+Assumptions: the non-net part speeds up 1.5 to 3x on a GTX 1080 Ti (about 3x
+the M3's FP32 rate, less for 64-bit bit operations in two halves and 32-bit
+multiplies) and 8 to 20x on an RTX 5090 (29x nominal, less for divergence and
+latency); memory delivers 50 to 80% of nominal (240 to 390 GB/s and 900 to
+1,400 GB/s); enough lanes fit (about 120 KB each at 256, plus 64 KB a game).
+Half-precision and int8 dot products are not used by this code.
+
+| card | M nodes/s at width 256 |
+|---|---|
+| M3 GPU (measured) | 7.2 |
+| GTX 1080 Ti | 13 to 25 |
+| RTX 5090 | 60 to 125 |
+
+A desktop CPU with 12 threads does about 11 M Rustduck nodes/s. A node of ours
+is worth less than one of Rustduck's: with the same net the search needs about
+1.5 to 3 times the nodes (60 to 160 Elo at about 100 Elo per doubling), so the
+1080 Ti would be about 0.4 to 1.5 of the desktop CPU and the 5090 2 to 8 times
+it, **for games of Rustduck-net quality, if the GPU could run that net.** It
+cannot: at width 1,536 the net alone would hold a 1080 Ti to some 7 to 11 M
+nodes/s, and king buckets are not implemented. With today's 256 net the games
+are not of the same quality at any node count tried.
+
+## Final whole games, and the verdict
+
+Final search (`all,hist,keep,part`), width-256 net, 1,000 nodes, 16,384 games
+with openings and adjudication (seed 77), 4,096 lanes against 2 CPU threads,
+single run. **All 16,384 games identical.** CPU 204 s, 289k games an hour; GPU
+262 s, 225k: **the M3 GPU makes the same games at 0.78 times the rate of 2 CPU
+cores.** Steady-state search alone is about level; the per-ply driver loses the
+rest as the pool drains.
+
+**Is it within a factor of 2 of Rustduck on 2 cores, in games of the same
+quality? No.** Rustduck made 267k games an hour at 1,000 nodes; the GPU makes
+225k of its own, but they carry twice the blunders, and against Rustduck our
+256-net player is still 250 Elo behind with 16 times the nodes. The missing
+piece is the net, not the search (with the same net: 60 to 160 Elo at equal
+nodes) and not the hardware alone. What would change the answer: a small net of
+far better quality, a driver where a lane plays a whole game, and a larger card
+(see the forecast, which assumes the first). As things stand the experiment
+should not move to a desktop card for data generation.

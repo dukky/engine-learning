@@ -17,7 +17,7 @@ class GpuBatch {
     id<MTLBuffer> list, args;
     bool split;
     u32 eval_k;
-    id<MTLBuffer> games, lanes, input, output, weights, accum, counters;
+    id<MTLBuffer> games, games_tt, keep, lanes, input, output, weights, accum, counters;
     int max_lanes, group;
     size_t capacity;
 
@@ -59,6 +59,7 @@ public:
         lanes = buffer((size_t)max_lanes * sizeof(LaneMem));
         input = buffer(count * sizeof(Pos));
         games = buffer(count * sizeof(GameKeys));
+        games_tt = keep = nil;
         output = buffer(count * sizeof(SearchResult));
         weights = buffer(w.size() * sizeof(short));
         memcpy(weights.contents, w.data(), w.size() * sizeof(short));
@@ -66,6 +67,12 @@ public:
         counters = buffer(4 * sizeof(u32));
         list = buffer((size_t)max_lanes * sizeof(u32));
         args = buffer(3 * sizeof(u32));
+    }
+
+    // Buffers for state carried between a game's moves (F_KEEP), one set per game.
+    void enable_keep() {
+        games_tt = buffer(capacity * TT_SIZE * sizeof(TTEntry));
+        keep = buffer(capacity * sizeof(KeepState));
     }
 
     void describe() const {
@@ -105,6 +112,8 @@ public:
                     [encoder setBuffer:weights offset:0 atIndex:5];
                     [encoder setBuffer:accum offset:0 atIndex:6];
                     [encoder setBuffer:games offset:0 atIndex:10];
+                    [encoder setBuffer:games_tt ? games_tt : games offset:0 atIndex:11];
+                    [encoder setBuffer:keep ? keep : games offset:0 atIndex:12];
                     if (split) [encoder setBuffer:list offset:0 atIndex:7];
                     [encoder dispatchThreads:MTLSizeMake(live_lanes, 1, 1)
                         threadsPerThreadgroup:MTLSizeMake(group, 1, 1)];

@@ -22,7 +22,8 @@
 struct StepParams { u32 lanes, slice, total, node_limit, max_depth, reset, feat; };
 
 __global__ void step_k(LaneMem* all, const Pos* items, const GameKeys* games, SearchResult* out, u32* ctr,
-                       StepParams prm, const short* W, short* acc, u32* list) {
+                       StepParams prm, const short* W, short* acc, u32* list,
+                       TTEntry* games_tt, KeepState* keep) {
     u32 gid = blockIdx.x * blockDim.x + threadIdx.x;
     if (gid >= prm.lanes) return;
     LaneMem* L = all + gid;
@@ -32,13 +33,17 @@ __global__ void step_k(LaneMem* all, const Pos* items, const GameKeys* games, Se
         u32 i = atomicAdd(&ctr[0], 1u);
         if (i >= prm.total) { L->state = 2; return; }
         Pos root = items[i];
-        search_init(L, root, prm.node_limit, (int)prm.max_depth, prm.feat, W, acc + (size_t)gid * NET_ACC_STRIDE,
+        u32 feat = prm.feat;
+        L->ttslot = games[i].slot & ~SLOT_FRESH;
+        if (prm.feat & F_KEEP) feat = keep_load(L, keep + L->ttslot, games[i].slot, feat);
+        search_init(L, root, prm.node_limit, (int)prm.max_depth, feat, W, acc + (size_t)gid * NET_ACC_STRIDE,
                     games + i);
         L->item = (int)i;
         L->state = 1;
     }
-    if (search_step(L, prm.slice, W, acc, gid, 0u, true)) {
+    if (search_step(L, prm.slice, W, acc, gid, 0u, true, (prm.feat & F_KEEP) ? games_tt : nullptr)) {
         out[L->item] = L->res;
+        if (prm.feat & F_KEEP) keep_store(L, keep + L->ttslot, prm.feat);
         atomicAdd(&ctr[1], 1u);
         L->state = 0;
     }
@@ -120,6 +125,10 @@ int main(int argc, char** argv) {
     auto* d_w = (short*)gpu_alloc(weights.size() * 2);
     auto* d_acc = (short*)gpu_alloc((size_t)lanes * NET_ACC_STRIDE * 2);
     auto* d_list = (u32*)gpu_alloc((size_t)lanes * 4);
+    // one kept table per position; these are unrelated positions, so each search starts fresh
+    auto* d_tt = (TTEntry*)gpu_alloc((features & F_KEEP) ? (size_t)n * TT_SIZE * sizeof(TTEntry) : 16);
+    auto* d_keep = (KeepState*)gpu_alloc((features & F_KEEP) ? (size_t)n * sizeof(KeepState) : 16);
+    for (int i = 0; i < n; ++i) history[i].slot = (u32)i | SLOT_FRESH;
     gpu_up(d_items, pos.data(), n * sizeof(Pos));
     gpu_up(d_games, history.data(), n * sizeof(GameKeys));
     gpu_up(d_w, weights.data(), weights.size() * 2);
@@ -128,7 +137,7 @@ int main(int argc, char** argv) {
     u32 done = 0;
     while (done < (u32)n) {
         for (int r = 0; r < rounds; ++r, prm.reset = 0) {
-            LAUNCH(step_k, lanes, d_lanes, d_items, d_games, d_out, d_ctr, prm, d_w, d_acc, d_list);
+            LAUNCH(step_k, lanes, d_lanes, d_items, d_games, d_out, d_ctr, prm, d_w, d_acc, d_list, d_tt, d_keep);
             LAUNCH(prepare_k, 1, d_ctr);
 #if NETW > 0
             LAUNCH(eval_k, lanes, d_lanes, d_ctr, d_w, d_acc, d_list);
