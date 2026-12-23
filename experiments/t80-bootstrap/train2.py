@@ -15,7 +15,7 @@ Export (.mcn): b"MCNET2\\0\\0" (MCNET3 with two sides: W2 is [2 H1, H2]), u32 in
 3 both), u32 H1, H2, then f32 W1[in,H1] b1 W2[H1,H2] b2, [Wp[H2,4162] bp], [Wv1[H2,32] bv1
 Wv2[32,3] bv2].
 """
-import argparse, math, os, struct, subprocess, time
+import argparse, math, os, queue, struct, subprocess, threading, time
 import numpy as np
 import torch
 import torch.nn as nn
@@ -44,8 +44,30 @@ class Stream:
         return np.frombuffer(buf, dtype=np.uint8).reshape(b, self.rec)
 
 
+class Ahead:
+    """Batches of a Stream read ahead by a thread into pinned memory (CUDA); `batch` returns them on the GPU."""
+
+    def __init__(self, stream, b, depth=4):
+        self.p, self.q, self.shape = stream.p, queue.Queue(depth), (b, stream.rec)
+        threading.Thread(target=self.run, args=(stream, b), daemon=True).start()
+
+    def run(self, stream, b):
+        try:
+            while True:
+                self.q.put(torch.from_numpy(stream.batch(b)).pin_memory())
+        except Exception as e:
+            self.q.put(e)
+
+    def batch(self, b):
+        x = self.q.get()
+        if isinstance(x, Exception):
+            raise x
+        assert x.shape == self.shape
+        return x.to("cuda", non_blocking=True)  # PyTorch keeps pinned memory alive until the copy has run
+
+
 def decode(raw, device, lam, want_policy=True):
-    r = torch.from_numpy(raw).to(device)
+    r = raw if isinstance(raw, torch.Tensor) else torch.from_numpy(raw).to(device)
     B = r.shape[0]
     nib = r[:, :32].long()
     pc = torch.stack([nib & 15, nib >> 4], 2).reshape(B, 64)
@@ -102,6 +124,7 @@ class Net(nn.Module):
         assert sides == 1 or heads == 2, "two sides: value nets only"
         self.sides = sides
         self.inputs, self.heads, self.h1, self.h2 = inputs, heads, h1, h2
+        self.legal = self.merged = False  # speed options (--fast)
         self.sum_rows = False  # input layer: False multi-hot matmul (Metal), True sum of rows (CUDA); same result
         s = 1 / math.sqrt(772)
         self.base = nn.Parameter(torch.empty(772, h1).uniform_(-s, s))
@@ -119,13 +142,13 @@ class Net(nn.Module):
             self.v1 = nn.Linear(h2, 32)
             self.v2 = nn.Linear(32, 3)
 
-    def forward(self, base, thr):
+    def forward(self, base, thr, head=None):
         a = self.sums(base, thr)
         if self.sides == 2:
             # threat rows (pieces only; rows of pinned pieces lie above nthr until `sums` folds them)
             t = torch.where(base[:, :32] < 768, other_side(thr, 1 << 30), thr)
             a = torch.cat([a, self.sums(other_side(base, 768), t)], 1)
-        return self.heads_of(a)
+        return self.heads_of(a, head)
 
     def sums(self, base, thr):
         B = base.shape[0]
@@ -133,6 +156,11 @@ class Net(nn.Module):
             n, pad = self.nthr // 768, base[:, :32] == 772
             thr = (thr // 768 % n * 768 + thr % 768).masked_fill(pad, self.nthr)
             mid = self.mid_of[thr]
+        if self.sum_rows and self.merged and self.nthr > 4608:
+            # one table for all three levels: a sum of one row per piece instead of three
+            w = torch.cat([self.base[:768].repeat(self.nthr // 768, 1) + self.mid[self.mid_of[:-1]] + self.thr, self.base[768:], self.base.new_zeros(1, self.h1)])
+            cast = torch.where(base[:, 32:] < 772, base[:, 32:] - 768 + self.nthr, self.nthr + 4)
+            return F.embedding_bag(torch.cat([thr.masked_fill(pad, self.nthr + 4), cast], 1), w, mode="sum") + self.b1
         if self.sum_rows:
             def rows(w, idx):  # the last row (padding) is zero
                 w = torch.cat([w, w.new_zeros(1, w.shape[1])])
@@ -152,20 +180,25 @@ class Net(nn.Module):
             a = a + t @ self.thr
         return a
 
-    def heads_of(self, a):
+    def heads_of(self, a, head=None):
         h = F.relu(self.l2(F.relu(a)))
-        p = self.pol(h) if self.heads & 1 else None
+        if head is not None:  # logits of the listed moves only
+            m = head.clamp(min=0)
+            p = torch.bmm(F.embedding(m, self.pol.weight), h[:, :, None])[:, :, 0] + self.pol.bias[m]
+        else:
+            p = self.pol(h) if self.heads & 1 else None
         v = self.v2(F.relu(self.v1(h))) if self.heads & 2 else None
         return p, v
 
 
 def losses(net, base, thr, head, probs, vt):
-    pl, vl = net(base, thr)
+    legal = net.legal and net.heads & 1
+    pl, vl = net(base, thr, head if legal else None)
     ploss = vloss = torch.zeros((), device=base.device)
     g = None
     if pl is not None:
         valid = head >= 0
-        g = torch.gather(pl, 1, head.clamp(min=0)).masked_fill(~valid, -1e9)
+        g = (pl if legal else torch.gather(pl, 1, head.clamp(min=0))).masked_fill(~valid, -1e9)
         pt = probs * valid
         pt = pt / pt.sum(1, keepdim=True).clamp(min=1e-9)
         ploss = -(pt * F.log_softmax(g, 1)).sum(1).mean()
@@ -259,6 +292,7 @@ def main():
     ap.add_argument("--device", default="mps")
     ap.add_argument("--eval-every", type=int, default=10000)
     ap.add_argument("--input-layer", choices=["matmul", "rows"], default="matmul", help="rows: sum the active weight rows")
+    ap.add_argument("--fast", default="", help="CUDA speed options, comma-separated: ahead (read ahead), fused (AdamW), legal (logits of legal moves only), merged (one table of summed rows); 'all'")
     ap.add_argument("--quiet", action="store_true", help="train only on quiet positions (not in check, no winning capture)")
     ap.add_argument("--bench", action="store_true", help="time --steps steps on 16 batches held in memory, both input layers, then stop")
     args = ap.parse_args()
@@ -270,9 +304,14 @@ def main():
     if args.init:
         net.load_state_dict(torch.load(args.init, map_location=args.device))
     net.sum_rows = args.input_layer == "rows" or net.nthr > 4608
+    fast = {"ahead", "fused", "legal", "merged"} if args.fast == "all" else set(filter(None, args.fast.split(",")))
+    assert fast <= {"ahead", "fused", "legal", "merged"}, args.fast
+    net.legal, net.merged = "legal" in fast, "merged" in fast
     if args.bench:
         return bench(net, tr, args)
-    opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-5)
+    opt = torch.optim.AdamW(net.parameters(), lr=args.lr, weight_decay=1e-5, fused="fused" in fast or None)
+    if "ahead" in fast:
+        tr = Ahead(tr, args.batch)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 500) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / args.steps))))
     print(vars(args), "params", sum(p.numel() for p in net.parameters()), flush=True)
     t0, tl, tot = time.time(), 0.0, None
