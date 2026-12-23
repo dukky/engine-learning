@@ -216,6 +216,13 @@ impl Engine {
         (rep.best_move, info)
     }
 
+    /// The answer when only one move is legal: one simulation, so that the tree
+    /// follows the game and the score stays current. (Too short to touch the
+    /// speed estimate.)
+    fn only_move(&mut self, pos: &Position, hist: &[u64]) -> Option<(Option<chesscore::Move>, String)> {
+        (pos.legal_moves().len() == 1).then(|| self.search(pos, hist, 1, (None, true)))
+    }
+
     fn setup(&self) -> par::Setup {
         par::Setup { threads: self.threads, inflight: envf("MCTS_INFLIGHT", 1.0) as usize, vloss: envf("MCTS_VLOSS", 0.0) }
     }
@@ -473,6 +480,11 @@ fn main() {
             }
             "go" => {
                 let t_go = Instant::now();
+                if let Some((Some(mv), info)) = eng.only_move(&pos, &hist) {
+                    writeln!(out, "{info}\nbestmove {}", Position::uci(mv)).ok();
+                    out.flush().ok();
+                    continue;
+                }
                 let num = |k: &str| tokens.iter().position(|&t| t == k).and_then(|i| tokens.get(i + 1)).and_then(|v| v.parse::<f64>().ok());
                 let white = pos.side_to_move() == chesscore::Color::White;
                 let fixed = num("movetime").is_some();
@@ -640,6 +652,36 @@ mod tests {
         assert!(e.rate > 0.0);
         e.forget();
         assert_eq!(e.rate, 0.0);
+    }
+    /// A forced move costs no search, and the tree is there for the move after it.
+    #[test]
+    fn a_forced_move_keeps_tree_and_speed() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("MCTS_ROOTPUCT", "1");
+        let nets = concat!(env!("CARGO_MANIFEST_DIR"), "/../t80-bootstrap/nets/");
+        for threads in [1, 2] {
+            let mut e = Engine::new(Some(McNet::load(format!("{nets}r3.mcn")).unwrap()), None);
+            e.threads = threads;
+            let visits = |e: &Engine| if threads == 1 { e.last.as_ref().unwrap().root_visits() } else { e.shared.as_ref().unwrap().0.root_visits() };
+            let start = "fen 3r2k1/5ppp/8/8/8/6P1/P6P/7K w - - 0 1 moves a2a3";
+            let at = |moves: &str| parse_position(&format!("{start}{moves}").split(' ').collect::<Vec<_>>());
+            let (p, h) = at("");
+            assert!(e.only_move(&p, &h).is_none());
+            e.search(&p, &h, 6000, (None, false));
+            let rate = e.rate;
+            // 1...Rd1+ and the king has one square
+            let (p, h) = at(" d8d1");
+            let (mv, info) = e.only_move(&p, &h).expect("one legal move");
+            assert_eq!(mv.map(Position::uci).unwrap(), "h1g2");
+            assert!(info.contains(" nodes 1 ") || info.contains(" nodes 0 "), "{info}");
+            assert_eq!(e.rate, rate);
+            let kept = visits(&e);
+            assert!(kept > 50, "{threads} threads: {kept} visits kept");
+            // two plies on, the tree is still the one of the first search
+            let (p, h) = at(" d8d1 h1g2 d1d2");
+            e.search(&p, &h, 100, (None, false));
+            assert!(visits(&e) > 101, "{threads} threads: {}", visits(&e));
+        }
     }
     /// Net combinations that cannot play are refused with a reason.
     #[test]
