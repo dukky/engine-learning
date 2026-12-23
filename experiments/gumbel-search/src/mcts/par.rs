@@ -323,6 +323,8 @@ pub struct ParTree {
     through: Root,
     /// The tree was searched with `vspread`: its edges hold sums of squares.
     squares: bool,
+    /// As `Tree::prune_ns`.
+    prune_ns: f64,
     stores: Vec<Store>,
     /// Counters of the last search.
     pub stats: Stats,
@@ -911,7 +913,7 @@ impl ParTree {
         let mut store = Store::default();
         let i = store.node(&arena).expect("an empty arena has room");
         create(&arena, i, root.clone(), false, true, false);
-        ParTree { arena, root: i, through: Root::default(), squares: false, stores: vec![store], stats: Stats::default() }
+        ParTree { arena, root: i, through: Root::default(), squares: false, prune_ns: Cut::NS, stores: vec![store], stats: Stats::default() }
     }
 
     /// Make the position `board` the root: the node within two plies of the
@@ -919,7 +921,7 @@ impl ParTree {
     /// Everything else is discarded. True if a subtree was kept.
     pub fn advance_to(&mut self, board: &Board) -> bool {
         assert!(!board.has_net(), "the parallel tree needs positions without NNUE state");
-        let key = board.hash();
+        let (key, clock) = (board.hash(), board.halfmove_clock());
         let kids = |t: &ParTree, n: u32| -> Vec<u32> {
             let nd = t.arena.get(n);
             if nd.state.load(Acquire) != OPEN {
@@ -931,7 +933,10 @@ impl ParTree {
         let usable = |t: &ParTree, n: u32| {
             let nd = t.arena.get(n);
             // SAFETY: `&mut self` is held, no search is running.
-            matches!(nd.state.load(Acquire), OPEN | HAS_VALUE) && unsafe { &*nd.cold.get() }.key == key
+            matches!(nd.state.load(Acquire), OPEN | HAS_VALUE) && {
+                let cold = unsafe { &*nd.cold.get() };
+                cold.key == key && cold.board.as_ref().is_some_and(|b| b.halfmove_clock() == clock)
+            }
         };
         let old = self.root;
         let (mut found, mut parent) = (None, old);
@@ -986,7 +991,8 @@ impl ParTree {
     /// As `Tree::prune`, and everything free goes to one store: `share` it
     /// before the next search.
     fn prune(&mut self, keep: usize) -> bool {
-        let ParTree { arena, stores, root, .. } = self;
+        let start = Instant::now();
+        let ParTree { arena, stores, root, prune_ns, .. } = self;
         let kids = |n: &Node| -> &[Edge] {
             if n.state.load(Acquire) != OPEN {
                 return &[];
@@ -1004,6 +1010,7 @@ impl ParTree {
             stack.extend(e.iter().map(|e| (e.child.load(Relaxed), unpack(e.stat.load(Relaxed)).0)));
         }
         cut.choose(keep);
+        let before = 1 + cut.fixed + cut.by_visits.iter().sum::<usize>();
         let mut spare: Vec<u32> = stores.iter_mut().flat_map(|s| std::mem::take(&mut s.fresh)).collect();
         let free = &mut stores[0];
         let mut kept = 0;
@@ -1025,6 +1032,7 @@ impl ParTree {
             }
         }
         free.discarded.append(&mut spare);
+        *prune_ns = Cut::cost(start, before);
         Cut::enough(kept, keep)
     }
 
@@ -1110,7 +1118,7 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
     let Config {
         root_puct, full_gumbel_interior, graph, best_mix, lcb,
         // followed
-        simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, proven_mean: _, clock_from: _, rep_count: _, max_nodes: _, mate1: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
+        simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, proven_mean: _, clock_from: _, rep_count: _, max_nodes: _, prune_by: _, mate1: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
         // Gumbel selection, and the summary of the root (`Tree::finish`)
         max_considered: _, maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, gumbel_scale: _, seed: _,
         // details of refused settings
@@ -1187,8 +1195,8 @@ pub fn search<E: Evaluator>(tree: &mut ParTree, cfg: &Config, setup: Setup, hist
             work(true, mine);
         });
         tree.stores = stores.into_iter().chain(spare).map(|s| s.0).collect();
-        let time = !cfg.deadline.is_some_and(|d| Instant::now() >= d);
-        if !(cfg.max_nodes > 0 && full.into_inner() && time && tree.prune(tree.arena.limit * CHUNK / 2)) {
+        let max = tree.arena.limit * CHUNK;
+        if !(cfg.max_nodes > 0 && full.into_inner() && Cut::in_time(cfg, max, tree.prune_ns) && tree.prune(max / 2)) {
             break;
         }
     }
@@ -1674,7 +1682,7 @@ mod tests {
                 if b.legal_moves().is_empty() {
                     break;
                 }
-                s = Tree::reuse(tree, c.clone(), b.hash());
+                s = Tree::reuse(tree, c.clone(), &b);
                 assert_eq!(t.advance_to(&b), s.is_some());
                 kept += s.is_some() as u32;
             }
@@ -1808,7 +1816,7 @@ mod tests {
                 at = e.child as usize;
             }
             assert!(t.advance_to(&nb));
-            let s = Tree::reuse(s, cfg(700), nb.hash()).unwrap();
+            let s = Tree::reuse(s, cfg(700), &nb).unwrap();
             same_tree(&t, &s);
             let (_, s) = super::super::search_reuse(cfg(700), &nb, vec![], &ev, Some(s));
             search(&mut t, &cfg(700), setup(1, 1, 0.0), &[], &|| noise(true));
@@ -1902,9 +1910,10 @@ mod tests {
     /// Pruning cuts both trees alike, and the searches stay the same after it.
     #[test]
     fn pruning_is_the_same_in_both_trees() {
+        let (mut proven, mut stripped) = (0, 0);
         for fen in FENS {
             for c in spreads(6000) {
-                for fpu_mean in [false, true] {
+                for (fpu_mean, to_stripped) in [(false, false), (true, false), (false, true)] {
                     let c = super::super::Config { fpu_mean, ..c.clone() };
                     let ev = noise(true);
                     let mut b = Board::from_fen_plain(fen).unwrap();
@@ -1921,19 +1930,77 @@ mod tests {
                         assert!(if before <= keep { n == before } else { n < before && n * 20 > keep }, "{n} of {before} nodes left, {keep} wanted");
                         before = n;
                         same_tree(&t, &s);
+                        // a proven node still shows the moves that prove it
+                        for n in s.nodes.iter().filter(|n| n.proven != 0 && !n.terminal) {
+                            assert!(!n.edges.is_empty());
+                            proven += 1;
+                        }
                     }
-                    // one move on, with what is left
-                    let e = s.nodes[0].edges.iter().max_by_key(|e| e.visits).unwrap();
+                    // one move on, with what is left: the main line, or a node that lost its moves
+                    let bare = |e: &super::super::Edge| e.visits > 1 && !s.nodes[e.child as usize].terminal && s.nodes[e.child as usize].edges.is_empty();
+                    let Some(e) = s.nodes[0].edges.iter().filter(|e| !to_stripped || bare(e)).max_by_key(|e| e.visits) else { continue };
+                    stripped += to_stripped as u32;
                     b = b.play(e.mv);
-                    let next = Tree::reuse(s, c.clone(), b.hash());
+                    let next = Tree::reuse(s, c.clone(), &b);
                     assert_eq!(t.advance_to(&b), next.is_some());
                     if let Some(next) = next {
+                        assert_eq!(next.nodes[0].edge_visits, visits(t.arena.get(t.root)));
                         let (_, s) = super::super::search_reuse(c.clone(), &b, vec![], &ev, Some(next));
                         search(&mut t, &c, setup(1, 1, 0.0), &[], &|| noise(true));
                         same_tree(&t, &s);
                     }
                 }
             }
+        }
+        assert!(proven > 0 && stripped > 0, "the test shows nothing: {proven} {stripped}");
+    }
+
+    /// A full tree is not pruned when that would take longer than there is time.
+    #[test]
+    fn no_pruning_past_the_time() {
+        let b = Board::from_fen_plain(MID).unwrap();
+        let limit = 2 * CHUNK;
+        let sims = 100_000;
+        for (left_ms, ends) in [(0, true), (3, true), (3_600_000, false)] {
+            // (`cfg.deadline` alone would end the search by itself)
+            let by = || Some(Instant::now() + std::time::Duration::from_millis(left_ms));
+            let mut t = ParTree::new(&b, limit);
+            let c = super::super::Config { max_nodes: limit, prune_by: by(), ..cfg(sims) };
+            search(&mut t, &c, setup(1, 1, 0.0), &[], &|| noise(true));
+            assert_eq!(t.stats.sims < sims as u64, ends, "{left_ms} ms: {}", t.stats.sims);
+            check_with(&t, false, true);
+            let c = super::super::Config { prune_by: by(), ..c };
+            let (r, s) = super::super::search_reuse(c, &b, vec![], &noise(true), None);
+            assert_eq!(s.sims_done() < sims as usize, ends, "{left_ms} ms: {}", s.sims_done());
+            assert!(r.best_move.is_some());
+        }
+        // the estimate follows the measurement, and a deadline counts as well
+        let c = super::super::Config { deadline: Some(Instant::now() + std::time::Duration::from_millis(500)), ..cfg(1) };
+        assert!(Cut::in_time(&c, 1000, 1000.0) && !Cut::in_time(&c, 1_000_000, 1000.0));
+        let mut t = ParTree::new(&b, NODES);
+        search(&mut t, &cfg(20_000), setup(1, 1, 0.0), &[], &|| noise(true));
+        t.prune(10_000);
+        assert!(t.prune_ns > 0.0 && t.prune_ns != Cut::NS);
+    }
+
+    /// The same position with another fifty-move clock is another root.
+    #[test]
+    fn another_clock_is_not_reused() {
+        let b = Board::from_fen_plain("4k3/8/8/8/8/8/3QP3/4K3 w - - 0 40").unwrap();
+        for (clock, kept) in [(2, true), (95, false)] {
+            let mut t = ParTree::new(&b, NODES);
+            search(&mut t, &cfg(5000), setup(1, 1, 0.0), &[], &|| noise(true));
+            let (_, s) = super::super::search_reuse(cfg(5000), &b, vec![], &noise(true), None);
+            let e = s.nodes[0].edges.iter().filter(|e| Board::uci(e.mv).starts_with('d') && !s.nodes[e.child as usize].edges.is_empty()).max_by_key(|e| e.visits).unwrap();
+            let e = s.nodes[e.child as usize].edges.iter().find(|x| x.visits > 0 && !s.nodes[x.child as usize].terminal).unwrap();
+            let fen = s.cold[e.child as usize].board.to_fen();
+            let mut w: Vec<&str> = fen.split(' ').collect();
+            assert_eq!(w[4], "2");
+            let clock = format!("{clock}");
+            w[4] = &clock;
+            let next = Board::from_fen_plain(&w.join(" ")).unwrap();
+            assert_eq!(t.advance_to(&next), kept);
+            assert_eq!(Tree::reuse(s, cfg(100), &next).is_some(), kept);
         }
     }
 

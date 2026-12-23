@@ -202,9 +202,12 @@ fn isready_keeps_the_tree() {
 #[test]
 fn switches_go_with_the_value_spread() {
     let spread = [("MCTS_VSPREAD", "1.0"), ("MCTS_VREF", "0.25")];
-    // (the last: Kf2 brings back a position of the game)
-    let go = GO.replace("quit\n", "position fen 8/5pk1/6p1/3P4/1p3P2/1P4P1/5K2/8 w - - 0 40 moves f2e3 g7f8 e3f2 f8g7 f2f3 g7f8\ngo nodes 3000\nquit\n");
-    let play = |x: &[(&str, &str)]| play_lines(&go, x);
+    // (added: Kf2 brings back a position of the game, and two positions with mates near)
+    let go = GO.replace("quit\n", "position fen 8/5pk1/6p1/3P4/1p3P2/1P4P1/5K2/8 w - - 0 40 moves f2e3 g7f8 e3f2 f8g7 f2f3 g7f8\ngo nodes 3000\n\
+position fen 6k1/5ppp/8/3Q4/8/8/q4PPP/6K1 w - - 0 1\ngo nodes 6000\n\
+position fen 2kr3r/ppp2ppp/2n5/8/2B1q1b1/5N2/PPP1QPPP/R1B2RK1 w - - 0 1\ngo nodes 6000\nquit\n");
+    // (the own net alone, so that the test does not hang on which NNUE is built in)
+    let play = |x: &[(&str, &str)]| play_lines(&go, &[x, &[("MCTS_VALUE", "0")]].concat());
     let base = play(&spread).0;
     for x in [("MCTS_PROVENMEAN", "1"), ("MCTS_CLOCKFROM", "20"), ("MCTS_REPCOUNT", "1")] {
         let one = play(&[spread[0], spread[1], x]);
@@ -239,7 +242,7 @@ fn a_forced_move_is_played_at_once() {
 }
 
 /// The option reaches the search, also in the middle of a game: a small `Hash`
-/// changes a search that outgrows it, 4096 does not, and all simulations are done.
+/// changes a search that outgrows it, its default does not, and all simulations are done.
 #[test]
 fn the_hash_option_is_followed() {
     let fen = "position fen r2q1rk1/pp2bppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R2Q1RK1 w - - 0 10";
@@ -249,7 +252,7 @@ fn the_hash_option_is_followed() {
         let x = [("MCTS_PAR", par), ("MCTS_EARLYSTOP", "0")];
         let run = |a: &str, b: &str| play_lines(&game(a, b), &x).0;
         let base = run("", "");
-        assert_eq!(run(&hash("4096"), ""), base);
+        assert_eq!(run(&hash("5500"), ""), base);
         let small = run(&hash("4"), "");
         assert!(small[0] != base[0] && small[2] != base[2], "{small:?}");
         // set between two moves: the first search is as without it, the second starts anew

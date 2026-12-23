@@ -24,7 +24,7 @@ smp() { # ENGINE COMMAND HASH: T threads against 1
 }
 case "$1" in
 speed)
-  python3 $H/speed.py --cmd "$M" --hash 4096 --threads 1,1s,2,4,6,8,12,2s,6p,12p --out $OUT/speed-mcts.jsonl | tee $OUT/speed-mcts.txt
+  python3 $H/speed.py --cmd "$M" --hash 5500 --threads 1,1s,2,4,6,8,12,2s,6p,12p --out $OUT/speed-mcts.jsonl | tee $OUT/speed-mcts.txt
   python3 $H/speed.py --cmd "$R" --out $OUT/speed-rd.jsonl | tee $OUT/speed-rd.txt ;;
 limits) # user cycles and instructions per simulation: more cycles at equal instructions = memory
   P=${PERF:-$HOME/agent-runs/speed/perf}
@@ -34,15 +34,15 @@ limits) # user cycles and instructions per simulation: more cycles at equal inst
   done | tee $OUT/limits.txt ;;
 pilot)
   PRE=pilot-; G=6 FIRST=5000
-  for x in "2 $ONE 3" "12 $ALL 1"; do set -- $x; T=$1 CPUS=$2 CONC=$3; smp mcts $M 4096; smp rd $R 256; done ;;
+  for x in "2 $ONE 3" "12 $ALL 1"; do set -- $x; T=$1 CPUS=$2 CONC=$3; smp mcts $M 5500; smp rd $R 256; done ;;
 games)
   # Rounds of quarter matches, so that an early stop leaves every row with the same share.
   for q in 1 2 3 4; do PRE=q$q-
     # the shared tree with one thread against the sequential search: not scaling, its own row
-    m mcts-1s $ONE 6 100 $((q * 200)) $M "args=shared proto=uci option.Hash=4096 tc=$TC" $M "proto=uci option.Hash=4096 tc=$TC"
+    m mcts-1s $ONE 6 100 $((q * 200)) $M "args=shared proto=uci option.Hash=5500 tc=$TC" $M "proto=uci option.Hash=5500 tc=$TC"
     for x in "2 $ONE 3 100" "4 $ONE 1 60" "6 $ONE 1 60" "12 $ALL 1 60"; do set -- $x
       T=$1 CPUS=$2 CONC=$3 G=$4 FIRST=$((q * 200))
-      smp mcts $M 4096; smp rd $R 256
+      smp mcts $M 5500; smp rd $R 256
     done
   done ;;
 rating)

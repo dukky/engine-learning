@@ -67,6 +67,9 @@ pub struct Config {
     /// only takes from this that it shall go on when it is full). A full tree
     /// is pruned to half of that and searched on.
     pub max_nodes: usize,
+    /// No pruning that would not be done by then (nor by `deadline`): the
+    /// search ends instead.
+    pub prune_by: Option<Instant>,
     /// Evaluations fade to a draw as the fifty-move clock runs from this ply
     /// to 100 (100 = off, see `fade`).
     pub clock_from: f32,
@@ -126,6 +129,7 @@ impl Default for Config {
             proven_mean: false,
             clock_from: 100.0,
             max_nodes: 0,
+            prune_by: None,
             rep_count: false,
             fpu: 0.0,
             fpu_mean: false,
@@ -332,6 +336,8 @@ struct Cut {
 
 impl Cut {
     const TOP: usize = 1 << 16;
+    /// Expected cost before the first pruning, in nanoseconds a node.
+    const NS: f64 = 1000.0;
 
     fn new() -> Cut {
         Cut { fixed: 0, by_visits: vec![0; Self::TOP], bound: 0 }
@@ -354,6 +360,19 @@ impl Cut {
 
     fn strips(&self, visits: u32, fixed: bool) -> bool {
         !fixed && (visits as usize).min(Self::TOP - 1) < self.bound
+    }
+
+    /// Is there time to prune a tree of `nodes`, at `ns` nanoseconds a node?
+    fn in_time(cfg: &Config, nodes: usize, ns: f64) -> bool {
+        let need = std::time::Duration::from_nanos((nodes as f64 * ns) as u64);
+        let now = Instant::now();
+        [cfg.deadline, cfg.prune_by].into_iter().flatten().all(|t| now + need <= t)
+    }
+
+    /// The cost to expect next time, from what this time took. (Measured on a
+    /// server: 200 to 700 ns a node, and up to twice the time before.)
+    fn cost(start: Instant, nodes: usize) -> f64 {
+        2.0 * start.elapsed().as_nanos() as f64 / nodes.max(1) as f64
     }
 
     /// `keep` is half of the limit: is an eighth of it free now?
@@ -451,6 +470,8 @@ pub struct Tree {
     pub free_sims: u32,
     /// Nodes where `mate1` found a mate.
     pub mates: u32,
+    /// Expected cost of `prune`, in nanoseconds a node.
+    prune_ns: f64,
 }
 
 enum Pending {
@@ -487,6 +508,7 @@ impl Tree {
             index: KeyMap::default(),
             free_sims: 0,
             mates: 0,
+            prune_ns: Cut::NS,
         };
         if tree.begin_node(root.clone()) {
             tree.root_idx = tree.nodes.len() - 1;
@@ -499,9 +521,12 @@ impl Tree {
     }
 
     /// Tree reuse (PUCT root only): the subtree of `old` rooted at the
-    /// evaluated node within two plies of its root whose position has key
-    /// `key` becomes a new tree (visits and values kept). `None` if absent.
-    pub fn reuse(mut old: Tree, cfg: Config, key: u64) -> Option<Tree> {
+    /// evaluated node within two plies of its root that holds the
+    /// position `root` becomes a new tree (visits and values kept). `None` if absent.
+    /// (The fifty-move clock must agree too: a position given anew as a FEN
+    /// can have another one.)
+    pub fn reuse(mut old: Tree, cfg: Config, root: &Board) -> Option<Tree> {
+        let (key, clock) = (root.hash(), root.halfmove_clock());
         if !cfg.root_puct || old.nodes.is_empty() {
             return None;
         }
@@ -518,7 +543,7 @@ impl Tree {
             }
             for &c in &next {
                 let nd = &old.nodes[c];
-                if found.is_none() && !nd.terminal && nd.key == key {
+                if found.is_none() && !nd.terminal && nd.key == key && (cfg.graph || old.cold[c].board.halfmove_clock() == clock) {
                     found = Some(c);
                 }
             }
@@ -582,6 +607,7 @@ impl Tree {
             index,
             free_sims: 0,
             mates: 0,
+            prune_ns: old.prune_ns,
         })
     }
 
@@ -700,6 +726,7 @@ impl Tree {
         if self.cfg.graph {
             return false; // nodes with several parents
         }
+        let (start, before) = (Instant::now(), self.nodes.len());
         let kids = |n: &Node| n.edges.iter().filter(|e| e.child != NO_CHILD).count();
         let mut cut = Cut::new();
         for (i, n) in self.nodes.iter().enumerate() {
@@ -731,6 +758,7 @@ impl Tree {
         for e in self.nodes.iter_mut().flat_map(|n| &mut n.edges).filter(|e| e.child != NO_CHILD) {
             e.child = to[e.child as usize];
         }
+        self.prune_ns = Cut::cost(start, before);
         Cut::enough(kept, keep)
     }
 
@@ -769,7 +797,7 @@ impl Tree {
                 }
             }
             let max = self.cfg.max_nodes;
-            if max > 0 && self.nodes.len() >= max && self.resume.is_none() && !self.prune(max / 2) {
+            if max > 0 && self.nodes.len() >= max && self.resume.is_none() && !(Cut::in_time(&self.cfg, self.nodes.len(), self.prune_ns) && self.prune(max / 2)) {
                 break;
             }
             let considered_visit = self.considered_seq.get(self.next_sim).copied().unwrap_or(0);
@@ -2180,7 +2208,7 @@ mod tree_rules {
                     hist.push(b.hash());
                     let e = t.nodes[0].edges.iter().max_by_key(|e| e.visits).unwrap();
                     b = b.play(e.mv);
-                    t = Tree::reuse(t, c.clone(), b.hash()).expect("in the tree");
+                    t = Tree::reuse(t, c.clone(), &b).expect("in the tree");
                     assert!(p.advance_to(&b));
                 }
                 // (a search only adds nodes, so the indices stay)
@@ -2190,6 +2218,14 @@ mod tree_rules {
                 par::search(&mut p, &c, setup, &hist, &|| noise(lazy));
                 p.same(&t);
                 reopened += marked.iter().filter(|&&i| !t.nodes[i].terminal).count();
+                // what comes back on its own path is still a draw
+                let mut stack = vec![(0usize, vec![])];
+                while let Some((i, path)) = stack.pop() {
+                    let n = &t.nodes[i];
+                    assert!(n.terminal || !path.contains(&n.key), "a repetition was searched on");
+                    let below: Vec<u64> = path.iter().copied().chain([n.key]).collect();
+                    stack.extend(n.edges.iter().filter(|e| e.child != NO_CHILD).map(|e| (e.child as usize, below.clone())));
+                }
                 // no node that was visited again is wrongly a draw, and all counts agree
                 check_counts(&t);
                 assert!(t.nodes.iter().filter(|n| n.repeated).all(|n| n.terminal));
@@ -2275,6 +2311,34 @@ mod tree_rules {
         }
     }
 
+    /// A lost move takes the mean and the mean square of what remains.
+    #[test]
+    fn a_lost_move_takes_the_spread_of_the_others() {
+        let mut tested = 0;
+        // Black must mind his back rank, White the square h4
+        for fen in ["6k1/5ppp/8/3Q4/8/8/q4PPP/6K1 b - - 0 1", "rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2"] {
+            let mut t = run(fen, Config { proven_mean: true, vspread: 1.0, vref: 0.25, ..cfg(20_000) }, vec![], &noise(true));
+            for i in 0..t.nodes.len() {
+                let Some(lost) = t.nodes[i].edges.iter().position(|e| e.proven == 1) else { continue };
+                if t.nodes[i].proven != 0 {
+                    continue;
+                }
+                t.discount(&[(i, lost)]); // (a path from here: this node's own sums)
+                let n = &t.nodes[i];
+                let rest: Vec<&Node> = n.edges.iter().filter(|e| e.visits > 0 && e.proven != 1).map(|e| &t.nodes[e.child as usize]).collect();
+                let k = 1.0 + rest.iter().map(|c| c.visits as f32).sum::<f32>();
+                let mean = (n.value - rest.iter().map(|c| c.vsum).sum::<f32>()) / k;
+                let sq = (n.value * n.value + rest.iter().map(|c| c.vsq).sum::<f32>()) / k;
+                let e = &n.edges[lost];
+                let c = &t.nodes[e.child as usize];
+                let v = e.visits as f32;
+                assert!((e.mean - mean).abs() < 1e-3 && (c.vsum / v + mean).abs() < 1e-3 && (c.vsq / v - sq).abs() < 1e-3, "{} {mean}, {} {sq}", e.mean, c.vsq / v);
+                tested += (sq - mean * mean > 0.01) as u32;
+            }
+        }
+        assert!(tested >= 2, "the test shows nothing: {tested}");
+    }
+
     #[test]
     fn reuse_keeps_the_subtree_after_one_and_two_plies() {
         for lazy in [false, true] {
@@ -2290,7 +2354,7 @@ mod tree_rules {
                 let board = old.cold[at].board.clone();
                 let mut want: Vec<(Move, u32, f32)> = old.nodes[at].edges.iter().map(|e| (e.mv, e.visits, e.value_sum)).collect();
                 let visits = old.nodes[at].visits;
-                let t = Tree::reuse(old, cfg(500), key).expect("in the tree");
+                let t = Tree::reuse(old, cfg(500), &board).expect("in the tree");
                 assert_eq!(t.cold[0].board.to_fen(), board.to_fen());
                 assert_eq!(t.nodes[0].visits, visits);
                 assert_eq!(t.nodes.iter().filter(|n| !n.terminal).count() as u32 + t.nodes.iter().filter(|n| n.terminal).map(|n| n.visits).sum::<u32>(), visits);
@@ -2304,7 +2368,7 @@ mod tree_rules {
                 check_counts(&t);
             }
         }
-        assert!(Tree::reuse(run(MID, cfg(50), vec![], &noise(false)), cfg(50), 12345).is_none());
+        assert!(Tree::reuse(run(MID, cfg(50), vec![], &noise(false)), cfg(50), &Board::from_fen_plain("4k3/8/8/8/8/8/8/4K2R w K - 0 1").unwrap()).is_none());
     }
 
     #[test]
@@ -2313,8 +2377,8 @@ mod tree_rules {
         let old = run(MID, cfg(400), vec![], &ev);
         let c = old.nodes[0].edges.iter().find(|e| e.visits == 1 && !old.nodes[e.child as usize].terminal).expect("a move tried once").child as usize;
         assert!(old.nodes[c].edges.is_empty());
-        let (key, board) = (old.nodes[c].key, old.cold[c].board.clone());
-        let t = Tree::reuse(old, cfg(300), key).unwrap();
+        let board = old.cold[c].board.clone();
+        let t = Tree::reuse(old, cfg(300), &board).unwrap();
         assert_eq!(t.nodes.len(), 1);
         let t = drive(t, &ev);
         check_counts(&t);
@@ -2377,8 +2441,8 @@ mod tree_rules {
             assert!(t.free_sims > 100);
             check_solver(&t);
             let best = t.nodes[0].edges.iter().max_by_key(|e| e.visits).unwrap();
-            let key = t.nodes[best.child as usize].key;
-            let t = drive(Tree::reuse(t, c.clone(), key).unwrap(), &ev);
+            let board = t.cold[best.child as usize].board.clone();
+            let t = drive(Tree::reuse(t, c.clone(), &board).unwrap(), &ev);
             let mut keys: Vec<u64> = t.nodes.iter().map(|n| n.key).collect();
             let n = keys.len();
             keys.sort();

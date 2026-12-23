@@ -27,8 +27,10 @@ const BENCH_FENS: [&str; 6] = [
     "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1",
 ];
 
-/// UCI `Hash` in MB; this value means the limits that hold without the option.
-const HASH_DEFAULT: usize = 4096;
+/// UCI `Hash` in MB. This value means the limits that hold without the option
+/// (4 million nodes and the cache of one thread are about as much); every other
+/// value is a limit, 4096 too.
+const HASH_DEFAULT: usize = 5500;
 const HASH_MAX: usize = 65536;
 
 struct Engine {
@@ -48,6 +50,8 @@ struct Engine {
     last: Option<gumbel_search::mcts::Tree>,
     /// Threads > 1 (or MCTS_INFLIGHT > 1, MCTS_PAR=1): the shared tree of `mcts::par`.
     threads: usize,
+    /// When the move is due, if there is a clock: no pruning past that.
+    due: Option<Instant>,
     /// UCI `Hash`, if it was set (see `limits`).
     hash_mb: Option<usize>,
     /// The nets have been used since they were loaded (see `isready`).
@@ -71,6 +75,7 @@ impl Engine {
             cache: Default::default(),
             last: None,
             threads: envf("MCTS_THREADS", 1.0).max(1.0) as usize,
+            due: None,
             hash_mb: None,
             warm: false,
             shared: None,
@@ -110,8 +115,8 @@ impl Engine {
     }
 
     /// Most nodes in the tree (`None`: no limit beside the simulations) and
-    /// evaluations in the cache. Measured: 0.9 to 1.1 KB a node, 0.2 to 0.3 KB
-    /// an evaluation. The shared tree needs at least a block of nodes for each
+    /// evaluations in the cache. Measured: 0.9 to 1.1 KB a node, on the shared
+    /// tree up to 1.4 KB, and 0.2 to 0.3 KB an evaluation. The shared tree needs at least a block of nodes for each
     /// thread, about 13 MB, whatever `Hash` says. A full tree is pruned and the
     /// search goes on.
     fn limits(&self, shared: bool) -> (Option<usize>, usize) {
@@ -122,7 +127,7 @@ impl Engine {
         };
         let bytes = mb << 20;
         let cache = cache.min(bytes / 8 / 300);
-        let nodes = (bytes - cache * 300) / 1100;
+        let nodes = (bytes - cache * 300) / if shared { 1400 } else { 1100 };
         (Some(if shared { nodes.max((threads + 1) * par::CHUNK) } else { nodes }), cache)
     }
 
@@ -172,6 +177,7 @@ impl Engine {
             clock_from,
             proven_mean,
             deadline: limit.0,
+            prune_by: self.due,
             early_stop: limit.1,
             stop_share: envf("MCTS_STOPSHARE", 1.0),
             ..Config::default()
@@ -219,7 +225,7 @@ impl Engine {
         let (nodes, cap) = self.limits(false);
         let reuse = cfg.root_puct && envf("MCTS_REUSE", 1.0) != 0.0;
         let cfg = Config { max_nodes: nodes.unwrap_or(0), ..cfg };
-        let prior = if reuse { self.last.take().and_then(|t| gumbel_search::mcts::Tree::reuse(t, cfg.clone(), pos.hash())) } else { None };
+        let prior = if reuse { self.last.take().and_then(|t| gumbel_search::mcts::Tree::reuse(t, cfg.clone(), pos)) } else { None };
         let reuse_ms = t.elapsed().as_secs_f64() * 1000.0;
         let reused = prior.as_ref().map_or(0, |t| t.root_visits());
         let (rep, tree) = if cap > 0 {
@@ -537,6 +543,7 @@ fn main() {
             }
             "go" => {
                 let t_go = Instant::now();
+                eng.due = Some(t_go); // a forced move prunes nothing
                 if let Some((Some(mv), info)) = eng.only_move(&pos, &hist) {
                     writeln!(out, "{info}\nbestmove {}", Position::uci(mv)).ok();
                     out.flush().ok();
@@ -567,6 +574,7 @@ fn main() {
                         }
                     }
                 }
+                eng.due = budget_ms.map(|ms| t_go + std::time::Duration::from_micros((ms.max(0.0) * 1000.0) as u64));
                 // A fixed time per move runs to its deadline; on a clock that is
                 // an option (MCTS_TIMED), else the budget is a simulation count.
                 let timed = envf("MCTS_ROOTPUCT", 0.0) != 0.0 && num("nodes").is_none() && (fixed || envf("MCTS_TIMED", 0.0) != 0.0);
@@ -769,11 +777,17 @@ mod tests {
                 hist.push(pos.hash());
                 pos = pos.play(mv.unwrap());
             }
+            // when the move is due there is no time to prune
+            e.due = Some(Instant::now());
+            e.search(&Position::from_fen_plain(BENCH_FENS[3]).unwrap(), &[], 40_000, (None, false));
+            let done = if shared { e.shared.as_ref().unwrap().0.root_visits() } else { e.last.as_ref().unwrap().root_visits() };
+            assert!(done > 5_000 && done < 40_000, "{threads} threads: {done}");
+            e.due = None;
             // another value starts with another tree
             e.set_hash(17592186044416);
             assert!(e.shared.is_none() && e.last.is_none() && e.cache.borrow().is_empty());
             assert_eq!(e.limits(shared), { e.set_hash(HASH_MAX); e.limits(shared) });
-            assert!(e.limits(shared).0.unwrap() > 50_000_000);
+            assert!(e.limits(shared).0.unwrap() > 48_000_000);
             e.set_hash(HASH_DEFAULT);
             assert_eq!(e.limits(shared), free);
         }
