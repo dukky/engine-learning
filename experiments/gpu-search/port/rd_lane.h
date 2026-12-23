@@ -314,6 +314,10 @@ struct Ref { BPos root; Result want; };
 
 // Runs a search on, for at most `budget` light transitions. Returns 1 when it is finished (L->res), 0 otherwise;
 // L->rq is 1 when the evaluation of L->P[L->rq_ply] is wanted (into slot rq_ply % RG_SLOTS).
+// `what` limits a call to one kind of work, for schedulers that gather the lanes wanting the same: W_LIGHT stops
+// before a heavy phase, W_GEN and W_SCORE do the one heavy phase the lane has stopped at.
+enum What { W_ALL, W_LIGHT, W_GEN, W_SCORE };
+template <int what = W_ALL>
 INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
     int fp = L->fp, phase = L->phase, ret = L->ret;
     u32 nodes = L->nodes;
@@ -325,7 +329,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
     else { L->rq = 1; L->rq_ply = (at); phase = next; budget = 0; }
 #define RG_EVAL_OF(at) L->aval[(at) & (RG_SLOTS - 1)]
     while (budget > 0) {
-      while (budget > 0 && phase < PH_GEN) {
+      while ((what == W_ALL || what == W_LIGHT) && budget > 0 && phase < PH_GEN) {
         budget--;
         Frame& f = L->F[fp];
         const int ply = f.ply;
@@ -877,10 +881,11 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
         }
         }
       }
+      if (what == W_LIGHT) break;
       if (budget > 0) {
         Frame& f = L->F[fp];
         const int ply = f.ply;
-        switch (phase) {
+        switch (what == W_GEN ? (int)PH_GEN : what == W_SCORE ? (int)PH_SCORE : phase) {
         case PH_GEN: {
             bool caps = f.pick == PK_QCAPS || f.pick == PK_PROBCUT;
             const int us = cur.stm;
@@ -985,6 +990,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
         }
         }
       }
+      if (what != W_ALL && !(what == W_GEN && phase == PH_GEN)) break;
     }
 #undef RG_WANT_EVAL
 #undef RG_EVAL_OF
