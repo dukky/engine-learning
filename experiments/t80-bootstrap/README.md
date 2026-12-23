@@ -27,10 +27,11 @@ cost; question 3). The numbers below were measured with p1. Read them with their
   Rustduck NNUE file, which makes up 65% of our leaf value.
 
 Adopted since that rating, each at 10+0.1 on fresh openings: Rustduck's newer NNUE cc39ca13 (+15 [+6, +25], question 5) and the NNUE judging
-the position after the best capture line (`MCTS_NRESOLVE=1`, +17 [+7, +27], question 8). Together the newer NNUE is worth +8 [-2, +17] (question 12), so do not
+the position after the best capture line (`MCTS_NRESOLVE=1`, +17 [+7, +27], question 8). After the rating of question 13: exploration that follows the spread of a node's values
+(`MCTS_VSPREAD=1.0 MCTS_VREF=0.25`, +18 [+9, +26], question 18; one thread only so far). Together the newer NNUE is worth +8 [-2, +17] (question 12), so do not
 add the two figures; the rating of question 13 gives the total.
 
-Run it with `MCTS_NET=nets/p1b.mcn MCTS_VNET=nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 mcts_uci`, built with
+Run it with `MCTS_NET=nets/p1b.mcn MCTS_VNET=nets/v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 mcts_uci`, built with
 `chesscore-nnue/net/nnue.bin` from Rustduck cc39ca13 (md5 3eb4bf08f6136d78f61c6a3077b9324e; the scale belongs to that net).
 
 ## In progress and parked (22 Dec 2026, 12:20 UTC)
@@ -48,7 +49,7 @@ Parked, one line each on how to resume (branches of this repository):
 - **Loss ledger** (done, `mcts-probe`, `match/ledger/`): of 100 lost games 55 value errors, 19 too few simulations, 11 policy misses, 15 other; an alpha-beta sees
   39 of the 55 within depth 10.
 - **Transposition graph** (`MCTS_GRAPH`): closed; 9-10% of visits go to second copies up to ply 80, and equal time showed nothing.
-- **Exploration by value spread or visits** (`MCTS_VSPREAD`, `MCTS_CGROW`): question 16. Never tested: `MCTS_BEST`, `MCTS_LCB`.
+- **Exploration growing with visits** (`MCTS_CGROW=0.4`): +22 [+13, +32] at 16k (question 16), not tried on top of the value spread, which was adopted. Never tested: `MCTS_BEST`, `MCTS_LCB`.
 - **Root hybrid with Rustduck** (`hybrid-parked`): dropped, not to be resumed: Rustduck would make the final choice, and the engine is meant to be its own thing.
 - **GPU search** (`mcts-gpu`, branch to be pushed): with today's nets about 1.3x the simulations on Metal against a batching cost of about the same size; the CPU half is the
   limit. Resume only with a policy net 10x larger or more (4096/1024 ran at 153k positions/s).
