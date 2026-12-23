@@ -76,8 +76,11 @@ The policy trainer is six times as fast (branch policy-trainer-speed); nothing s
    run of the new trainer has not been compared with the old one).
 2. **own-B-data**: the rule above, now in numbers: 0.02941 or less (1.5% below own-B-long's 0.029855).
 3. **policy-18-more** (360,000 steps on old and new data): plays instead of policy-18-long if its loss is lower; the same limit of 2.236.
-4. **policy-2048** (2048/256 on old and new data, as many steps as take the same time as run 3): costs 15 to 21% of the simulations, about 25 to 35 Elo, so it
+4. **policy-2048** (2048/256; changed at 11:15 UTC, before its start: on the old data, 200,000 steps, about the time of run 1, because the new data was not
+   ready and the GPU stood idle): costs 15 to 21% of the simulations, about 25 to 35 Elo, so it
    goes to games only if its loss is at least 2% below the best of 1 and 3.
+
+Run 1 is done: policy loss **2.2191**, top move 43.0% (policy-18 2.2492, 41.9%): it passes. The loss fell to the end, but hardly over the last 40,000 steps.
 
 Of the policy nets one plays: 1,000 games at 16,000 simulations, then 1,200 at 10+0.1 if it scores at least +10 Elo.
 

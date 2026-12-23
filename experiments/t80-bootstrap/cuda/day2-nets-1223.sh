@@ -17,15 +17,15 @@ policy() { # NAME STEPS H1 PACKS: 40 minutes of time needed, 60 at most
 }
 old=$W/data/pack0,$W/data/pack; new=$E/pack2/1,$E/pack2/2,$E/pack2/3,$E/pack2/4
 # the copies on E were checked against SHA256 (written where the files were made) once, before the first run that reads them
-data_ok() { [ -e "$E/CHECKED" ] || { (cd "$E" && sha256sum -c --quiet SHA256) && touch "$E/CHECKED"; }; }
+data_ok() { for i in $(seq 90); do [ -e "$E/CHECKED" ] && return 0; [ -e STOP2 ] && return 1; sleep 60; done; return 1; }  # set by the copying job after its check
 for run in "$@"; do
   [ -e STOP2 ] && { say "DAY2 STOP2 file"; break; }
   [ "$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" -ge 22 ] || { say "DAY2 disk below 22 GB"; break; }
-  [ "$run" = policy-18-long ] || data_ok || { say "DAY2 $run: data on E missing or damaged"; continue; }
+  [ "$run" = policy-18-long ] || [ "$run" = policy-2048 ] || data_ok || { say "DAY2 $run: data on E missing or damaged"; continue; }
   case $run in
     policy-18-long) policy $run 360000 1024 "$old";;
     policy-18-more) policy $run 360000 1024 "$old,$new";;
-    policy-2048) policy $run "${STEPS2048:?}" 2048 "$old,$new";;
+    policy-2048) policy $run "${STEPS2048:?}" 2048 "$old";;
     own-B-data)
       [ "$(left)" -gt 1800 ] || { say "DAY2 too late for $run"; continue; }
       export TRAINER=$HOME/agent-runs/ne-kbband/bin/nnue-trainer-cuda TRAINER_SHA=07fa698319b7d223cd10de7c590aaca1759250b72d606c340a309b5b9a69a4df
