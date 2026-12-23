@@ -117,3 +117,6 @@ sub102 kb16: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches
 kb64a-full a: ~/agent-runs/gpu-search/bin/kb64a-full.nnue is not a net of layout a | ~/agent-runs/gpu-search/bin/kb64a-full.nnue is not a net of layout a
 shipped s4: ~/agent-runs/gpu-search/bin/rustduck.nnue is not a net of layout s4 | ~/agent-runs/gpu-search/bin/rustduck.nnue is not a net of layout s4
 CHECKDONE
+# The last two lines above are from before the reader accepted the 8-bit form's scale bytes. Rerun with the fix, 23:27 UTC:
+kb64a-full a: IDENTICAL 300 of 300 searches | IDENTICAL 200 of 200 searches
+shipped s4: IDENTICAL 300 of 300 searches | IDENTICAL 200 of 200 searches
