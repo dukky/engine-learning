@@ -101,3 +101,10 @@ Further runs, rules written at 13:00 UTC, before their start:
 6. **policy-2048-long**: 400,000 steps on old and new data (about 65 minutes). To games if its loss is at least 2% below the best 1024-wide net's.
 7. **policy-18-xl**: 720,000 steps at 1024 on old and new data, the same time: says whether width or time is the better use, and is the control for run 6.
 
+Runs 5 to 7: own-B-r25 +4 [-7, +14] and own-B-r00 +2 [-9, +13] at 16,000 simulations (question 31): no. policy-2048-long 2.1759: short of its 2% against policy-18-more, but its search
+is only 9% slower, so it plays one timed match (question 32). policy-18-xl was stopped at step 260,000 of 720,000 for a Rustduck run: no verdict.
+
+**Where the value net stands.** Three nets of own-B's shape with 1.5 to 2.2% less held-out loss on T80 positions scored +6, +4 and +2 in 1,000 games each. More steps, more T80 data and
+other result weights are closed at this shape and at 0.35 of the leaf value. What is left untried: training on positions our own search evaluates (T80 has the positions of
+games, not those of a search tree), and a net that is to replace the NNUE's 0.65, not v1's 0.35. Both need a plan before any run.
+
