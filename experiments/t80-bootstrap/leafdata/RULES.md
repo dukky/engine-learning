@@ -28,3 +28,9 @@ The first condition (10% less error) is met twice over, the second (2% from the 
 it can from a quarter of a million positions, and 78% of own-B's error stays. Four epochs learn the training positions by heart (training error 0.017 to 0.026); with
 one epoch the three sizes give 0.0312, 0.0310 and 0.0309 (no best scale), so the conclusion is the same.
 
+**Is the rest a matter of net size?** Little of it (`wide.sh`, asked by the coordinator, CPU, 28 minutes). own-A, twice as wide and trained as own-B, on the same 945,765
+positions with the same settings: 0.03853 before, 0.02985 after (-22.5%), against 0.03100 for own-B: twice the width takes 3.7% off, the last doubling of the data took
+1.5%. Rustduck's NNUE without any search, a much larger net: 0.03485 at its best scale. So most of what stays (about 0.030) looks like what a net without search
+does not see in these positions, many of them with captures pending; only an experiment with captures resolved first, or other inputs, could show more.
+Not separated: noise of the label itself (1,000 nodes).
+
