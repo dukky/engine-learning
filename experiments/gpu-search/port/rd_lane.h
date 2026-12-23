@@ -433,12 +433,55 @@ struct Ref { BPos root; Result want; };
 // allow: the heavy or rare steps this launch may take. A lane that needs another one waits, so that a card can
 // let such lanes gather and do the step for many of them at once. It never changes a result.
 enum { ALLOW_GEN = 1, ALLOW_LISTS = 2, ALLOW_ROOT = 4, ALLOW_ALL = 7 };
+#if defined(GPU_CUDA) && !defined(GPU_EMU)
+#define RG_HOT 1
+// What every launch loads and stores: the open frame, its position and four numbers. On a card the 32 lanes of a
+// warp keep these transposed, 16 bytes a lane at a time, so that one load is 4 memory transactions instead of 32.
+constexpr int HOT = sizeof(Frame) / 16 + 3 + 1;
+struct Hot { int4* at; };  // piece k of this lane is at[k * 32]
+__device__ inline void hot_load(const Hot& h, Frame& f, BPos& p, int& fp, int& phase, int& ret, u32& nodes) {
+    u32* w = (u32*)&f;
+    #pragma unroll
+    for (int k = 0; k < (int)sizeof(Frame) / 16; k++) { const int4 x = h.at[k * 32]; w[4 * k] = x.x; w[4 * k + 1] = x.y; w[4 * k + 2] = x.z; w[4 * k + 3] = x.w; }
+    u32* q = (u32*)&p;
+    #pragma unroll
+    for (int k = 0; k < 3; k++) { const int4 x = h.at[(HOT - 4 + k) * 32]; q[4 * k] = x.x; q[4 * k + 1] = x.y; q[4 * k + 2] = x.z; q[4 * k + 3] = x.w; }
+    const int4 x = h.at[(HOT - 1) * 32];
+    fp = x.x; phase = x.y; ret = x.z; nodes = x.w;
+}
+__device__ inline void hot_store(const Hot& h, const Frame& f, const BPos& p, int fp, int phase, int ret, u32 nodes) {
+    const u32* w = (const u32*)&f;
+    #pragma unroll
+    for (int k = 0; k < (int)sizeof(Frame) / 16; k++) h.at[k * 32] = make_int4(w[4 * k], w[4 * k + 1], w[4 * k + 2], w[4 * k + 3]);
+    const u32* q = (const u32*)&p;
+    #pragma unroll
+    for (int k = 0; k < 3; k++) h.at[(HOT - 4 + k) * 32] = make_int4(q[4 * k], q[4 * k + 1], q[4 * k + 2], q[4 * k + 3]);
+    h.at[(HOT - 1) * 32] = make_int4(fp, phase, ret, nodes);
+}
+#endif
 template <class G>
-INL int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = ALLOW_ALL) {
+#ifdef RG_HOT
+__device__ inline
+#else
+INL
+#endif
+int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = ALLOW_ALL
+#ifdef RG_HOT
+             , Hot hot = Hot{nullptr}
+#endif
+             ) {
+#ifdef RG_HOT
+    int fp, phase, ret;
+    u32 nodes;
+    Frame f;
+    BPos cur;
+    hot_load(hot, f, cur, fp, phase, ret, nodes);
+#else
     int fp = L->fp, phase = L->phase, ret = L->ret;
     u32 nodes = L->nodes;
     Frame f = L->F[fp];
     BPos cur = L->P[f.ply];
+#endif
     u16 buf[256];
     bool finished = false, waiting = false;
 #define RG_WANT_EVAL(at, next, then)                                                       \
@@ -1217,8 +1260,12 @@ INL int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow
 #undef RG_MEET
 #undef RG_GROUP
 #undef RG_GROUP_END
+#ifdef RG_HOT
+    if (!finished) hot_store(hot, f, cur, fp, phase, ret, nodes);
+#else
     L->F[fp] = f;
     L->fp = fp; L->phase = phase; L->ret = ret; L->nodes = nodes;
+#endif
     if (finished) {
         L->res.move = L->best_move;
         if (L->overflow != 4) L->res.score = L->completed > 0 ? L->best_score : 0;
