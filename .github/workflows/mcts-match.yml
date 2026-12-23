@@ -77,13 +77,15 @@ jobs:
           build "${B_NNUE:-$OLD}" mcts_b
           if [ "${A_NNUE:-$OLD}" = "${B_NNUE:-$OLD}" ]; then cp experiments/gumbel-search/mcts_b experiments/gumbel-search/mcts_a
           else build "${A_NNUE:-$OLD}" mcts_a; fi
-      # Large nets are kept off the main branches: "fetch_net": "FILE SHA256" takes FILE from branch nets-own.
+      # Large nets are kept off the main branches: "fetch_net": "FILE SHA256 [PARTS]" takes FILE from branch nets-own,
+      # over 100 MB as FILE.a FILE.b ("a b" for PARTS).
       - name: Fetch a net under test
         if: matrix.fetch_net
         run: |
           set -- ${{ matrix.fetch_net }}
-          mkdir -p own && curl -sfL -o "own/$1" "https://raw.githubusercontent.com/${{ github.repository }}/nets-own/$1"
-          echo "$2  own/$1" | sha256sum -c
+          f=$1 h=$2; shift 2; mkdir -p own; U="https://raw.githubusercontent.com/${{ github.repository }}/nets-own/$f"
+          if [ $# = 0 ]; then curl -sfL -o "own/$f" "$U"; else for x in "$@"; do curl -sfL "$U.$x"; done > "own/$f"; fi
+          echo "$h  own/$f" | sha256sum -c
       - name: Build the rated anchor
         if: matrix.opp == 'anchor'
         run: |

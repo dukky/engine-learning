@@ -5,7 +5,7 @@ result): `PLAN.md`. Data licence: `CREDITS.md` (Lc0 test80, ODbL 1.0 / DbCL 1.0)
 
 ## State (22 Dec 2026, 07:00 UTC)
 
-**Best engine: policy net policy-18 + value net own-B** (since 23 Dec; the ratings below are with p1b + v1; p1b is p1 trained longer: +23 Elo [+11, +35] over p1 at equal simulations, same
+**Best engine: policy net policy-18-more + value net own-B** (since 23 Dec; the ratings below are with p1b + v1; p1b is p1 trained longer: +23 Elo [+11, +35] over p1 at equal simulations, same
 cost; question 3). The numbers below were measured with p1. Read them with their caveats:
 
 - **Rating of today's head (policy-18, own-B, value spread): 3242 [3212, 3272] with 1 thread, 3326 [3295, 3357] with 4** at 10+0.1 (question 25, 23 Dec,
@@ -35,10 +35,11 @@ the position after the best capture line (`MCTS_NRESOLVE=1`, +17 [+7, +27], ques
 (`MCTS_VSPREAD=1.0 MCTS_VREF=0.25`, +18 [+9, +26], question 18; played with one thread; the shared tree of several threads follows it, not yet rated).
 Then our own value net B in place of v1 (`nets/own-B.bin`, +23 [+14, +31], question 21), and policy net
 policy-18 in place of p1b (`nets/policy-18.mcn`, +13 [+3, +24], question 22, played with v1 on both sides), and a flatter policy
-(`MCTS_PTEMP=1.2`, +14 [+6, +21], question 29). Together the newer NNUE is worth +8 [-2, +17] (question 12), so do not
+(`MCTS_PTEMP=1.2`, +14 [+6, +21], question 29).
+Then policy-18-more in place of policy-18 (four times the training, twice the data; +18 [+8, +28], question 30). Together the newer NNUE is worth +8 [-2, +17] (question 12), so do not
 add the two figures; the rating of question 13 gives the total.
 
-Run it with `MCTS_NET=nets/policy-18.mcn MCTS_VNET=nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 mcts_uci`, built with
+Run it with `MCTS_NET=nets/policy-18-more.mcn MCTS_VNET=nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=8 mcts_uci`, built with
 `chesscore-nnue/net/nnue.bin` from Rustduck cc39ca13 (md5 3eb4bf08f6136d78f61c6a3077b9324e; the scale belongs to that net).
 
 ## In progress and parked (22 Dec 2026, 12:20 UTC)

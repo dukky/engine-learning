@@ -12,7 +12,7 @@ import json, os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 NETS = "experiments/t80-bootstrap/nets/"
 anchors = json.load(open(HERE + "/../../../t80-bootstrap/anchors-tc.json"))["anchors"]
-env = f"MCTS_VNET=$GITHUB_WORKSPACE/{NETS}own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2"
+env = f"MCTS_VNET=$GITHUB_WORKSPACE/{NETS}own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=8"
 # the table of tests/options.rs says which options need the one-thread search; their value that is no change:
 refused = set(re.findall(r'\("(MCTS_\w+)", [^\n]*, Refused\)', open(HERE + "/../../tests/options.rs").read()))
 off = {"MCTS_ROOTPUCT": "1", "MCTS_PUCT": "1"}
@@ -24,7 +24,7 @@ for o in sys.argv[2:]:
     if k in refused and v != off.get(k, "0"):
         sys.exit(f"{o}: the shared tree cannot do this, the engine would search with one thread")
 configs = [{"name": f"t{t}-mcts-{a['name']}", "opp": "anchor", "anchor": a["name"], "env": " ".join([env, f"MCTS_THREADS={t}"] + sys.argv[2:]),
-            "net": NETS + "policy-18.mcn", "a_nnue": "cc39ca13c7a08c4fe1b486d5b1133f32e879887c", "shards": 2, "skip": 1600, "concurrency": 1}
+            "net": NETS + "policy-18-more.mcn", "a_nnue": "cc39ca13c7a08c4fe1b486d5b1133f32e879887c", "shards": 2, "skip": 1600, "concurrency": 1}
            for t in map(int, sys.argv[1].split(",")) for a in anchors]
 json.dump({"tc": "10+0.1", "openings": "openings-b.txt", "pairs_per_shard": 25, "configs": configs}, sys.stdout, indent=1)
 print()
