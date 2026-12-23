@@ -577,7 +577,7 @@ halving at every fourth search) stays in place and costs no extra memory.
 - Board functions: 8.5 million comparisons with Rustduck's own on 50,000 positions, none different.
 - State machine against the recursive port on the CPU: `port/wide.sh`, 1,060 searches and 24 whole games.
 - Card against the CPU: move, score, depth and nodes equal on 2,048 searches at 1,000 nodes, 1,500 at 2,000 from
-  long playouts, 512 at 5,000, and 128 at 5,000 with Rustduck's full table sizes.
+  long playouts, 512 at 5,000, and 128 at 5,000 with Rustduck's full table sizes. Repeated with the last build.
 - 200 whole games played on the card with full tables and kept state, replayed by Rustduck itself: 25,756 of
   25,756 searches equal.
 - 512 whole games of the small player at 500 nodes with kept state, played by the ordered-pass build and replayed
@@ -634,6 +634,7 @@ At 1,000 nodes the gap is within noise. At 5,000 it is about 2.7 standard errors
 | all steps in one fixed order, options known to the compiler | 24,000 | 9.75 |
 | the same | 32,000 | 9.97 |
 | the same, tiny tables | 48,000 | 10.3 |
+| open frame transposed over a warp's lanes (`rds11`, twice in turn against 10.16 / 10.08) | 32,000 | 10.47 / 10.44 |
 | the same, small tables, **5,000 nodes** a move, 25 s | 32,000 | 9.56 |
 
 **Whole games:** those runs are short and start from openings. Over 8 minutes with 32,000 games going, through
@@ -666,3 +667,77 @@ The common steps have 20 to 23 of 32 lanes active, move generation 6, quiet scor
 header). It checks exactness, then firms up whole-game speed, small and tiny tables at 5,000 nodes on new
 openings, and the blunder rates on 300 games a player.
 
+## Speed work on the card (by a second agent, on branch gpu-search-speed)
+
+The net kernel and the transposed frame are part of the program above; `cuda/warpgen.cu` and the kernels per group are
+only on that branch.
+
+GTX 1080 Ti held at 150 W, 23 December. nvprof's kernel times work under WSL; its hardware counters do not, so
+bytes and thread use below are counted on the CPU stand-in or calculated.
+
+**First profile**, prototype search with the shipped net, 8,192 / 12,288 lanes: 2.50 / 2.73 M nodes/s at 148 / 147 W.
+Net evaluation 41 / 44% of kernel time, search step 41 / 37%, accumulator updates 18 / 18%, everything else under 1%.
+Counted: 100 of the 1,536 inputs of the first head layer are not zero, but all 49 KB of its weights were read;
+13% of the step's threads worked at a time; about 21% of lane rounds were idle, waiting for the slowest game.
+
+**What helped** (prototype search, same results on 256 positions, plain and final)
+
+| change | lanes | M nodes/s |
+|---|---|---|
+| start | 8,192 | 2.50 |
+| `cuda/net_fast.h`: one net kernel that reads only the weights of non-zero inputs, adds rows two values at a time, finds accumulators by content | 8,192 | 5.08 |
+| at most 6 search steps a launch, blocks of 64 threads | 8,192 | 6.90 |
+| more lanes (36 KB of accumulators a lane, not 307) | 24,000 | 7.85 |
+
+**The net kernel alone**, replayed on real requests without its writes: 19 M evaluations/s at 149 W and 1,470 MHz, so
+it is held back by power. Without the row additions 36 M, without the head weights 25 M, without either 48 M. About 7
+rows are added an evaluation, close to the least a move needs.
+
+**Net width**, whole program with the exact search (switch version), 28,000 lanes, budget 10, a net cut down for
+timing only: 1,536 wide 8.2, 1,024 wide 10.0, 512 wide 11.1 M nodes/s.
+
+**What did not help the exact search**: a kernel per group of steps over compact lists (0 to -10%); two halves of the
+lanes with overlapping kernels and no waits for the host (-2%); requests sorted by king block (-1%); a second short
+step for lanes without a request (-2 to -4%); caching all loads in level 1, `-dlcm=ca` (-6%); 8-bit head and output
+weights with 4 + 4 accumulator slots (-4%, although +3% in the prototype); step blocks of 32 or 128 threads (same).
+
+### Where the search step's time goes
+
+Cycle counts read inside the kernel, switch version (c48afd6), 24,000 lanes, budget 10:
+
+- About 7 warps are resident on a processor, as each needs 190 registers. A warp takes 610,000 cycles a launch, and
+  still 375,000 with the card nearly to itself: it mostly waits for its own results and loads.
+- With one game a warp, 31 of 32 threads idle, a launch over all games takes 3.1 times as long, not 32 times. A
+  warp then takes 50,000 cycles a launch, 43,000 alone.
+- One game a warp costs 24,600 cycles a node (all games) or 20,000 (alone): move generation 19%, playing a move with
+  its exchange and check tests 15%, scoring quiets 6%, the rest bookkeeping and loads.
+- Capping registers at 96 brings 16 warps in, but the spilled values make each about 3 times slower.
+
+### A warp per game: tried on its heaviest step, slower, dropped
+
+The idea: one game a warp, serial steps in one thread, generation, exchange values, scoring and picking spread over 32.
+It was estimated at 2 to 4 times on the search, from the counts above. Those come from the switch version, where the
+threads of a warp hardly helped each other; in the ordered pass they do. Tests, 24,000 games:
+
+- `cuda/warpgen.cu`: threats, legal moves in order and exchange values of the captures by 32 threads for one
+  position, against a thread a position; identical lists on 48,000 positions. Captures 0.42 ms against 0.079, all
+  moves 0.69 against 0.36 (blocks of 64 threads).
+- A bookkeeping kernel of 71 registers: one game a warp 0.35 ms a launch, 32 games a warp 0.37.
+- The ordered pass: one game a warp 4.7 ms a launch, 32 games 1.1.
+
+### Splitting the ordered pass, and the transposed frame
+
+The pass needs 255 registers, so 8 warps fit a processor. Cut into kernels with fewer (24,000 lanes, M nodes/s): one
+9.7, two 9.0, three 8.3, four 7.6, seven 5.6; with caps of 128 registers two give 8.1 and three 7.3. Each further load and
+store of the open frame cost about 7%, more than the extra warps bring.
+
+So the frame, its position and four counters (192 bytes) are now kept transposed over the 32 lanes of a warp
+(`RG_HOT`): neighbouring threads read neighbouring bytes. 9.58 / 9.53 M nodes/s before, 9.93 / 9.91 after (25 s runs in turn, 149-150 W).
+With it two kernels give 10.0, no better than one. Identical: the CPU's results on all card reference sets but
+`rsfull` (not run), and 17,047 of 17,047 searches of 128 whole games.
+
+### What is left
+
+The net is about half of the time and near its floor in rows; a narrower net is the larger lever (see the
+widths above). In the search, what remains is each lane's own loads: table probe, frames pushed and popped, lists.
+Not tried: leaving out the accumulator's write where a cutoff is expected (at most 2 to 3%, calculated).
