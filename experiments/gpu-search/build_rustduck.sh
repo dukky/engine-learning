@@ -13,7 +13,9 @@ mkdir -p "$dest"
 scratch="$dest/.rustduck-build/$ref"
 mkdir -p "$scratch"
 git -C "$repo" archive "$ref" Cargo.toml src net/nnue.bin | tar -x -C "$scratch"
-cp rustduck_bridge.rs "$scratch/src/experiment_bridge.rs"
+cat rustduck_bridge.rs port/bridge_prim.rs > "$scratch/src/experiment_bridge.rs"
+# The port's primitives need a few private items of the search; visibility only, in this snapshot.
+sed -i.bak -E 's/^fn (see|see_ge|stalemated)\(/pub(crate) fn \1(/' "$scratch/src/search.rs"
 # Disable the implicit binary target in this snapshot. The library reuses its source.
 awk '{print} /^\[package\]$/ {print "autobins = false"}' "$scratch/Cargo.toml" > "$scratch/bridge-Cargo.toml"
 mv "$scratch/bridge-Cargo.toml" "$scratch/Cargo.toml"

@@ -499,3 +499,27 @@ nodes) and not the hardware alone. What would change the answer: a small net of
 far better quality, a driver where a lane plays a whole game, and a larger card
 (see the forecast, which assumes the first). As things stand the experiment
 should not move to a desktop card for data generation.
+
+## Exact port of Rustduck's search
+
+`port/rd_search.h` is Rustduck's one-thread search (engine `e9f66702`) in C++:
+all histories (quiet by threat, counter move, continuation, capture, four
+correction tables and continuation correction), the 16 MB table, singular
+extensions, probcut, the reductions and margins, the move picker, quiescence,
+aspiration and the choice of best move. Board, move generation, make/undo, SEE,
+check detection, threat maps, repetition-cycle detection and the net are still
+Rustduck's own, called through `port/bridge_prim.rs`; **so it runs on the CPU
+only**. Not ported: time management, tablebases, threads, UCI, and pawn history
+(off in the engine's defaults).
+
+```sh
+./build_rustduck.sh /path/to/rustduck e9f66702 && port/build.sh
+./bin/oracle --n 2000 --nodes 5000            # --nodes 0 --depth 10, --plies, --history, --fens port/edge.fen
+```
+
+`oracle` compares best move, score, completed depth and node count with
+Rustduck's own search, every table empty at the start of each search. All
+identical: 2,000 positions each at depth 7, depth 10 and 1,000, 2,000 and 5,000
+nodes; 1,500 long playouts at depth 8; 1,000 at 20,000 nodes; 100 at depth 14;
+3,000 with game histories full of repeated positions; 22 draw, mate and
+fifty-move cases. Raising one futility margin by 1 makes 176 of 500 differ.

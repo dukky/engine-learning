@@ -114,6 +114,7 @@ public:
     FullRustduck(const FullRustduck&) = delete;
     FullRustduck& operator=(const FullRustduck&) = delete;
     void reset(const Pos& p) { api.full_reset(ctx, fen_of(p).c_str()); }
+    void reset(const std::string& fen) { api.full_reset(ctx, fen.c_str()); }
     void play(u16 move) { api.full_play(ctx, move); }
     SearchResult go(u32 nodes, int depth) { return api.full_go(ctx, nodes, depth); }
 };
