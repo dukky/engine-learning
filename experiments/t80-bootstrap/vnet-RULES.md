@@ -108,3 +108,13 @@ is only 9% slower, so it plays one timed match (question 32). policy-18-xl was s
 other result weights are closed at this shape and at 0.35 of the leaf value. What is left untried: training on positions our own search evaluates (T80 has the positions of
 games, not those of a search tree), and a net that is to replace the NNUE's 0.65, not v1's 0.35. Both need a plan before any run.
 
+## Night of 23 to 24 December: policy-2048-xl, approved by the owner, rule written before the start
+
+2048/256, 18 states, 800,000 steps (twice policy-2048-long), on about 840 M positions: the 420 M so far and 80 further hourly files (84.9 GB, drawn by lot with a fixed seed from
+April to June and August to December 2024; none used before, none of March or July 2024, so nothing of the held-out hour or of the openings of 26 July). About 2.2 GPU
+hours. Expected loss about 2.15, +8 to +14 Elo; no cost in speed.
+
+- To games at a held-out loss of **2.154 or less** (policy-2048-long 2.1759), inputs and float logits as in the trainer; the activation limit is chosen by the agreement of
+  int8 and float as before.
+- 1,000 games at 16,000 simulations against the head: +10 Elo or more. Then 1,200 at 10+0.1: adopted if the lower bound is above 0.500.
+
