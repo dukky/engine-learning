@@ -82,5 +82,8 @@ The policy trainer is six times as fast (branch policy-trainer-speed); nothing s
 
 Run 1 is done: policy loss **2.2191**, top move 43.0% (policy-18 2.2492, 41.9%): it passes. The loss fell to the end, but hardly over the last 40,000 steps.
 
+Run 4 is done (32 minutes, as run 1): policy loss **2.1949**, top move 44.1%: 1.1% better than run 1 in the same time, short of the 2% it needed. No games. Width helps
+learning; it does not pay for a search 15 to 21% slower by this rule.
+
 Of the policy nets one plays: 1,000 games at 16,000 simulations, then 1,200 at 10+0.1 if it scores at least +10 Elo.
 

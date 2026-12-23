@@ -1,22 +1,35 @@
 {
  "tc": "10+0.1",
  "pairs_per_shard": 25,
- "request": "question 27",
+ "request": "questions 28 and 29",
  "configs": [
   {
-   "name": "q27-own-B-long",
    "opp": "mcts",
-   "env": "MCTS_VNET=$GITHUB_WORKSPACE/own/own-B-long.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25",
    "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25",
-   "net": "experiments/t80-bootstrap/nets/policy-18.mcn",
    "b_net": "experiments/t80-bootstrap/nets/policy-18.mcn",
    "a_nnue": "cc39ca13",
    "b_nnue": "cc39ca13",
+   "openings": "openings-d.txt",
+   "name": "q28-policy18-long",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_XCLIP=8",
+   "net": "own/policy-18-long.mcn",
    "nodes": 16000,
    "shards": 20,
-   "skip": 4200,
+   "skip": 4700,
+   "fetch_net": "policy-18-long.mcn 800dca77f7306b1a86ae455ed6fb1fb4695c346f713e9cb7fd995efdc93abd1f"
+  },
+  {
+   "opp": "mcts",
+   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25",
+   "b_net": "experiments/t80-bootstrap/nets/policy-18.mcn",
+   "a_nnue": "cc39ca13",
+   "b_nnue": "cc39ca13",
    "openings": "openings-d.txt",
-   "fetch_net": "own-B-long.bin a15ea25e927a1f3d832c87516e97fbcfeb0e5d6791d4c8ad47ce81054bf42494"
+   "name": "q29-ptemp120-timed",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2",
+   "net": "experiments/t80-bootstrap/nets/policy-18.mcn",
+   "shards": 24,
+   "skip": 5200
   }
  ]
 }
