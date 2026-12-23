@@ -56,6 +56,10 @@ pub struct Config {
     pub root_puct: bool,
     /// MCTS-solver: propagate proven mates and steer selection by them.
     pub solver: bool,
+    /// The visits a move got before it was proven lost no longer count with
+    /// their values in the means above it (needs `solver`; not for the graph
+    /// or `best_mix`, whose values are not plain means).
+    pub proven_mean: bool,
     /// PUCT first-play reduction for unvisited moves (0 = off).
     pub fpu: f32,
     /// First-play value from the mean of the node's own evaluation and its
@@ -109,6 +113,7 @@ impl Default for Config {
             cpuct: 1.5,
             root_puct: false,
             solver: false,
+            proven_mean: false,
             fpu: 0.0,
             fpu_mean: false,
             ptemp: 1.0,
@@ -774,7 +779,9 @@ impl Tree {
             .iter()
             .enumerate()
             .map(|(i, e)| {
-                let q = if e.visits > 0 {
+                let q = if self.cfg.proven_mean && e.proven != 0 {
+                    -e.proven as f32 // its sum may stand for the other moves (`discount`)
+                } else if e.visits > 0 {
                     e.value_sum / e.visits as f32
                 } else {
                     0.0
@@ -927,7 +934,7 @@ impl Tree {
             }
         }
         if self.cfg.solver {
-            for &(n, e) in path.iter().rev() {
+            for (i, &(n, e)) in path.iter().enumerate().rev() {
                 let c = self.nodes[n].edges[e].child;
                 if c == NO_CHILD {
                     break;
@@ -944,9 +951,39 @@ impl Tree {
                 {
                     self.nodes[n].proven = -1;
                 } else {
+                    if cp == 1 && self.cfg.proven_mean {
+                        self.discount(&path[..=i]);
+                    }
                     break;
                 }
             }
+        }
+    }
+
+    /// The last move of `path` was proven lost and its node has others: every
+    /// lost move of the node now counts with the mean of what remains (the
+    /// node's own evaluation and its other moves), here and in all nodes
+    /// above. Visits stay as they are; `vsq` too, so the spread is approximate.
+    fn discount(&mut self, path: &[(usize, usize)]) {
+        let (&(at, _), above) = path.split_last().expect("a move");
+        let node = &mut self.nodes[at];
+        let (k, sum) = node.edges.iter().filter(|e| e.proven != 1).fold((0, 0.0), |(k, sum), e| (k + e.visits, sum + e.value_sum));
+        let mean = (node.value + sum) / (1 + k) as f32;
+        let mut change = 0.0;
+        for e in node.edges.iter_mut().filter(|e| e.proven == 1) {
+            let new = mean * e.visits as f32;
+            change += new - e.value_sum;
+            e.value_sum = new;
+            e.mean = new / e.visits as f32;
+        }
+        node.vsum += change;
+        for &(n, e) in above.iter().rev() {
+            change = -change;
+            let node = &mut self.nodes[n];
+            node.vsum += change;
+            let e = &mut node.edges[e];
+            e.value_sum += change;
+            e.mean = e.value_sum / e.visits as f32;
         }
     }
 
@@ -1941,6 +1978,36 @@ mod tree_rules {
         let (won, lost) = check_solver(&t);
         assert!(won > 0 && lost > 0, "{won} {lost}");
         assert_eq!(t.nodes[0].proven, 1);
+    }
+
+    /// 1.f3 e5 2.g4 looks good for White until Qh4 mate is found. Without
+    /// `proven_mean` those good values stay in the value of 1...e5.
+    #[test]
+    fn a_move_proven_lost_leaves_the_means() {
+        let root = Board::from_fen_plain("rnbqkbnr/pppppppp/8/8/8/5P2/PPPPP1PP/RNBQKBNR b KQkq - 0 1").unwrap();
+        let e5 = root.parse_uci("e7e5").unwrap();
+        let after = root.play(e5);
+        let g4 = after.parse_uci("g2g4").unwrap();
+        let blunder = after.play(g4);
+        // White is 0.9 up in every position after g4, 0 in all others
+        let has_g4 = move |b: &Board| b.to_fen().split('/').nth(4).is_some_and(|r| r.starts_with("6P"));
+        assert!(has_g4(&blunder) && !has_g4(&after));
+        let ev = Fake {
+            value: |b: &Board| match (has_g4(b), b.side_to_move()) { (false, _) => 0.0, (_, chesscore::Color::White) => 0.9, _ => -0.9 },
+            logit: |_: &Board, m| if ["e7e5", "g2g4"].contains(&Board::uci(m).as_str()) { 9.0 } else { 0.0 },
+            lazy: false,
+        };
+        for (on, wrong) in [(false, true), (true, false)] {
+            let t = Tree::new(Config { proven_mean: on, ..cfg(1000) }, &root);
+            let t = drive(t, &ev);
+            let e = t.nodes[0].edges.iter().find(|e| e.mv == e5).unwrap();
+            let n = &t.nodes[e.child as usize];
+            let lost = n.edges.iter().find(|e| e.mv == g4).unwrap();
+            assert!(lost.proven == 1 && lost.visits >= 2 && n.proven == 0, "{} {}", lost.proven, lost.visits);
+            assert_eq!(e.mean < -0.01, wrong, "{on}: Black's value of e5 {} after {} visits, {} of them g4", e.mean, e.visits, lost.visits);
+            assert!((n.vsum + e.value_sum).abs() < 1e-3);
+            check_solver(&t);
+        }
     }
 
     #[test]

@@ -48,6 +48,34 @@ struct Edge {
     before: f32,
 }
 
+impl Edge {
+    /// Change visits and sum together, then the caches: (before, after).
+    #[inline(always)]
+    fn update(&self, change: impl Fn(u32, f32) -> (u32, f32)) -> ((u32, f32), (u32, f32)) {
+        let mut now = self.stat.load(Relaxed);
+        let done = loop {
+            let old = unpack(now);
+            let new = change(old.0, old.1);
+            match self.stat.compare_exchange_weak(now, (new.0 as u64) << 32 | new.1.to_bits() as u64, Relaxed, Relaxed) {
+                Ok(_) => break (old, new),
+                Err(x) => now = x,
+            }
+        };
+        // The caches follow; a thread that finds a newer count after its
+        // own stores writes again. A value one visit old can survive a
+        // race until the next visit; `stat` is always right.
+        loop {
+            let x = self.stat.load(Relaxed);
+            let (k, sum) = unpack(x);
+            self.mean.store((sum / k as f32).to_bits(), Relaxed);
+            self.pu.store((self.prior / (1.0 + k as f32)).to_bits(), Relaxed);
+            if self.stat.load(Relaxed) == x {
+                break done;
+            }
+        }
+    }
+}
+
 const _: () = assert!(std::mem::size_of::<Edge>() == 40 || std::mem::size_of::<Edge>() == 32);
 
 const WAITS_VALUE: u8 = 0; // the simulation that created the node evaluates it
@@ -595,27 +623,7 @@ impl Search<'_> {
             v = -v;
             let node = self.node(n);
             let e = &self.edges(node)[i as usize];
-            let mut now = e.stat.load(Relaxed);
-            loop {
-                let (k, sum) = unpack(now);
-                let new = ((k + 1) as u64) << 32 | (sum + v).to_bits() as u64;
-                match e.stat.compare_exchange_weak(now, new, Relaxed, Relaxed) {
-                    Ok(_) => break,
-                    Err(x) => now = x,
-                }
-            }
-            // The caches follow; a thread that finds a newer count after its
-            // own stores writes again. A value one visit old can survive a
-            // race until the next visit; `stat` is always right.
-            loop {
-                let x = e.stat.load(Relaxed);
-                let (k, sum) = unpack(x);
-                e.mean.store((sum / k as f32).to_bits(), Relaxed);
-                e.pu.store((e.prior / (1.0 + k as f32)).to_bits(), Relaxed);
-                if e.stat.load(Relaxed) == x {
-                    break;
-                }
-            }
+            e.update(|k, sum| (k + 1, sum + v));
             e.fly.fetch_sub(1, Release);
         }
         if self.cfg.solver {
@@ -627,7 +635,7 @@ impl Search<'_> {
     /// Carry a proven result up the path. SeqCst: when two threads prove the
     /// last two moves of a node, at least one of them sees both.
     fn prove(&self, path: &[(u32, u16)]) {
-        for &(n, i) in path.iter().rev() {
+        for (at, &(n, i)) in path.iter().enumerate().rev() {
             let node = self.node(n);
             let edges = self.edges(node);
             let e = &edges[i as usize];
@@ -644,8 +652,34 @@ impl Search<'_> {
             } else if edges.iter().all(|x| x.proven.load(SeqCst) == 1) {
                 node.proven.store(-1, SeqCst);
             } else {
+                if self.cfg.proven_mean {
+                    self.discount(&path[..=at]);
+                }
                 return;
             }
+        }
+    }
+
+    /// As `Tree::discount`. Every change of a move's sum goes up its path, so
+    /// the totals stay consistent whatever other threads add meanwhile; what
+    /// they add to a lost move keeps its value until the next such call.
+    fn discount(&self, path: &[(u32, u16)]) {
+        let (&(at, _), above) = path.split_last().expect("a move");
+        let node = self.node(at);
+        let edges = self.edges(node);
+        let (k, sum) = edges.iter().filter(|e| e.proven.load(SeqCst) != 1).fold((0, 0.0), |(k, sum), e| {
+            let (a, b) = unpack(e.stat.load(Relaxed));
+            (k + a, sum + b)
+        });
+        let mean = (f(&node.value) + sum) / (1 + k) as f32;
+        let mut change = 0.0;
+        for e in edges.iter().filter(|e| e.proven.load(SeqCst) == 1) {
+            let ((_, old), (_, new)) = e.update(|k, _| (k, mean * k as f32));
+            change += new - old;
+        }
+        for &(n, i) in above.iter().rev() {
+            change = -change;
+            self.edges(self.node(n))[i as usize].update(|k, sum| (k, sum + change));
         }
     }
 
@@ -866,7 +900,7 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
     let Config {
         root_puct, full_gumbel_interior, graph, vspread, best_mix, lcb,
         // followed
-        simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, mate1: _, deadline: _, early_stop: _, stop_share: _,
+        simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, proven_mean: _, mate1: _, deadline: _, early_stop: _, stop_share: _,
         // Gumbel selection, and the summary of the root (`Tree::finish`)
         max_considered: _, maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, gumbel_scale: _, seed: _,
         // details of refused settings
@@ -1168,6 +1202,11 @@ mod tests {
     /// Walk the tree: (nodes, evaluated nodes, visits that ended in terminal
     /// nodes); checks every count and sum on the way.
     fn check(t: &ParTree) -> (usize, u64, u64) {
+        check_with(t, false)
+    }
+
+    /// `lost_differ`: moves proven lost do not have the sum of their subtree.
+    fn check_with(t: &ParTree, lost_differ: bool) -> (usize, u64, u64) {
         let (mut nodes, mut evaluated, mut ends) = (0, 0u64, 0u64);
         let mut seen = std::collections::HashSet::new();
         let mut stack = vec![t.root];
@@ -1208,7 +1247,8 @@ mod tests {
                 } else {
                     0.0
                 };
-                assert!((s + f(&c.value) + below).abs() < 2e-3 * v as f32 + 1e-3, "sums: {s} {below}");
+                // (a move proven lost may stand for the others: `discount`)
+                assert!(lost_differ && e.proven.load(Relaxed) == 1 || (s + f(&c.value) + below).abs() < 2e-3 * v as f32 + 1e-3, "sums: {s} {below}");
             }
             let p = |x: &Edge| x.proven.load(Relaxed);
             match n.proven.load(Relaxed) {
@@ -1246,20 +1286,34 @@ mod tests {
         for fen in FENS {
             for lazy in [false, true] {
                 for (early, stop_share) in [(false, 1.0), (true, 1.0), (true, 0.3)] {
-                    for (mate1, fpu_mean) in [(false, false), (true, false), (false, true)] {
+                    for (mate1, fpu_mean, proven_mean) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true), (true, true, true)] {
                         let ev = noise(lazy);
                         let b = Board::from_fen_plain(fen).unwrap();
-                        let c = super::super::Config { early_stop: early, stop_share, mate1, fpu_mean, ..cfg(6000) };
+                        let c = super::super::Config { early_stop: early, stop_share, mate1, fpu_mean, proven_mean, ..cfg(6000) };
                         // `search_reuse` holds the stop rule
                         let (r, s) = super::super::search_reuse(c.clone(), &b, vec![], &ev, None);
                         let mut t = ParTree::new(&b, NODES);
                         let q = search(&mut t, &c, setup(1, 1, 0.0), &[], &|| noise(lazy));
                         same_tree(&t, &s);
-                        check(&t);
+                        check_with(&t, proven_mean);
                         assert_eq!(r.best_move, q.best_move);
                         assert_eq!(r.leaf_evals, q.leaf_evals);
                     }
                 }
+            }
+        }
+    }
+
+    /// Lost moves taken out of the means by several threads at once: the sums
+    /// still agree along every path (`check`).
+    #[test]
+    fn proven_means_add_up_with_threads() {
+        for threads in [1, 2, 8] {
+            for fen in [FENS[3], "rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2", "4k3/8/8/8/8/8/3QP3/4K3 w - - 90 90"] {
+                let mut t = ParTree::new(&Board::from_fen_plain(fen).unwrap(), NODES);
+                let c = super::super::Config { proven_mean: true, ..cfg(30_000) };
+                search(&mut t, &c, setup(threads, 1, 0.0), &[], &|| noise(true));
+                check_with(&t, true);
             }
         }
     }

@@ -99,6 +99,12 @@ impl Engine {
         let Some(net) = &self.net else {
             return (pos.legal_moves().first().copied(), String::new());
         };
+        let mut proven_mean = envf("MCTS_PROVENMEAN", 0.0) != 0.0;
+        if proven_mean && (envf("MCTS_GRAPH", 0.0) != 0.0 || envf("MCTS_BEST", 0.0) != 0.0) {
+            static TOLD: std::sync::Once = std::sync::Once::new();
+            TOLD.call_once(|| eprintln!("MCTS_PROVENMEAN does not go with MCTS_GRAPH or MCTS_BEST: switched off"));
+            proven_mean = false;
+        }
         let cfg = Config {
             simulations: sims.max(1),
             max_considered: self.considered,
@@ -122,6 +128,7 @@ impl Engine {
             graph_eps: envf("MCTS_GRAPHEPS", 0.02),
             lcb: envf("MCTS_LCB", 0.0),
             solver: envf("MCTS_SOLVER", 1.0) != 0.0,
+            proven_mean,
             deadline: limit.0,
             early_stop: limit.1,
             stop_share: envf("MCTS_STOPSHARE", 1.0),

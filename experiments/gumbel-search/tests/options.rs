@@ -57,6 +57,7 @@ const OPTIONS: &[(&str, &str, Kind)] = &[
     ("MCTS_PAR", "1", Outside("the shared tree itself")),
     ("MCTS_PARSTAT", "1", Outside("output only")),
     ("MCTS_PROF", "1", Outside("output only")),
+    ("MCTS_PROVENMEAN", "1", Same),
     ("MCTS_PTEMP", "1.5", Same),
     ("MCTS_PUCT", "0", Refused),
     ("MCTS_QDEPTH", "0", Same),
@@ -85,11 +86,13 @@ const OPTIONS: &[(&str, &str, Kind)] = &[
     ("MCTS_XCLIP", "3", Same),
 ];
 
-/// Two moves of a game (the second reuses the tree), an obvious move and a mating position.
+/// Two moves of a game (the second reuses the tree), an obvious move, a mating position and an
+/// attack with mates near, a running fifty-move clock and a repetition two plies away.
 const GO: &str = "uci\nisready\nposition fen r2q1rk1/pp2bppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R2Q1RK1 w - - 0 10\ngo nodes 3000\n\
 position fen r2q1rk1/pp2bppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R2Q1RK1 w - - 0 10 moves a2a3 a7a6\ngo nodes 3000\n\
 position fen 6k1/5ppp/8/3q4/4P3/8/5PPP/6K1 w - - 0 1\ngo nodes 3000\n\
-position fen 7k/8/8/8/8/8/R7/1R4K1 w - - 0 1\ngo nodes 400\nquit\n";
+position fen 7k/8/8/8/8/8/R7/1R4K1 w - - 0 1\ngo nodes 400\n\
+position fen r1b2rk1/pp3ppp/2n1p3/3pP3/1b1P2Q1/2NB4/PP3PPP/R1B1K2R w KQ - 43 40 moves g4g3 g8h8\ngo nodes 3000\nquit\n";
 
 /// (results without times, was a setting refused)
 fn play(extra: &[(&str, &str)]) -> (Vec<String>, bool) {
@@ -121,7 +124,7 @@ fn play_lines(go: &str, extra: &[(&str, &str)]) -> (Vec<String>, bool) {
         }
         res.push(w.join(" "));
     }
-    assert_eq!(res.iter().filter(|l| l.starts_with("bestmove")).count(), 4, "{extra:?}");
+    assert_eq!(res.iter().filter(|l| l.starts_with("bestmove")).count(), go.matches("\ngo ").count(), "{extra:?}");
     (res, text.contains("works with one thread only: searching with one thread"))
 }
 
