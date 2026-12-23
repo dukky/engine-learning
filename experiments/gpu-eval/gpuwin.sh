@@ -16,5 +16,8 @@ part() { case $1 in
   cpu) for t in 1 4 6; do MCTS_THREADS=$t search "cpu $t threads" 100000; done; for b in 64 1024; do MCTS_BATCH=$b search "cpu, batch $b, one thread" 100000; done;;
 esac; }
 if [ "$1" = cpu ]; then part cpu; exit; fi
-exec 9> ~/agent-runs/nets-gpu.lock; flock -n 9 || { echo "GPU lock taken"; exit 1; }
-echo "start $(date -u +%T)"; for p in "$@"; do echo "== $p"; export -f part search 2>/dev/null; part $p; done; echo "end $(date -u +%T)"
+# NOLOCK=1: the coordinator runs it while the paused trainer keeps the lock; LOG: the whole run, stopped after 9 minutes
+if [ -n "${LOG:-}" ]; then L2=$LOG; unset LOG; exec timeout -k 10 540 "$0" "$@" > "$L2" 2>&1; fi
+[ -n "${NOLOCK:-}" ] || { exec 9> ~/agent-runs/nets-gpu.lock; flock -n 9 || { echo "GPU lock taken"; exit 1; }; }
+/usr/lib/wsl/lib/nvidia-smi --query-gpu=utilization.gpu,memory.used,power.limit --format=csv,noheader; uptime
+echo "start $(date -u +%T)"; for p in "$@"; do echo "== $p"; export -f part search 2>/dev/null; part $p; done; uptime; echo "end $(date -u +%T)"

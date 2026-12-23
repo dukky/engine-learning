@@ -1,0 +1,72 @@
+0 %, 3124 MiB, 150.00 W
+ 19:41:42 up 2 days,  3:18, 10 users,  load average: 5.15, 5.15, 5.27
+start 19:41:42
+== parity
+positions 2000, largest difference: logit 0.0000, value 0.00000
+positions 2000, largest difference: logit 0.0000, value 0.00000
+== search
+round 1 gpu batch 64 x 2             895704 evaluations    4318 ms   207435 evaluations/s
+round 1 gpu batch 128 x 2            895424 evaluations    3836 ms   233426 evaluations/s
+round 1 gpu batch 256 x 2            895506 evaluations    3950 ms   226710 evaluations/s
+round 1 gpu batch 512 x 2            894523 evaluations    4424 ms   202198 evaluations/s
+round 1 gpu batch 1024 x 2           894475 evaluations    4590 ms   194875 evaluations/s
+round 1 gpu batch 2048 x 2           894460 evaluations    5389 ms   165979 evaluations/s
+round 1 gpu batch 4096 x 2           894268 evaluations    6264 ms   142763 evaluations/s
+round 1 cpu 1 threads                895827 evaluations    2847 ms   314656 evaluations/s
+round 1 cpu 4 threads                895631 evaluations    1129 ms   793296 evaluations/s
+round 1 cpu 6 threads                895809 evaluations     893 ms  1003146 evaluations/s
+round 2 gpu batch 64 x 2             895704 evaluations    4064 ms   220400 evaluations/s
+round 2 gpu batch 128 x 2            895424 evaluations    3843 ms   233001 evaluations/s
+round 2 gpu batch 256 x 2            895506 evaluations    3987 ms   224606 evaluations/s
+round 2 gpu batch 512 x 2            894523 evaluations    4520 ms   197903 evaluations/s
+round 2 gpu batch 1024 x 2           894475 evaluations    4728 ms   189187 evaluations/s
+round 2 gpu batch 2048 x 2           894460 evaluations    5301 ms   168734 evaluations/s
+round 2 gpu batch 4096 x 2           894268 evaluations    6279 ms   142422 evaluations/s
+round 2 cpu 1 threads                895827 evaluations    2782 ms   322008 evaluations/s
+round 2 cpu 4 threads                895881 evaluations    1128 ms   794221 evaluations/s
+round 2 cpu 6 threads                895843 evaluations     899 ms   996488 evaluations/s
+== shapes
+| net | M mult-adds/pos | batch | latency us | pos/s, 1 in flight | pos/s, 3 in flight | submit us/batch |
+|---|---|---|---|---|---|---|
+| mlp 2048/256 | 0.59 | 64 | 249 | 252668 | 294533 | 39 |
+| mlp 2048/256 | 0.59 | 256 | 438 | 576138 | 636099 | 92 |
+| mlp 2048/256 | 0.59 | 1024 | 1251 | 818453 | 854247 | 41 |
+| mlp 2048/256 | 0.59 | 4096 | 4822 | 855663 | 869668 | 115 |
+| mlp 4096/512 | 2.23 | 64 | 438 | 142925 | 169197 | 68 |
+| mlp 4096/512 | 2.23 | 256 | 877 | 289273 | 305343 | 56 |
+| mlp 4096/512 | 2.23 | 1024 | 2615 | 392921 | 398829 | 67 |
+| mlp 4096/512 | 2.23 | 4096 | 10536 | 389554 | 389194 | 187 |
+| mlp 8192/1024 | 8.66 | 64 | 783 | 81160 | 87258 | 47 |
+| mlp 8192/1024 | 8.66 | 256 | 1919 | 133365 | 134185 | 121 |
+| mlp 8192/1024 | 8.66 | 1024 | 6382 | 161223 | 160606 | 170 |
+| mlp 8192/1024 | 8.66 | 4096 | 28773 | 142014 | 142708 | 125 |
+| mlp 16384/2048 | 34.10 | 64 | 1711 | 37227 | 37838 | 169 |
+| mlp 16384/2048 | 34.10 | 256 | 4886 | 52509 | 52679 | 106 |
+| mlp 16384/2048 | 34.10 | 1024 | 20610 | 49532 | 49352 | 111 |
+| mlp 16384/2048 | 34.10 | 4096 | 91352 | 44634 | 43517 | 171 |
+| net | M mult-adds/pos | batch | latency us | pos/s, 1 in flight | pos/s, 3 in flight | submit us/batch |
+|---|---|---|---|---|---|---|
+| conv 64/3 | 15.01 | 64 | 900 | 70794 | 60295 | 419 |
+| conv 64/3 | 15.01 | 256 | 3038 | 84789 | 85481 | 217 |
+| conv 64/3 | 15.01 | 1024 | 12260 | 83739 | 83565 | 262 |
+| conv 128/6 | 114.66 | 64 | 4304 | 15175 | 14916 | 789 |
+| conv 128/6 | 114.66 | 256 | 17232 | 15283 | 14133 | 566 |
+| conv 128/6 | 114.66 | 1024 | 70846 | 14580 | 14337 | 301 |
+| attn 128/4 | 39.16 | 64 | 3051 | 20330 | 21950 | 2580 |
+| attn 128/4 | 39.16 | 256 | 10284 | 24941 | 25172 | 342 |
+| attn 128/4 | 39.16 | 1024 | 39555 | 25876 | 25840 | 737 |
+== extra
+with 4096x512, batch 256 x 2         895506 evaluations    4559 ms   196426 evaluations/s
+with 4096x512, batch 1024 x 2        894475 evaluations    4666 ms   191701 evaluations/s
+with 4096x512, batch 4096 x 2        894268 evaluations    5750 ms   155525 evaluations/s
+with 8192x1024, batch 256 x 2        895506 evaluations    5054 ms   177188 evaluations/s
+with 8192x1024, batch 1024 x 2       894475 evaluations    4121 ms   217053 evaluations/s
+with 8192x1024, batch 4096 x 2       894268 evaluations    6441 ms   138840 evaluations/s
+with 16384x2048, batch 256 x 2       895506 evaluations   10214 ms    87674 evaluations/s
+with 16384x2048, batch 1024 x 2      894475 evaluations    8530 ms   104862 evaluations/s
+with 16384x2048, batch 4096 x 2      894268 evaluations    9092 ms    98358 evaluations/s
+  BatchStats { batches: 3, leaves: 64, collisions: 617, wait_ns: 246960, select_ns: 94220, settle_ns: 37640 } mean batch 21.3
+  GpuStats { batches: 1235, rows: 58986, gpu_ns: 0, build_ns: 175951508, nnue_ns: 103116064, wait_ns: 1809958 }
+  BatchStats { batches: 1234, leaves: 299185, collisions: 147515, wait_ns: 17954657, select_ns: 485966936, settle_ns: 248659101 } mean batch 242.5
+ 19:44:58 up 2 days,  3:21, 10 users,  load average: 4.97, 5.10, 5.23
+end 19:44:58
