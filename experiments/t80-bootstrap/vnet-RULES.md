@@ -118,11 +118,11 @@ hours. Expected loss about 2.15, +8 to +14 Elo; no cost in speed.
   int8 and float as before.
 - 1,000 games at 16,000 simulations against the head: +10 Elo or more. Then 1,200 at 10+0.1: adopted if the lower bound is above 0.500.
 
-**22:05 UTC: download stopped, nothing trained.** 18 of the first 24 files failed (the server answered HEAD requests with an error, code not logged; the same links worked again minutes later),
+**21:59 UTC: download stopped, nothing trained.** 18 of the first 24 files failed (the server answered HEAD requests with an error, code not logged; the same links worked again minutes later),
 6 arrived (about 30 M positions). The server's robots.txt disallows all automated access; the data is ODbL and offered for download, but no more is fetched before this has been
 decided. The run stays armed only for the complete data and ends by itself at 06:00.
 
-**22:45 UTC: the owner decided to go on, slowly**, knowing the robots.txt line and that the README of the Lc0 training repository tells people to fetch these files with wget: one connection,
+**22:05 UTC: the owner decided to go on, slowly**, knowing the robots.txt line and that the README of the Lc0 training repository tells people to fetch these files with wget: one connection,
 one file at a time, at least 60 seconds between files; a refusal is waited out once, a second one ends it (`fetch/fetch_slow.py`). About 13 hours. The run follows in the night of
 24 to 25 December with the rule above. What the 18 failures were stays unknown (only curl's exit 22, an HTTP error, was kept); the server's addresses are not blocked, the
 same requests got status 200 from the same machine later.
