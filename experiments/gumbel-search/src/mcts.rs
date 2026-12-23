@@ -283,7 +283,7 @@ fn spread_factor(cfg: &Config, visits: u32, vsum: f32, vsq: f32) -> f32 {
     let var = (vsq / n.max(1.0) - m * m).max(0.0);
     let r2 = cfg.vref * cfg.vref;
     let sd = ((var * n + 8.0 * r2) / (n + 8.0)).sqrt();
-    1.0 - cfg.vspread + cfg.vspread * sd / cfg.vref
+    1.0 - cfg.vspread + cfg.vspread * sd / cfg.vref.max(1e-3)
 }
 
 const NO_CHILD: u32 = u32::MAX;

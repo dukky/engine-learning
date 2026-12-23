@@ -527,6 +527,8 @@ impl Search<'_> {
             }
             n = now;
         };
+        #[cfg(test)]
+        assert!((mass - edges[..n].iter().map(|e| e.prior).sum::<f32>()).abs() < 1e-3, "{mass} is not the prior mass of the first {n} edges");
         // (not counted in the node: one atomic less that every simulation
         // through the node would have to write)
         let visits = below.map(|b| b.visits).unwrap_or_else(|| edges[..n].iter().map(|e| unpack(e.stat.load(Relaxed)).0 + e.fly.load(Relaxed) as u32).sum());
