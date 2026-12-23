@@ -7,8 +7,7 @@
 #include "shim.h"
 #else
 #include <cuda_runtime.h>
-// `line` is the stream of the caller
-#define LAUNCH(kernel, threads, ...) kernel<<<((threads) + 255) / 256, 256, 0, line>>>(__VA_ARGS__)
+#define LAUNCH(kernel, threads, ...) kernel<<<((threads) + 255) / 256, 256>>>(__VA_ARGS__)
 #endif
 #ifndef STEP_BLOCK
 #define STEP_BLOCK 64
@@ -16,7 +15,7 @@
 #ifdef GPU_EMU
 #define LAUNCH_BY(block, kernel, threads, ...) LAUNCH(kernel, threads, __VA_ARGS__)
 #else
-#define LAUNCH_BY(block, kernel, threads, ...) kernel<<<((threads) + (block) - 1) / (block), (block), 0, line>>>(__VA_ARGS__)
+#define LAUNCH_BY(block, kernel, threads, ...) kernel<<<((threads) + (block) - 1) / (block), (block)>>>(__VA_ARGS__)
 #endif
 #include <algorithm>
 #include <chrono>
@@ -43,35 +42,7 @@ constexpr size_t ACC_BYTES = ACC_WORDS * 2;
 #else
 constexpr size_t ACC_BYTES = NF_STRIDE * 16 + sizeof(nf::Head);
 #endif
-// Lanes wait in lists by the work they want next, so that a warp's 32 lanes all do the same. A list has two
-// buffers: a kernel empties one while lanes are added to the other; turn_k swaps them between launches.
-enum Want { L_EVALED, L_NEXT, L_OTHER, L_GO, L_GEN, L_SCORE, L_FUTILE, L_RARE, L_NET, LISTS };  // the first three are light work
-struct Queue {
-    u32 out[LISTS], in[LISTS], flip[LISTS];  // lanes added, lanes to serve, the buffer being filled
-    u32 done, served;                        // results so far, evaluations so far
-};
-__device__ inline u32* list_at(u32* lists, u32 cap, u32 which, u32 buffer) { return lists + (size_t)(which * 2 + buffer) * cap; }
-__device__ inline void add_lane(Queue* q, u32* lists, u32 cap, u32 which, u32 lane) {
-    list_at(lists, cap, which, q->flip[which])[atomicAdd(&q->out[which], 1u)] = lane;
-}
-__device__ inline u32 want_of(const Lane* L) {
-    const int p = L->phase;
-    if (L->rq) return L_NET;
-    switch (group_of(p)) {
-        case W_GO: return L_GO;
-        case W_GEN: return L_GEN;
-        case W_SCORE: return L_SCORE;
-        case W_FUTILE: return L_FUTILE;
-        case W_RARE: return L_RARE;
-    }
-    return p == PH_NEXT || p == PH_ROOTNEXT || p == PH_MOVE ? L_NEXT : L_OTHER;
-}
-__global__ void turn_k(Queue* q, u32 which) {  // which: a bit for each list
-    if (blockIdx.x * blockDim.x + threadIdx.x) return;
-    for (u32 i = 0; i < LISTS; i++)
-        if (which >> i & 1) { q->in[i] = q->out[i]; q->out[i] = 0; q->flip[i] ^= 1; }
-    if (which >> L_NET & 1) q->served += q->in[L_NET];
-}
+enum { C_REQ, C_SERVE, C_DONE, C_SPLIT, C_COUNT };  // counters
 
 struct Job { BPos root; u64 keys[RG_GAME]; int nkeys, lane, count, pad; };  // count: searches of this player in the game, with this one
 struct Done { Result r; int lane; u32 overflow; int max_fp, max_arena; };
@@ -91,41 +62,44 @@ __global__ void tables_k(const Job* jobs, int njobs, short* tables, Cfg g, int k
         p[i] = v;
     }
 }
-__global__ void start_k(const Job* jobs, int njobs, Lane* lanes, Queue* q, u32* lists, u32 cap) {
+__global__ void start_k(const Job* jobs, int njobs, Lane* lanes) {
     u32 j = blockIdx.x * blockDim.x + threadIdx.x;
     if (j >= (u32)njobs) return;
     Lane* L = lanes + jobs[j].lane;
     lane_start(L, jobs[j].root, jobs[j].keys, jobs[j].nkeys, jobs[j].count);
     L->state = 1;
-    add_lane(q, lists, cap, L_OTHER, jobs[j].lane);
 }
-// One kind of work for the lanes of the lists from..to.
-template <int what, int from, int to>
-__global__ void step_k(Lane* lanes, short* tables, Cfg g, Queue* q, u32* lists, u32 cap, Done* done, int budget) {
-    u32 i = blockIdx.x * blockDim.x + threadIdx.x, k = from;
-    while (k <= to && i >= q->in[k]) i -= q->in[k++];
-    if (k > to) return;
-    const u32 id = list_at(lists, cap, k, q->flip[k] ^ 1)[i];
+__global__ void step_k(Lane* lanes, u32 count, short* tables, Cfg g, u32* ctr, u32* list, Done* done, int budget) {
+    u32 id = blockIdx.x * blockDim.x + threadIdx.x;
+    if (id >= count) return;
     Lane* L = lanes + id;
+    if (L->state != 1) return;
     short* w = tables + (size_t)id * g.words;
-    if (lane_step<what>(L, g, (Slot*)w, w, budget)) {
+    if (lane_step(L, g, (Slot*)w, w, budget)) {
         L->state = 0;
         Done d;
         d.r = L->res; d.lane = (int)id; d.overflow = L->overflow; d.max_fp = L->max_fp; d.max_arena = L->max_arena;
-        done[atomicAdd(&q->done, 1u) % (2 * cap)] = d;
-    } else add_lane(q, lists, cap, want_of(L), id);
+        done[atomicAdd(&ctr[C_DONE], 1u)] = d;
+    } else if (L->rq) list[atomicAdd(&ctr[C_REQ], 1u)] = id;
 }
 // Nodes of the searches still going, so that a timing can count them.
 __global__ void open_k(const Lane* lanes, u32 count, unsigned long long* sum) {
     u32 id = blockIdx.x * blockDim.x + threadIdx.x;
     if (id < count && lanes[id].state == 1) atomicAdd(sum, (unsigned long long)lanes[id].nodes);
 }
+__global__ void prepare_k(u32* ctr) {
+    if (blockIdx.x * blockDim.x + threadIdx.x) return;
+    ctr[C_SERVE] = ctr[C_REQ];
+    ctr[C_SPLIT] += ctr[C_REQ];
+    ctr[C_REQ] = 0;
+}
+
 #ifndef GPU_EMU
-__global__ void net_k(Lane* lanes, nf::Net net, int4* acc, nf::Head* heads, Queue* q, u32* lists, u32 cap) {
+__global__ void net_k(Lane* lanes, const u32* ctr, nf::Net net, int4* acc, nf::Head* heads, const u32* list) {
     __shared__ u32 share[NF_WARPS][768];
     u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
-    if (i >= q->in[L_NET]) return;
-    const u32 id = list_at(lists, cap, L_NET, q->flip[L_NET] ^ 1)[i];
+    if (i >= ctr[C_SERVE]) return;
+    const u32 id = list[i];
     Lane* L = lanes + id;
     const int ply = L->rq_ply, slot = ply & (RG_SLOTS - 1);
     const BPos* p = &L->P[ply];
@@ -138,7 +112,6 @@ __global__ void net_k(Lane* lanes, nf::Net net, int4* acc, nf::Head* heads, Queu
     L->aval[slot] = v;
     L->akey[slot] = p->key;
     L->rq = 0;
-    add_lane(q, lists, cap, L_EVALED, id);
 }
 #else  // the plain net of the CPU stand-in
 __device__ inline u32 net_context(const BPos& p, int persp) {
@@ -159,13 +132,12 @@ __device__ inline int net_rows(const BPos& p, const BPos* without, u32 ctx, int 
 }
 // Two launches a round: update_k writes the wanted accumulator from the nearest ancestor the lane still has (or
 // from the bias), eval_k reads it. The launch boundary orders the writes before the reads.
-__global__ void update_k(Lane* lanes, rn::Net net, short* acc, Queue* q, u32* lists, u32 cap) {
+__global__ void update_k(Lane* lanes, const u32* ctr, rn::Net net, short* acc, const u32* list) {
     u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
-    if (i >= q->in[L_NET]) return;
-    const u32 id = list_at(lists, cap, L_NET, q->flip[L_NET] ^ 1)[i];
-    Lane* L = lanes + id;
+    if (i >= ctr[C_SERVE]) return;
+    Lane* L = lanes + list[i];
     const int ply = L->rq_ply;
-    short* base = acc + (size_t)id * ACC_WORDS;
+    short* base = acc + (size_t)list[i] * ACC_WORDS;
     short* here = base + (ply & (RG_SLOTS - 1)) * SLOT_WORDS;
     const BPos pos = L->P[ply];
     int from = ply - 1, last = imax(ply - RG_SLOTS + 1, 0);
@@ -201,14 +173,13 @@ __device__ inline void warp_reduce(long long& lin, int32_t* z1, u32 lane) {  // 
     }
 #endif
 }
-__global__ void eval_k(Lane* lanes, rn::Net net, short* acc, Queue* q, u32* lists, u32 cap) {
+__global__ void eval_k(Lane* lanes, const u32* ctr, rn::Net net, short* acc, const u32* list) {
     u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
-    if (i >= q->in[L_NET]) return;
-    const u32 id = list_at(lists, cap, L_NET, q->flip[L_NET] ^ 1)[i];
-    Lane* L = lanes + id;
+    if (i >= ctr[C_SERVE]) return;
+    Lane* L = lanes + list[i];
     const int ply = L->rq_ply, slot = ply & (RG_SLOTS - 1);
     const BPos pos = L->P[ply];
-    const short* here = acc + (size_t)id * ACC_WORDS + slot * SLOT_WORDS;
+    const short* here = acc + (size_t)list[i] * ACC_WORDS + slot * SLOT_WORDS;
     int count = POPC(occ_of(pos)), bucket = imin(count < 2 ? 0 : (count - 2) * rn::OUT / 32, rn::OUT - 1);
     long long lin = 0;
     int32_t z1[rn::H1];
@@ -224,7 +195,6 @@ __global__ void eval_k(Lane* lanes, rn::Net net, short* acc, Queue* q, u32* list
     L->aval[slot] = rn::finish(net, bucket, lin, z1);
     L->akey[slot] = pos.key;
     L->rq = 0;
-    add_lane(q, lists, cap, L_EVALED, id);
 }
 #endif
 
@@ -246,27 +216,7 @@ struct Clock {
 };
 // The device side: lanes that take jobs as they become free.
 struct Device {
-    Lane* lanes; short* tables; short* acc;
-    
-#ifndef DEV_PARTS
-#define DEV_PARTS 2
-#endif
-    static const int PARTS = DEV_PARTS, AHEAD = 2;  // parts of the lanes whose kernels may overlap; chunks of rounds queued
-    struct Part {
-        int first, cap;
-        Queue* q; u32* lists; Done* done;
-        Job *jobs[AHEAD + 1], *host_jobs[AHEAD + 1];  // in turn, as earlier ones may still be read
-        Queue* snap;                 // the queue after each chunk, for the host
-        std::vector<Job> next;
-        u32 seen = 0, launched = 0, waited = 0;
-#ifndef GPU_EMU
-        cudaStream_t line;
-        cudaEvent_t ready[AHEAD];
-#endif
-    } part[PARTS];
-#ifndef GPU_EMU
-    cudaStream_t copies;
-#endif
+    Lane* lanes; short* tables; short* acc; u32 *ctr, *list; Done* done; Job* jobs;
     Cfg g;
 #ifdef GPU_EMU
     rn::Net net;
@@ -276,11 +226,11 @@ struct Device {
     nf::Head* heads;
     typedef nf::Net NetT;
 #endif
-    int count, cap, budget = 12, rounds = 16, keep = 0;
+    int count, budget = 12, rounds = 16, keep = 0;
     bool profile = false;
     double t_step = 0, t_prep = 0, t_net = 0;
     unsigned long long served = 0, launched = 0;
-    Device(const Cfg& cfg, const NetT& net, int count) : g(cfg), net(net), count(count), cap(count) {
+    Device(const Cfg& cfg, const NetT& net, int count) : g(cfg), net(net), count(count) {
         lanes = (Lane*)gpu_alloc((size_t)count * sizeof(Lane));
         tables = (short*)gpu_alloc((size_t)count * g.words * 2);
 #ifdef GPU_EMU
@@ -290,147 +240,51 @@ struct Device {
         heads = (nf::Head*)gpu_alloc((size_t)count * sizeof(nf::Head));
         cudaMemset(heads, 0xff, (size_t)count * sizeof(nf::Head));  // no accumulator yet
 #endif
-        for (int i = 0; i < PARTS; i++) {
-            Part& p = part[i];
-            p.first = (int)((long long)count * i / PARTS);
-            p.cap = std::max((int)((long long)count * (i + 1) / PARTS) - p.first, 1);
-            p.q = (Queue*)gpu_alloc(sizeof(Queue));
-            p.lists = (u32*)gpu_alloc((size_t)p.cap * LISTS * 2 * 4);
-            p.done = (Done*)gpu_alloc((size_t)p.cap * 2 * sizeof(Done));
-            for (int k = 0; k <= AHEAD; k++) {
-                p.jobs[k] = (Job*)gpu_alloc((size_t)p.cap * sizeof(Job));
-                p.host_jobs[k] = (Job*)pinned((size_t)p.cap * sizeof(Job));
-            }
-            p.snap = (Queue*)pinned(AHEAD * sizeof(Queue));
-#ifndef GPU_EMU
-            cudaStreamCreate(&p.line);
-            for (auto& e : p.ready) cudaEventCreateWithFlags(&e, cudaEventBlockingSync | cudaEventDisableTiming);
-#endif
-        }
-#ifndef GPU_EMU
-        cudaStreamCreate(&copies);
-        gpu_sync();
-#endif
+        ctr = (u32*)gpu_alloc(C_COUNT * 4);
+        list = (u32*)gpu_alloc((size_t)count * 4);
+        done = (Done*)gpu_alloc((size_t)count * sizeof(Done));
+        jobs = (Job*)gpu_alloc((size_t)count * sizeof(Job));
     }
-    static void* pinned(size_t bytes) {
-#ifdef GPU_EMU
-        return calloc(bytes, 1);
-#else
-        void* p = nullptr;
-        if (cudaHostAlloc(&p, bytes, cudaHostAllocDefault) != cudaSuccess) { fprintf(stderr, "out of host memory\n"); exit(1); }
-        return p;
-#endif
-    }
-    static size_t bytes_a_lane(const Cfg& g) {
-        return sizeof(Lane) + g.words * 2 + ACC_BYTES + LISTS * 8 + 2 * sizeof(Done) + (AHEAD + 1) * sizeof(Job);
-    }
-    // Waits for all kernels; the nodes of searches that run() has not returned.
+    static size_t bytes_a_lane(const Cfg& g) { return sizeof(Lane) + g.words * 2 + ACC_BYTES + 4 + sizeof(Done) + sizeof(Job); }
     unsigned long long open_nodes() {
         unsigned long long sum = 0;
         void* d = gpu_alloc(8);
         gpu_up(d, &sum, 8);
-        gpu_sync();
-        {
-#ifndef GPU_EMU
-            cudaStream_t line = 0;
-#endif
-            LAUNCH(open_k, count, lanes, (u32)count, (unsigned long long*)d);
-        }
+        LAUNCH(open_k, count, lanes, (u32)count, (unsigned long long*)d);
         gpu_sync();
         gpu_down(&sum, d, 8);
-        for (Part& p : part) {
-            Queue now;
-            gpu_down(&now, p.q, sizeof now);
-            for (u32 i = p.seen; i != now.done; i++) {
-                Done one;
-                gpu_down(&one, p.done + i % (2 * (u32)p.cap), sizeof one);
-                sum += one.r.nodes;
-            }
-        }
         return sum;
     }
-    void launch(Part& p) {
-        const u32 cap = (u32)p.cap;
-        Lane* mine = lanes + p.first;
-        short* tab = tables + (size_t)p.first * g.words;
-        const int turn = p.launched % (AHEAD + 1), n = (int)p.next.size();
-#ifndef GPU_EMU
-        cudaStream_t line = p.line;
-#endif
-        if (n) {
-            memcpy(p.host_jobs[turn], p.next.data(), n * sizeof(Job));
-            p.next.clear();
-#ifdef GPU_EMU
-            gpu_up(p.jobs[turn], p.host_jobs[turn], n * sizeof(Job));
-#else
-            cudaMemcpyAsync(p.jobs[turn], p.host_jobs[turn], n * sizeof(Job), cudaMemcpyHostToDevice, line);
-#endif
-            LAUNCH(tables_k, n * 32, p.jobs[turn], n, tab, g, keep);
-            LAUNCH(start_k, n, p.jobs[turn], n, mine, p.q, p.lists, cap);
+    // Starts the jobs, runs some rounds and returns the searches finished since the last call.
+    void run(const std::vector<Job>& next, std::vector<Done>& out) {
+        if (!next.empty()) {
+            gpu_up(jobs, next.data(), next.size() * sizeof(Job));
+            LAUNCH(tables_k, next.size() * 32, jobs, (int)next.size(), tables, g, keep);
+            LAUNCH(start_k, next.size(), jobs, (int)next.size(), lanes);
         }
         for (int r = 0; r < rounds; r++) {
             Clock c(profile);
-            // One kernel for all search work. Separate kernels for the heavy kinds, launched over these lists, were
-            // 0-10% slower: the time goes to memory, not to idle threads, and each launch reads the lane again.
-            LAUNCH(turn_k, 1, p.q, (1u << L_NET) - 1);
-            LAUNCH_BY(STEP_BLOCK, (step_k<W_ALL, L_EVALED, L_RARE>), cap, mine, tab, g, p.q, p.lists, cap, p.done, budget);
+            LAUNCH_BY(STEP_BLOCK, step_k, count, lanes, (u32)count, tables, g, ctr, list, done, budget);
             c.lap(t_step);
-            LAUNCH(turn_k, 1, p.q, 1u << L_NET);
-            c.lap(t_prep);
+            LAUNCH(prepare_k, 1, ctr);
 #ifdef GPU_EMU
-            short* a = acc + (size_t)p.first * ACC_WORDS;
-            LAUNCH(update_k, cap * 32, mine, net, a, p.q, p.lists, cap);
-            LAUNCH(eval_k, cap * 32, mine, net, a, p.q, p.lists, cap);
+            LAUNCH(update_k, count * 32, lanes, ctr, net, acc, list);
+            LAUNCH(eval_k, count * 32, lanes, ctr, net, acc, list);
 #else
-            net_k<<<(cap + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32, 0, line>>>(mine, net, (int4*)acc + (size_t)p.first * NF_STRIDE,
-                                                                            heads + p.first, p.q, p.lists, cap);
+            c.lap(t_prep);
+            net_k<<<(count + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(lanes, ctr, net, (int4*)acc, heads, list);
 #endif
             c.lap(t_net);
         }
-#ifdef GPU_EMU
-        p.snap[p.launched % AHEAD] = *p.q;
-#else
-        cudaMemcpyAsync(p.snap + p.launched % AHEAD, p.q, sizeof(Queue), cudaMemcpyDeviceToHost, line);
-        cudaEventRecord(p.ready[p.launched % AHEAD], line);
-#endif
-        p.launched++;
-    }
-    // Queues the jobs and some rounds, and returns searches that have finished: those of a chunk launched by an
-    // earlier call, so that the card works on while the host plays their moves. Early calls may return none.
-    void run(const std::vector<Job>& next, std::vector<Done>& out) {
-        for (Job j : next) {
-            int i = PARTS - 1;
-            while (i && j.lane < part[i].first) i--;
-            j.lane -= part[i].first;
-            part[i].next.push_back(j);
-        }
-        for (Part& p : part) launch(p);
-        out.clear();
-        served = launched = 0;
-        for (Part& p : part) {
-            if (p.launched - p.waited < (u32)AHEAD) continue;
-#ifndef GPU_EMU
-            cudaError_t e = cudaEventSynchronize(p.ready[p.waited % AHEAD]);
-            if (e != cudaSuccess) { fprintf(stderr, "CUDA: %s\n", cudaGetErrorString(e)); exit(1); }
-#endif
-            const Queue now = p.snap[p.waited % AHEAD];
-            p.waited++;
-            while (p.seen != now.done) {
-                const u32 ring = 2 * (u32)p.cap, at = p.seen % ring, n = std::min(now.done - p.seen, ring - at);
-                const size_t old = out.size();
-                out.resize(old + n);
-#ifdef GPU_EMU
-                gpu_down(out.data() + old, p.done + at, n * sizeof(Done));
-#else
-                cudaMemcpyAsync(out.data() + old, p.done + at, n * sizeof(Done), cudaMemcpyDeviceToHost, copies);
-                cudaStreamSynchronize(copies);
-#endif
-                for (size_t i = old; i < out.size(); i++) out[i].lane += p.first;
-                p.seen += n;
-            }
-            served += now.served;
-            launched = p.waited * (unsigned long long)rounds;
-        }
+        gpu_sync();
+        u32 c[C_COUNT];
+        gpu_down(c, ctr, sizeof c);
+        served += c[C_SPLIT];
+        launched += rounds;
+        out.resize(c[C_DONE]);
+        if (c[C_DONE]) gpu_down(out.data(), done, c[C_DONE] * sizeof(Done));
+        u32 zero[C_COUNT] = {0, 0, 0, 0};
+        gpu_up(ctr, zero, sizeof zero);
     }
 };
 
@@ -549,7 +403,7 @@ int main(int argc, char** argv) {
     if (!judge_path.empty()) return judge(dev, starts_path, judge_path, games);
     if (refs.empty()) {
         int rc = play_games(dev, starts_path, games_path, games, seconds, nodes);
-        if (profile) printf("kernel seconds: search %.2f, turning %.2f, net %.2f\n", dev.t_step, dev.t_prep, dev.t_net);
+        if (profile) printf("kernel seconds: step %.2f, prepare %.2f, net %.2f\n", dev.t_step, dev.t_prep, dev.t_net);
         return rc;
     }
 

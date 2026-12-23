@@ -21,7 +21,7 @@ namespace nf {
 #define NF_MAIN 4   // accumulators a side by ply (power of two)
 #endif
 #ifndef NF_EXTRA
-#define NF_EXTRA 4  // and for positions that needed many rows, oldest replaced
+#define NF_EXTRA 2  // and for positions that needed many rows, oldest replaced
 #endif
 #define NF_SLOTS (NF_MAIN + NF_EXTRA)  // at most 16
 #ifndef NF_FAR
@@ -30,10 +30,7 @@ namespace nf {
 #ifndef NF_WARPS
 #define NF_WARPS 4  // warps a block
 #endif
-#ifndef NF_ROUNDS
-#define NF_ROUNDS 3  // 512 neurons a round; fewer than 3 uses a part of the net, for timing narrower ones
-#endif
-#define NF_SIDE (NF_ROUNDS * 64)            // int4s in one side's accumulator
+#define NF_SIDE 192                         // int4s in one side's accumulator
 #define NF_STRIDE (NF_SLOTS * 2 * NF_SIDE)  // int4s a lane
 
 struct alignas(16) Planes { u64 q0, q1, q2, blk; };
@@ -43,10 +40,10 @@ struct alignas(16) Head {       // what a lane's accumulators hold; set all byte
     u32 next[2], pad[2];
 };
 struct Net {
-    const int4* ft;    // [BLOCKS * 768][NF_ROUNDS][32]: 16 neurons a thread
-    const int4* bias;  // [NF_ROUNDS][2][32]: 8 neurons a thread, then their partners
-    const int4* out_w; // [OUT][2][NF_ROUNDS][32]: 16 weights a thread, as 8-bit numbers
-    const int4* w1;    // [OUT][2][NF_ROUNDS * 256 pairs][2]: 32 weights a pair
+    const int4* ft;    // [BLOCKS * 768][3][32]: 16 neurons a thread
+    const int4* bias;  // [3][2][32]: 8 neurons a thread, then their partners
+    const int4* out_w; // [OUT][2][3][2][32]
+    const int4* w1;    // [OUT][2][768 pairs][4]: 32 16-bit weights a pair
     const float* tail;
     int shift;
     int out_b[rn::OUT];
@@ -63,45 +60,36 @@ static Net make_net(const rn::Net& s, UP up) {
     n.shift = s.shift;
     for (int b = 0; b < rn::OUT; b++) { n.out_b[b] = s.out_b[b]; n.out_scale[b] = s.out_scale[b]; }
     const size_t rows = (size_t)rn::BLOCKS * 768;
-    const int width = NF_ROUNDS * 512;
-    std::vector<int8_t> ft(rows * width);
-    std::vector<int> from(width);  // byte in a row -> neuron
-    for (int r = 0; r < NF_ROUNDS; r++)
+    std::vector<int8_t> ft(rows * rn::H);
+    std::vector<int> from(rn::H);  // byte in a row -> neuron
+    for (int r = 0; r < 3; r++)
         for (int t = 0; t < 32; t++)
             for (int w = 0; w < 8; w++)
                 for (int h = 0; h < 2; h++) from[(r * 32 + t) * 16 + (w / 2) * 4 + (w & 1) + 2 * h] = neuron(r, t, w, h);
     for (size_t f = 0; f < rows; f++)
-        for (int i = 0; i < width; i++) ft[f * width + i] = s.ft[f * rn::H + from[i]];
+        for (int i = 0; i < rn::H; i++) ft[f * rn::H + i] = s.ft[f * rn::H + from[i]];
     auto wide = [&](const int16_t* src, std::vector<int16_t>& out) {
-        for (int r = 0; r < NF_ROUNDS; r++)
+        for (int r = 0; r < 3; r++)
             for (int half = 0; half < 2; half++)
                 for (int t = 0; t < 32; t++)
                     for (int w = 0; w < 4; w++)
                         for (int h = 0; h < 2; h++) out.push_back(src[neuron(r, t, w + 4 * half, h)]);
     };
-    std::vector<int16_t> bias;
-    std::vector<int8_t> out_w;
-    std::vector<int8_t> w1;
+    std::vector<int16_t> bias, out_w, w1;
     wide(s.ft_b, bias);
     for (int i = 0; i < rn::OUT * 2; i++) {
         long sum = 0;  // a thread's share of the linear output must fit 32 bits: 255 * 255 * weights
         for (int k = 0; k < rn::H; k++) sum += abs((int)s.out_w[i * rn::H + k]);
         if (sum * 65025 >= 1ll << 31) { fprintf(stderr, "output weights too large for 32-bit sums\n"); exit(1); }
-        for (int r = 0; r < NF_ROUNDS; r++)
-            for (int t = 0; t < 32; t++)
-                for (int k = 0; k < 16; k++) {
-                    const int v = s.out_w[i * rn::H + neuron(r, t, k / 2, k & 1)];
-                    if (v != (int8_t)v) { fprintf(stderr, "an output weight does not fit 8 bits\n"); exit(1); }
-                    out_w.push_back((int8_t)v);
-                }
+        wide(s.out_w + i * rn::H, out_w);
     }
     for (int b = 0; b < rn::OUT; b++)
         for (int j = 0; j < rn::H; j++)
-            for (int k = 0; k < rn::H1 && j % rn::HALF < width / 2; k++) w1.push_back(s.w1[(size_t)(b * rn::H1 + k) * rn::H + j]);
+            for (int k = 0; k < rn::H1; k++) w1.push_back(s.w1[(size_t)(b * rn::H1 + k) * rn::H + j]);
     n.ft = (const int4*)up(ft.data(), ft.size());
     n.bias = (const int4*)up(bias.data(), bias.size() * 2);
-    n.out_w = (const int4*)up(out_w.data(), out_w.size());
-    n.w1 = (const int4*)up(w1.data(), w1.size() * sizeof(int8_t));
+    n.out_w = (const int4*)up(out_w.data(), out_w.size() * 2);
+    n.w1 = (const int4*)up(w1.data(), w1.size() * 2);
     n.tail = (const float*)up(s.tail, (size_t)rn::OUT * rn::TAIL * 4);
     return n;
 }
@@ -149,7 +137,6 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
     int z[32];
     for (int k = 0; k < 32; k++) z[k] = 0;
     int lin = 0;
-    int keeps[2];
     for (int q = 0; q < 2; q++) {
         u32 pick = __shfl_sync(NF_ALL, best, q * 16);
         int slot = pick & 255, rows = pick >> 8;
@@ -163,8 +150,8 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
         } else rows = count;
         u64 d = changed(pos, from), add = d & occ, sub = d & (from.q0 | from.q1 | from.q2);
         int offset = -((128 * POPC(add) + 127 * POPC(sub)) << net.shift);
-        u32 v[NF_ROUNDS][8];
-        for (int r = 0; r < NF_ROUNDS; r++) for (int w = 0; w < 8; w++) v[r][w] = 0;
+        u32 v[3][8];
+        for (int r = 0; r < 3; r++) for (int w = 0; w < 8; w++) v[r][w] = 0;
         const u32 base = (ctx[q] & 255) * 768, flip = (q ? 56 : 0) ^ (ctx[q] & 256 ? 7 : 0);
         while (add | sub) {
             const bool plus = add != 0;
@@ -175,8 +162,8 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
             b &= b - 1;
             u32 kind = ((u32)(p.q0 >> sq) & 1) + 2 * ((u32)(p.q1 >> sq) & 1) + 4 * ((u32)(p.q2 >> sq) & 1) - 1;
             u32 f = base + (((u32)(p.blk >> sq) & 1) == (u32)q ? 0 : 384) + kind * 64 + (sq ^ flip);
-            const int4* row = net.ft + f * (NF_ROUNDS * 32) + lane;
-            for (int r = 0; r < NF_ROUNDS; r++) {
+            const int4* row = net.ft + f * 96 + lane;
+            for (int r = 0; r < 3; r++) {
                 int4 x = __ldg(row + r * 32);
                 const u32 word[4] = {(u32)x.x, (u32)x.y, (u32)x.z, (u32)x.w};
                 for (int j = 0; j < 4; j++) {
@@ -186,17 +173,17 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
             }
         }
         const int keep = rows >= NF_FAR && NF_EXTRA ? NF_MAIN + (head->next[q] + 1) % (NF_EXTRA ? NF_EXTRA : 1) : ply & (NF_MAIN - 1);
-        keeps[q] = keep;
         int4* dst = acc + (keep * 2 + q) * NF_SIDE;
         const int p = q ^ stm;  // 0: the side to move
         const u32 off2 = (offset & 0xffff) * 0x10001u;
-        u32 xs[2 * NF_ROUNDS];
+        u32 xs[6];
         u32 found = 0;
-        for (int r = 0; r < NF_ROUNDS; r++) {
+        for (int r = 0; r < 3; r++) {
             const int4 a0 = src[r * 64 + lane], a1 = src[r * 64 + 32 + lane];
-            const int4 ow = __ldg(net.out_w + ((bucket * 2 + p) * NF_ROUNDS + r) * 32 + lane);
+            const int4* ow = net.out_w + ((bucket * 2 + p) * 3 + r) * 64 + lane;
+            const int4 o0 = __ldg(ow), o1 = __ldg(ow + 32);
             u32 a[8] = {(u32)a0.x, (u32)a0.y, (u32)a0.z, (u32)a0.w, (u32)a1.x, (u32)a1.y, (u32)a1.z, (u32)a1.w};
-            const int o[4] = {ow.x, ow.y, ow.z, ow.w};
+            const int o[8] = {o0.x, o0.y, o0.z, o0.w, o1.x, o1.y, o1.z, o1.w};
             for (int w = 0; w < 8; w++) a[w] = add16(add16(a[w], off2), v[r][w] << net.shift);
             dst[r * 64 + lane] = make_int4(a[0], a[1], a[2], a[3]);
             dst[r * 64 + 32 + lane] = make_int4(a[4], a[5], a[6], a[7]);
@@ -204,12 +191,16 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
             for (int w = 0; w < 4; w++)
                 for (int h = 0; h < 2; h++) {
                     int l = clamp255((short)(a[w] >> (16 * h))), m = clamp255((short)(a[w + 4] >> (16 * h)));
-                    const int at = 16 * (w & 1) + 8 * h;
-                    lin += l * (int)(signed char)(o[w >> 1] >> at) * l + m * (int)(signed char)(o[2 + (w >> 1)] >> at) * m;
+                    lin += l * (short)(o[w] >> (16 * h)) * l + m * (short)(o[w + 4] >> (16 * h)) * m;
                     u32 x = (u32)(l * m + 256) >> 9;
                     xs[2 * r + (w >> 1)] |= x << (8 * ((w & 1) * 2 + h));
                     found += x != 0;
                 }
+        }
+        if (lane == 0) {
+            head->at[q][keep] = pos;
+            head->ctx[q][keep] = ctx[q];
+            if (keep >= NF_MAIN) head->next[q] = keep - NF_MAIN;
         }
         // The non-zero pairs of the whole warp, in one list.
         u32 at = found;
@@ -219,25 +210,23 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
         }
         const u32 total = __shfl_sync(NF_ALL, at, 31);
         at -= found;
-        for (int r = 0; r < NF_ROUNDS; r++)
+        for (int r = 0; r < 3; r++)
             for (int t = 0; t < 8; t++) {
                 u32 x = (xs[2 * r + (t >> 2)] >> (8 * (t & 3))) & 255;
                 if (x) share[at++] = ((r * 32 + lane) * 8 + t) << 8 | x;
             }
         __syncwarp();
-        const int4* w1 = net.w1 + (bucket * 2 + p) * (NF_ROUNDS * 256) * 2;
+        const int4* w1 = net.w1 + (bucket * 2 + p) * 768 * 4;
         for (u32 i = lane; i < total; i += 32) {
             const u32 e = share[i];
             const int x = e & 255;
-            const int4* w = w1 + (e >> 8) * 2;
-            for (int g = 0; g < 2; g++) {
+            const int4* w = w1 + (e >> 8) * 4;
+            for (int g = 0; g < 4; g++) {
                 const int4 y = __ldg(w + g);
-                const int word[4] = {y.x, y.y, y.z, y.w};
-                for (int j = 0; j < 4; j++) {
-                    int* to = z + 16 * g + 4 * j;
-                    to[0] += x * (int)(signed char)word[j]; to[1] += x * (int)(signed char)(word[j] >> 8);
-                    to[2] += x * (int)(signed char)(word[j] >> 16); to[3] += x * (word[j] >> 24);
-                }
+                z[8 * g] += x * (short)y.x; z[8 * g + 1] += x * (short)(y.x >> 16);
+                z[8 * g + 2] += x * (short)y.y; z[8 * g + 3] += x * (short)(y.y >> 16);
+                z[8 * g + 4] += x * (short)y.z; z[8 * g + 5] += x * (short)(y.z >> 16);
+                z[8 * g + 6] += x * (short)y.w; z[8 * g + 7] += x * (short)(y.w >> 16);
             }
         }
         __syncwarp();
@@ -273,23 +262,14 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
     c = z2 < 0.0f ? 0.0f : z2 > 1.0f ? 1.0f : z2;
     float u3 = __ldg(w3 + lane) * (c * c);
     for (int off = 16; off; off >>= 1) u3 += __shfl_xor_sync(NF_ALL, u3, off);
-    int value = 0;
-    if (lane == 0) {
-        const float top = *b3 + u3;
-        const long long all = ((long long)high << 16) + low;
-        const double l = ((double)(all / 255) * net.out_scale[bucket] + (double)net.out_b[bucket]) / (double)(255 * 64);
-        const double y = (l + (double)top) * 400.0;
-        double r = y < 0 ? -floor(-y + 0.5) : floor(y + 0.5);
-        if (r > 20000) r = 20000;
-        if (r < -20000) r = -20000;
-        value = (int)r / 2;
-    }
-    if (lane == 0)
-        for (int q = 0; q < 2; q++) {
-            head->at[q][keeps[q]] = pos;
-            head->ctx[q][keeps[q]] = ctx[q];
-            if (keeps[q] >= NF_MAIN) head->next[q] = keeps[q] - NF_MAIN;
-        }
-    return value;
+    if (lane) return 0;
+    const float top = *b3 + u3;
+    const long long all = ((long long)high << 16) + low;
+    const double l = ((double)(all / 255) * net.out_scale[bucket] + (double)net.out_b[bucket]) / (double)(255 * 64);
+    const double y = (l + (double)top) * 400.0;
+    double r = y < 0 ? -floor(-y + 0.5) : floor(y + 0.5);
+    if (r > 20000) r = 20000;
+    if (r < -20000) r = -20000;
+    return (int)r / 2;
 }
 }  // namespace nf
