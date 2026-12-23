@@ -599,15 +599,18 @@ entries (143 KB of tables a game).
 | small, nothing kept | full | -126 (-139 to -113) | 1,024 |
 | tiny (1,024 entries, plain quiet history, corrections; 51 KB), kept | full | -9 (-19 to +2) | 1,500 |
 | the same without corrections (32 KB), kept | full | -30 (-40 to -20) | 1,500 |
+| small, 5,000 nodes, kept | full, 5,000 nodes | -10 (-19 to 0) | 1,200 |
 | small, 2,000 nodes | small, 1,000 nodes | +258 (+248 to +268) | 2,500 |
 | small, 500 nodes | small, 1,000 nodes | -269 (-279 to -258) | 2,500 |
 
-So the small tables lose nothing measurable, provided the state is kept, and 10% more speed is worth about 35
+So the small tables lose nothing measurable at 1,000 nodes and about 10 Elo at 5,000, provided the state is kept,
+and 10% more speed is worth about 35
 Elo at this node count (from the last row).
 
 Blunders per 100 moves (0.2 or more of expected score lost), 100 self-play games each, judged by the card's full
-search at 50,000 nodes with a 1 MB table: small 2.46, full 2.17 at 1,000 nodes; small 3.02 at 500 nodes. With
-about 300 blunders a sample, the gap between small and full is within noise.
+search at 50,000 nodes with a 1 MB table: small 2.46, full 2.17 at 1,000 nodes; small 3.02 at 500 nodes; small
+0.93 at 5,000 nodes. With about 300 blunders a sample at 1,000 nodes, the gap between small and full is within
+noise.
 
 ### Speed
 
@@ -622,15 +625,21 @@ about 300 blunders a sample, the gap between small and full is within noise.
 | all steps in one fixed order, options known to the compiler | 24,000 | 9.75 |
 | the same | 32,000 | 9.97 |
 | the same, tiny tables | 48,000 | 10.3 |
+| the same, small tables, **5,000 nodes** a move, 25 s | 32,000 | 9.56 |
 
 Against about 11 M nodes/s for the desktop's 12 threads (a figure from elsewhere, not measured here) that is
-0.9. What did not help: register caps of 48 to 96 (2.9 to 6.8 M), real function calls (7.0), a kernel per group
+0.9. What did not help: register caps (with the
+switch, 48 to 96 registers: 2.9 to 6.8 M; with the ordered pass, 128 and 176: 8.4 and 9.0), real function calls,
+letting the rarer steps gather over several rounds (10.0, no change), a kernel per group
 of steps (0 to -10%, measured on branch gpu-search-speed), skipping the net where the parent's value is far
 outside the window, capped captures, a cheaper exchange test, no singular extensions or ProbCut (all within 1%).
 
 **Compile with care:** one form of the ordered pass took the compiler over 9 GB and ran the desktop out of
 memory, which cost OpenBench games on time there. `cuda/rds.sh` caps builds at 6 GB and 240 s; the groups in
 `lane_step` keep the compiler at about 0.2 GB.
+
+Time is now split about evenly: 45% in the step kernel, 52% in the net (`--profile 1`, 32,000 lanes, one run).
+The ordered pass uses 255 registers, the most a card allows, so at most 8 warps fit in a processor at once.
 
 How well a warp works together now, counted on the CPU (200 searches of 1,000 nodes, one pass a launch): 1.42
 passes a node; 58% of passes end at a wanted evaluation, 23% at a node that returned at once (table hit, draw).
