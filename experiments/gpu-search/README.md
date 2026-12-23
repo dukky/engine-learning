@@ -325,3 +325,34 @@ Match options: `--paired --against-eval` with `--rustduck-eval` or
 `--rustduck-full`, `--opp-features`, `--opp-nodes`, `--open-plies N` (random
 openings Rustduck's net calls within 80 cp of level), `--adjudicate`; scores
 come with 95% intervals from colour pairs.
+
+## Net width (trained nets)
+
+Plain `(768 -> W) x 2 -> 8` nets (squared clipped ReLU, no king buckets), one
+per width, same data, recipe and seed, trained on this Mac with Rustduck's
+Metal trainer (`./train.sh`: 16 x 25M positions drawn from 75M self-play
+records, lambda 0.5, mirrored; 3 to 11 M positions/s up to width 256). The
+integer evaluation here agrees with the trainer's own to 0.6 cp mean on 20,000
+validation positions (`netcheck`). CPU and GPU agree exactly with these nets,
+in positions and in whole games.
+
+Round robin at equal time per move: 15 matches of 300 colour pairs, all ten
+search features, each width's node budget proportional to its measured speed,
+width 256 at 3,000 nodes (`./goal2.py speed`, `./goal2.py robin gpu|cpu`).
+The matches run on the CPU: at the same node budget the GPU plays the same
+games. Ratings are relative to the mean, about +-20 Elo.
+
+| width | val loss | GPU M nodes/s | CPU x2 M nodes/s | GPU-time rating | CPU-time rating |
+|---|---|---|---|---|---|
+| 64 | 0.03019 | 9.53 | 7.94 | +11 | -27 |
+| 128 | 0.02907 | 9.28 | 7.58 | +53 | +17 |
+| 256 | 0.02855 | 8.12 | 7.01 | +62 | +34 |
+| 512 | 0.02810 | 6.31 | 5.86 | +30 | +21 |
+| 768 | 0.02774 | 4.32 | 5.02 | -43 | -8 |
+| 1024 | 0.02763 | 3.15 | 4.27 | -113 | -38 |
+
+**Width 256** is the best for both (128 is level within error on the GPU).
+With these nets and the full feature set the GPU searches only 1.2 times as
+fast as 2 CPU cores at widths 64 to 256, 1.07 at 512, and slower above (seed
+21, 32768 positions, 2,000 nodes). The nets are briefly trained on one data
+slice; longer training would likely favour the wider ones somewhat.

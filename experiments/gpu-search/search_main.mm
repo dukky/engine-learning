@@ -11,28 +11,10 @@
 
 #include "gpu_batch.h"
 #include "selfplay.h"
-static u64 rng_s = 88172645463325252ull;
-static u64 rnd() { rng_s ^= rng_s << 13; rng_s ^= rng_s >> 7; rng_s ^= rng_s << 17; return rng_s; }
-
-static std::vector<Pos> make_positions(int count, int fixed_plies = 0) {
-    std::vector<Pos> v;
-    while ((int)v.size() < count) {
-        Pos p; pos_from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", p);
-        int plies = fixed_plies ? fixed_plies : 6 + rnd() % 70; bool ok = true;
-        for (int i = 0; i < plies && ok; i++) {
-            u16 mv[256]; int n = gen_moves(p, mv, false); u16 lg[256]; int k = 0; Pos d;
-            for (int j = 0; j < n; j++) { make_move(p, mv[j], d); if (legal_after(d, p.stm)) lg[k++] = mv[j]; }
-            if (!k) ok = false; else { make_move(p, lg[rnd() % k], d); p = d; }
-        }
-        if (!ok || p.hm >= 90) continue;
-        u16 mv[256]; int n = gen_moves(p, mv, false), k = 0; Pos d;
-        for (int j = 0; j < n; j++) { make_move(p, mv[j], d); if (legal_after(d, p.stm)) k++; }
-        if (k) v.push_back(p);
-    }
-    return v;
-}
+#include "positions.h"
 static u32 parse_features(const std::string& list) {
-    const char* names[] = {"tt", "order", "null", "lmr", "rfp", "qsee", "asp", "lmp", "fut", "seep"};
+    const char* names[] = {"tt", "order", "null", "lmr", "rfp", "qsee", "asp", "lmp", "fut", "seep",
+                           "hist", "imp", "iir", "seel", "delta"};
     u32 bits = 0;
     size_t at = 0;
     while (at <= list.size()) {
@@ -41,7 +23,7 @@ static u32 parse_features(const std::string& list) {
         std::string name = list.substr(at, end - at);
         bool found = name == "none";
         if (name == "all") { bits = 1023; found = true; }
-        for (int i = 0; i < 10; ++i)
+        for (int i = 0; i < 15; ++i)
             if (name == names[i]) { bits |= 1u << i; found = true; }
         if (!found) throw std::runtime_error("unknown feature " + name);
         at = end + 1;
@@ -103,12 +85,19 @@ static std::vector<short> load_weights(const std::string& path, size_t count) {
     return weights;
 }
 
-// A side of a match given as "library,net,nodes": player.mm built at the net's width.
+// A side of a match given as "library,net,nodes" (player.mm built at the net's width), or "full,nodes"
+// for Rustduck's full search.
 struct Player {
-    void (*go)(const Pos*, u32, int, const short*, u32, SearchResult*) = nullptr;
+    void (*go)(const Pos*, u32, int, const short*, u32, const GameKeys*, SearchResult*) = nullptr;
     std::vector<short> weights;
     u32 nodes = 0;
+    bool is_full = false;
     explicit Player(const std::string& spec) {
+        if (spec.rfind("full,", 0) == 0) {
+            is_full = true;
+            nodes = std::stoul(spec.substr(5));
+            return;
+        }
         size_t a = spec.find(','), b = spec.rfind(',');
         if (a == std::string::npos || a == b) throw std::runtime_error("a player is library,net,nodes");
         void* handle = dlopen(spec.substr(0, a).c_str(), RTLD_NOW | RTLD_LOCAL);
@@ -136,14 +125,15 @@ public:
     }
     void reset(const Pos& p) { if (full) full->reset(p); }
     void play(u16 move) { if (full) full->play(move); }
-    SearchResult go(const Pos& p, u32 nodes, int depth) {
+    SearchResult go(const Pos& p, u32 nodes, int depth, const GameKeys* game = nullptr) {
+        if (player && player->is_full) return full->go(player->nodes, depth);
         if (player) {
             SearchResult result;
-            player->go(&p, player->nodes, depth, player->weights.data(), features, &result);
+            player->go(&p, player->nodes, depth, player->weights.data(), features, game, &result);
             return result;
         }
         if (full) return full->go(nodes, depth);
-        return search_run(p, nodes, depth, weights, evaluator.get(), features);
+        return search_run(p, nodes, depth, weights, evaluator.get(), features, game);
     }
 };
 
@@ -190,6 +180,8 @@ static std::vector<Game> cpu_games(const std::vector<Pos>& starts, int threads, 
                                    u32 features, u32 opp_features, bool adjudicate) {
     auto games = make_games(starts);
     for (auto& game : games) game.adjudicate = adjudicate;
+    if (players[0] && players[0]->is_full) mode = CpuMode::RustduckFull;
+    if (players[1]) opponent = players[1]->is_full ? CpuMode::RustduckFull : CpuMode::Plain;
     auto workers = cpu_workers(threads, mode, api, weights, hash, verify, features);
     auto opponents = paired ? cpu_workers(threads, opponent, api, weights, hash, false, opp_features)
                             : std::vector<std::unique_ptr<CpuSearch>>{};
@@ -204,7 +196,8 @@ static std::vector<Game> cpu_games(const std::vector<Pos>& starts, int threads, 
             if (game.outcome != Playing) break;
             bool other = paired && game.pos.stm != (i & 1);
             auto& to_move = other ? *opponents[t] : backend;
-            SearchResult result = to_move.go(game.pos, other && opp_nodes ? opp_nodes : nodes, max_depth);
+            GameKeys past = game.past();
+            SearchResult result = to_move.go(game.pos, other && opp_nodes ? opp_nodes : nodes, max_depth, &past);
             game.play(result);
             if (game.outcome == Illegal) break;
             backend.play((u16)result.move);
@@ -240,6 +233,70 @@ static void report_pairing(const std::vector<Game>& games, CpuMode mode, CpuMode
            mode_name(mode), mode_name(opponent), wins, draws, losses, skipped);
 }
 
+// How useful finished games are as training data. Every position of the first `limit` games is scored by
+// Rustduck's full search at `nodes` nodes (cold); a blunder is a move losing 0.2 or more in expected score
+// by those values, a mistake 0.1 or more.
+static void judge_games(const std::vector<Game>& games, const RustduckApi& api, u32 nodes, size_t limit,
+                        int threads) {
+    std::vector<u64> whole, opening, seen;
+    size_t decisive = 0, total_plies = 0;
+    for (const auto& game : games) {
+        u64 h = game.start.key, early = game.start.key;
+        for (size_t i = 0; i < game.moves_played.size(); ++i) {
+            h = mix64(h ^ game.moves_played[i]);
+            if (i < 16) early = i < game.keys.size() ? game.keys[i] : early;
+        }
+        whole.push_back(h);
+        opening.push_back(early);
+        seen.insert(seen.end(), game.keys.begin(), game.keys.end());
+        decisive += game.outcome == WhiteWin || game.outcome == BlackWin;
+        total_plies += game.moves_played.size();
+    }
+    auto distinct = [](std::vector<u64> v) {
+        std::sort(v.begin(), v.end());
+        return (size_t)(std::unique(v.begin(), v.end()) - v.begin());
+    };
+    printf("data: %zu games, %.1f%% decisive, %.1f plies a game, %.2f%% duplicate games, %.2f%% repeat the "
+           "position after 16 plies, %.1f%% of positions distinct\n",
+           games.size(), 100.0 * decisive / games.size(), (double)total_plies / games.size(),
+           100.0 - 100.0 * distinct(whole) / games.size(), 100.0 - 100.0 * distinct(opening) / games.size(),
+           total_plies ? 100.0 * distinct(seen) / total_plies : 0.0);
+    limit = std::min(limit, games.size());
+    std::vector<int> blunders(limit), mistakes(limit), plies(limit);
+    std::vector<double> lost(limit);
+    std::vector<std::unique_ptr<FullRustduck>> judges;
+    for (int t = 0; t < threads; ++t) judges.push_back(std::make_unique<FullRustduck>(api, 16));
+    parallel_items(limit, threads, [&](size_t g, int t) {
+        const Game& game = games[g];
+        std::vector<double> value;  // expected score of the side to move, one per position
+        Pos p = game.start;
+        for (size_t i = 0; i <= game.moves_played.size(); ++i) {
+            judges[t]->reset(p);
+            SearchResult r = judges[t]->go(nodes, 40);
+            double v = 1 / (1 + std::pow(10.0, -r.score / 400.0));
+            if (!r.move) v = r.score < 0 ? 0 : 0.5;
+            value.push_back(v);
+            if (i < game.moves_played.size()) {
+                Pos next;
+                make_move(p, game.moves_played[i], next);
+                p = next;
+            }
+        }
+        for (size_t i = 0; i + 1 < value.size(); ++i) {
+            double loss = std::max(0.0, value[i] - (1 - value[i + 1]));
+            blunders[g] += loss >= 0.2;
+            mistakes[g] += loss >= 0.1;
+            lost[g] += loss;
+            ++plies[g];
+        }
+    });
+    double b = 0, m = 0, l = 0, n = 0;
+    for (size_t g = 0; g < limit; ++g) b += blunders[g], m += mistakes[g], l += lost[g], n += plies[g];
+    printf("judged: %zu games, %.0f positions at %u nodes: %.2f blunders and %.2f mistakes a game, "
+           "%.2f blunders per 100 moves, mean expected score lost %.4f a move\n",
+           limit, n, nodes, b / limit, m / limit, 100 * b / n, l / n);
+}
+
 static void check_rustduck_eval(const RustduckApi& api) {
     CpuEval evaluation(api, true);
     struct Fixture { const char* fen; u16 move; };
@@ -268,18 +325,21 @@ static std::vector<Game> metal_games(const std::vector<Pos>& starts, GpuBatch& b
     auto games = make_games(starts);
     std::vector<size_t> active;
     std::vector<Pos> positions;
+    std::vector<GameKeys> histories;
     for (;;) {
         active.clear();
         positions.clear();
+        histories.clear();
         for (size_t i = 0; i < games.size(); ++i) {
             games[i].prepare(max_plies);
             if (games[i].outcome == Playing) {
                 active.push_back(i);
                 positions.push_back(games[i].pos);
+                histories.push_back(games[i].past());
             }
         }
         if (active.empty()) break;
-        auto results = batch.run(positions, nodes, max_depth, slice, target);
+        auto results = batch.run(positions, nodes, max_depth, slice, target, &histories);
         for (size_t i = 0; i < active.size(); ++i) games[active[i]].play(results[i]);
     }
     return games;
@@ -297,6 +357,8 @@ int main(int argc, char** argv) {
             int eval_k = 1, opp_nodes = 0, open_plies = 0;
             u32 features = 0, opp_features = 0;
             bool adjudicate = false;
+            u32 judge_nodes = 0;
+            size_t judge_limit = 200;
             std::vector<int> cpus;
             bool gpu = false, selfplay = false, check = false, show = false;
             bool rd_eval = false, rd_full = false, verify_eval = false, paired = false, plain = false;
@@ -348,6 +410,8 @@ int main(int argc, char** argv) {
                         else if (a == "--eval-k") eval_k = number;
                         else if (a == "--opp-nodes") opp_nodes = number;
                         else if (a == "--open-plies") open_plies = number;
+                        else if (a == "--judge") judge_nodes = number;
+                        else if (a == "--judge-games") judge_limit = number;
                         else if (a == "--hash") hash_mb = number;
                         else throw std::runtime_error("unknown option " + a);
                     }
@@ -376,7 +440,7 @@ int main(int argc, char** argv) {
             if (NETW > 0 && use_rustduck) throw std::runtime_error("use search_w0 for the real Rustduck net");
             if (cpus.empty() && (!gpu || use_rustduck)) cpus.push_back(1);
             std::unique_ptr<RustduckApi> api;
-            if (use_rustduck || (match && open_plies)) {
+            if (use_rustduck || match || open_plies || judge_nodes) {
                 if (bridge_path.empty()) bridge_path = src_dir() + "/bin/librustduck_bridge.dylib";
                 api = std::make_unique<RustduckApi>(bridge_path.c_str());
             }
@@ -462,6 +526,7 @@ int main(int argc, char** argv) {
                                            features, opp_features, adjudicate);
                     ok &= report_games(name.c_str(), games, now_s() - start);
                     if (paired) report_pairing(games, mode, opponent);
+                    else if (judge_nodes) judge_games(games, *api, judge_nodes, judge_limit, threads);
                     if (mode == CpuMode::Plain && game_ref.empty()) game_ref = std::move(games);
                     continue;
                 }

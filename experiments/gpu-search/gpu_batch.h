@@ -17,7 +17,7 @@ class GpuBatch {
     id<MTLBuffer> list, args;
     bool split;
     u32 eval_k;
-    id<MTLBuffer> lanes, input, output, weights, accum, counters;
+    id<MTLBuffer> games, lanes, input, output, weights, accum, counters;
     int max_lanes, group;
     size_t capacity;
 
@@ -58,6 +58,7 @@ public:
         max_lanes = (std::min((size_t)requested_lanes, count) + 31) / 32 * 32;
         lanes = buffer((size_t)max_lanes * sizeof(LaneMem));
         input = buffer(count * sizeof(Pos));
+        games = buffer(count * sizeof(GameKeys));
         output = buffer(count * sizeof(SearchResult));
         weights = buffer(w.size() * sizeof(short));
         memcpy(weights.contents, w.data(), w.size() * sizeof(short));
@@ -74,11 +75,14 @@ public:
     }
 
     std::vector<SearchResult> run(const std::vector<Pos>& pos, u32 nodes, int max_depth,
-                                  u32 initial_slice, double target_ms) {
+                                  u32 initial_slice, double target_ms,
+                                  const std::vector<GameKeys>* history = nullptr) {
         if (pos.empty()) return {};
         if (pos.size() > capacity) throw std::runtime_error("Metal batch exceeds allocated capacity");
         int live_lanes = std::min(max_lanes, (int)((pos.size() + 31) / 32 * 32));
         memcpy(input.contents, pos.data(), pos.size() * sizeof(Pos));
+        if (history) memcpy(games.contents, history->data(), pos.size() * sizeof(GameKeys));
+        else memset(games.contents, 0, pos.size() * sizeof(GameKeys));
         memset(counters.contents, 0, 4 * sizeof(u32));
         timing = {};
         u32 slice = initial_slice;
@@ -100,6 +104,7 @@ public:
                     [encoder setBytes:&params length:sizeof params atIndex:4];
                     [encoder setBuffer:weights offset:0 atIndex:5];
                     [encoder setBuffer:accum offset:0 atIndex:6];
+                    [encoder setBuffer:games offset:0 atIndex:10];
                     if (split) [encoder setBuffer:list offset:0 atIndex:7];
                     [encoder dispatchThreads:MTLSizeMake(live_lanes, 1, 1)
                         threadsPerThreadgroup:MTLSizeMake(group, 1, 1)];

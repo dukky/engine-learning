@@ -15,7 +15,7 @@ kernel void step_k(device LaneMem* lanes [[buffer(0)]], device const Pos* items 
                    device SearchResult* out [[buffer(2)]], device atomic_uint* ctr [[buffer(3)]],
                    constant StepParams& prm [[buffer(4)]], device const short* W [[buffer(5)]],
                    device short* acc [[buffer(6)]], uint gid [[thread_position_in_grid]],
-                   uint lane [[thread_index_in_simdgroup]]
+                   uint lane [[thread_index_in_simdgroup]], device const GameKeys* games [[buffer(10)]]
 #ifdef SPLIT_NET
                    , device uint* list [[buffer(7)]]
 #endif
@@ -29,7 +29,7 @@ kernel void step_k(device LaneMem* lanes [[buffer(0)]], device const Pos* items 
         if (i >= prm.total) { L->state = 2; alive = false; }
         else {
             Pos r = items[i];
-            search_init(L, r, prm.node_limit, (int)prm.max_depth, prm.feat, W, acc + (size_t)gid * NET_ACC_STRIDE);
+            search_init(L, r, prm.node_limit, (int)prm.max_depth, prm.feat, W, acc + (size_t)gid * NET_ACC_STRIDE, games + i);
             L->item = (int)i; L->state = 1;
         }
     }

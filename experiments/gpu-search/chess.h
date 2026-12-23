@@ -3,6 +3,10 @@
 // Everything here is plain integer code on 64-bit bitboards; no tables.
 #ifndef CHESS_H
 #define CHESS_H
+// DEVICE_BUILD: the search is compiled for a GPU (Metal, or CUDA with -DGPU_CUDA).
+#if defined(__METAL_VERSION__) || defined(GPU_CUDA)
+#define DEVICE_BUILD 1
+#endif
 #ifdef __METAL_VERSION__
 #include <metal_stdlib>
 using namespace metal;
@@ -13,6 +17,27 @@ typedef ulong u64; typedef uint u32; typedef ushort u16; typedef uchar u8;
 #define CTZ(x) ctz((u64)(x))
 #define POPC(x) popcount((u64)(x))
 #define REV(x) reverse_bits((u64)(x))
+#elif defined(GPU_CUDA)
+#include <cstdint>
+#define TH
+#define DEV
+#define INL __host__ __device__ inline
+typedef uint64_t u64; typedef uint32_t u32; typedef uint16_t u16; typedef uint8_t u8;
+#ifdef __CUDA_ARCH__
+#define CTZ(x) (__ffsll((long long)(u64)(x)) - 1)
+#define POPC(x) __popcll((u64)(x))
+#define REV(x) __brevll((u64)(x))
+#else
+#define CTZ(x) ((int)__builtin_ctzll(x))
+#define POPC(x) ((int)__builtin_popcountll(x))
+static inline u64 reverse64(u64 x) {
+    x = ((x >> 1) & 0x5555555555555555ull) | ((x & 0x5555555555555555ull) << 1);
+    x = ((x >> 2) & 0x3333333333333333ull) | ((x & 0x3333333333333333ull) << 2);
+    x = ((x >> 4) & 0x0F0F0F0F0F0F0F0Full) | ((x & 0x0F0F0F0F0F0F0F0Full) << 4);
+    return __builtin_bswap64(x);
+}
+#define REV(x) reverse64(x)
+#endif
 #else
 #include <cstdint>
 #define TH

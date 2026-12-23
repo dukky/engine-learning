@@ -7,8 +7,9 @@
 
 extern "C" int player_width() { return NETW; }
 extern "C" int player_weights() { return NET_WSIZE; }
-extern "C" void player_go(const Pos* p, u32 nodes, int depth, const short* weights, u32 features, SearchResult* out) {
-    *out = search_run(*p, nodes, depth, weights, nullptr, features);
+extern "C" void player_go(const Pos* p, u32 nodes, int depth, const short* weights, u32 features,
+                          const GameKeys* game, SearchResult* out) {
+    *out = search_run(*p, nodes, depth, weights, nullptr, features, game);
 }
 // The static evaluation from the side to move's view, for checking the net against the trainer.
 extern "C" int player_eval(const Pos* p, const short* weights) {

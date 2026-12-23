@@ -27,6 +27,18 @@ static bool dead_material(const Pos& p) {
 struct Game {
     Pos pos;
     std::vector<u64> history;
+    std::vector<u64> keys;  // raw keys of the positions before the current one, oldest first
+    std::vector<u16> moves_played;
+    Pos start;
+
+    // the earlier positions a search can still repeat, newest first
+    GameKeys past() const {
+        GameKeys g = {};
+        size_t reach = std::min({keys.size(), (size_t)pos.hm, (size_t)GHIST});
+        for (size_t i = 0; i < reach; ++i) g.key[i] = keys[keys.size() - 1 - i];
+        g.n = (u32)reach;
+        return g;
+    }
     std::vector<SearchResult> trace;
     std::vector<u16> legal;
     Outcome outcome = Playing;
@@ -46,7 +58,7 @@ struct Game {
         return side;
     }
 
-    explicit Game(const Pos& p) : pos(p), history{repetition_key(p)} {}
+    explicit Game(const Pos& p) : start(p), pos(p), history{repetition_key(p)} {}
 
     void prepare(size_t max_plies) {
         if (outcome != Playing) return;
@@ -77,6 +89,8 @@ struct Game {
         }
         Pos next;
         make_move(pos, (u16)result.move, next);
+        keys.push_back(pos.key);
+        moves_played.push_back((u16)result.move);
         pos = next;
         history.push_back(repetition_key(pos));
     }

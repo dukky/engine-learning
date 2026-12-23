@@ -152,7 +152,7 @@ INL void net_refresh(AP acc, WP W, const TH Pos& p) {  // full recompute (lane-s
         }
     }
 }
-#ifndef __METAL_VERSION__
+#ifndef DEVICE_BUILD
 #include <vector>
 static inline std::vector<short> make_weights() {  // deterministic pseudo-random weights
     std::vector<short> w(NET_WSIZE);
