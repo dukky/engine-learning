@@ -70,7 +70,7 @@ play() { # A B nodes pairs first-opening passes seconds
   done
   say "$1 v $2 nodes $3: FAILED twice ($(tail -1 netmatch/out.txt | cut -c1-120))" | tee -a netmatch.log
 }
-for round in "1000 10000 0 2 1500" "5000 5000 20000 2 2700"; do
+for round in "1000 10000 0 2 1500" "5000 5000 20000 3 2700"; do
   set -- $round
   while read -r a b kind rest <&3; do
     n=$2; [ "$kind" = null ] && n=1000  # the control needs few games: every opening must be exactly level

@@ -713,6 +713,9 @@ at 6 and 5% at 8; it calls "fail" 30% of the time at 6 and 68% at 8.
 **Also read, as description only:** whether gains shrink or grow from 1,000 to 5,000 nodes and to the known results
 (the slopes), and whether layouts and recipes behave differently.
 
+**Armed** on 23 December, 23:51 UTC (`cuda/netmatch.sh`; it starts only when a file NETGO appears and stops on NETSTOP).
+Before that only the control was played, for timing: 24,000 games in 667 s and 16,000 in 459 s, every opening exactly level.
+
 **Limits known now.** The known results come from older engine versions, those of the study at 200,000 nodes; several pairs
 share a net, so their errors are not independent; fixed nodes say nothing about speed; nets of other widths cannot be
 played yet.
