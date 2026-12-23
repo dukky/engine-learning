@@ -14,12 +14,12 @@ struct PerftParams { uint32_t n, base, depth, pad; };
 
 int main(int argc, char** argv) {
     std::string fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-    int depth = 5, split = -1, chunk = 32768, tg = 64; std::vector<int> cpus; bool gpu = false;
+    int depth = 5, split = -1, chunk = 2048, tg = 64; std::vector<int> cpus; bool gpu = false, adaptive = true;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--fen") fen = argv[++i]; else if (a == "--depth") depth = atoi(argv[++i]);
         else if (a == "--split") split = atoi(argv[++i]); else if (a == "--cpu") cpus.push_back(atoi(argv[++i]));
-        else if (a == "--gpu") gpu = true; else if (a == "--chunk") chunk = atoi(argv[++i]);
+        else if (a == "--gpu") gpu = true; else if (a == "--chunk") { chunk = atoi(argv[++i]); adaptive = false; }
         else if (a == "--tg") tg = atoi(argv[++i]);
     }
     Pos root; if (!pos_from_fen(fen.c_str(), root)) { fprintf(stderr, "bad fen\n"); return 1; }
@@ -45,16 +45,18 @@ int main(int argc, char** argv) {
         id<MTLBuffer> bi = [dev newBufferWithBytes:items.data() length:items.size() * sizeof(Pos) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bo = [dev newBufferWithLength:items.size() * 8 options:MTLResourceStorageModeShared];
         double t0 = now_s(); double worst = 0;
-        for (size_t base = 0; base < items.size(); base += chunk) {
-            PerftParams pr = {(uint32_t)std::min((size_t)chunk, items.size() - base), (uint32_t)base, (uint32_t)rem, 0};
+        size_t ck = chunk, used = 0; int ncb = 0;
+        for (size_t base = 0; base < items.size(); base += used, ncb++) {
+            PerftParams pr = {(uint32_t)std::min(ck, items.size() - base), (uint32_t)base, (uint32_t)rem, 0}; used = pr.n;
             id<MTLCommandBuffer> cb = [q commandBuffer]; id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
             [e setComputePipelineState:ps]; [e setBuffer:bi offset:0 atIndex:0]; [e setBuffer:bo offset:0 atIndex:1];
             [e setBytes:&pr length:sizeof pr atIndex:2];
             [e dispatchThreads:MTLSizeMake(pr.n, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
             [e endEncoding]; double c0 = now_s(); [cb commit]; [cb waitUntilCompleted];
-            worst = std::max(worst, now_s() - c0);
+            double el = now_s() - c0; worst = std::max(worst, el);
+            if (adaptive && ncb > 0) { if (el < 0.015 && ck < (1u << 20)) ck *= 2; else if (el > 0.030 && ck > 256) ck /= 2; }
         }
         double dt = now_s() - t0; u64 tot = 0; u64* o = (u64*)bo.contents; for (size_t i = 0; i < items.size(); i++) tot += o[i];
-        printf("gpu: %llu nodes %.3fs %.2f Mnodes/s (longest command buffer %.0f ms)\n", (unsigned long long)tot, dt, tot / dt / 1e6, worst * 1e3);
+        printf("gpu: %llu nodes %.3fs %.2f Mnodes/s (longest command buffer %.0f ms, %d buffers)\n", (unsigned long long)tot, dt, tot / dt / 1e6, worst * 1e3, ncb);
     }
 }

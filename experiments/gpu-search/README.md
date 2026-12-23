@@ -55,10 +55,46 @@ A/B/A/B interleaved, and sustained (throttled) speed is not yet measured.
 
 Nodes are leaf positions of the perft tree, no bulk counting, no
 transposition table, same code on both sides. The GPU run used command buffers
-up to 140 ms long: too long for the owner's screen, to be shortened with smaller
-chunks. Perft is the best case for a GPU (no divergence in tree shape beyond
+up to 140 ms long. The host now sizes chunks adaptively to keep buffers near 15-30 ms (perft only). Smaller chunks cost speed: Kiwipete d5 split 3 fell from ~510 to ~200 Mnodes/s (too few lanes to fill the GPU); split 4 (4M items of depth 1, enumerated on the CPU, enumeration time NOT counted) gave 1317 Mnodes/s. Perft is the best case for a GPU (no divergence in tree shape beyond
 subtree size); search will be worse.
+
+
+### Steps 2-3: evaluation and search (`search.h`, `search_main.mm`)
+
+- Eval: material + a table-free piece-square formula (integers; same source on CPU and GPU). No net yet.
+- Search: iterative deepening to a fixed node budget, explicit-stack alpha-beta (state machine, no recursion),
+  check extension, MVV-LVA + one killer, quiescence on captures, repetition inside the search path, no
+  transposition table (lanes share nothing). Deliberately plain, and weak: with 1000 nodes it completes depth
+  about 1.8, with 5000 nodes about 2.8 (random positions, no pruning beyond alpha-beta).
+- `search` program: random positions (random playouts of 6-75 plies, fixed seed), runs the same function on
+  1..N CPU threads and on the GPU (one lane per position) and compares.
+
+Parity (CPU 1 thread vs GPU, identical best move, score, nodes and depth): 1000 of 1000 positions at 5000
+nodes, 2048 of 2048 at 1000 nodes, 4096 of 4096 and 512 of 512 on earlier versions.
+
+Speed so far (random middlegame positions, node budget per position, laptop in use, NOT interleaved,
+first-minute only, single runs):
+
+| nodes/position | CPU 1 thread | CPU 2 threads | GPU, 8192 lanes in one dispatch |
+|---|---|---|---|
+| 1000 | 7.6 M nodes/s | 15.1 M | 30.9 M (dispatch 264 ms) |
+
+GPU nodes/s against lanes at 300 nodes each: 8192 lanes 33.7 M, 16384 32.5 M, 32768 32.5 M, 65536 29.4 M, i.e.
+saturated from about 8k lanes at roughly 2x two CPU cores, 4x one core.
+
+What was learned on the way (each a measurement, not a guess):
+- A first GPU run was 100x too slow (about 1 M nodes/s) and took about 1 s whatever the lane count. Cause:
+  depth 1 ignored the node budget, so a few lanes ran enormous quiescence searches and the whole dispatch waited
+  for the slowest lane. Fix: the budget applies from the first node (a first-legal-move fallback if depth 1 does not
+  finish). Lesson: for a GPU, per-lane work must be bounded; mean nodes hid the tail.
+- Putting the per-ply scalars into one struct per ply instead of separate arrays made no difference.
+- With identical positions in every lane the same kernel runs at 330 M nodes/s, so lane divergence is
+  expensive (the random-position kernel is about 10x slower per node); this is the main thing to attack.
+- A single lane takes about 11 microseconds a node. With 1000 nodes a lane, a dispatch lasts at least ~100 ms
+  however few lanes it has. Getting under 30 ms needs resumable lanes (state kept in device memory, a slice of
+  nodes per dispatch). NOT yet built; today's search timings use dispatches longer than the 30 ms target.
 
 ## Not yet done
 
-Steps 2 (evaluation), 3 (search), 4 (strength and games/hour), sustained timing.
+Resumable slices (short command buffers), divergence remedies, sustained/interleaved timing, steps 4a-4c
+(games per hour, strength match, net cost estimate).
