@@ -690,8 +690,11 @@ seeds), `l5`, `s4` (two seeds); recipes `t80only`, `ownonly`, `mixg15`, `schC`, 
 seeds. Known results from -28 to +31. Eleven are known to differ by more than 2 standard errors. They were chosen by
 their known results only: all such pairs of this width, plus near-equal ones.
 
-**Games.** 40,000 a pair at 1,000 nodes, then @GAMES5K at 5,000 nodes from other openings, all pairs at 1,000 first.
-Whatever has not finished by 12:00 UTC is left out, in the order of the list. Intervals from the pairs of games.
+**Games.** 20,000 a pair at 1,000 nodes (about +-4 Elo, 95%), then 10,000 at 5,000 nodes from other openings (about
++-5), all pairs at 1,000 first; the control 2,000. The first plan was 40,000 at 1,000 nodes; a trial with the control took 667 s
+for 24,000 games, so that would leave no time for 5,000 nodes, and the known results (+-4 to +-9) limit the answer
+more than the card's noise does. Whatever has not finished by 12:00 UTC is left out, in the order of the list.
+Intervals from the pairs of games.
 
 **Rule, for each node count by itself** (`cuda/netfit.py`, fixed with this text). Fit known = slope x card through
 the origin, since which net is called A is arbitrary; the scatter is what is left beyond both sides' game noise.
@@ -704,7 +707,7 @@ the origin, since which net is called A is arbitrary; the scatter is what is lef
 - The control, a net against itself, must be exactly level (the two games of an opening are then the same game). If
   not, nothing counts.
 
-Simulated on these pairs, the rule passes 97% of the time when there is no scatter, 63% at a true scatter of 4 Elo, 18%
+Simulated on these pairs (`cuda/netfit.py --power`, 200 runs each, card +-3), the rule passes 97% of the time when there is no scatter, 63% at a true scatter of 4 Elo, 18%
 at 6 and 5% at 8; it calls "fail" 30% of the time at 6 and 68% at 8.
 
 **Also read, as description only:** whether gains shrink or grow from 1,000 to 5,000 nodes and to the known results

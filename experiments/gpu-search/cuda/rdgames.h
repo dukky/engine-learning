@@ -149,7 +149,10 @@ static int play_match(Device& a, Device& b, const std::string& starts_path, int 
     for (int l = 0; l < seats_n; l++) submit(l);
     auto begin = std::chrono::steady_clock::now();
     std::vector<Done> done[2];
+    const int passes = a.budget;
     while (playing) {
+        // with few games left it is their own pace that counts, not the card's: more passes a launch
+        a.budget = b.budget = playing * 3 < seats_n ? std::max(passes, 4) : passes;
         for (int side = 0; side < 2; side++) {
             (side ? b : a).run(jobs[side], done[side]);
             jobs[side].clear();
