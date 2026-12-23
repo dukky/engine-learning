@@ -8,7 +8,9 @@ result): `PLAN.md`. Data licence: `CREDITS.md` (Lc0 test80, ODbL 1.0 / DbCL 1.0)
 **Best engine: policy net policy-18 + value net own-B** (since 23 Dec; the ratings below are with p1b + v1; p1b is p1 trained longer: +23 Elo [+11, +35] over p1 at equal simulations, same
 cost; question 3). The numbers below were measured with p1. Read them with their caveats:
 
-- **Rating of today's head: 3233 [3205, 3261]** at 10+0.1, one thread (question 13, 22 Dec, 700 games, same anchors and openings as below; change +24 [-14, +62]).
+- **Rating of today's head (policy-18, own-B, value spread): 3242 [3212, 3272] with 1 thread, 3326 [3295, 3357] with 4** at 10+0.1 (question 25, 23 Dec,
+  700 games each, seven anchors, CCRL Blitz scale, not an official CCRL rating). Against other engines the day's gains show less than in games against ourselves.
+- Rating before those three changes: **3233 [3205, 3261]** at 10+0.1, one thread (question 13, 22 Dec, 700 games, same anchors and openings as below; change +24 [-14, +62]).
   Played again for question 15, one game at a time: 3213 [3185, 3241]. Read the two together: about 3225, before question 18's +18.
 - **With 4 threads: 3317 [3286, 3348], +104 [+70, +137] over one thread** (question 15, 23 Dec, on runners with 2 cores and 4 hardware threads).
 - Rating before the two changes adopted on 22 Dec: 3209 [3184, 3234] (p1b + v1, 22 Dec, 700 games against seven anchors from 2932 to 3273;

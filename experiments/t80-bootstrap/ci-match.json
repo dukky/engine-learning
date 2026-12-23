@@ -1,12 +1,12 @@
 {
  "tc": "10+0.1",
  "pairs_per_shard": 25,
- "request": "question 26",
+ "request": "question 27",
  "configs": [
   {
-   "name": "q26a-cgrow40",
+   "name": "q27-own-B-long",
    "opp": "mcts",
-   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_CGROW=0.4",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/own/own-B-long.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25",
    "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25",
    "net": "experiments/t80-bootstrap/nets/policy-18.mcn",
    "b_net": "experiments/t80-bootstrap/nets/policy-18.mcn",
@@ -14,78 +14,9 @@
    "b_nnue": "cc39ca13",
    "nodes": 16000,
    "shards": 20,
-   "skip": 3200,
-   "openings": "openings-d.txt"
-  },
-  {
-   "name": "q26b-spread150",
-   "opp": "mcts",
-   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.5 MCTS_VREF=0.25",
-   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25",
-   "net": "experiments/t80-bootstrap/nets/policy-18.mcn",
-   "b_net": "experiments/t80-bootstrap/nets/policy-18.mcn",
-   "a_nnue": "cc39ca13",
-   "b_nnue": "cc39ca13",
-   "nodes": 16000,
-   "shards": 20,
-   "skip": 3200,
-   "openings": "openings-d.txt"
-  },
-  {
-   "name": "q26c-ptemp120",
-   "opp": "mcts",
-   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2",
-   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25",
-   "net": "experiments/t80-bootstrap/nets/policy-18.mcn",
-   "b_net": "experiments/t80-bootstrap/nets/policy-18.mcn",
-   "a_nnue": "cc39ca13",
-   "b_nnue": "cc39ca13",
-   "nodes": 16000,
-   "shards": 20,
-   "skip": 3200,
-   "openings": "openings-d.txt"
-  },
-  {
-   "name": "q26d-ptemp085",
-   "opp": "mcts",
-   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=0.85",
-   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25",
-   "net": "experiments/t80-bootstrap/nets/policy-18.mcn",
-   "b_net": "experiments/t80-bootstrap/nets/policy-18.mcn",
-   "a_nnue": "cc39ca13",
-   "b_nnue": "cc39ca13",
-   "nodes": 16000,
-   "shards": 20,
-   "skip": 3200,
-   "openings": "openings-d.txt"
-  },
-  {
-   "name": "q26e-cpuct22",
-   "opp": "mcts",
-   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_CPUCT=2.2",
-   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25",
-   "net": "experiments/t80-bootstrap/nets/policy-18.mcn",
-   "b_net": "experiments/t80-bootstrap/nets/policy-18.mcn",
-   "a_nnue": "cc39ca13",
-   "b_nnue": "cc39ca13",
-   "nodes": 16000,
-   "shards": 20,
-   "skip": 3200,
-   "openings": "openings-d.txt"
-  },
-  {
-   "name": "q26f-provenmean",
-   "opp": "mcts",
-   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PROVENMEAN=1",
-   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25",
-   "net": "experiments/t80-bootstrap/nets/policy-18.mcn",
-   "b_net": "experiments/t80-bootstrap/nets/policy-18.mcn",
-   "a_nnue": "cc39ca13",
-   "b_nnue": "cc39ca13",
-   "nodes": 16000,
-   "shards": 40,
-   "skip": 3200,
-   "openings": "openings-d.txt"
+   "skip": 4200,
+   "openings": "openings-d.txt",
+   "fetch_net": "own-B-long.bin a15ea25e927a1f3d832c87516e97fbcfeb0e5d6791d4c8ad47ce81054bf42494"
   }
  ]
 }
