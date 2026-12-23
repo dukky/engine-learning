@@ -21,10 +21,22 @@ static inline std::string read_file(const std::string& path) {
 static inline std::string src_dir() {
     std::string f = __FILE__; return f.substr(0, f.rfind('/'));
 }
+// Reads a source file, expanding local #include "x" lines (the run-time compiler has no include path).
+static inline std::string read_expanded(const std::string& name) {
+    std::string src = read_file(src_dir() + "/" + name), out; size_t pos = 0;
+    while (pos < src.size()) {
+        size_t e = src.find('\n', pos); if (e == std::string::npos) e = src.size();
+        std::string line = src.substr(pos, e - pos);
+        if (line.rfind("#include \"", 0) == 0) { size_t q = line.find('"', 10); out += read_expanded(line.substr(10, q - 10)); }
+        else out += line + "\n";
+        pos = e + 1;
+    }
+    return out;
+}
 static inline id<MTLLibrary> build_library(id<MTLDevice> dev, const std::vector<std::string>& files,
                                            const std::string& defines = "") {
     std::string src = defines;
-    for (auto& f : files) src += read_file(src_dir() + "/" + f) + "\n";
+    for (auto& f : files) src += read_expanded(f) + "\n";
     NSError* err = nil;
     MTLCompileOptions* opt = [MTLCompileOptions new];
     opt.languageVersion = MTLLanguageVersion3_0;
