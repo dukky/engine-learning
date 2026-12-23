@@ -1,10 +1,11 @@
 #!/bin/bash
-# pilot.sh: held-out batch, 1 M positions, and what own-B can learn from them (RULES.md). The OpenBench worker of the server stands still meanwhile.
+# pilot.sh [train]: held-out batch, 1 M positions, and what own-B can learn from them (RULES.md). The OpenBench worker of the server stands still meanwhile.
 cd "$(dirname "$0")" || exit 1
 trap 'sudo systemctl start ob-worker; echo "worker: $(systemctl is-active ob-worker) $(date -u +%H:%M)"' EXIT
 sudo systemctl stop ob-worker; echo "worker: $(systemctl is-active ob-worker) $(date -u +%H:%M)"
 set -e
-time ./gen.sh val 0 60 0.01; time ./gen.sh p1 100 ${PAIRS:-450} 0.01
+[ "${1:-}" = train ] || { time ./gen.sh val 0 60 0.01; time ./gen.sh p1 100 ${PAIRS:-450} 0.01; }
+# the trainer must be built for our head: cargo build --release --features h1-32
 T=./nnue-trainer; $T convert leaves/val.txt val.bin
 for n in 250000 500000 1000000; do python3 merge.py tr$n.txt leaves/val.txt $n leaves/p1.txt; $T convert tr$n.txt tr$n.bin; done
 A="--val val.bin --hidden 512 --buckets 8 --king-buckets kb16m-s4 --factorise --head pairwise --lambda 0 --threads 4 --seed 1 --init own-B-grid.bin"

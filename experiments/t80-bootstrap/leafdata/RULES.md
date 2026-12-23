@@ -11,3 +11,20 @@ Approved by the owner after step 0 (question 34: the label itself in place of ow
 - **20 M**: own-B fine-tuned on the desktop GPU, once the card is free (after about 00:15 UTC). To games if engine and trainer agree and its loss on T80
   (val200k.f) is not more than 15% above own-B's; a larger loss means that it has forgotten too much, then T80 positions are mixed in once.
 - **Games**: 1,000 at 16,000 simulations against the head. **Pass: +10 Elo or more.** What follows (a timed match) is the usual rule and needs the owner's word only for step 2.
+
+## Pilot result (23 December, 18:22 UTC): stopped by the rule
+
+127,482 held-out leaves of 120 games; 945,765 training leaves of 900 games; 788 labels a second on each of canada's four CPUs, so 20 M would take about 5.6 hours.
+Error against the label (squared error of the expected score, each net at its own best scale; four epochs, batch 2048, the better of two learning rates):
+
+| trained on | error | against own-B | against half the data |
+|---|---|---|---|
+| nothing (own-B) | 0.03974 | | |
+| 250,000 | 0.03149 | -20.7% | |
+| 500,000 | 0.03147 | -20.8% | -0.1% |
+| 945,765 | 0.03100 | **-22.0%** | **-1.5%** |
+
+The first condition (10% less error) is met twice over, the second (2% from the last doubling) is not: 20 M positions are not made. A net of this size learns most of what
+it can from a quarter of a million positions, and 78% of own-B's error stays. Four epochs learn the training positions by heart (training error 0.017 to 0.026); with
+one epoch the three sizes give 0.0312, 0.0310 and 0.0309 (no best scale), so the conclusion is the same.
+
