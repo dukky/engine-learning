@@ -538,7 +538,7 @@ impl Search<'_> {
     /// Answer to `Step::Value`: finishes the simulation.
     pub fn give_value(&self, s: &mut Sim, eval: &EvalOut, store: &mut Stores) {
         let node = self.node(s.at);
-        let v = eval.value.clamp(-1.0, 1.0);
+        let v = self.cfg.fade(eval.value.clamp(-1.0, 1.0), self.position(s).0);
         node.value.store(v.to_bits(), Relaxed);
         if eval.logits.is_empty() {
             node.state.store(HAS_VALUE, Release);
@@ -900,7 +900,7 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
     let Config {
         root_puct, full_gumbel_interior, graph, vspread, best_mix, lcb,
         // followed
-        simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, proven_mean: _, mate1: _, deadline: _, early_stop: _, stop_share: _,
+        simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, proven_mean: _, clock_from: _, mate1: _, deadline: _, early_stop: _, stop_share: _,
         // Gumbel selection, and the summary of the root (`Tree::finish`)
         max_considered: _, maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, gumbel_scale: _, seed: _,
         // details of refused settings
@@ -1286,10 +1286,10 @@ mod tests {
         for fen in FENS {
             for lazy in [false, true] {
                 for (early, stop_share) in [(false, 1.0), (true, 1.0), (true, 0.3)] {
-                    for (mate1, fpu_mean, proven_mean) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true), (true, true, true)] {
+                    for (mate1, fpu_mean, proven_mean, clock_from) in [(false, false, false, 100.0), (true, false, false, 100.0), (false, true, false, 100.0), (false, false, true, 100.0), (false, false, false, 2.0), (true, true, true, 2.0)] {
                         let ev = noise(lazy);
                         let b = Board::from_fen_plain(fen).unwrap();
-                        let c = super::super::Config { early_stop: early, stop_share, mate1, fpu_mean, proven_mean, ..cfg(6000) };
+                        let c = super::super::Config { early_stop: early, stop_share, mate1, fpu_mean, proven_mean, clock_from, ..cfg(6000) };
                         // `search_reuse` holds the stop rule
                         let (r, s) = super::super::search_reuse(c.clone(), &b, vec![], &ev, None);
                         let mut t = ParTree::new(&b, NODES);

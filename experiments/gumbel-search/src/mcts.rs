@@ -60,6 +60,9 @@ pub struct Config {
     /// their values in the means above it (needs `solver`; not for the graph
     /// or `best_mix`, whose values are not plain means).
     pub proven_mean: bool,
+    /// Evaluations fade to a draw as the fifty-move clock runs from this ply
+    /// to 100 (100 = off, see `fade`).
+    pub clock_from: f32,
     /// PUCT first-play reduction for unvisited moves (0 = off).
     pub fpu: f32,
     /// First-play value from the mean of the node's own evaluation and its
@@ -114,6 +117,7 @@ impl Default for Config {
             root_puct: false,
             solver: false,
             proven_mean: false,
+            clock_from: 100.0,
             fpu: 0.0,
             fpu_mean: false,
             ptemp: 1.0,
@@ -131,6 +135,15 @@ impl Default for Config {
             early_stop: true,
             stop_share: 1.0,
         }
+    }
+}
+
+impl Config {
+    /// An evaluation `v` of `board` with the fifty-move clock taken into
+    /// account. (Outside the evaluator: its cache knows no clock.)
+    fn fade(&self, v: f32, board: &Board) -> f32 {
+        let (clock, from) = (board.halfmove_clock() as f32, self.clock_from);
+        if from < 100.0 && clock > from { v * (100.0 - clock).max(0.0) / (100.0 - from) } else { v }
     }
 }
 
@@ -810,7 +823,7 @@ impl Tree {
     fn fill_node(&mut self, idx: usize, eval: EvalOut) {
         self.leaf_evals += 1;
         let node = &mut self.nodes[idx];
-        node.value = eval.value.clamp(-1.0, 1.0);
+        node.value = self.cfg.fade(eval.value.clamp(-1.0, 1.0), &self.cold[idx].board);
         if !eval.logits.is_empty() {
             if self.legal.is_empty() {
                 self.load_legal(idx); // a cached policy came with the value
@@ -1940,6 +1953,26 @@ mod tree_rules {
         let t = run("4k3/8/8/8/8/8/3p4/3K4 w - - 0 1", cfg(100), vec![], &ev);
         let e = t.nodes[0].edges.iter().find(|e| Board::uci(e.mv) == "d1d2").unwrap();
         assert!(t.nodes[e.child as usize].terminal && e.mean == 0.0);
+    }
+
+    /// A leaf shortly before the fifty-move limit is nearly a draw, and a
+    /// pawn move, which sets the clock back, is worth its full value.
+    #[test]
+    fn values_fade_as_the_clock_runs() {
+        let ev = Fake { value: |b: &Board| if b.side_to_move() == chesscore::Color::White { 0.8 } else { -0.8 }, logit: |_: &Board, m| if Board::uci(m).starts_with("d2") { 1.0 } else { 0.0 }, lazy: false };
+        let fen = "4k3/8/8/8/8/8/3QP3/4K3 w - - 90 90";
+        let q = |t: &Tree, m: &str| t.nodes[0].edges.iter().find(|e| Board::uci(e.mv) == m).map(|e| e.mean).unwrap();
+        let t = run(fen, cfg(2000), vec![], &ev);
+        assert!((q(&t, "e2e4") - q(&t, "d2c1")).abs() < 0.1, "without the switch the clock is not seen");
+        let t = run(fen, Config { clock_from: 20.0, ..cfg(2000) }, vec![], &ev);
+        assert!(q(&t, "e2e4") > 0.7 && q(&t, "d2c1") < 0.2, "{} {}", q(&t, "e2e4"), q(&t, "d2c1"));
+        assert_eq!(t.nodes[0].value, 0.8 * 10.0 / 80.0);
+        for (n, c) in t.nodes.iter().zip(&t.cold).filter(|(n, _)| !n.terminal) {
+            let want = 0.8 * ((100 - c.board.halfmove_clock()) as f32 / 80.0).min(1.0);
+            assert!((n.value.abs() - want).abs() < 1e-6);
+        }
+        // a game that went on past the limit, switch off
+        assert_eq!(run("4k3/8/8/8/8/8/3QP3/4K3 w - - 110 90", cfg(50), vec![], &ev).nodes[0].value, 0.8);
     }
 
     fn check_solver(t: &Tree) -> (usize, usize) {

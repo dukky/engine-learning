@@ -31,6 +31,7 @@ const OPTIONS: &[(&str, &str, Kind)] = &[
     ("MCTS_CBASE", "100", With("MCTS_CGROW")),
     ("MCTS_CGROW", "0.5", Same),
     ("MCTS_CHECKBONUS", "1.5", Same),
+    ("MCTS_CLOCKFROM", "20", Same),
     ("MCTS_CONSIDERED", "8", NoEffect),
     ("MCTS_CONVERT", "0", Outside("endgame conversion, before the search")),
     ("MCTS_CPUCT", "2.5", Same),
