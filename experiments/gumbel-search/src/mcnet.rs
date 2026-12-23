@@ -713,10 +713,75 @@ pub enum ValueNet {
     Mc(McNet),
     Own(own_net::OwnNet),
     Own512(own_net_512::OwnNet),
+    /// Experiment (question 34): `search:NODES:SCALE:BINARY`, a UCI engine's search score of the leaf.
+    Search(std::sync::Mutex<UciValue>),
+}
+
+/// The score of a short search by a UCI engine (Rustduck), as tanh(cp / scale) for the side to move.
+/// Its memory (1 MB hash, move histories) is kept from leaf to leaf: clearing it takes longer than the search.
+pub struct UciValue {
+    child: std::process::Child,
+    out: std::io::BufReader<std::process::ChildStdout>,
+    nodes: u32,
+    scale: f32,
+}
+
+impl UciValue {
+    fn start(spec: &str) -> Result<UciValue, String> {
+        let mut w = spec.splitn(3, ':');
+        let (Some(nodes), Some(scale), Some(bin)) = (w.next(), w.next(), w.next()) else { return Err(format!("{spec}: want NODES:SCALE:BINARY")) };
+        let mut child = std::process::Command::new(bin)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{bin}: {e}"))?;
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut v = UciValue { child, out, nodes: nodes.parse().map_err(|_| "nodes")?, scale: scale.parse().map_err(|_| "scale")? };
+        v.send("uci\nsetoption name Hash value 1\nisready\n");
+        v.until("readyok");
+        Ok(v)
+    }
+
+    fn send(&mut self, s: &str) {
+        std::io::Write::write_all(self.child.stdin.as_mut().unwrap(), s.as_bytes()).expect("the value engine is gone");
+    }
+
+    /// Reads up to the line that starts with `end`; the last exact score before it, in centipawns.
+    fn until(&mut self, end: &str) -> Option<f32> {
+        let (mut line, mut cp) = (String::new(), None);
+        loop {
+            line.clear();
+            assert!(std::io::BufRead::read_line(&mut self.out, &mut line).expect("the value engine is gone") > 0, "the value engine stopped");
+            if line.starts_with(end) {
+                return cp;
+            }
+            let mut w = line.split_whitespace().skip_while(|&x| x != "score").skip(1);
+            if let (Some(kind), Some(x), false) = (w.next(), w.next().and_then(|x| x.parse::<f32>().ok()), line.contains("bound")) {
+                cp = Some(if kind == "mate" { 1e5f32.copysign(if x > 0.0 { 1.0 } else { -1.0 }) } else { x });
+            }
+        }
+    }
+
+    fn value(&mut self, fen: &str) -> f32 {
+        let go = format!("position fen {fen}\ngo nodes {}\n", self.nodes);
+        self.send(&go);
+        let cp = self.until("bestmove").unwrap_or_else(|| panic!("no score for {fen}"));
+        (cp / self.scale).tanh().clamp(-0.999, 0.999)
+    }
+}
+
+impl Drop for UciValue {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 impl ValueNet {
     pub fn load(path: &str) -> Result<ValueNet, String> {
+        if let Some(spec) = path.strip_prefix("search:") {
+            return UciValue::start(spec).map(|v| ValueNet::Search(std::sync::Mutex::new(v)));
+        }
         let mut head = Vec::new();
         let f = fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
         std::io::Read::read_to_end(&mut std::io::Read::take(f, 5), &mut head).map_err(|e| format!("{path}: {e}"))?;
@@ -741,6 +806,7 @@ impl ValueNet {
             ValueNet::Mc(n) => n.wdl(board),
             ValueNet::Own(n) => no_draws(n.value(board.core())),
             ValueNet::Own512(n) => no_draws(n.value(board.core())),
+            ValueNet::Search(v) => no_draws(v.lock().unwrap().value(&board.to_fen())),
         }
     }
 }
