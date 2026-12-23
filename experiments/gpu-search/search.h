@@ -232,7 +232,7 @@ INL void search_init(LP L, const TH Pos& root, u32 node_limit, int max_depth, u3
     L->ply = 0; L->ret = 0; L->phase = 0; L->D = 1; L->aborted = 0; L->finished = 0; L->evalres = 0; L->fused = 0;
     L->nodes = 0; L->node_limit = node_limit; L->max_depth = max_depth; L->pv_move = 0; L->rq.type = 0;
     L->F[0].alpha = -S_INF; L->F[0].beta = S_INF; L->F[0].dep = 1;
-#if NETW > 0
+#if NETW > 0 && !defined(GPU_CUDA)  // on an NVIDIA card a warp does it: request type 4
     net_refresh(A, W, root);
 #endif
 }

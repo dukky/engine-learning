@@ -41,6 +41,12 @@ __global__ void step_k(LaneMem* all, const Pos* items, const GameKeys* games, Se
                     games + i);
         L->item = (int)i;
         L->state = 1;
+#if NETW > 0
+        // the root accumulator is a warp's work: ask for it and start searching next round
+        L->rq.type = 4;
+        list[atomicAdd(&ctr[2], 1u)] = gid;
+        return;
+#endif
     }
     if (search_step(L, prm.slice, W, acc, gid, 0u, true, (prm.feat & F_KEEP) ? games_tt : nullptr)) {
         out[L->item] = L->res;
@@ -58,16 +64,39 @@ __global__ void prepare_k(u32* ctr) {
 }
 
 #if NETW > 0
+// The sum of a warp's 32 values, in every thread of the warp.
+__device__ inline int warp_sum(int s, u32 lane) {
+#ifdef GPU_EMU
+    static int total = 0;  // the stand-in runs the threads of a warp one after another, lane 31 last
+    total += s;
+    if (lane != 31) return 0;
+    int all = total;
+    total = 0;
+    return all;
+#else
+    for (int off = 16; off; off >>= 1) s += __shfl_xor_sync(0xffffffffu, s, off);
+    return s;
+#endif
+}
+// One warp per request.
 __global__ void eval_k(LaneMem* all, const u32* ctr, const short* W, short* acc, const u32* list) {
-    u32 i = blockIdx.x * blockDim.x + threadIdx.x;
+    u32 g = blockIdx.x * blockDim.x + threadIdx.x;
+    u32 i = g / 32, lane = g % 32;
     if (i >= ctr[3]) return;
     LaneMem* L = all + list[i];
     NetReq rq = L->rq;
     short* par = acc + (size_t)list[i] * NET_ACC_STRIDE + rq.ply * 2 * NETW;
     int s = 0;
-    if (rq.type == 1) acc_apply_range(par, par + 2 * NETW, W, rq.lo, rq.hi, rq.n, 0u, 1u);
-    else if (rq.type == 3) s = acc_apply_dot_range(par, par + 2 * NETW, W, rq.lo, rq.hi, rq.n, (int)rq.stm, 0u, 1u);
-    else s = net_dot_range(par, (int)rq.stm, W, 0u, 1u);
+    if (rq.type == 4) {
+        for (u32 c = lane; c < NETW / 8; c += 32) net_refresh8(acc + (size_t)list[i] * NET_ACC_STRIDE, W, L->root, c);
+        warp_sum(0, lane);  // all of the warp's stores before the request is marked served
+        if (lane == 31) L->rq.type = 0;
+        return;
+    }
+    for (u32 c = lane; c < NETW / 8; c += 32)
+        s += net_chunk8(par, par + 2 * NETW, W, rq.type, rq.lo, rq.hi, rq.n, (int)rq.stm, c);
+    s = warp_sum(s, lane);
+    if (lane != 31) return;
     if (rq.type != 1) L->evalres = net_term(s, (int)rq.stm, W);
     L->rq.type = 0;
 }
@@ -133,7 +162,7 @@ struct Batch {
                 LAUNCH(step_k, live, lanes, items, games, out, ctr, prm, w, acc, list, tt, keep);
                 LAUNCH(prepare_k, 1, ctr);
 #if NETW > 0
-                LAUNCH(eval_k, live, lanes, ctr, w, acc, list);
+                LAUNCH(eval_k, live * 32, lanes, ctr, w, acc, list);
 #endif
             }
             gpu_sync();

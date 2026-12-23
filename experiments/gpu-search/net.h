@@ -137,6 +137,62 @@ INL int net_vec_range(device short* par, device short* chi, const device short* 
     return s.x + s.y + s.z + s.w;
 }
 #endif
+#ifdef GPU_CUDA
+// Eight accumulator values (chunk c, both perspectives) with 16-byte loads and stores. A warp serves one
+// request, thread j taking chunks j, j + 32, ...: its 32 loads of a row are then 512 contiguous bytes, where
+// a thread per request with 16-bit loads touched 32 unrelated places (32 bytes moved for each 2 used).
+INL void net_refresh8(short* acc, const short* W, const Pos& p, u32 c) {  // chunk c of the root accumulator
+    u32 h = c * 8;
+    for (int pr = 0; pr < 2; pr++) {
+        int4 v = *(const int4*)(W + NET_B1 + h);
+        int e[8] = {(short)v.x, v.x >> 16, (short)v.y, v.y >> 16, (short)v.z, v.z >> 16, (short)v.w, v.w >> 16};
+        for (int col = 0; col < 2; col++)
+            for (int pt = 0; pt < 6; pt++) {
+                u64 b = p.bb[pt] & p.col[col];
+                while (b) {
+                    int sq = CTZ(b); b &= b - 1;
+                    int4 r = *(const int4*)(W + NET_W1 + feat_idx(pr, pt, col, sq) * NETW + h);
+                    e[0] += (short)r.x; e[1] += r.x >> 16; e[2] += (short)r.y; e[3] += r.y >> 16;
+                    e[4] += (short)r.z; e[5] += r.z >> 16; e[6] += (short)r.w; e[7] += r.w >> 16;
+                }
+            }
+        int4 out;
+        out.x = (int)((e[0] & 0xFFFF) | ((u32)e[1] << 16)); out.y = (int)((e[2] & 0xFFFF) | ((u32)e[3] << 16));
+        out.z = (int)((e[4] & 0xFFFF) | ((u32)e[5] << 16)); out.w = (int)((e[6] & 0xFFFF) | ((u32)e[7] << 16));
+        *(int4*)(acc + pr * NETW + h) = out;
+    }
+}
+INL int net_chunk8(short* par, short* chi, const short* W, u32 type, u32 lo, u32 hi, u32 n, int stm, u32 c) {
+    u32 h = c * 8;
+    int s = 0;
+    for (int p = 0; p < 2; p++) {
+        int4 v = *(const int4*)(par + p * NETW + h);
+        int e[8] = {(short)v.x, v.x >> 16, (short)v.y, v.y >> 16, (short)v.z, v.z >> 16, (short)v.w, v.w >> 16};
+        if (type != 2) {
+            for (u32 i = 0; i < n; i++) {
+                u32 d = i == 0 ? (lo & 0xFFFF) : i == 1 ? (lo >> 16) : i == 2 ? (hi & 0xFFFF) : (hi >> 16);
+                int4 r = *(const int4*)(W + NET_W1 + feat_idx(p, (d >> 6) & 7, (d >> 9) & 1, d & 63) * NETW + h);
+                int sg = (d >> 10) & 1 ? 1 : -1;
+                e[0] += sg * (short)r.x; e[1] += sg * (r.x >> 16); e[2] += sg * (short)r.y; e[3] += sg * (r.y >> 16);
+                e[4] += sg * (short)r.z; e[5] += sg * (r.z >> 16); e[6] += sg * (short)r.w; e[7] += sg * (r.w >> 16);
+            }
+            int4 out;
+            out.x = (int)((e[0] & 0xFFFF) | ((u32)e[1] << 16)); out.y = (int)((e[2] & 0xFFFF) | ((u32)e[3] << 16));
+            out.z = (int)((e[4] & 0xFFFF) | ((u32)e[5] << 16)); out.w = (int)((e[6] & 0xFFFF) | ((u32)e[7] << 16));
+            *(int4*)(chi + p * NETW + h) = out;
+        }
+        if (type != 1) {
+            int4 w = *(const int4*)(W + NET_OUT(stm) + (p == (stm & 1) ? 0 : NETW) + h);
+            int k[8] = {(short)w.x, w.x >> 16, (short)w.y, w.y >> 16, (short)w.z, w.z >> 16, (short)w.w, w.w >> 16};
+            for (int j = 0; j < 8; j++) {
+                int a = e[j] < 0 ? 0 : e[j] > 255 ? 255 : e[j];
+                s += NET_ACT(a, k[j]);
+            }
+        }
+    }
+    return s;
+}
+#endif
 template <class AP, class WP>
 INL void net_refresh(AP acc, WP W, const TH Pos& p) {  // full recompute (lane-serial)
     for (int pr = 0; pr < 2; pr++)

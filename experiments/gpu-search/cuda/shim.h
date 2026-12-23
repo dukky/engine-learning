@@ -7,6 +7,7 @@
 #define __host__
 #define __device__
 #define __global__
+struct int4 { int x, y, z, w; };
 struct Dim3 { unsigned x = 0, y = 0, z = 0; };
 static Dim3 blockIdx, threadIdx, blockDim;
 static inline unsigned atomicAdd(unsigned* p, unsigned v) { unsigned old = *p; *p += v; return old; }
