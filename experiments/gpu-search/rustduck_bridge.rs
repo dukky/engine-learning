@@ -1,0 +1,216 @@
+// Built beside the pinned Rustduck sources by build_rustduck.sh.
+use super::*;
+use std::ffi::{c_char, CStr};
+use std::sync::{Arc, OnceLock};
+
+fn net() -> Arc<nnue::Network> {
+    static NET: OnceLock<Arc<nnue::Network>> = OnceLock::new();
+    NET.get_or_init(|| Arc::new(nnue::Network::embedded()))
+        .clone()
+}
+
+unsafe fn set_fen(board: &mut Board, ptr: *const c_char) {
+    // The experiment passes a live, NUL-terminated ASCII FEN for this call.
+    board.set_fen(CStr::from_ptr(ptr).to_str().expect("valid FEN bytes"));
+}
+
+fn unpack(m: u16) -> Move {
+    let flag = m >> 12;
+    let promotion = (flag >= 8).then(|| match flag & 3 {
+        0 => PieceType::Knight,
+        1 => PieceType::Bishop,
+        2 => PieceType::Rook,
+        _ => PieceType::Queen,
+    });
+    Move::new(
+        (m & 63) as u8,
+        ((m >> 6) & 63) as u8,
+        promotion,
+        flag == 5,
+        flag == 2 || flag == 3,
+    )
+}
+
+fn pack(board: &Board, mv: Move) -> u16 {
+    let from = mv.from();
+    let to = mv.to();
+    let capture = board.squares[to as usize].is_some();
+    let flag = if let Some(kind) = mv.promotion() {
+        let offset = match kind {
+            PieceType::Knight => 0,
+            PieceType::Bishop => 1,
+            PieceType::Rook => 2,
+            PieceType::Queen => 3,
+            _ => unreachable!("illegal promotion"),
+        };
+        (if capture { 12 } else { 8 }) + offset
+    } else if mv.is_castle() {
+        if to > from {
+            2
+        } else {
+            3
+        }
+    } else if mv.is_en_passant() {
+        5
+    } else if capture {
+        4
+    } else if board.squares[from as usize].is_some_and(|p| p.kind == PieceType::Pawn)
+        && from.abs_diff(to) == 16
+    {
+        1
+    } else {
+        0
+    };
+    u16::from(from) | (u16::from(to) << 6) | (flag << 12)
+}
+
+pub struct Eval {
+    board: Board,
+    undo: Vec<(Move, Undo)>,
+}
+
+#[no_mangle]
+pub extern "C" fn rd_eval_new() -> *mut Eval {
+    let mut board = Board::new();
+    board.attach_nnue(Some(net()));
+    Box::into_raw(Box::new(Eval {
+        board,
+        undo: Vec::with_capacity(MAX_PLY),
+    }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rd_eval_free(ctx: *mut Eval) {
+    drop(Box::from_raw(ctx));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rd_eval_reset(ctx: *mut Eval, fen: *const c_char) {
+    let ctx = &mut *ctx;
+    assert!(
+        ctx.undo.is_empty(),
+        "prototype left moves on the evaluator stack"
+    );
+    set_fen(&mut ctx.board, fen);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rd_eval_push(ctx: *mut Eval, bits: u16) {
+    let ctx = &mut *ctx;
+    let mv = unpack(bits);
+    let undo = ctx.board.make_move(mv);
+    ctx.undo.push((mv, undo));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rd_eval_pop(ctx: *mut Eval) {
+    let ctx = &mut *ctx;
+    let (mv, undo) = ctx.undo.pop().expect("prototype evaluator stack underflow");
+    ctx.board.undo_move(mv, undo);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rd_eval_score(ctx: *const Eval) -> i32 {
+    eval_for_side(&(*ctx).board)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rd_eval_check(ctx: *const Eval, fen: *const c_char) -> i32 {
+    let live = &(*ctx).board;
+    let mut fresh = Board::new();
+    set_fen(&mut fresh, fen);
+    if live.squares != fresh.squares
+        || live.side_to_move != fresh.side_to_move
+        || live.castling != fresh.castling
+        || live.en_passant != fresh.en_passant
+        || live.halfmove_clock != fresh.halfmove_clock
+    {
+        return 0;
+    }
+    fresh.attach_nnue(Some(net()));
+    i32::from(eval_for_side(live) == eval_for_side(&fresh))
+}
+
+pub struct Full {
+    board: Board,
+    engine: EngineState,
+}
+
+#[repr(C)]
+pub struct ResultRow {
+    mv: u32,
+    score: i32,
+    nodes: u32,
+    depth: i32,
+}
+
+#[no_mangle]
+pub extern "C" fn rd_full_new(hash_mb: u32) -> *mut Full {
+    let mut engine = EngineState::new();
+    if hash_mb != engine.hash_mb as u32 {
+        engine.set_hash(hash_mb as usize);
+    }
+    Box::into_raw(Box::new(Full {
+        board: Board::new(),
+        engine,
+    }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rd_full_free(ctx: *mut Full) {
+    drop(Box::from_raw(ctx));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rd_full_reset(ctx: *mut Full, fen: *const c_char) {
+    let ctx = &mut *ctx;
+    ctx.engine.clear_for_new_game();
+    set_fen(&mut ctx.board, fen);
+    ctx.engine
+        .position_history
+        .push(board_hash(&ctx.board, &ctx.engine.zobrist));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rd_full_play(ctx: *mut Full, bits: u16) {
+    let ctx = &mut *ctx;
+    ctx.board.make_move(unpack(bits));
+    ctx.engine
+        .position_history
+        .push(board_hash(&ctx.board, &ctx.engine.zobrist));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rd_full_go(ctx: *mut Full, nodes: u32, depth: i32) -> ResultRow {
+    let ctx = &mut *ctx;
+    ctx.engine.last_search_nodes = 0;
+    search::LAST_SEARCH_DEPTH.with(|d| d.set(0));
+    let quiet = search::QUIET_SEARCH.with(|q| q.replace(true));
+    let best = search::handle_go(
+        &format!("go nodes {nodes} depth {depth}"),
+        &mut ctx.board,
+        &mut ctx.engine,
+    );
+    search::QUIET_SEARCH.with(|q| q.set(quiet));
+    let depth = search::LAST_SEARCH_DEPTH.with(|d| d.get());
+    let score = if depth > 0 {
+        search::LAST_SEARCH_SCORE.with(|s| s.get())
+    } else if best.is_none() && ctx.board.is_in_check(ctx.board.side_to_move) {
+        -MATE_SCORE
+    } else {
+        0
+    };
+    let mv = best
+        .map(|text| {
+            let native =
+                parse_uci_move(&mut ctx.board, &text).expect("Rustduck returned a legal move");
+            u32::from(pack(&ctx.board, native))
+        })
+        .unwrap_or(0);
+    ResultRow {
+        mv,
+        score,
+        nodes: ctx.engine.last_search_nodes as u32,
+        depth,
+    }
+}

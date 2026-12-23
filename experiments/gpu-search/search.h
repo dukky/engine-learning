@@ -39,7 +39,9 @@ INL int eval_stm(const TH Pos& p) {
 #define S_MATE 30000
 
 struct Frame { int alpha, beta, best, dep, base, n, idx, legal; u16 cur, bestmv, killer; u8 qs, chk; };
+#ifdef __METAL_VERSION__
 struct SearchResult { u32 move; int score; u32 nodes; int depth; };
+#endif
 
 INL int mvv_lva(const TH Pos& p, u16 m) {
     int fl = MV_FL(m), v = 0;
@@ -129,13 +131,23 @@ INL void net_service(NetReq& rq, int& evalres, WP W, AP A, u32, u32) {
 }
 #endif
 
+#ifdef __METAL_VERSION__
+#define SEARCH_STATIC(p) eval_stm(p)
+#else
+#define SEARCH_STATIC(p) (evaluator ? evaluator->score() : eval_stm(p))
+#endif
+
 // Runs up to `slice` more nodes; returns true when the search is finished (result in L->res).
 // Iterative deepening to a node budget. Plain alpha-beta, check extension,
 // MVV-LVA + one killer, quiescence on captures. No transposition table.
 // On the GPU all 32 lanes of a SIMD group stay in the loop together (for the cooperative net
 // service); `alive` is false for padding lanes that only help.
 template <class LP, class WP, class AP>
-INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool alive) {
+INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool alive
+#ifndef __METAL_VERSION__
+                     , CpuEval* evaluator = nullptr
+#endif
+) {
     bool active = alive && !L->finished;
     int ply = 0, ret = 0, phase = 0, D = 0, evalres = 0, fused = 0;
     u32 nodes = 0, node_limit = 0;
@@ -163,7 +175,7 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                         for (int k = 2; k <= cur.hm && k <= ply; k += 2)
                             if (L->st[ply - k].key == cur.key) { ret = 0; done = true; break; }
                     }
-                    if (!done && ply >= S_MAXPLY) { ret = eval_stm(cur); done = true; }
+                    if (!done && ply >= S_MAXPLY) { ret = SEARCH_STATIC(cur); done = true; }
                     if (!done) {
                         bool chk = in_check(cur);
                         L->F[ply].chk = chk;
@@ -181,7 +193,7 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                     } else phase = 2;
                 }
             } else if (phase == 5) {  // stand pat
-                int stand = eval_stm(cur);
+                int stand = SEARCH_STATIC(cur);
 #if NETW > 0
                 stand += evalres;
 #endif
@@ -193,7 +205,7 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
             } else if (phase == 6) {  // generate and score moves
                 int b = ply == 0 ? 0 : L->F[ply - 1].base + L->F[ply - 1].n;
                 L->F[ply].base = b;
-                if (b + 256 > S_MVCAP) { ret = eval_stm(cur); phase = 2; }
+                if (b + 256 > S_MVCAP) { ret = SEARCH_STATIC(cur); phase = 2; }
                 else {
                     int cnt = gen_moves(cur, L->mv + b, L->F[ply].qs && !L->F[ply].chk);
                     L->F[ply].n = cnt; L->F[ply].idx = 0;
@@ -233,6 +245,9 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                             fused = L->F[ply].dep - 1 <= 0;  // the child will stand-pat: evaluate it in the same pass
                             rq.type = fused ? 3 : 1; rq.ply = ply; rq.stm = child.stm; move_deltas(cur, m, rq.lo, rq.hi, rq.n);
 #endif
+#ifndef __METAL_VERSION__
+                            if (evaluator) evaluator->push(m, child);
+#endif
                             L->st[ply] = cur; cur = child;
                             ply++; phase = 0;
                         }
@@ -249,7 +264,13 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                             phase = 0;
                         }
                     }
-                } else { ply--; cur = L->st[ply]; ret = -ret; phase = 3; }
+                } else {
+                    ply--; cur = L->st[ply];
+#ifndef __METAL_VERSION__
+                    if (evaluator) evaluator->pop(cur);
+#endif
+                    ret = -ret; phase = 3;
+                }
             } else {
                 if (aborted) { ret = 0; phase = 2; }
                 else {
@@ -282,16 +303,18 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
     }
     return L->finished != 0;
 }
+#undef SEARCH_STATIC
 #ifndef __METAL_VERSION__
 #include <vector>
 // CPU reference / baseline: one lane run to completion (weights/accumulators thread-local).
-INL SearchResult search_run(const Pos& root, u32 node_limit, int max_depth, const short* W) {
-    static thread_local LaneMem* L = nullptr;
-    static thread_local short* A = nullptr;
-    if (!L) { L = (LaneMem*)calloc(1, sizeof(LaneMem)); A = (short*)calloc(NETW > 0 ? NET_ACC_STRIDE : 1, sizeof(short)); }
-    search_init(L, root, node_limit, max_depth, W, A);
-    while (!search_step(L, 1u << 30, W, A, 0u, 0u, true)) {}
-    return L->res;
+INL SearchResult search_run(const Pos& root, u32 node_limit, int max_depth, const short* W,
+                            CpuEval* evaluator = nullptr) {
+    static thread_local LaneMem lane{};
+    static thread_local std::vector<short> accum(NET_ACC_STRIDE);
+    if (evaluator) evaluator->reset(root);
+    search_init(&lane, root, node_limit, max_depth, W, accum.data());
+    while (!search_step(&lane, 1u << 30, W, accum.data(), 0u, 0u, true, evaluator)) {}
+    return lane.res;
 }
 #endif
 #endif

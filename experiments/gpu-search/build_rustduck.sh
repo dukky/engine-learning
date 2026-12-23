@@ -1,0 +1,25 @@
+#!/bin/bash
+# Build the CPU evaluator and full-search adapter from a committed Rustduck ref.
+set -euo pipefail
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    echo "usage: $0 /path/to/rustduck [ref]" >&2
+    exit 2
+fi
+repo=$(cd "$1" && pwd)
+ref=$(git -C "$repo" rev-parse --verify "${2:-HEAD}^{commit}")
+cd "$(dirname "$0")"
+dest=$(pwd)/bin
+mkdir -p "$dest"
+scratch="$dest/.rustduck-build/$ref"
+mkdir -p "$scratch"
+git -C "$repo" archive "$ref" Cargo.toml src net/nnue.bin | tar -x -C "$scratch"
+cp rustduck_bridge.rs "$scratch/src/experiment_bridge.rs"
+# Disable the implicit binary target in this snapshot. The library reuses its source.
+awk '{print} /^\[package\]$/ {print "autobins = false"}' "$scratch/Cargo.toml" > "$scratch/bridge-Cargo.toml"
+mv "$scratch/bridge-Cargo.toml" "$scratch/Cargo.toml"
+printf '\nmod experiment_bridge;\n' >> "$scratch/src/main.rs"
+printf '\n[lib]\npath = "src/main.rs"\ncrate-type = ["cdylib"]\n' >> "$scratch/Cargo.toml"
+RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-A dead_code" cargo build --release --lib --offline -j 1 --manifest-path "$scratch/Cargo.toml"
+cp "$scratch/target/release/librustduck.dylib" "$dest/librustduck_bridge.dylib"
+printf '%s\n' "$ref" > "$dest/rustduck_bridge.ref"
+printf 'Rustduck %s -> %s/librustduck_bridge.dylib\n' "$ref" "$dest"

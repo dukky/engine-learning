@@ -1,7 +1,11 @@
 // CPU vs GPU alpha-beta on random positions and fixed-node self-play.
 // usage: search [--n N] [--nodes L] [--cpu T]... [--gpu] [--chunk N] [--tg N] [--seed S] [--show]
 #include <algorithm>
+#include <exception>
+#include <memory>
+#include <mutex>
 #include "common.h"
+#include "rustduck_cpu.h"
 #include "search.h"
 
 #include "gpu_batch.h"
@@ -63,36 +67,130 @@ static bool game_rule_checks() {
     return repetition_key(p) == (p.key ^ zob_ep(p.ep));  // pinned pawn cannot capture en passant
 }
 
+enum class CpuMode { Plain, RustduckEval, RustduckFull };
+
+static const char* mode_name(CpuMode mode) {
+    if (mode == CpuMode::RustduckEval) return "rustduck-eval";
+    if (mode == CpuMode::RustduckFull) return "rustduck-full";
+    return "plain";
+}
+
+class CpuSearch {
+    const short* weights;
+    std::unique_ptr<CpuEval> evaluator;
+    std::unique_ptr<FullRustduck> full;
+public:
+    CpuSearch(CpuMode mode, const RustduckApi* api, const short* weights, u32 hash, bool verify)
+        : weights(weights) {
+        if (mode == CpuMode::RustduckEval) evaluator = std::make_unique<CpuEval>(*api, verify);
+        if (mode == CpuMode::RustduckFull) full = std::make_unique<FullRustduck>(*api, hash);
+    }
+    void reset(const Pos& p) { if (full) full->reset(p); }
+    void play(u16 move) { if (full) full->play(move); }
+    SearchResult go(const Pos& p, u32 nodes, int depth) {
+        if (full) return full->go(nodes, depth);
+        return search_run(p, nodes, depth, weights, evaluator.get());
+    }
+};
+
 template <class Work>
 static void parallel_items(size_t count, int threads, Work work) {
     if (threads == 1) {
-        for (size_t i = 0; i < count; ++i) work(i);
+        for (size_t i = 0; i < count; ++i) work(i, 0);
         return;
     }
     std::atomic<size_t> next{0};
     std::vector<std::thread> pool;
-    for (int t = 0; t < threads; ++t) pool.emplace_back([&] {
-        for (;;) {
-            size_t i = next.fetch_add(1, std::memory_order_relaxed);
-            if (i >= count) break;
-            work(i);
+    std::mutex error_mutex;
+    std::exception_ptr error;
+    for (int t = 0; t < threads; ++t) pool.emplace_back([&, t] {
+        try {
+            for (;;) {
+                size_t i = next.fetch_add(1, std::memory_order_relaxed);
+                if (i >= count) break;
+                work(i, t);
+            }
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(error_mutex);
+            if (!error) error = std::current_exception();
+            next.store(count, std::memory_order_relaxed);
         }
     });
     for (auto& thread : pool) thread.join();
+    if (error) std::rethrow_exception(error);
+}
+
+static std::vector<std::unique_ptr<CpuSearch>> cpu_workers(
+    int threads, CpuMode mode, const RustduckApi* api, const short* weights, u32 hash, bool verify) {
+    std::vector<std::unique_ptr<CpuSearch>> workers;
+    for (int t = 0; t < threads; ++t)
+        workers.push_back(std::make_unique<CpuSearch>(mode, api, weights, hash, verify));
+    return workers;
 }
 
 static std::vector<Game> cpu_games(const std::vector<Pos>& starts, int threads, int max_plies,
-                                   u32 nodes, int max_depth, const short* weights) {
+                                   u32 nodes, int max_depth, const short* weights, CpuMode mode,
+                                   const RustduckApi* api, u32 hash, bool verify, bool paired,
+                                   CpuMode opponent) {
     auto games = make_games(starts);
-    parallel_items(games.size(), threads, [&](size_t i) {
+    auto workers = cpu_workers(threads, mode, api, weights, hash, verify);
+    auto opponents = paired ? cpu_workers(threads, opponent, api, weights, hash, false)
+                            : std::vector<std::unique_ptr<CpuSearch>>{};
+    parallel_items(games.size(), threads, [&](size_t i, int t) {
         auto& game = games[i];
+        auto& backend = *workers[t];
+        backend.reset(game.pos);
         for (;;) {
             game.prepare(max_plies);
             if (game.outcome != Playing) break;
-            game.play(search_run(game.pos, nodes, max_depth, weights));
+            auto& to_move = paired && game.pos.stm != (i & 1) ? *opponents[t] : backend;
+            SearchResult result = to_move.go(game.pos, nodes, max_depth);
+            game.play(result);
+            if (game.outcome == Illegal) break;
+            backend.play((u16)result.move);
         }
     });
     return games;
+}
+
+static void report_pairing(const std::vector<Game>& games, CpuMode mode, CpuMode opponent) {
+    int wins = 0, losses = 0, draws = 0, skipped = 0;
+    for (size_t i = 0; i < games.size(); i += 2) {
+        // Only colour pairs with two completed games contribute to the score.
+        auto a = games[i].outcome, b = games[i + 1].outcome;
+        if (a < WhiteWin || a > DeadMaterial || b < WhiteWin || b > DeadMaterial) {
+            ++skipped;
+            continue;
+        }
+        wins += (a == WhiteWin) + (b == BlackWin);
+        losses += (a == BlackWin) + (b == WhiteWin);
+        draws += (a >= Stalemate) + (b >= Stalemate);
+    }
+    printf("%s vs %s: %d wins, %d draws, %d losses in completed colour pairs; %d unfinished pairs\n",
+           mode_name(mode), mode_name(opponent), wins, draws, losses, skipped);
+}
+
+static void check_rustduck_eval(const RustduckApi& api) {
+    CpuEval evaluation(api, true);
+    struct Fixture { const char* fen; u16 move; };
+    const Fixture fixtures[] = {
+        {"r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", mk(4, 6, 2)},
+        {"r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1", mk(60, 58, 3)},
+        {"4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", mk(36, 43, 5)},
+        {"4k2r/6P1/8/8/8/8/8/4K3 w - - 0 1", mk(54, 63, 12)},
+        {"4k3/P7/8/8/8/8/8/4K3 w - - 0 1", mk(48, 56, 11)},
+        {"4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", mk(12, 28, 1)},
+    };
+    for (auto fixture : fixtures) {
+        Pos root, child;
+        pos_from_fen(fixture.fen, root);
+        evaluation.reset(root);
+        evaluation.check(root);
+        make_move(root, fixture.move, child);
+        evaluation.push(fixture.move, child);
+        evaluation.pop(root);
+    }
+    puts("Rustduck incremental eval matched fresh eval on special-move make/undo fixtures");
 }
 
 static std::vector<Game> metal_games(const std::vector<Pos>& starts, GpuBatch& batch, int max_plies,
@@ -121,20 +219,37 @@ int main(int argc, char** argv) {
     @autoreleasepool {
         try {
             int n = 512, tg = 32, lanes = 8192, maxd = 40, nodes = 1000, slice = 8;
-            int max_plies = 250;
+            int max_plies = 250, hash_mb = 16;
+            std::string bridge_path;
+            std::vector<Pos> explicit_positions;
             double target = 18;
             std::vector<int> cpus;
-            bool gpu = false, selfplay = false, check = false;
+            bool gpu = false, selfplay = false, check = false, show = false;
+            bool rd_eval = false, rd_full = false, verify_eval = false, paired = false, plain = false;
+            CpuMode opponent = CpuMode::Plain;
             for (int i = 1; i < argc; ++i) {
                 std::string a = argv[i];
                 if (a == "--gpu") gpu = true;
                 else if (a == "--selfplay") selfplay = true;
                 else if (a == "--check") check = true;
-                else if (a == "--show") continue;  // accepted for older benchmark invocations
+                else if (a == "--show") show = true;
+                else if (a == "--rustduck-eval") rd_eval = true;
+                else if (a == "--rustduck-full") rd_full = true;
+                else if (a == "--verify-eval") verify_eval = true;
+                else if (a == "--paired") paired = true;
+                else if (a == "--plain") plain = true;
+                else if (a == "--against-eval") opponent = CpuMode::RustduckEval;
                 else {
                     if (i + 1 >= argc) throw std::runtime_error("missing value for " + a);
                     const char* value = argv[++i];
-                    if (a == "--target") {
+                    if (a == "--bridge") bridge_path = value;
+                    else if (a == "--fen") {
+                        Pos position;
+                        if (!pos_from_fen(value, position) || POPC(position.bb[KING] & position.col[0]) != 1 ||
+                            POPC(position.bb[KING] & position.col[1]) != 1)
+                            throw std::runtime_error("--fen requires a position with both kings");
+                        explicit_positions.push_back(position);
+                    } else if (a == "--target") {
                         target = std::stod(value);
                         if (!(target > 0 && target <= 1000)) throw std::runtime_error("invalid --target");
                     } else if (a == "--seed") rng_s ^= (u64)std::stoull(value) * 0x9E3779B97F4A7C15ull;
@@ -149,11 +264,26 @@ int main(int argc, char** argv) {
                         else if (a == "--slice") { slice = number; target = 0; }
                         else if (a == "--maxd") maxd = number;
                         else if (a == "--plies") max_plies = number;
+                        else if (a == "--hash") hash_mb = number;
                         else throw std::runtime_error("unknown option " + a);
                     }
                 }
             }
-            if (cpus.empty() && !gpu) cpus.push_back(1);
+            bool use_rustduck = rd_eval || rd_full;
+            if (paired && (!selfplay || !use_rustduck || gpu))
+                throw std::runtime_error("--paired needs --selfplay and a Rustduck CPU mode");
+            if (opponent == CpuMode::RustduckEval && (!paired || !rd_full || rd_eval || plain))
+                throw std::runtime_error("--against-eval needs a paired match with --rustduck-full only");
+            if (paired && plain) throw std::runtime_error("--plain is implicit as the default paired opponent");
+            if (verify_eval && !rd_eval) throw std::runtime_error("--verify-eval needs --rustduck-eval");
+            if (hash_mb > 2048) throw std::runtime_error("--hash must be at most 2048 MB");
+            if (NETW > 0 && use_rustduck) throw std::runtime_error("use search_w0 for the real Rustduck net");
+            if (cpus.empty() && (!gpu || use_rustduck)) cpus.push_back(1);
+            std::unique_ptr<RustduckApi> api;
+            if (use_rustduck) {
+                if (bridge_path.empty()) bridge_path = src_dir() + "/bin/librustduck_bridge.dylib";
+                api = std::make_unique<RustduckApi>(bridge_path.c_str());
+            }
 #if NETW > 0
             auto weights = make_weights();
 #else
@@ -195,31 +325,61 @@ int main(int argc, char** argv) {
                     terminal.move || stale.score || stale.move || abs(escape.score) >= S_MATE - S_MAXPLY)
                     throw std::runtime_error("alpha-beta mate, stalemate or quiet evasion check failed");
                 puts("game rules and alpha-beta boundary fixtures passed");
-            } else pos = make_positions(n);
+                if (rd_eval) check_rustduck_eval(*api);
+            } else if (!explicit_positions.empty()) pos = std::move(explicit_positions);
+            else pos = make_positions(n);
+            if (paired) {
+                std::vector<Pos> both;
+                for (const auto& p : pos) { both.push_back(p); both.push_back(p); }
+                pos = std::move(both);
+            }
             if (getenv("SAME")) for (auto& x : pos) x = pos.front();
             printf("%zu %s, %d nodes per search\n", pos.size(), selfplay ? "game starts" : "positions", nodes);
 
             std::vector<SearchResult> ref;
             std::vector<Game> game_ref;
             bool ok = true;
-            for (int threads : cpus) {
+            std::vector<CpuMode> modes;
+            if (!use_rustduck || gpu || plain) modes.push_back(CpuMode::Plain);
+            if (rd_eval) modes.push_back(CpuMode::RustduckEval);
+            if (rd_full) modes.push_back(CpuMode::RustduckFull);
+            for (CpuMode mode : modes) for (int threads : cpus) {
                 double start = now_s();
+                std::string name = mode == CpuMode::Plain ? "cpu" : mode_name(mode);
+                name += " x" + std::to_string(threads);
                 if (selfplay) {
-                    auto games = cpu_games(pos, threads, max_plies, nodes, maxd, weights.data());
-                    ok &= report_games(("cpu x" + std::to_string(threads)).c_str(), games, now_s() - start);
-                    if (game_ref.empty()) game_ref = std::move(games);
+                    auto games = cpu_games(pos, threads, max_plies, nodes, maxd, weights.data(),
+                                           mode, api.get(), hash_mb, verify_eval, paired, opponent);
+                    ok &= report_games(name.c_str(), games, now_s() - start);
+                    if (paired) report_pairing(games, mode, opponent);
+                    if (mode == CpuMode::Plain && game_ref.empty()) game_ref = std::move(games);
                     continue;
                 }
+                auto workers = cpu_workers(threads, mode, api.get(), weights.data(), hash_mb, verify_eval);
                 std::vector<SearchResult> results(pos.size());
-                parallel_items(pos.size(), threads, [&](size_t i) {
-                    results[i] = search_run(pos[i], nodes, maxd, weights.data());
+                parallel_items(pos.size(), threads, [&](size_t i, int t) {
+                    workers[t]->reset(pos[i]);
+                    results[i] = workers[t]->go(pos[i], nodes, maxd);
                 });
                 double elapsed = now_s() - start;
                 u64 total = 0;
-                for (const auto& r : results) total += r.nodes;
-                printf("cpu x%d: %llu nodes %.3fs %.3f Mnodes/s\n",
-                       threads, (unsigned long long)total, elapsed, total / elapsed / 1e6);
-                if (ref.empty()) ref = std::move(results);
+                double depth = 0;
+                size_t fallbacks = 0;
+                for (const auto& r : results) {
+                    total += r.nodes;
+                    depth += r.depth;
+                    fallbacks += r.depth == 0 && r.move != 0;
+                }
+                printf("%s: %llu nodes %.3fs %.3f Mnodes/s, mean depth %.2f, %zu fallbacks\n",
+                       name.c_str(), (unsigned long long)total, elapsed, total / elapsed / 1e6,
+                       depth / pos.size(), fallbacks);
+                if (show)
+                    for (size_t i = 0; i < results.size(); ++i) {
+                        const auto& r = results[i];
+                        printf("  %zu %s score %d nodes %u depth %d\n", i,
+                               r.move ? mvstr(r.move).c_str() : "0000", r.score, r.nodes, r.depth);
+                    }
+                if (mode == CpuMode::Plain && ref.empty()) ref = std::move(results);
             }
             if (!gpu) return ok ? 0 : 1;
             GpuBatch batch(pos.size(), lanes, tg, weights);

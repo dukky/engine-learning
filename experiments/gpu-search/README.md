@@ -130,3 +130,55 @@ Next measure completed games per hour with a larger pool of simultaneous games,
 a fixed seed, both execution orders and the same node and ply budgets. Record
 the share of capped games and completed search depth as well as throughput.
 A strength test against an external opponent needs a playable evaluator.
+
+### Trained Rustduck evaluator and complete CPU search
+
+The CPU benchmark can use the embedded, trained Rustduck NNUE in the original
+alpha-beta search, or delegate the whole search to a pinned Rustduck build.
+The adapter builds a local library from the selected Git revision's engine
+sources and net. It leaves the Rustduck checkout untouched and records the
+revision in `bin/rustduck_bridge.ref`.
+
+- `--rustduck-eval` replaces the prototype static score with Rustduck's NNUE.
+  The Rustduck board receives each legal make and undo, so accumulator updates
+  run through Rustduck as well. The prototype still owns depth, move ordering,
+  quiescence and search limits. `--verify-eval` compares the live board and
+  incremental score with a fresh Rustduck evaluation at every make and undo.
+- `--rustduck-full` calls Rustduck's normal `go nodes ... depth ...` search
+  entry point with one engine thread, book off and no tablebase files. The
+  default hash is 16 MB per worker, adjustable with `--hash`. Each worker has
+  private search state. Games keep the TT and actual position history as they
+  advance. The independent-position benchmark starts each search cold.
+- `--selfplay --paired` swaps colours for each opening. The baseline is the
+  material and piece-square prototype. With `--rustduck-full --against-eval`,
+  both sides use the same NNUE and the comparison tests the search change.
+  The score uses colour pairs in which both games finish. The number of
+  unfinished pairs is printed beside the result.
+
+```sh
+./build.sh
+./build_rustduck.sh /path/to/rustduck 2a8d1013
+./bin/search_w0 --check --rustduck-eval --verify-eval --rustduck-full
+./bin/search_w0 --n 48 --nodes 2000 --seed 23 --plain --rustduck-eval --rustduck-full
+./bin/search_w0 --selfplay --paired --n 12 --seed 23 --nodes 2000 --plies 160 --rustduck-eval
+./bin/search_w0 --selfplay --paired --against-eval --n 12 --seed 23 --nodes 2000 --plies 160 --rustduck-full
+python3 check_rustduck.py /path/to/standalone/rustduck
+```
+
+In the short fixed-node pilot, Rustduck NNUE in the prototype scored 14 wins,
+2 draws and 8 losses against the material/PST evaluator. Full Rustduck search
+scored 13 wins, 7 draws and 4 losses against the prototype with the same NNUE.
+Both runs used 12 random starts with colours reversed, 2,000 nodes per move,
+one CPU worker, and all games in both runs finished. Across 48 separate starts
+at 2,000 nodes, reported mean depth was 1.83 in the plain prototype, 2.06
+with Rustduck NNUE, and 6.42 with full Rustduck search. Each search applies
+its own reductions and extensions, so the reported depths have different
+coverage. The pilots show that the comparison runs end to end. The sample
+and random starts give a weak estimate of match strength.
+
+The full adapter matched a standalone binary built from the same revision
+on best move, score, completed depth and nodes on three test positions at
+4,000 nodes. Incremental evaluation matched fresh Rustduck evaluation on
+special-move fixtures and the search paths of 48 random positions.
+Metal still runs the prototype with its own evaluator. These CPU modes
+establish the reference for a later Metal port.
