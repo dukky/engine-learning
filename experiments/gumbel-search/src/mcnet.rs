@@ -484,10 +484,10 @@ impl McNet {
                 wp[j * h2 + i] = wp_in[i * npol + j];
             }
         }
-        // Activations above the clip are cut. The first 18-state net has a few
-        // up to 3 (one position in four): at 2.0 they are nearly all of the
-        // largest logit error (0.73), at 2.5 it is 0.23 and the rms is lowest.
-        let clip = if states == 18 { 2.5 } else { 2.0 };
+        // Activations above the clip are cut. Nets with 18 states have larger ones: with policy-18 the
+        // int8 and the float net agree on the best move in 90% of 2,043 game positions at 2.5, in 94% at 4;
+        // higher values gain nothing.
+        let clip = if states == 18 { 4.0 } else { 2.0 };
         let x_clip = std::env::var("MCTS_XCLIP").ok().and_then(|v| v.parse().ok()).unwrap_or(clip);
         let mut net = McNet {
             states, sides, has_policy, has_value, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
