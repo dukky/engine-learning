@@ -30,6 +30,13 @@ namespace nf {
 #ifndef NF_WARPS
 #define NF_WARPS 4  // warps a block
 #endif
+#ifdef NF_W8
+#define NF_W1 2  // int4s a pair in w1
+typedef int8_t w1_t;
+#else
+#define NF_W1 4
+typedef int16_t w1_t;
+#endif
 #define NF_SIDE 192                         // int4s in one side's accumulator
 #define NF_STRIDE (NF_SLOTS * 2 * NF_SIDE)  // int4s a lane
 
@@ -75,7 +82,8 @@ static Net make_net(const rn::Net& s, UP up) {
                     for (int w = 0; w < 4; w++)
                         for (int h = 0; h < 2; h++) out.push_back(src[neuron(r, t, w + 4 * half, h)]);
     };
-    std::vector<int16_t> bias, out_w, w1;
+    std::vector<int16_t> bias, out_w;
+    std::vector<w1_t> w1;
     wide(s.ft_b, bias);
     for (int i = 0; i < rn::OUT * 2; i++) {
         long sum = 0;  // a thread's share of the linear output must fit 32 bits: 255 * 255 * weights
@@ -89,7 +97,7 @@ static Net make_net(const rn::Net& s, UP up) {
     n.ft = (const int4*)up(ft.data(), ft.size());
     n.bias = (const int4*)up(bias.data(), bias.size() * 2);
     n.out_w = (const int4*)up(out_w.data(), out_w.size() * 2);
-    n.w1 = (const int4*)up(w1.data(), w1.size() * 2);
+    n.w1 = (const int4*)up(w1.data(), w1.size() * sizeof(w1_t));
     n.tail = (const float*)up(s.tail, (size_t)rn::OUT * rn::TAIL * 4);
     return n;
 }
@@ -137,6 +145,7 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
     int z[32];
     for (int k = 0; k < 32; k++) z[k] = 0;
     int lin = 0;
+    int keeps[2];
     for (int q = 0; q < 2; q++) {
         u32 pick = __shfl_sync(NF_ALL, best, q * 16);
         int slot = pick & 255, rows = pick >> 8;
@@ -173,6 +182,7 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
             }
         }
         const int keep = rows >= NF_FAR && NF_EXTRA ? NF_MAIN + (head->next[q] + 1) % (NF_EXTRA ? NF_EXTRA : 1) : ply & (NF_MAIN - 1);
+        keeps[q] = keep;
         int4* dst = acc + (keep * 2 + q) * NF_SIDE;
         const int p = q ^ stm;  // 0: the side to move
         const u32 off2 = (offset & 0xffff) * 0x10001u;
@@ -197,11 +207,6 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
                     found += x != 0;
                 }
         }
-        if (lane == 0) {
-            head->at[q][keep] = pos;
-            head->ctx[q][keep] = ctx[q];
-            if (keep >= NF_MAIN) head->next[q] = keep - NF_MAIN;
-        }
         // The non-zero pairs of the whole warp, in one list.
         u32 at = found;
         for (int off = 1; off < 32; off <<= 1) {
@@ -216,10 +221,22 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
                 if (x) share[at++] = ((r * 32 + lane) * 8 + t) << 8 | x;
             }
         __syncwarp();
-        const int4* w1 = net.w1 + (bucket * 2 + p) * 768 * 4;
+        const int4* w1 = net.w1 + (bucket * 2 + p) * 768 * NF_W1;
         for (u32 i = lane; i < total; i += 32) {
             const u32 e = share[i];
             const int x = e & 255;
+#ifdef NF_W8
+            const int4* w = w1 + (e >> 8) * 2;
+            for (int g = 0; g < 2; g++) {
+                const int4 y = __ldg(w + g);
+                const int word[4] = {y.x, y.y, y.z, y.w};
+                for (int j = 0; j < 4; j++) {
+                    int* to = z + 16 * g + 4 * j;
+                    to[0] += x * (int)(signed char)word[j]; to[1] += x * (int)(signed char)(word[j] >> 8);
+                    to[2] += x * (int)(signed char)(word[j] >> 16); to[3] += x * (word[j] >> 24);
+                }
+            }
+#else
             const int4* w = w1 + (e >> 8) * 4;
             for (int g = 0; g < 4; g++) {
                 const int4 y = __ldg(w + g);
@@ -228,6 +245,7 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
                 z[8 * g + 4] += x * (short)y.z; z[8 * g + 5] += x * (short)(y.z >> 16);
                 z[8 * g + 6] += x * (short)y.w; z[8 * g + 7] += x * (short)(y.w >> 16);
             }
+#endif
         }
         __syncwarp();
     }
@@ -262,14 +280,23 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
     c = z2 < 0.0f ? 0.0f : z2 > 1.0f ? 1.0f : z2;
     float u3 = __ldg(w3 + lane) * (c * c);
     for (int off = 16; off; off >>= 1) u3 += __shfl_xor_sync(NF_ALL, u3, off);
-    if (lane) return 0;
-    const float top = *b3 + u3;
-    const long long all = ((long long)high << 16) + low;
-    const double l = ((double)(all / 255) * net.out_scale[bucket] + (double)net.out_b[bucket]) / (double)(255 * 64);
-    const double y = (l + (double)top) * 400.0;
-    double r = y < 0 ? -floor(-y + 0.5) : floor(y + 0.5);
-    if (r > 20000) r = 20000;
-    if (r < -20000) r = -20000;
-    return (int)r / 2;
+    int value = 0;
+    if (lane == 0) {
+        const float top = *b3 + u3;
+        const long long all = ((long long)high << 16) + low;
+        const double l = ((double)(all / 255) * net.out_scale[bucket] + (double)net.out_b[bucket]) / (double)(255 * 64);
+        const double y = (l + (double)top) * 400.0;
+        double r = y < 0 ? -floor(-y + 0.5) : floor(y + 0.5);
+        if (r > 20000) r = 20000;
+        if (r < -20000) r = -20000;
+        value = (int)r / 2;
+    }
+    if (lane == 0)
+        for (int q = 0; q < 2; q++) {
+            head->at[q][keeps[q]] = pos;
+            head->ctx[q][keeps[q]] = ctx[q];
+            if (keeps[q] >= NF_MAIN) head->next[q] = keeps[q] - NF_MAIN;
+        }
+    return value;
 }
 }  // namespace nf
