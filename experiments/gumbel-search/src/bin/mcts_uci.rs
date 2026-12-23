@@ -128,6 +128,7 @@ impl Engine {
             graph_eps: envf("MCTS_GRAPHEPS", 0.02),
             lcb: envf("MCTS_LCB", 0.0),
             solver: envf("MCTS_SOLVER", 1.0) != 0.0,
+            rep_count: envf("MCTS_REPCOUNT", 0.0) != 0.0,
             clock_from: envf("MCTS_CLOCKFROM", 100.0),
             proven_mean,
             deadline: limit.0,

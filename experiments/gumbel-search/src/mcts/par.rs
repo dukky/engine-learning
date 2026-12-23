@@ -67,7 +67,7 @@ impl Edge {
         loop {
             let x = self.stat.load(Relaxed);
             let (k, sum) = unpack(x);
-            self.mean.store((sum / k as f32).to_bits(), Relaxed);
+            self.mean.store((sum / k.max(1) as f32).to_bits(), Relaxed);
             self.pu.store((self.prior / (1.0 + k as f32)).to_bits(), Relaxed);
             if self.stat.load(Relaxed) == x {
                 break done;
@@ -83,6 +83,9 @@ const HAS_VALUE: u8 = 1; // no edges yet
 const WAITS_POLICY: u8 = 2; // one simulation computes the policy
 const OPEN: u8 = 3; // edges ready
 const TERMINAL: u8 = 4;
+/// Terminal, but only by a repetition (`Node::repeated` of the sequential
+/// tree); used with `rep_count` only.
+const REPEATED: u8 = 5;
 
 #[repr(C, align(64))]
 struct Node {
@@ -420,6 +423,18 @@ impl Search<'_> {
                     self.backup(s, f(&node.value));
                     return Step::Done;
                 }
+                REPEATED => {
+                    let key = self.cold(node).key;
+                    if self.cfg.drawn_by(self.history, key) || s.keys.contains(&key) {
+                        self.backup(s, 0.0);
+                        return Step::Done;
+                    }
+                    if node.state.compare_exchange(REPEATED, WAITS_VALUE, AcqRel, Relaxed).is_ok() {
+                        self.reopen(s);
+                        return Step::Value;
+                    }
+                    continue;
+                }
                 HAS_VALUE => {
                     if node.state.compare_exchange(HAS_VALUE, WAITS_POLICY, AcqRel, Relaxed).is_ok() {
                         self.load_moves(s);
@@ -464,8 +479,8 @@ impl Search<'_> {
             take(s);
             let board = cold.board.as_ref().expect("a node in use has a board").play(cold.moves[i]);
             let key = board.hash();
-            let repeated = self.history.contains(&key) || s.keys.contains(&key);
-            let open = create(&self.tree.arena, c, board, repeated, false);
+            let repeated = self.cfg.drawn_by(self.history, key) || s.keys.contains(&key);
+            let open = create(&self.tree.arena, c, board, repeated, false, self.cfg.rep_count);
             s.at = c;
             e.child.store(c, Release);
             if open {
@@ -632,6 +647,18 @@ impl Search<'_> {
         s.running = false;
     }
 
+    /// As `Tree::reopen`, for the node where `s` stands and which it now owns.
+    /// A visit another thread is still backing up may be taken off the nodes
+    /// above before it arrives there; a count never goes below 0.
+    fn reopen(&self, s: &Sim) {
+        let edge = |&(n, i): &(u32, u16)| &self.edges(self.node(n))[i as usize];
+        let (last, above) = s.path.split_last().expect("the root is no repetition");
+        let ((k, _), _) = edge(last).update(|_, sum| (0, sum));
+        for x in above {
+            edge(x).update(|n, sum| (n.saturating_sub(k), sum));
+        }
+    }
+
     /// Carry a proven result up the path. SeqCst: when two threads prove the
     /// last two moves of a node, at least one of them sees both.
     fn prove(&self, path: &[(u32, u16)]) {
@@ -718,7 +745,8 @@ impl Search<'_> {
 
 /// Fill the fresh node `c`, which nobody else can reach yet. True if it needs
 /// an evaluation. The root is searched even if it could be claimed drawn.
-fn create(arena: &Arena, c: u32, board: Board, repeated: bool, root: bool) -> bool {
+/// `recount`: a draw that is only a repetition is marked as such.
+fn create(arena: &Arena, c: u32, board: Board, repeated: bool, root: bool, recount: bool) -> bool {
     let node = arena.get(c);
     // SAFETY: the index came from a Store and is not linked into the tree yet.
     let cold = unsafe { &mut *node.cold.get() };
@@ -727,6 +755,7 @@ fn create(arena: &Arena, c: u32, board: Board, repeated: bool, root: bool) -> bo
     let draw = !mated && !root && (repeated || board.halfmove_clock() >= 100 || board.insufficient_material());
     let value = if mated { terminal_value(&board) } else { 0.0 };
     let terminal = mated || draw;
+    let ends = if recount && draw && board.halfmove_clock() < 100 && !board.insufficient_material() { REPEATED } else { TERMINAL };
     cold.key = board.hash();
     cold.board = Some(board);
     node.edges.store(null_mut(), Relaxed);
@@ -734,7 +763,7 @@ fn create(arena: &Arena, c: u32, board: Board, repeated: bool, root: bool) -> bo
     node.n_edges.store(0, Relaxed);
     node.seen.store(0, Relaxed);
     node.proven.store(if terminal && value <= -1.0 { -1 } else { 0 }, Relaxed);
-    node.state.store(if terminal { TERMINAL } else { WAITS_VALUE }, Release);
+    node.state.store(if terminal { ends } else { WAITS_VALUE }, Release);
     !terminal
 }
 
@@ -750,7 +779,7 @@ impl ParTree {
         let arena = Arena::new(max_nodes);
         let mut store = Store::default();
         let i = store.node(&arena).expect("an empty arena has room");
-        create(&arena, i, root.clone(), false, true);
+        create(&arena, i, root.clone(), false, true, false);
         ParTree { arena, root: i, stores: vec![store], stats: Stats::default() }
     }
 
@@ -815,7 +844,7 @@ impl ParTree {
         }
         self.stores[0].discarded.push(self.root);
         self.root = self.stores[0].node(&self.arena).expect("the old root is free");
-        create(&self.arena, self.root, board.clone(), false, true);
+        create(&self.arena, self.root, board.clone(), false, true, false);
     }
 
     /// Hand every thread a share of the discarded subtrees and of the free
@@ -900,7 +929,7 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
     let Config {
         root_puct, full_gumbel_interior, graph, vspread, best_mix, lcb,
         // followed
-        simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, proven_mean: _, clock_from: _, mate1: _, deadline: _, early_stop: _, stop_share: _,
+        simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, proven_mean: _, clock_from: _, rep_count: _, mate1: _, deadline: _, early_stop: _, stop_share: _,
         // Gumbel selection, and the summary of the root (`Tree::finish`)
         max_considered: _, maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, gumbel_scale: _, seed: _,
         // details of refused settings
@@ -1215,8 +1244,8 @@ mod tests {
             nodes += 1;
             let n = t.arena.get(i);
             let state = n.state.load(Acquire);
-            assert!(matches!(state, OPEN | HAS_VALUE | TERMINAL), "nothing is left unfinished: {state}");
-            evaluated += (state != TERMINAL) as u64;
+            assert!(matches!(state, OPEN | HAS_VALUE | TERMINAL | REPEATED), "nothing is left unfinished: {state}");
+            evaluated += (state < TERMINAL) as u64;
             if state != OPEN {
                 continue;
             }
@@ -1234,7 +1263,7 @@ mod tests {
                 let c = t.arena.get(e.child.load(Relaxed));
                 stack.push(e.child.load(Relaxed));
                 assert_eq!(e.proven.load(Relaxed), c.proven.load(Relaxed));
-                if c.state.load(Relaxed) == TERMINAL {
+                if c.state.load(Relaxed) >= TERMINAL {
                     ends += v as u64;
                     assert!((s + v as f32 * f(&c.value)).abs() < 1e-3 * v as f32);
                     continue;
@@ -1258,6 +1287,13 @@ mod tests {
             }
         }
         (nodes, evaluated, ends)
+    }
+
+    impl ParTree {
+        pub(in super::super) fn same(&self, s: &Tree) {
+            same_tree(self, s);
+            check(self);
+        }
     }
 
     /// Same edges, visits, sums (bit for bit), values and proofs everywhere.
@@ -1314,6 +1350,25 @@ mod tests {
                 let c = super::super::Config { proven_mean: true, ..cfg(30_000) };
                 search(&mut t, &c, setup(threads, 1, 0.0), &[], &|| noise(true));
                 check_with(&t, true);
+            }
+        }
+    }
+
+    /// Repetition marks that end while several threads search: the counts and
+    /// sums agree afterwards.
+    #[test]
+    fn repetition_marks_end_with_threads() {
+        for threads in [1, 2, 8] {
+            let mut b = Board::from_fen_plain("4k3/8/8/8/8/8/3Q4/4K3 w - - 4 40").unwrap();
+            let mut t = ParTree::new(&b, NODES);
+            let mut hist = vec![];
+            for _ in 0..12 {
+                let c = super::super::Config { rep_count: true, ..cfg(20_000) };
+                let r = search(&mut t, &c, setup(threads, 1, 0.0), &hist, &|| noise(true));
+                check(&t);
+                hist.push(b.hash());
+                b = b.play(r.best_move.unwrap());
+                t.advance_to(&b);
             }
         }
     }

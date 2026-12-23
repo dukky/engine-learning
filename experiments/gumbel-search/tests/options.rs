@@ -65,6 +65,7 @@ const OPTIONS: &[(&str, &str, Kind)] = &[
     ("MCTS_QMODE", "0", Same),
     ("MCTS_QPRUNE", "0", With("MCTS_QMODE")),
     ("MCTS_QUANT", "0", Same),
+    ("MCTS_REPCOUNT", "1", Same),
     ("MCTS_REUSE", "0", Same),
     ("MCTS_ROOTPUCT", "0", Refused),
     ("MCTS_SIMD", "scalar", NoEffect),

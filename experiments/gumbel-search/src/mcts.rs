@@ -60,6 +60,9 @@ pub struct Config {
     /// their values in the means above it (needs `solver`; not for the graph
     /// or `best_mix`, whose values are not plain means).
     pub proven_mean: bool,
+    /// A position the game has seen once before is no draw yet (the rule asks
+    /// for three occurrences); one that comes back within the search still is.
+    pub rep_count: bool,
     /// Evaluations fade to a draw as the fifty-move clock runs from this ply
     /// to 100 (100 = off, see `fade`).
     pub clock_from: f32,
@@ -118,6 +121,7 @@ impl Default for Config {
             solver: false,
             proven_mean: false,
             clock_from: 100.0,
+            rep_count: false,
             fpu: 0.0,
             fpu_mean: false,
             ptemp: 1.0,
@@ -139,6 +143,11 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Does the game's `history` make a position with this key a draw?
+    fn drawn_by(&self, history: &[u64], key: u64) -> bool {
+        if self.rep_count { history.iter().filter(|&&k| k == key).count() >= 2 } else { history.contains(&key) }
+    }
+
     /// An evaluation `v` of `board` with the fifty-move clock taken into
     /// account. (Outside the evaluator: its cache knows no clock.)
     fn fade(&self, v: f32, board: &Board) -> f32 {
@@ -272,6 +281,9 @@ struct Node {
     value: f32,
     visits: u32,
     terminal: bool,
+    /// Terminal only because the position came back when the node was made:
+    /// with `rep_count` that can end when the root moves on (`reopen`).
+    repeated: bool,
     /// The first unvisited edge has the highest prior of the unvisited ones.
     next_ready: bool,
     /// Over the edges: how many are visited (always the first ones under
@@ -886,6 +898,7 @@ impl Tree {
             value,
             visits: 0,
             terminal,
+            repeated: draw_by_rule && repeated && board.halfmove_clock() < 100 && !board.insufficient_material(),
             next_ready: false,
             seen: 0,
             seen_prior: 0.0,
@@ -926,7 +939,8 @@ impl Tree {
             node.vsum += v;
             node.vsq += v * v;
             let edge = &mut node.edges[e];
-            if edge.visits == 0 {
+            // (a reopened move under PUCT is among the seen ones already)
+            if edge.visits == 0 && !(self.cfg.rep_count && e < node.seen as usize) {
                 node.seen += 1;
                 node.seen_prior += edge.prior;
             }
@@ -1000,6 +1014,25 @@ impl Tree {
         }
     }
 
+    /// The node at the end of `path` was a draw by repetition of a position
+    /// that now lies before the root, seen once: it becomes a new leaf. Its
+    /// visits (all of value 0) are taken off the path.
+    fn reopen(&mut self, path: &[(usize, usize)], leaf: usize) {
+        let n = &mut self.nodes[leaf];
+        let k = n.visits;
+        (n.terminal, n.repeated, n.visits) = (false, false, 0);
+        for &(n, e) in path {
+            let node = &mut self.nodes[n];
+            node.visits -= k;
+            node.edge_visits -= k;
+            let e = &mut node.edges[e];
+            e.visits -= k;
+            // (the last move has no visit left; it gets one before the next selection)
+            e.mean = e.value_sum / e.visits.max(1) as f32;
+            e.pu = e.prior / (1.0 + e.visits as f32);
+        }
+    }
+
     /// One simulation: descend by the selection rules and back up values.
     /// Returns a request when the simulation reaches an unevaluated leaf; the
     /// backup then happens in `supply`.
@@ -1029,7 +1062,7 @@ impl Tree {
                 if child != NO_CHILD && !self.nodes[child as usize].terminal {
                     let (ev, em) = { let e = &self.nodes[node_idx].edges[edge_idx]; (e.visits, e.mean) };
                     let c = &self.nodes[child as usize];
-                    let v = if self.history.contains(&c.key) || path.iter().any(|&(n, _)| self.nodes[n].key == c.key) {
+                    let v = if self.cfg.drawn_by(&self.history, c.key) || path.iter().any(|&(n, _)| self.nodes[n].key == c.key) {
                         Some(0.0) // a repetition on this path; the child itself is untouched
                     } else if c.proven != 0 {
                         Some(c.proven as f32)
@@ -1054,6 +1087,19 @@ impl Tree {
             }
             if child != NO_CHILD {
                 node_idx = child as usize;
+                if self.cfg.rep_count && self.nodes[node_idx].repeated {
+                    let key = self.nodes[node_idx].key;
+                    if !self.cfg.drawn_by(&self.history, key) && !path.iter().any(|&(n, _)| self.nodes[n].key == key) {
+                        self.reopen(&path, node_idx);
+                        if self.lazy {
+                            self.legal.clear();
+                        } else {
+                            self.load_legal(node_idx);
+                        }
+                        self.pending = Some(Pending::Leaf { path, child: node_idx });
+                        return true;
+                    }
+                }
                 if self.nodes[node_idx].terminal {
                     let leaf_value = self.nodes[node_idx].value;
                     self.backup(path, node_idx, leaf_value);
@@ -1066,7 +1112,7 @@ impl Tree {
             let mv = self.nodes[node_idx].edges[edge_idx].mv;
             let child_board = self.cold[node_idx].board.play(mv);
             let key = child_board.hash();
-            let repeated = self.history.contains(&key)
+            let repeated = self.cfg.drawn_by(&self.history, key)
                 || path.iter().any(|&(n, _)| self.nodes[n].key == key);
             if self.cfg.graph {
                 if repeated {
@@ -1973,6 +2019,58 @@ mod tree_rules {
         }
         // a game that went on past the limit, switch off
         assert_eq!(run("4k3/8/8/8/8/8/3QP3/4K3 w - - 110 90", cfg(50), vec![], &ev).nodes[0].value, 0.8);
+    }
+
+    /// The game has seen a position once: coming back to it is no draw yet.
+    #[test]
+    fn repetitions_of_the_game_are_counted() {
+        let ev = Fake { value: |b: &Board| if b.side_to_move() == chesscore::Color::White { 0.8 } else { -0.8 }, logit: |_: &Board, _| 0.0, lazy: false };
+        let fen = "4k3/8/8/8/8/8/3QP3/4K3 w - - 4 40";
+        let b = Board::from_fen_plain(fen).unwrap();
+        let mv = b.parse_uci("d2d3").unwrap();
+        let key = b.play(mv).hash();
+        for (on, seen, draw) in [(false, 1, true), (true, 1, false), (true, 2, true)] {
+            let t = run(fen, Config { rep_count: on, ..cfg(200) }, vec![key; seen], &ev);
+            let e = t.nodes[0].edges.iter().find(|e| e.mv == mv).unwrap();
+            assert!(e.visits > 0 && (e.mean == 0.0) == draw && t.nodes[e.child as usize].terminal == draw, "{on} {seen}");
+        }
+    }
+
+    /// A repetition inside the last search ends in a position that has now
+    /// been played once: the node is searched like any other.
+    #[test]
+    fn a_repetition_mark_ends_with_the_move() {
+        for lazy in [false, true] {
+            let ev = noise(lazy);
+            let mut b = Board::from_fen_plain("4k3/8/8/8/8/8/3Q4/4K3 w - - 4 40").unwrap();
+            let c = Config { rep_count: true, ..cfg(20_000) };
+            let (_, mut t) = search_reuse(c.clone(), &b, vec![], &ev, None);
+            let mut hist = vec![];
+            let mut p = par::ParTree::new(&b, 1 << 20);
+            let setup = par::Setup { threads: 1, inflight: 1, vloss: 0.0 };
+            par::search(&mut p, &c, setup, &hist, &|| noise(lazy));
+            let mut reopened = 0;
+            for _ in 0..6 {
+                for _ in 0..2 {
+                    hist.push(b.hash());
+                    let e = t.nodes[0].edges.iter().max_by_key(|e| e.visits).unwrap();
+                    b = b.play(e.mv);
+                    t = Tree::reuse(t, c.clone(), b.hash()).expect("in the tree");
+                    assert!(p.advance_to(&b));
+                }
+                // (a search only adds nodes, so the indices stay)
+                let marked: Vec<usize> = (0..t.nodes.len()).filter(|&i| t.nodes[i].repeated).collect();
+                let (_, s) = search_reuse(c.clone(), &b, hist.clone(), &ev, Some(t));
+                t = s;
+                par::search(&mut p, &c, setup, &hist, &|| noise(lazy));
+                p.same(&t);
+                reopened += marked.iter().filter(|&&i| !t.nodes[i].terminal).count();
+                // no node that was visited again is wrongly a draw, and all counts agree
+                check_counts(&t);
+                assert!(t.nodes.iter().filter(|n| n.repeated).all(|n| n.terminal));
+            }
+            assert!(reopened > 0, "the test shows nothing");
+        }
     }
 
     fn check_solver(t: &Tree) -> (usize, usize) {
