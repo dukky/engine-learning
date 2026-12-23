@@ -984,7 +984,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
         ret = two_knights(cur, L->F[fp].ply, buf);
         phase = PH_RETURN;
     }
-    if ((WHAT & W_RARE) && phase == PH_ROOTORDER) {
+    if ((WHAT & W_RARE) && phase == PH_ROOTORDER && !L->rq) {  // the root's evaluation must have arrived
         Frame& f = L->F[fp];
         if (!f.check) {
             if (!f.passed) f.raw = RG_EVAL_OF(0);
