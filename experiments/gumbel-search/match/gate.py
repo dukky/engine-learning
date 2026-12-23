@@ -5,7 +5,8 @@ usage: gate.py MCTS_UCI PERFT_BENCH NETS_DIR            compare; exit 1 on any d
 Fixed-simulation searches (32 per setting, tree reuse included, timed endgame conversion off) in the
 settings that are played, and perft. Compared with gate/reference.txt, and with this machine's own
 run with the AVX-512 kernels switched off. Reference: the first three settings from an Intel Broadwell
-server (AVX2 only), which an Apple M3 reproduced exactly; the later ones from that M3.
+server (AVX2 only), which an Apple M3 reproduced exactly; the later ones from that M3; "own net" from
+such a server.
 """
 import os, platform, re, subprocess, sys
 
@@ -22,6 +23,8 @@ SETTINGS = {
     "both resolved": {"MCTS_VRESOLVE": "1", "MCTS_NRESOLVE": "1"},
     "nnue alone resolved": {"MCTS_NRESOLVE": "1", "MCTS_VALUE": "1"},
     "clip 3": {"MCTS_XCLIP": "3"},
+    # our own value net as it is played (its kernels are not those of the .mcn nets)
+    "own net": {"MCTS_VNET": "NETS/own-B.bin", "MCTS_NRESOLVE": "1", "MCTS_VSPREAD": "1.0", "MCTS_VREF": "0.25"},
 }
 def searches(uci, nets, extra):
     lines, want = ["uci", "isready"], 0
@@ -34,6 +37,7 @@ def searches(uci, nets, extra):
     env = {**os.environ, "MCTS_NET": nets + "/p1b.mcn", "MCTS_VNET": nets + "/v1.mcn", "MCTS_QMODE": "1", "MCTS_ROOTPUCT": "1", "MCTS_CONVERT": "0", **({"MCTS_NNUE_SCALE": "309"} if NEW else {})}
     out = []
     for name, s in SETTINGS.items():
+        s = {k: v.replace("NETS", nets) for k, v in s.items()}
         r = subprocess.run([uci], input="\n".join(lines + ["quit"]) + "\n", capture_output=True, text=True, env={**env, **s, **extra})
         got = [re.sub(r" (time|nps) \d+", "", l) for l in r.stdout.splitlines() if l.startswith(("info depth", "bestmove"))]
         if r.returncode or sum(l.startswith("bestmove") for l in got) != want:

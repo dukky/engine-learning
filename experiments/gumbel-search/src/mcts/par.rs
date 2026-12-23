@@ -986,6 +986,7 @@ impl ParTree {
         self.root = self.stores[0].node(&self.arena).expect("the old root is free");
         create(&self.arena, self.root, board.clone(), false, true, false);
         self.through = Root::default();
+        self.prune_ns = Cut::NS;
     }
 
     /// As `Tree::prune`, and everything free goes to one store: `share` it
@@ -1196,7 +1197,7 @@ pub fn search<E: Evaluator>(tree: &mut ParTree, cfg: &Config, setup: Setup, hist
         });
         tree.stores = stores.into_iter().chain(spare).map(|s| s.0).collect();
         let max = tree.arena.limit * CHUNK;
-        if !(cfg.max_nodes > 0 && full.into_inner() && Cut::in_time(cfg, max, tree.prune_ns) && tree.prune(max / 2)) {
+        if !(cfg.max_nodes > 0 && full.into_inner() && Cut::in_time(cfg, max, &mut tree.prune_ns) && tree.prune(max / 2)) {
             break;
         }
     }
@@ -1976,11 +1977,48 @@ mod tests {
         }
         // the estimate follows the measurement, and a deadline counts as well
         let c = super::super::Config { deadline: Some(Instant::now() + std::time::Duration::from_millis(500)), ..cfg(1) };
-        assert!(Cut::in_time(&c, 1000, 1000.0) && !Cut::in_time(&c, 1_000_000, 1000.0));
+        assert!(Cut::in_time(&c, 1000, &mut 1000.0) && !Cut::in_time(&c, 1_000_000, &mut 1000.0));
         let mut t = ParTree::new(&b, NODES);
         search(&mut t, &cfg(20_000), setup(1, 1, 0.0), &[], &|| noise(true));
         t.prune(10_000);
         assert!(t.prune_ns > 0.0 && t.prune_ns != Cut::NS);
+        // twice what it took
+        let second = Instant::now().checked_sub(std::time::Duration::from_secs(1)).unwrap();
+        assert!(Cut::cost(second, 1_000_000) >= 2000.0);
+    }
+
+    /// One slow pruning: the estimate goes with the tree from move to move,
+    /// falls with every search it ends, and a new tree does not have it.
+    #[test]
+    fn a_slow_pruning_is_forgotten() {
+        let mut b = Board::from_fen_plain(MID).unwrap();
+        let limit = 2 * CHUNK;
+        let slow = 64.0 * Cut::NS; // a second for the full tree
+        let c = |sims| super::super::Config { max_nodes: limit, prune_by: Some(Instant::now() + std::time::Duration::from_millis(400)), ..cfg(sims) };
+        let mut t = ParTree::new(&b, limit);
+        search(&mut t, &cfg(3000), setup(1, 1, 0.0), &[], &|| noise(true));
+        let (_, mut s) = super::super::search_reuse(cfg(3000), &b, vec![], &noise(true), None);
+        (t.prune_ns, s.prune_ns) = (slow, slow);
+        let m = s.nodes[0].edges.iter().max_by_key(|e| e.visits).unwrap().mv;
+        b = b.play(m);
+        assert!(t.advance_to(&b));
+        let mut s = Tree::reuse(s, c(0), &b).unwrap();
+        assert_eq!((t.prune_ns, s.prune_ns), (slow, slow));
+        // refused, at half the cost each time, until it fits
+        for want in [slow / 2.0, slow / 4.0] {
+            search(&mut t, &c(100_000), setup(1, 1, 0.0), &[], &|| noise(true));
+            assert!(t.stats.sims < 100_000);
+            assert_eq!(t.prune_ns, want);
+            s = super::super::search_reuse(c(100_000), &b, vec![], &noise(true), Some(Tree { cfg: c(100_000), finished: false, next_sim: 0, ..s })).1;
+            assert!(s.sims_done() < 100_000);
+            assert_eq!(s.prune_ns, want);
+        }
+        let mut ns = 1.5 * Cut::NS;
+        let late = super::super::Config { prune_by: Some(Instant::now()), ..cfg(1) };
+        assert!(!Cut::in_time(&late, limit, &mut ns) && ns == Cut::NS && !Cut::in_time(&late, limit, &mut ns) && ns == Cut::NS);
+        t.prune_ns = slow;
+        t.reset(&b);
+        assert_eq!(t.prune_ns, Cut::NS);
     }
 
     /// The same position with another fifty-move clock is another root.

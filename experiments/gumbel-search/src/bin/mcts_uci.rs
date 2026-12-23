@@ -281,6 +281,61 @@ impl Engine {
         (pos.legal_moves().len() == 1).then(|| self.search(pos, hist, 1, (None, true)))
     }
 
+    /// `go`, read at `t_go`: the lines to answer.
+    fn go(&mut self, tokens: &[&str], pos: &Position, hist: &[u64], t_go: Instant) -> String {
+        self.due = Some(t_go); // a forced move prunes nothing
+        if let Some((Some(mv), info)) = self.only_move(pos, hist) {
+            return format!("{info}\nbestmove {}", Position::uci(mv));
+        }
+        let num = |k: &str| tokens.iter().position(|&t| t == k).and_then(|i| tokens.get(i + 1)).and_then(|v| v.parse::<f64>().ok());
+        let white = pos.side_to_move() == chesscore::Color::White;
+        let fixed = num("movetime").is_some();
+        let budget_ms = if let Some(mt) = num("movetime") {
+            Some((mt - envf("MCTS_OVERHEAD", 3.0) as f64).max(1.0))
+        } else if let Some(t) = num(if white { "wtime" } else { "btime" }) {
+            let inc = num(if white { "winc" } else { "binc" }).unwrap_or(0.0);
+            Some((t / envf("MCTS_TMDIV", 8.0) as f64 + 0.8 * inc).min(t / envf("MCTS_TMCAP", 5.0) as f64).max(1.0) - 10.0)
+        } else {
+            None
+        };
+        if envf("MCTS_CONVERT", 1.0) != 0.0 {
+            if gumbel_search::endgame::should_convert(pos) {
+                let mut cp = Position::from_core_plain(pos.core().clone()); // it uses no net
+                let ms = budget_ms.unwrap_or(100.0).max(5.0);
+                let t0 = std::time::Instant::now();
+                let dl = t0 + std::time::Duration::from_micros((ms * 1000.0) as u64);
+                if let Some((mv, sc, d)) = gumbel_search::endgame::convert(&mut cp, dl, hist) {
+                    return format!("info depth {d} score cp {sc} time {} string convert\nbestmove {}", t0.elapsed().as_millis(), Position::uci(mv));
+                }
+            }
+        }
+        self.due = budget_ms.map(|ms| t_go + std::time::Duration::from_micros((ms.max(0.0) * 1000.0) as u64));
+        // A fixed time per move runs to its deadline; on a clock that is
+        // an option (MCTS_TIMED), else the budget is a simulation count.
+        let timed = envf("MCTS_ROOTPUCT", 0.0) != 0.0 && num("nodes").is_none() && (fixed || envf("MCTS_TIMED", 0.0) != 0.0);
+        let limit = match budget_ms {
+            Some(ms) if timed => (Some(t_go + std::time::Duration::from_micros((ms * 1000.0) as u64)), !fixed),
+            _ => (None, true),
+        };
+        let sims = if limit.0.is_some() {
+            if self.threads > 1 || self.hash_mb.is_some() { u32::MAX / 2 } else { 4_000_000 } // memory cap (the shared tree and `Hash` have their own)
+        } else if let Some(n) = num("nodes") {
+            n as u32
+        } else if let Some(ms) = budget_ms {
+            if self.rate <= 0.0 {
+                // calibrate on a small search of this position
+                let n = if self.threads > 1 { 512 * self.threads as u32 } else { 256 };
+                let _ = self.search(pos, hist, n, (None, true));
+            }
+            ((ms.max(1.0) * self.rate) as u32).max(16)
+        } else {
+            self.sims
+        };
+        let (best, info) = self.search(pos, hist, sims, limit);
+        let best = best.or_else(|| pos.legal_moves().first().copied());
+        format!("{info}\nbestmove {}", best.map_or("0000".into(), Position::uci))
+    }
+
     fn setup(&self) -> par::Setup {
         par::Setup { threads: self.threads, inflight: envf("MCTS_INFLIGHT", 1.0) as usize, vloss: envf("MCTS_VLOSS", 0.0) }
     }
@@ -542,66 +597,7 @@ fn main() {
                 hist = h;
             }
             "go" => {
-                let t_go = Instant::now();
-                eng.due = Some(t_go); // a forced move prunes nothing
-                if let Some((Some(mv), info)) = eng.only_move(&pos, &hist) {
-                    writeln!(out, "{info}\nbestmove {}", Position::uci(mv)).ok();
-                    out.flush().ok();
-                    continue;
-                }
-                let num = |k: &str| tokens.iter().position(|&t| t == k).and_then(|i| tokens.get(i + 1)).and_then(|v| v.parse::<f64>().ok());
-                let white = pos.side_to_move() == chesscore::Color::White;
-                let fixed = num("movetime").is_some();
-                let budget_ms = if let Some(mt) = num("movetime") {
-                    Some((mt - envf("MCTS_OVERHEAD", 3.0) as f64).max(1.0))
-                } else if let Some(t) = num(if white { "wtime" } else { "btime" }) {
-                    let inc = num(if white { "winc" } else { "binc" }).unwrap_or(0.0);
-                    Some((t / envf("MCTS_TMDIV", 8.0) as f64 + 0.8 * inc).min(t / envf("MCTS_TMCAP", 5.0) as f64).max(1.0) - 10.0)
-                } else {
-                    None
-                };
-                if envf("MCTS_CONVERT", 1.0) != 0.0 {
-                    if gumbel_search::endgame::should_convert(&pos) {
-                        let mut cp = Position::from_core_plain(pos.core().clone()); // it uses no net
-                        let ms = budget_ms.unwrap_or(100.0).max(5.0);
-                        let t0 = std::time::Instant::now();
-                        let dl = t0 + std::time::Duration::from_micros((ms * 1000.0) as u64);
-                        if let Some((mv, sc, d)) = gumbel_search::endgame::convert(&mut cp, dl, &hist) {
-                            writeln!(out, "info depth {d} score cp {sc} time {} string convert", t0.elapsed().as_millis()).ok();
-                            writeln!(out, "bestmove {}", Position::uci(mv)).ok();
-                            out.flush().ok();
-                            continue;
-                        }
-                    }
-                }
-                eng.due = budget_ms.map(|ms| t_go + std::time::Duration::from_micros((ms.max(0.0) * 1000.0) as u64));
-                // A fixed time per move runs to its deadline; on a clock that is
-                // an option (MCTS_TIMED), else the budget is a simulation count.
-                let timed = envf("MCTS_ROOTPUCT", 0.0) != 0.0 && num("nodes").is_none() && (fixed || envf("MCTS_TIMED", 0.0) != 0.0);
-                let limit = match budget_ms {
-                    Some(ms) if timed => (Some(t_go + std::time::Duration::from_micros((ms * 1000.0) as u64)), !fixed),
-                    _ => (None, true),
-                };
-                let sims = if limit.0.is_some() {
-                    if eng.threads > 1 || eng.hash_mb.is_some() { u32::MAX / 2 } else { 4_000_000 } // memory cap (the shared tree and `Hash` have their own)
-                } else if let Some(n) = num("nodes") {
-                    n as u32
-                } else if let Some(ms) = budget_ms {
-                    if eng.rate <= 0.0 {
-                        // calibrate on a small search of this position
-                        let n = if eng.threads > 1 { 512 * eng.threads as u32 } else { 256 };
-                        let _ = eng.search(&pos, &hist, n, (None, true));
-                    }
-                    ((ms.max(1.0) * eng.rate) as u32).max(16)
-                } else {
-                    eng.sims
-                };
-                let (best, info) = eng.search(&pos, &hist, sims, limit);
-                writeln!(out, "{info}").ok();
-                match best.or_else(|| pos.legal_moves().first().copied()) {
-                    Some(mv) => writeln!(out, "bestmove {}", Position::uci(mv)).ok(),
-                    None => writeln!(out, "bestmove 0000").ok(),
-                };
+                writeln!(out, "{}", eng.go(&tokens, &pos, &hist, Instant::now())).ok();
             }
             "quit" => break,
             _ => {}
@@ -748,6 +744,30 @@ mod tests {
             assert!(visits(&e) > 101, "{threads} threads: {}", visits(&e));
         }
     }
+    /// `go` says when the move is due: by the clock, never without one, and at
+    /// once for a forced move (which must not wait for a pruning).
+    #[test]
+    fn go_sets_when_the_move_is_due() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("MCTS_ROOTPUCT", "1");
+        let nets = concat!(env!("CARGO_MANIFEST_DIR"), "/../t80-bootstrap/nets/");
+        let mut e = Engine::new(Some(McNet::load(format!("{nets}r3.mcn")).unwrap()), None);
+        let free = Position::from_fen_plain(BENCH_FENS[2]).unwrap();
+        let forced = Position::from_fen_plain("k7/8/8/8/8/8/4q3/6K1 w - - 0 1").unwrap();
+        for (pos, go, due_ms) in [
+            (&free, "go wtime 800 btime 9000", Some(90)), // an eighth, less 10
+            (&free, "go movetime 103", Some(100)),
+            (&free, "go nodes 200", None),
+            (&forced, "go wtime 800 btime 800", Some(0)),
+            (&forced, "go nodes 200", Some(0)),
+        ] {
+            let t = Instant::now();
+            e.due = None;
+            let answer = e.go(&go.split(' ').collect::<Vec<_>>(), pos, &[], t);
+            assert!(answer.contains("\nbestmove "), "{answer}");
+            assert_eq!(e.due, due_ms.map(|ms| t + std::time::Duration::from_millis(ms)), "{go}");
+        }
+    }
     /// `Hash` bounds the tree over a game, with one thread and on the shared
     /// tree; its default is the limits from before the option was read.
     #[test]
@@ -783,6 +803,12 @@ mod tests {
             let done = if shared { e.shared.as_ref().unwrap().0.root_visits() } else { e.last.as_ref().unwrap().root_visits() };
             assert!(done > 5_000 && done < 40_000, "{threads} threads: {done}");
             e.due = None;
+            // with room for it, the memory asked for is what is counted (1400
+            // bytes a node were measured on the shared tree, 1100 on the other)
+            e.set_hash(1024);
+            let (Some(n), c) = e.limits(shared) else { panic!() };
+            let mb = (n * if shared { 1400 } else { 1100 } + c * 300) >> 20;
+            assert!((1000..=1024).contains(&mb), "{threads} threads: {mb} MB");
             // another value starts with another tree
             e.set_hash(17592186044416);
             assert!(e.shared.is_none() && e.last.is_none() && e.cache.borrow().is_empty());

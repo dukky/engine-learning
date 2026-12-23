@@ -363,10 +363,16 @@ impl Cut {
     }
 
     /// Is there time to prune a tree of `nodes`, at `ns` nanoseconds a node?
-    fn in_time(cfg: &Config, nodes: usize, ns: f64) -> bool {
-        let need = std::time::Duration::from_nanos((nodes as f64 * ns) as u64);
+    /// If not, half of `ns` the next time (not under `NS`): one slow pruning
+    /// must not rule out all later ones, which alone would correct it.
+    fn in_time(cfg: &Config, nodes: usize, ns: &mut f64) -> bool {
+        let need = std::time::Duration::from_nanos((nodes as f64 * *ns) as u64);
         let now = Instant::now();
-        [cfg.deadline, cfg.prune_by].into_iter().flatten().all(|t| now + need <= t)
+        let yes = [cfg.deadline, cfg.prune_by].into_iter().flatten().all(|t| now + need <= t);
+        if !yes && *ns > Self::NS {
+            *ns = (*ns / 2.0).max(Self::NS);
+        }
+        yes
     }
 
     /// The cost to expect next time, from what this time took. (Measured on a
@@ -797,7 +803,7 @@ impl Tree {
                 }
             }
             let max = self.cfg.max_nodes;
-            if max > 0 && self.nodes.len() >= max && self.resume.is_none() && !(Cut::in_time(&self.cfg, self.nodes.len(), self.prune_ns) && self.prune(max / 2)) {
+            if max > 0 && self.nodes.len() >= max && self.resume.is_none() && !(Cut::in_time(&self.cfg, self.nodes.len(), &mut self.prune_ns) && self.prune(max / 2)) {
                 break;
             }
             let considered_visit = self.considered_seq.get(self.next_sim).copied().unwrap_or(0);
