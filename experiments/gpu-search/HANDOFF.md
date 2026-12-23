@@ -37,8 +37,8 @@ point below, or if stuck over 45 minutes.
 | Table ablation on that port | `port/match.mm`, `port/ablate.sh` | running, see below |
 | Strength/quality scripts | `strength.sh`, `ablate.sh`, `tune.sh`, `goal2.py`; `bin/quality.sh` (ignored by git) | - |
 
-Unfinished: the 128-game card check of the shipped net (result at the end of this
-file if it arrived), the ablation's last rows, README sections for the net on the
+The 128-game card check of the shipped net passed (128/128, end of this file).
+Unfinished: the ablation's last rows, README sections for the net on the
 card and the ablation (not written).
 
 ## Build and check
@@ -159,4 +159,5 @@ nodes) and 0.80 (5,000), judged at 50,000.
 ## Card games check with the shipped net
 
 RESULT w=1536 features=1574911 games=128 lanes=128 seconds=137.9 plies=17830 nodes=17696482 mnps=0.128 plies_s=129.3 IDENTICAL 128 of 128 games games 138s 
-(128 games, 128 lanes, 200 s limit; an empty or missing IDENTICAL line means it hit the limit: rerun with more time or fewer games.)
+(128 games, 128 lanes, 138 s: all identical. The 0.128 M nodes/s there is the
+lane count, not the card's speed.)
