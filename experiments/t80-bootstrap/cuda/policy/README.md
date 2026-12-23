@@ -39,3 +39,18 @@ What paid: one row per piece from a table of sums (`base + mid + thr`) instead o
 that table's; logits of the legal moves only; gradient sums from lists per row instead of PyTorch's sort; one AdamW pass that also writes the table.
 What lost: legal moves only *inside PyTorch* (its backward sorts 262,144 rows: 36 ms).
 Not done: half-precision rows and exact skipping of untouched rows (both pay in Rustduck's trainer; at most ~1 ms here).
+
+## Equal learning
+
+`check.py`: PASS with fresh and with policy-18's weights (its first two runs failed; the reasons are in its header). Six paired runs, 10,000 steps
+(41M positions), held-out loss on val200k.f:
+
+| seed | train2.py | kernels |
+|---|---|---|
+| 1 | 2.3571 | 2.3580 |
+| 2 | 2.3564 | 2.3562 |
+| 3 | 2.3576 | 2.3577 |
+| mean | 2.3570 | 2.3573 |
+
+The mean difference (+0.0003) is smaller than the spread between seeds (0.0012); 115,000 against 724,000 positions/s in these runs, GPU 97% busy.
+Not shown: a full-length run against policy-18.
