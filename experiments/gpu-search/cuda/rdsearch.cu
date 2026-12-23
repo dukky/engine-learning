@@ -121,62 +121,11 @@ __global__ void open_k(const Lane* lanes, u32 count, unsigned long long* sum) {
     if (id < count && lanes[id].state == 1) atomicAdd(sum, (unsigned long long)lanes[id].nodes);
 }
 #ifndef GPU_EMU
-#ifndef NO_SORT
-// The requests in order of their input blocks, by counting: evaluations served at the same time then add rows from
-// the same few blocks, which stay in the card's 2.75 MB cache instead of coming from its memory.
-constexpr int SORT_KEYS = 1024;
-struct Sorter { u32 at[SORT_KEYS]; };
-__device__ inline u32 sort_key(const BPos& p) {
-    u32 key = 0;
-    for (int side = 0; side < 2; side++) {
-        const u64 opp = side_of(p, side ^ 1);
-        const u32 faced = 3 * POPC((knights(p) | bishops(p)) & opp) + 5 * POPC(rooks(p) & opp) + 9 * POPC(queens(p) & opp);
-        const u32 block = rn::context(side, king_of(p, side), faced) & 63;
-        key = key << 5 | (block >> 4) << 3 | min(block & 15, 7u);
-    }
-    return key;
-}
-__global__ void count_k(Lane* lanes, Queue* q, const u32* lists, u32 cap, Sorter* sorter, u16* keys) {
-    const u32 i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= q->in[L_NET]) return;
-    const Lane* L = lanes + list_at((u32*)lists, cap, L_NET, q->flip[L_NET] ^ 1)[i];
-    const u32 key = sort_key(L->P[L->rq_ply]);
-    keys[i] = (u16)key;
-    atomicAdd(&sorter->at[key], 1u);
-}
-__global__ void offsets_k(Sorter* sorter) {  // one block of 256 threads: counts to first places
-    __shared__ u32 sum[256];
-    const u32 t = threadIdx.x;
-    u32 v[4], mine = 0;
-    if (blockIdx.x) return;
-    for (int k = 0; k < 4; k++) mine += v[k] = sorter->at[t * 4 + k];
-    sum[t] = mine;
-    __syncthreads();
-    u32 at = mine;
-    for (u32 off = 1; off < 256; off <<= 1) {
-        const u32 y = t >= off ? sum[t - off] : 0;
-        __syncthreads();
-        sum[t] = at += y;
-        __syncthreads();
-    }
-    at -= mine;
-    for (int k = 0; k < 4; k++) { sorter->at[t * 4 + k] = at; at += v[k]; }
-}
-__global__ void place_k(Queue* q, const u32* lists, u32 cap, Sorter* sorter, const u16* keys, u32* sorted) {
-    const u32 i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= q->in[L_NET]) return;
-    sorted[atomicAdd(&sorter->at[keys[i]], 1u)] = list_at((u32*)lists, cap, L_NET, q->flip[L_NET] ^ 1)[i];
-}
-__global__ void clear_k(Sorter* sorter) {
-    const u32 i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < SORT_KEYS) sorter->at[i] = 0;
-}
-#endif
-__global__ void net_k(Lane* lanes, nf::Net net, int4* acc, nf::Head* heads, Queue* q, u32* lists, u32 cap, const u32* sorted) {
+__global__ void net_k(Lane* lanes, nf::Net net, int4* acc, nf::Head* heads, Queue* q, u32* lists, u32 cap) {
     __shared__ u32 share[NF_WARPS][768];
     u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
     if (i >= q->in[L_NET]) return;
-    const u32 id = sorted ? sorted[i] : list_at(lists, cap, L_NET, q->flip[L_NET] ^ 1)[i];
+    const u32 id = list_at(lists, cap, L_NET, q->flip[L_NET] ^ 1)[i];
     Lane* L = lanes + id;
     const int ply = L->rq_ply, slot = ply & (RG_SLOTS - 1);
     const BPos* p = &L->P[ply];
@@ -313,9 +262,6 @@ struct Device {
 #ifndef GPU_EMU
         cudaStream_t line;
         cudaEvent_t ready[AHEAD];
-#ifndef NO_SORT
-        Sorter* sorter; u16* keys; u32* sorted;
-#endif
 #endif
     } part[PARTS];
 #ifndef GPU_EMU
@@ -358,11 +304,6 @@ struct Device {
             p.snap = (Queue*)pinned(AHEAD * sizeof(Queue));
 #ifndef GPU_EMU
             cudaStreamCreate(&p.line);
-#ifndef NO_SORT
-            p.sorter = (Sorter*)gpu_alloc(sizeof(Sorter));
-            p.keys = (u16*)gpu_alloc((size_t)p.cap * 2);
-            p.sorted = (u32*)gpu_alloc((size_t)p.cap * 4);
-#endif
             for (auto& e : p.ready) cudaEventCreateWithFlags(&e, cudaEventBlockingSync | cudaEventDisableTiming);
 #endif
         }
@@ -429,40 +370,10 @@ struct Device {
         }
         for (int r = 0; r < rounds; r++) {
             Clock c(profile);
-#define STEP(what, from, to) LAUNCH_BY(STEP_BLOCK, (step_k<(what), from, to>), cap, mine, tab, g, p.q, p.lists, cap, p.done, budget)
-#ifndef SCHED
-#define SCHED 0
-#endif
-            const u32 light = 1u << L_EVALED | 1u << L_NEXT | 1u << L_OTHER, heavy = 1u << L_GEN | 1u << L_SCORE | 1u << L_FUTILE | 1u << L_RARE;
-#if SCHED == 0  // one kernel for everything
-            LAUNCH(turn_k, 1, p.q, light | heavy | 1u << L_GO);
-            STEP(W_ALL, L_EVALED, L_RARE);
-#elif SCHED == 1  // light and go together, the heavy ones apart
-            LAUNCH(turn_k, 1, p.q, light | 1u << L_GO);
-            STEP((W_LIGHT | W_GO), L_EVALED, L_GO);
-            LAUNCH(turn_k, 1, p.q, heavy);
-            STEP(W_GEN, L_GEN, L_GEN);
-            STEP((W_SCORE | W_FUTILE | W_RARE), L_SCORE, L_RARE);
-            LAUNCH(turn_k, 1, p.q, light | 1u << L_GO);
-            STEP((W_LIGHT | W_GO), L_EVALED, L_GO);
-#elif SCHED == 2  // light and go together looping, all heavy in one kernel
-            LAUNCH(turn_k, 1, p.q, light | 1u << L_GO);
-            STEP((W_LIGHT | W_GO), L_EVALED, L_GO);
-            LAUNCH(turn_k, 1, p.q, heavy);
-            STEP((W_GEN | W_SCORE | W_FUTILE | W_RARE), L_GEN, L_RARE);
-#elif SCHED == 3
-#define LIGHT()  LAUNCH(turn_k, 1, p.q, light); STEP(W_LIGHT, L_EVALED, L_OTHER)
-            LIGHT();
-            LAUNCH(turn_k, 1, p.q, heavy);
-            STEP(W_GEN, L_GEN, L_GEN);
-            STEP(W_SCORE, L_SCORE, L_SCORE);
-            STEP(W_FUTILE, L_FUTILE, L_FUTILE);
-            STEP(W_RARE, L_RARE, L_RARE);
-            LIGHT();
-            LAUNCH(turn_k, 1, p.q, 1u << L_GO);
-            STEP(W_GO, L_GO, L_GO);
-            LIGHT();
-#endif
+            // One kernel for all search work. Separate kernels for the heavy kinds, launched over these lists, were
+            // 0-10% slower: the time goes to memory, not to idle threads, and each launch reads the lane again.
+            LAUNCH(turn_k, 1, p.q, (1u << L_NET) - 1);
+            LAUNCH_BY(STEP_BLOCK, (step_k<W_ALL, L_EVALED, L_RARE>), cap, mine, tab, g, p.q, p.lists, cap, p.done, budget);
             c.lap(t_step);
             LAUNCH(turn_k, 1, p.q, 1u << L_NET);
             c.lap(t_prep);
@@ -471,16 +382,8 @@ struct Device {
             LAUNCH(update_k, cap * 32, mine, net, a, p.q, p.lists, cap);
             LAUNCH(eval_k, cap * 32, mine, net, a, p.q, p.lists, cap);
 #else
-            const u32* sorted = nullptr;
-#ifndef NO_SORT
-            LAUNCH(clear_k, SORT_KEYS, p.sorter);
-            LAUNCH(count_k, cap, mine, p.q, p.lists, cap, p.sorter, p.keys);
-            LAUNCH(offsets_k, 256, p.sorter);
-            LAUNCH(place_k, cap, p.q, p.lists, cap, p.sorter, p.keys, p.sorted);
-            sorted = p.sorted;
-#endif
             net_k<<<(cap + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32, 0, line>>>(mine, net, (int4*)acc + (size_t)p.first * NF_STRIDE,
-                                                                            heads + p.first, p.q, p.lists, cap, sorted);
+                                                                            heads + p.first, p.q, p.lists, cap);
 #endif
             c.lap(t_net);
         }

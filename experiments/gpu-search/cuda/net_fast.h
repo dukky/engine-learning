@@ -45,7 +45,7 @@ struct alignas(16) Head {       // what a lane's accumulators hold; set all byte
 struct Net {
     const int4* ft;    // [BLOCKS * 768][NF_ROUNDS][32]: 16 neurons a thread
     const int4* bias;  // [NF_ROUNDS][2][32]: 8 neurons a thread, then their partners
-    const int4* out_w; // [OUT][2][NF_ROUNDS][2][32]
+    const int4* out_w; // [OUT][2][NF_ROUNDS][32]: 16 weights a thread, as 8-bit numbers
     const int4* w1;    // [OUT][2][NF_ROUNDS * 256 pairs][2]: 32 weights a pair
     const float* tail;
     int shift;
@@ -79,21 +79,28 @@ static Net make_net(const rn::Net& s, UP up) {
                     for (int w = 0; w < 4; w++)
                         for (int h = 0; h < 2; h++) out.push_back(src[neuron(r, t, w + 4 * half, h)]);
     };
-    std::vector<int16_t> bias, out_w;
+    std::vector<int16_t> bias;
+    std::vector<int8_t> out_w;
     std::vector<int8_t> w1;
     wide(s.ft_b, bias);
     for (int i = 0; i < rn::OUT * 2; i++) {
         long sum = 0;  // a thread's share of the linear output must fit 32 bits: 255 * 255 * weights
         for (int k = 0; k < rn::H; k++) sum += abs((int)s.out_w[i * rn::H + k]);
         if (sum * 65025 >= 1ll << 31) { fprintf(stderr, "output weights too large for 32-bit sums\n"); exit(1); }
-        wide(s.out_w + i * rn::H, out_w);
+        for (int r = 0; r < NF_ROUNDS; r++)
+            for (int t = 0; t < 32; t++)
+                for (int k = 0; k < 16; k++) {
+                    const int v = s.out_w[i * rn::H + neuron(r, t, k / 2, k & 1)];
+                    if (v != (int8_t)v) { fprintf(stderr, "an output weight does not fit 8 bits\n"); exit(1); }
+                    out_w.push_back((int8_t)v);
+                }
     }
     for (int b = 0; b < rn::OUT; b++)
         for (int j = 0; j < rn::H; j++)
             for (int k = 0; k < rn::H1 && j % rn::HALF < width / 2; k++) w1.push_back(s.w1[(size_t)(b * rn::H1 + k) * rn::H + j]);
     n.ft = (const int4*)up(ft.data(), ft.size());
     n.bias = (const int4*)up(bias.data(), bias.size() * 2);
-    n.out_w = (const int4*)up(out_w.data(), out_w.size() * 2);
+    n.out_w = (const int4*)up(out_w.data(), out_w.size());
     n.w1 = (const int4*)up(w1.data(), w1.size() * sizeof(int8_t));
     n.tail = (const float*)up(s.tail, (size_t)rn::OUT * rn::TAIL * 4);
     return n;
@@ -187,10 +194,9 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
         u32 found = 0;
         for (int r = 0; r < NF_ROUNDS; r++) {
             const int4 a0 = src[r * 64 + lane], a1 = src[r * 64 + 32 + lane];
-            const int4* ow = net.out_w + ((bucket * 2 + p) * NF_ROUNDS + r) * 64 + lane;
-            const int4 o0 = __ldg(ow), o1 = __ldg(ow + 32);
+            const int4 ow = __ldg(net.out_w + ((bucket * 2 + p) * NF_ROUNDS + r) * 32 + lane);
             u32 a[8] = {(u32)a0.x, (u32)a0.y, (u32)a0.z, (u32)a0.w, (u32)a1.x, (u32)a1.y, (u32)a1.z, (u32)a1.w};
-            const int o[8] = {o0.x, o0.y, o0.z, o0.w, o1.x, o1.y, o1.z, o1.w};
+            const int o[4] = {ow.x, ow.y, ow.z, ow.w};
             for (int w = 0; w < 8; w++) a[w] = add16(add16(a[w], off2), v[r][w] << net.shift);
             dst[r * 64 + lane] = make_int4(a[0], a[1], a[2], a[3]);
             dst[r * 64 + 32 + lane] = make_int4(a[4], a[5], a[6], a[7]);
@@ -198,7 +204,8 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
             for (int w = 0; w < 4; w++)
                 for (int h = 0; h < 2; h++) {
                     int l = clamp255((short)(a[w] >> (16 * h))), m = clamp255((short)(a[w + 4] >> (16 * h)));
-                    lin += l * (short)(o[w] >> (16 * h)) * l + m * (short)(o[w + 4] >> (16 * h)) * m;
+                    const int at = 16 * (w & 1) + 8 * h;
+                    lin += l * (int)(signed char)(o[w >> 1] >> at) * l + m * (int)(signed char)(o[2 + (w >> 1)] >> at) * m;
                     u32 x = (u32)(l * m + 256) >> 9;
                     xs[2 * r + (w >> 1)] |= x << (8 * ((w & 1) * 2 + h));
                     found += x != 0;
