@@ -56,6 +56,20 @@ pub struct Config {
     pub root_puct: bool,
     /// MCTS-solver: propagate proven mates and steer selection by them.
     pub solver: bool,
+    /// The visits a move got before it was proven lost no longer count with
+    /// their values in the means above it (needs `solver`; not for the graph
+    /// or `best_mix`, whose values are not plain means).
+    pub proven_mean: bool,
+    /// A position the game has seen once before is no draw yet (the rule asks
+    /// for three occurrences); one that comes back within the search still is.
+    pub rep_count: bool,
+    /// Most nodes in the tree (0 = no limit; the shared tree has its own and
+    /// only takes from this that it shall go on when it is full). A full tree
+    /// is pruned to half of that and searched on.
+    pub max_nodes: usize,
+    /// Evaluations fade to a draw as the fifty-move clock runs from this ply
+    /// to 100 (100 = off, see `fade`).
+    pub clock_from: f32,
     /// PUCT first-play reduction for unvisited moves (0 = off).
     pub fpu: f32,
     /// First-play value from the mean of the node's own evaluation and its
@@ -109,6 +123,10 @@ impl Default for Config {
             cpuct: 1.5,
             root_puct: false,
             solver: false,
+            proven_mean: false,
+            clock_from: 100.0,
+            max_nodes: 0,
+            rep_count: false,
             fpu: 0.0,
             fpu_mean: false,
             ptemp: 1.0,
@@ -126,6 +144,20 @@ impl Default for Config {
             early_stop: true,
             stop_share: 1.0,
         }
+    }
+}
+
+impl Config {
+    /// Does the game's `history` make a position with this key a draw?
+    fn drawn_by(&self, history: &[u64], key: u64) -> bool {
+        if self.rep_count { history.iter().filter(|&&k| k == key).count() >= 2 } else { history.contains(&key) }
+    }
+
+    /// An evaluation `v` of `board` with the fifty-move clock taken into
+    /// account. (Outside the evaluator: its cache knows no clock.)
+    fn fade(&self, v: f32, board: &Board) -> f32 {
+        let (clock, from) = (board.halfmove_clock() as f32, self.clock_from);
+        if from < 100.0 && clock > from { v * (100.0 - clock).max(0.0) / (100.0 - from) } else { v }
     }
 }
 
@@ -254,6 +286,9 @@ struct Node {
     value: f32,
     visits: u32,
     terminal: bool,
+    /// Terminal only because the position came back when the node was made:
+    /// with `rep_count` that can end when the root moves on (`reopen`).
+    repeated: bool,
     /// The first unvisited edge has the highest prior of the unvisited ones.
     next_ready: bool,
     /// Over the edges: how many are visited (always the first ones under
@@ -284,6 +319,47 @@ fn spread_factor(cfg: &Config, visits: u32, vsum: f32, vsq: f32) -> f32 {
     let r2 = cfg.vref * cfg.vref;
     let sd = ((var * n + 8.0 * r2) / (n + 8.0)).sqrt();
     1.0 - cfg.vspread + cfg.vspread * sd / cfg.vref.max(1e-3)
+}
+
+/// Which nodes `prune` strips of their moves: those with fewer visits than a
+/// bound, except the root and proven ones (`fixed`).
+struct Cut {
+    /// Children of the nodes that stay, and of the others by their visits.
+    fixed: usize,
+    by_visits: Vec<usize>,
+    bound: usize,
+}
+
+impl Cut {
+    const TOP: usize = 1 << 16;
+
+    fn new() -> Cut {
+        Cut { fixed: 0, by_visits: vec![0; Self::TOP], bound: 0 }
+    }
+
+    fn count(&mut self, visits: u32, fixed: bool, children: usize) {
+        if fixed { self.fixed += children } else { self.by_visits[(visits as usize).min(Self::TOP - 1)] += children }
+    }
+
+    /// The lowest bound that leaves at most `keep` nodes. (No node has more
+    /// visits than its parent, so whatever stays hangs together.)
+    fn choose(&mut self, keep: usize) {
+        let mut nodes = 1 + self.fixed;
+        self.bound = Self::TOP;
+        while self.bound > 0 && nodes + self.by_visits[self.bound - 1] <= keep {
+            self.bound -= 1;
+            nodes += self.by_visits[self.bound];
+        }
+    }
+
+    fn strips(&self, visits: u32, fixed: bool) -> bool {
+        !fixed && (visits as usize).min(Self::TOP - 1) < self.bound
+    }
+
+    /// `keep` is half of the limit: is an eighth of it free now?
+    fn enough(nodes: usize, keep: usize) -> bool {
+        nodes <= 2 * keep - keep / 4
+    }
 }
 
 const NO_CHILD: u32 = u32::MAX;
@@ -474,6 +550,8 @@ impl Tree {
             }
             ni += 1;
         }
+        // (more only if the node was pruned: the root counts what it has)
+        nodes[0].edge_visits = nodes[0].edges.iter().map(|e| e.visits).sum();
         let mut index = KeyMap::default();
         if cfg.graph {
             index.reserve(nodes.len());
@@ -604,6 +682,58 @@ impl Tree {
             copies as f64 / all.max(1) as f64, edges as f64 / self.nodes.len().max(1) as f64, sum as f64 / self.nodes.len().max(1) as f64, maxd, self.free_sims, self.mates)
     }
 
+    /// Nodes in memory.
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// Make room: nodes with few visits lose their moves and all below, and
+    /// become leaves that keep their visits, value and place in the means. If
+    /// the search comes back, it asks for their policy again. The visits asked
+    /// for are the fewest that leave at most `keep` nodes. The root and proven
+    /// nodes keep their moves. False if that does not free enough to go on.
+    fn prune(&mut self, keep: usize) -> bool {
+        if self.cfg.graph {
+            return false; // nodes with several parents
+        }
+        let kids = |n: &Node| n.edges.iter().filter(|e| e.child != NO_CHILD).count();
+        let mut cut = Cut::new();
+        for (i, n) in self.nodes.iter().enumerate() {
+            cut.count(n.visits, i == 0 || n.proven != 0, kids(n));
+        }
+        cut.choose(keep);
+        // a node comes after its parent, so one pass finds what stays
+        let mut to = vec![NO_CHILD; self.nodes.len()];
+        to[0] = 0;
+        let mut kept = 0;
+        for i in 0..self.nodes.len() {
+            if to[i] == NO_CHILD {
+                continue;
+            }
+            let n = &mut self.nodes[i];
+            if cut.strips(n.visits, i == 0 || n.proven != 0) {
+                (n.edges, n.seen, n.seen_prior, n.next_ready, n.best) = (Vec::new(), 0, 0.0, false, 0);
+            }
+            for e in n.edges.iter().filter(|e| e.child != NO_CHILD) {
+                to[e.child as usize] = 0; // (its place follows when we get there)
+            }
+            to[i] = kept as u32;
+            self.nodes.swap(kept, i);
+            self.cold.swap(kept, i);
+            kept += 1;
+        }
+        self.nodes.truncate(kept);
+        self.cold.truncate(kept);
+        for e in self.nodes.iter_mut().flat_map(|n| &mut n.edges).filter(|e| e.child != NO_CHILD) {
+            e.child = to[e.child as usize];
+        }
+        Cut::enough(kept, keep)
+    }
+
     /// Simulations run so far in this search.
     pub fn sims_done(&self) -> usize {
         self.next_sim
@@ -637,6 +767,10 @@ impl Tree {
                 if self.next_sim % 64 == 63 && (Instant::now() >= d || self.nodes[0].proven != 0) {
                     break;
                 }
+            }
+            let max = self.cfg.max_nodes;
+            if max > 0 && self.nodes.len() >= max && self.resume.is_none() && !self.prune(max / 2) {
+                break;
             }
             let considered_visit = self.considered_seq.get(self.next_sim).copied().unwrap_or(0);
             if self.run_simulation(considered_visit) {
@@ -787,7 +921,9 @@ impl Tree {
             .iter()
             .enumerate()
             .map(|(i, e)| {
-                let q = if e.visits > 0 {
+                let q = if self.cfg.proven_mean && e.proven != 0 {
+                    -e.proven as f32 // its sum may stand for the other moves (`discount`)
+                } else if e.visits > 0 {
                     e.value_sum / e.visits as f32
                 } else {
                     0.0
@@ -816,7 +952,7 @@ impl Tree {
     fn fill_node(&mut self, idx: usize, eval: EvalOut) {
         self.leaf_evals += 1;
         let node = &mut self.nodes[idx];
-        node.value = eval.value.clamp(-1.0, 1.0);
+        node.value = self.cfg.fade(eval.value.clamp(-1.0, 1.0), &self.cold[idx].board);
         if !eval.logits.is_empty() {
             if self.legal.is_empty() {
                 self.load_legal(idx); // a cached policy came with the value
@@ -879,6 +1015,7 @@ impl Tree {
             value,
             visits: 0,
             terminal,
+            repeated: draw_by_rule && repeated && board.halfmove_clock() < 100 && !board.insufficient_material(),
             next_ready: false,
             seen: 0,
             seen_prior: 0.0,
@@ -919,7 +1056,8 @@ impl Tree {
             node.vsum += v;
             node.vsq += v * v;
             let edge = &mut node.edges[e];
-            if edge.visits == 0 {
+            // (a reopened move under PUCT is among the seen ones already)
+            if edge.visits == 0 && !(self.cfg.rep_count && e < node.seen as usize) {
                 node.seen += 1;
                 node.seen_prior += edge.prior;
             }
@@ -940,7 +1078,7 @@ impl Tree {
             }
         }
         if self.cfg.solver {
-            for &(n, e) in path.iter().rev() {
+            for (i, &(n, e)) in path.iter().enumerate().rev() {
                 let c = self.nodes[n].edges[e].child;
                 if c == NO_CHILD {
                     break;
@@ -957,9 +1095,71 @@ impl Tree {
                 {
                     self.nodes[n].proven = -1;
                 } else {
+                    if cp == 1 && self.cfg.proven_mean {
+                        self.discount(&path[..=i]);
+                    }
                     break;
                 }
             }
+        }
+    }
+
+    /// The last move of `path` was proven lost and its node has others: every
+    /// lost move of the node now counts with the mean of what remains (the
+    /// node's own evaluation and its other moves), here and in all nodes
+    /// above; the squares likewise, so the spread is that of what remains too.
+    /// Visits stay as they are.
+    fn discount(&mut self, path: &[(usize, usize)]) {
+        let (&(at, _), above) = path.split_last().expect("a move");
+        let node = &self.nodes[at];
+        let (k, sum) = node.edges.iter().filter(|e| e.proven != 1).fold((0, 0.0), |(k, sum), e| (k + e.visits, sum + e.value_sum));
+        let mean = (node.value + sum) / (1 + k) as f32;
+        let sq: f32 = self.nodes[at].edges.iter().filter(|e| e.proven != 1 && e.visits > 0).map(|e| self.nodes[e.child as usize].vsq).sum();
+        let mean_sq = (self.nodes[at].value * self.nodes[at].value + sq) / (1 + k) as f32;
+        let (mut change, mut change_sq) = (0.0, 0.0);
+        for i in 0..self.nodes[at].edges.len() {
+            let e = &mut self.nodes[at].edges[i];
+            if e.proven != 1 {
+                continue;
+            }
+            let (new, new_sq) = (mean * e.visits as f32, mean_sq * e.visits as f32);
+            change += new - e.value_sum;
+            e.value_sum = new;
+            e.mean = new / e.visits as f32;
+            // the lost node agrees with its edge
+            let c = e.child as usize;
+            change_sq += new_sq - self.nodes[c].vsq;
+            (self.nodes[c].vsum, self.nodes[c].vsq) = (-new, new_sq);
+        }
+        self.nodes[at].vsum += change;
+        self.nodes[at].vsq += change_sq;
+        for &(n, e) in above.iter().rev() {
+            change = -change;
+            let node = &mut self.nodes[n];
+            node.vsum += change;
+            node.vsq += change_sq;
+            let e = &mut node.edges[e];
+            e.value_sum += change;
+            e.mean = e.value_sum / e.visits as f32;
+        }
+    }
+
+    /// The node at the end of `path` was a draw by repetition of a position
+    /// that now lies before the root, seen once: it becomes a new leaf. Its
+    /// visits (all of value 0) are taken off the path.
+    fn reopen(&mut self, path: &[(usize, usize)], leaf: usize) {
+        let n = &mut self.nodes[leaf];
+        let k = n.visits;
+        (n.terminal, n.repeated, n.visits) = (false, false, 0);
+        for &(n, e) in path {
+            let node = &mut self.nodes[n];
+            node.visits -= k;
+            node.edge_visits -= k;
+            let e = &mut node.edges[e];
+            e.visits -= k;
+            // (the last move has no visit left; it gets one before the next selection)
+            e.mean = e.value_sum / e.visits.max(1) as f32;
+            e.pu = e.prior / (1.0 + e.visits as f32);
         }
     }
 
@@ -992,7 +1192,7 @@ impl Tree {
                 if child != NO_CHILD && !self.nodes[child as usize].terminal {
                     let (ev, em) = { let e = &self.nodes[node_idx].edges[edge_idx]; (e.visits, e.mean) };
                     let c = &self.nodes[child as usize];
-                    let v = if self.history.contains(&c.key) || path.iter().any(|&(n, _)| self.nodes[n].key == c.key) {
+                    let v = if self.cfg.drawn_by(&self.history, c.key) || path.iter().any(|&(n, _)| self.nodes[n].key == c.key) {
                         Some(0.0) // a repetition on this path; the child itself is untouched
                     } else if c.proven != 0 {
                         Some(c.proven as f32)
@@ -1017,6 +1217,19 @@ impl Tree {
             }
             if child != NO_CHILD {
                 node_idx = child as usize;
+                if self.cfg.rep_count && self.nodes[node_idx].repeated {
+                    let key = self.nodes[node_idx].key;
+                    if !self.cfg.drawn_by(&self.history, key) && !path.iter().any(|&(n, _)| self.nodes[n].key == key) {
+                        self.reopen(&path, node_idx);
+                        if self.lazy {
+                            self.legal.clear();
+                        } else {
+                            self.load_legal(node_idx);
+                        }
+                        self.pending = Some(Pending::Leaf { path, child: node_idx });
+                        return true;
+                    }
+                }
                 if self.nodes[node_idx].terminal {
                     let leaf_value = self.nodes[node_idx].value;
                     self.backup(path, node_idx, leaf_value);
@@ -1029,7 +1242,7 @@ impl Tree {
             let mv = self.nodes[node_idx].edges[edge_idx].mv;
             let child_board = self.cold[node_idx].board.play(mv);
             let key = child_board.hash();
-            let repeated = self.history.contains(&key)
+            let repeated = self.cfg.drawn_by(&self.history, key)
                 || path.iter().any(|&(n, _)| self.nodes[n].key == key);
             if self.cfg.graph {
                 if repeated {
@@ -1140,8 +1353,9 @@ impl Tree {
         // First-play value: the node's value (or mean), less `fpu` times the root of the
         // prior mass already visited (0 = off).
         let base = if self.cfg.fpu_mean {
-            let sum: f32 = node.edges[..n].iter().map(|e| e.value_sum).sum();
-            (node.value + sum) / (1 + node.edge_visits) as f32
+            // (not `edge_visits`: a pruned node keeps those of moves it lost)
+            let (k, sum) = node.edges[..n].iter().fold((0, 0.0), |(k, sum), e| (k + e.visits, sum + e.value_sum));
+            (node.value + sum) / (1 + k) as f32
         } else {
             node.value
         };
@@ -1912,6 +2126,78 @@ mod tree_rules {
         assert!(t.nodes[e.child as usize].terminal && e.mean == 0.0);
     }
 
+    /// A leaf shortly before the fifty-move limit is nearly a draw, and a
+    /// pawn move, which sets the clock back, is worth its full value.
+    #[test]
+    fn values_fade_as_the_clock_runs() {
+        let ev = Fake { value: |b: &Board| if b.side_to_move() == chesscore::Color::White { 0.8 } else { -0.8 }, logit: |_: &Board, m| if Board::uci(m).starts_with("d2") { 1.0 } else { 0.0 }, lazy: false };
+        let fen = "4k3/8/8/8/8/8/3QP3/4K3 w - - 90 90";
+        let q = |t: &Tree, m: &str| t.nodes[0].edges.iter().find(|e| Board::uci(e.mv) == m).map(|e| e.mean).unwrap();
+        let t = run(fen, cfg(2000), vec![], &ev);
+        assert!((q(&t, "e2e4") - q(&t, "d2c1")).abs() < 0.1, "without the switch the clock is not seen");
+        let t = run(fen, Config { clock_from: 20.0, ..cfg(2000) }, vec![], &ev);
+        assert!(q(&t, "e2e4") > 0.7 && q(&t, "d2c1") < 0.2, "{} {}", q(&t, "e2e4"), q(&t, "d2c1"));
+        assert_eq!(t.nodes[0].value, 0.8 * 10.0 / 80.0);
+        for (n, c) in t.nodes.iter().zip(&t.cold).filter(|(n, _)| !n.terminal) {
+            let want = 0.8 * ((100 - c.board.halfmove_clock()) as f32 / 80.0).min(1.0);
+            assert!((n.value.abs() - want).abs() < 1e-6);
+        }
+        // a game that went on past the limit, switch off
+        assert_eq!(run("4k3/8/8/8/8/8/3QP3/4K3 w - - 110 90", cfg(50), vec![], &ev).nodes[0].value, 0.8);
+    }
+
+    /// The game has seen a position once: coming back to it is no draw yet.
+    #[test]
+    fn repetitions_of_the_game_are_counted() {
+        let ev = Fake { value: |b: &Board| if b.side_to_move() == chesscore::Color::White { 0.8 } else { -0.8 }, logit: |_: &Board, _| 0.0, lazy: false };
+        let fen = "4k3/8/8/8/8/8/3QP3/4K3 w - - 4 40";
+        let b = Board::from_fen_plain(fen).unwrap();
+        let mv = b.parse_uci("d2d3").unwrap();
+        let key = b.play(mv).hash();
+        for (on, seen, draw) in [(false, 1, true), (true, 1, false), (true, 2, true)] {
+            let t = run(fen, Config { rep_count: on, ..cfg(200) }, vec![key; seen], &ev);
+            let e = t.nodes[0].edges.iter().find(|e| e.mv == mv).unwrap();
+            assert!(e.visits > 0 && (e.mean == 0.0) == draw && t.nodes[e.child as usize].terminal == draw, "{on} {seen}");
+        }
+    }
+
+    /// A repetition inside the last search ends in a position that has now
+    /// been played once: the node is searched like any other.
+    #[test]
+    fn a_repetition_mark_ends_with_the_move() {
+        for lazy in [false, true] {
+            let ev = noise(lazy);
+            let mut b = Board::from_fen_plain("4k3/8/8/8/8/8/3Q4/4K3 w - - 4 40").unwrap();
+            let c = Config { rep_count: true, ..cfg(20_000) };
+            let (_, mut t) = search_reuse(c.clone(), &b, vec![], &ev, None);
+            let mut hist = vec![];
+            let mut p = par::ParTree::new(&b, 1 << 20);
+            let setup = par::Setup { threads: 1, inflight: 1, vloss: 0.0 };
+            par::search(&mut p, &c, setup, &hist, &|| noise(lazy));
+            let mut reopened = 0;
+            for _ in 0..6 {
+                for _ in 0..2 {
+                    hist.push(b.hash());
+                    let e = t.nodes[0].edges.iter().max_by_key(|e| e.visits).unwrap();
+                    b = b.play(e.mv);
+                    t = Tree::reuse(t, c.clone(), b.hash()).expect("in the tree");
+                    assert!(p.advance_to(&b));
+                }
+                // (a search only adds nodes, so the indices stay)
+                let marked: Vec<usize> = (0..t.nodes.len()).filter(|&i| t.nodes[i].repeated).collect();
+                let (_, s) = search_reuse(c.clone(), &b, hist.clone(), &ev, Some(t));
+                t = s;
+                par::search(&mut p, &c, setup, &hist, &|| noise(lazy));
+                p.same(&t);
+                reopened += marked.iter().filter(|&&i| !t.nodes[i].terminal).count();
+                // no node that was visited again is wrongly a draw, and all counts agree
+                check_counts(&t);
+                assert!(t.nodes.iter().filter(|n| n.repeated).all(|n| n.terminal));
+            }
+            assert!(reopened > 0, "the test shows nothing");
+        }
+    }
+
     fn check_solver(t: &Tree) -> (usize, usize) {
         let (mut won, mut lost) = (0, 0);
         for (i, n) in t.nodes.iter().enumerate() {
@@ -1948,6 +2234,45 @@ mod tree_rules {
         let (won, lost) = check_solver(&t);
         assert!(won > 0 && lost > 0, "{won} {lost}");
         assert_eq!(t.nodes[0].proven, 1);
+    }
+
+    /// 1.f3 e5 2.g4 looks good for White until Qh4 mate is found. Without
+    /// `proven_mean` those good values stay in the value of 1...e5.
+    #[test]
+    fn a_move_proven_lost_leaves_the_means() {
+        let root = Board::from_fen_plain("rnbqkbnr/pppppppp/8/8/8/5P2/PPPPP1PP/RNBQKBNR b KQkq - 0 1").unwrap();
+        let e5 = root.parse_uci("e7e5").unwrap();
+        let after = root.play(e5);
+        let g4 = after.parse_uci("g2g4").unwrap();
+        let blunder = after.play(g4);
+        // White is 0.9 up in every position after g4, 0 in all others
+        let has_g4 = move |b: &Board| b.to_fen().split('/').nth(4).is_some_and(|r| r.starts_with("6P"));
+        assert!(has_g4(&blunder) && !has_g4(&after));
+        let ev = Fake {
+            value: |b: &Board| match (has_g4(b), b.side_to_move()) { (false, _) => 0.0, (_, chesscore::Color::White) => 0.9, _ => -0.9 },
+            logit: |_: &Board, m| if ["e7e5", "g2g4"].contains(&Board::uci(m).as_str()) { 9.0 } else { 0.0 },
+            lazy: false,
+        };
+        for (on, wrong) in [(false, true), (true, false)] {
+            let t = Tree::new(Config { proven_mean: on, ..cfg(1000) }, &root);
+            let t = drive(t, &ev);
+            let e = t.nodes[0].edges.iter().find(|e| e.mv == e5).unwrap();
+            let n = &t.nodes[e.child as usize];
+            let lost = n.edges.iter().find(|e| e.mv == g4).unwrap();
+            assert!(lost.proven == 1 && lost.visits >= 2 && n.proven == 0, "{} {}", lost.proven, lost.visits);
+            assert_eq!(e.mean < -0.01, wrong, "{on}: Black's value of e5 {} after {} visits, {} of them g4", e.mean, e.visits, lost.visits);
+            assert!((n.vsum + e.value_sum).abs() < 1e-3);
+            check_solver(&t);
+            // the report calls the move lost, whatever its sum stands for
+            let c = Config { proven_mean: on, ..cfg(1000) };
+            let r = run(&after.to_fen(), c.clone(), vec![], &ev).finish();
+            let mut p = par::ParTree::new(&Board::from_fen_plain(&after.to_fen()).unwrap(), 1 << 20);
+            let q = par::search(&mut p, &c, par::Setup { threads: 1, inflight: 1, vloss: 0.0 }, &[], &|| Fake { value: ev.value, logit: ev.logit, lazy: false });
+            for r in [r, q] {
+                let x = r.edges.iter().find(|e| e.mv == g4).unwrap();
+                assert!(if on { x.q_value == -1.0 } else { x.q_value > -1.0 }, "{on}: {}", x.q_value);
+            }
+        }
     }
 
     #[test]

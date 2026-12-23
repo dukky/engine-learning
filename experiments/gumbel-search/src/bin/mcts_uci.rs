@@ -27,6 +27,10 @@ const BENCH_FENS: [&str; 6] = [
     "6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1",
 ];
 
+/// UCI `Hash` in MB; this value means the limits that hold without the option.
+const HASH_DEFAULT: usize = 4096;
+const HASH_MAX: usize = 65536;
+
 struct Engine {
     net: Option<McNet>,
     /// MCTS_VNET: a value net for every leaf; `net` then only gives policies.
@@ -44,6 +48,8 @@ struct Engine {
     last: Option<gumbel_search::mcts::Tree>,
     /// Threads > 1 (or MCTS_INFLIGHT > 1, MCTS_PAR=1): the shared tree of `mcts::par`.
     threads: usize,
+    /// UCI `Hash`, if it was set (see `limits`).
+    hash_mb: Option<usize>,
     /// The nets have been used since they were loaded (see `isready`).
     warm: bool,
     shared: Option<(par::ParTree, par::SharedCache)>,
@@ -65,6 +71,7 @@ impl Engine {
             cache: Default::default(),
             last: None,
             threads: envf("MCTS_THREADS", 1.0).max(1.0) as usize,
+            hash_mb: None,
             warm: false,
             shared: None,
         }
@@ -93,12 +100,51 @@ impl Engine {
         self.rate = 0.0;
     }
 
+    /// Memory for tree and evaluations, in MB. The nets (about 200 MB) come on top.
+    fn set_hash(&mut self, mb: usize) {
+        self.hash_mb = (mb != HASH_DEFAULT).then_some(mb.clamp(1, HASH_MAX));
+        self.cache = Default::default();
+        self.last = None;
+        self.shared = None;
+        self.warm = false;
+    }
+
+    /// Most nodes in the tree (`None`: no limit beside the simulations) and
+    /// evaluations in the cache. Measured: 0.9 to 1.1 KB a node, 0.2 to 0.3 KB
+    /// an evaluation. The shared tree needs at least a block of nodes for each
+    /// thread, about 13 MB, whatever `Hash` says. A full tree is pruned and the
+    /// search goes on.
+    fn limits(&self, shared: bool) -> (Option<usize>, usize) {
+        let threads = if shared { self.threads } else { 1 };
+        let cache = envf("MCTS_CACHE", 400000.0) as usize * threads;
+        let Some(mb) = self.hash_mb else {
+            return (shared.then(|| envf("MCTS_MAXNODES", 4_000_000.0) as usize), cache);
+        };
+        let bytes = mb << 20;
+        let cache = cache.min(bytes / 8 / 300);
+        let nodes = (bytes - cache * 300) / 1100;
+        (Some(if shared { nodes.max((threads + 1) * par::CHUNK) } else { nodes }), cache)
+    }
+
     /// `limit`: a deadline (then `sims` is only a node cap) and whether the
     /// search may stop early once the move is decided.
     fn search(&mut self, pos: &Position, hist: &[u64], sims: u32, limit: (Option<Instant>, bool)) -> (Option<chesscore::Move>, String) {
         let Some(net) = &self.net else {
             return (pos.legal_moves().first().copied(), String::new());
         };
+        let mut proven_mean = envf("MCTS_PROVENMEAN", 0.0) != 0.0;
+        if proven_mean && (envf("MCTS_GRAPH", 0.0) != 0.0 || envf("MCTS_BEST", 0.0) != 0.0) {
+            static TOLD: std::sync::Once = std::sync::Once::new();
+            TOLD.call_once(|| eprintln!("MCTS_PROVENMEAN does not go with MCTS_GRAPH or MCTS_BEST: switched off"));
+            proven_mean = false;
+        }
+        let mut clock_from = envf("MCTS_CLOCKFROM", 100.0);
+        if clock_from < 100.0 && envf("MCTS_GRAPH", 0.0) != 0.0 {
+            // the graph shares a node between paths with different clocks
+            static TOLD: std::sync::Once = std::sync::Once::new();
+            TOLD.call_once(|| eprintln!("MCTS_CLOCKFROM does not go with MCTS_GRAPH: switched off"));
+            clock_from = 100.0;
+        }
         let cfg = Config {
             simulations: sims.max(1),
             max_considered: self.considered,
@@ -122,6 +168,9 @@ impl Engine {
             graph_eps: envf("MCTS_GRAPHEPS", 0.02),
             lcb: envf("MCTS_LCB", 0.0),
             solver: envf("MCTS_SOLVER", 1.0) != 0.0,
+            rep_count: envf("MCTS_REPCOUNT", 0.0) != 0.0,
+            clock_from,
+            proven_mean,
             deadline: limit.0,
             early_stop: limit.1,
             stop_share: envf("MCTS_STOPSHARE", 1.0),
@@ -145,9 +194,11 @@ impl Engine {
         let cfg = Config { simulations: if shared && refused.is_some() { cfg.simulations.min(4_000_000) } else { cfg.simulations }, ..cfg };
         if shared && refused.is_none() {
             let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
-            let cap = envf("MCTS_CACHE", 400000.0) as usize * setup.threads;
-            // about 1 KB a node; the same limit however many threads
-            let nodes = envf("MCTS_MAXNODES", 4_000_000.0) as usize;
+            // the same number of nodes however many threads
+            let (nodes, cap) = self.limits(true);
+            let nodes = nodes.expect("the shared tree has a limit");
+            // without `Hash` a full tree ends the search
+            let cfg = Config { max_nodes: if self.hash_mb.is_some() { nodes } else { 0 }, ..cfg };
             let (tree, cache) = self.shared.get_or_insert_with(|| (par::ParTree::new(pos, nodes), par::SharedCache::new(cap)));
             if envf("MCTS_REUSE", 1.0) != 0.0 { tree.advance_to(pos); } else { tree.reset(pos); }
             let reuse_ms = t.elapsed().as_secs_f64() * 1000.0;
@@ -165,8 +216,9 @@ impl Engine {
             return (rep.best_move, info);
         }
         let eval = mk();
-        let cap = envf("MCTS_CACHE", 400000.0) as usize;
+        let (nodes, cap) = self.limits(false);
         let reuse = cfg.root_puct && envf("MCTS_REUSE", 1.0) != 0.0;
+        let cfg = Config { max_nodes: nodes.unwrap_or(0), ..cfg };
         let prior = if reuse { self.last.take().and_then(|t| gumbel_search::mcts::Tree::reuse(t, cfg.clone(), pos.hash())) } else { None };
         let reuse_ms = t.elapsed().as_secs_f64() * 1000.0;
         let reused = prior.as_ref().map_or(0, |t| t.root_visits());
@@ -214,6 +266,13 @@ impl Engine {
         }
         let info = info_line(&rep, ms);
         (rep.best_move, info)
+    }
+
+    /// The answer when only one move is legal: one simulation, so that the tree
+    /// follows the game and the score stays current. (Too short to touch the
+    /// speed estimate.)
+    fn only_move(&mut self, pos: &Position, hist: &[u64]) -> Option<(Option<chesscore::Move>, String)> {
+        (pos.legal_moves().len() == 1).then(|| self.search(pos, hist, 1, (None, true)))
     }
 
     fn setup(&self) -> par::Setup {
@@ -425,7 +484,7 @@ fn main() {
                 writeln!(out, "option name ValueScale type string default 0.1").ok();
                 writeln!(out, "option name MaxConsidered type spin default 16 min 1 max 256").ok();
                 writeln!(out, "option name GumbelScale type string default 1.0").ok();
-                writeln!(out, "option name Hash type spin default 16 min 1 max 65536").ok();
+                writeln!(out, "option name Hash type spin default {HASH_DEFAULT} min 1 max {HASH_MAX}").ok();
                 writeln!(out, "option name Threads type spin default 1 min 1 max 256").ok();
                 writeln!(out, "uciok").ok();
             }
@@ -462,6 +521,11 @@ fn main() {
                         eng.shared = None; // its cache is sized by the threads
                         eng.warm = false;
                     }
+                    "Hash" => {
+                        if let Ok(mb) = v.parse() {
+                            eng.set_hash(mb);
+                        }
+                    }
                     "GumbelScale" => eng.gscale = v.parse().unwrap_or(eng.gscale),
                     _ => {}
                 }
@@ -473,6 +537,11 @@ fn main() {
             }
             "go" => {
                 let t_go = Instant::now();
+                if let Some((Some(mv), info)) = eng.only_move(&pos, &hist) {
+                    writeln!(out, "{info}\nbestmove {}", Position::uci(mv)).ok();
+                    out.flush().ok();
+                    continue;
+                }
                 let num = |k: &str| tokens.iter().position(|&t| t == k).and_then(|i| tokens.get(i + 1)).and_then(|v| v.parse::<f64>().ok());
                 let white = pos.side_to_move() == chesscore::Color::White;
                 let fixed = num("movetime").is_some();
@@ -640,6 +709,74 @@ mod tests {
         assert!(e.rate > 0.0);
         e.forget();
         assert_eq!(e.rate, 0.0);
+    }
+    /// A forced move costs no search, and the tree is there for the move after it.
+    #[test]
+    fn a_forced_move_keeps_tree_and_speed() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("MCTS_ROOTPUCT", "1");
+        let nets = concat!(env!("CARGO_MANIFEST_DIR"), "/../t80-bootstrap/nets/");
+        for threads in [1, 2] {
+            let mut e = Engine::new(Some(McNet::load(format!("{nets}r3.mcn")).unwrap()), None);
+            e.threads = threads;
+            let visits = |e: &Engine| if threads == 1 { e.last.as_ref().unwrap().root_visits() } else { e.shared.as_ref().unwrap().0.root_visits() };
+            let start = "fen 3r2k1/5ppp/8/8/8/6P1/P6P/7K w - - 0 1 moves a2a3";
+            let at = |moves: &str| parse_position(&format!("{start}{moves}").split(' ').collect::<Vec<_>>());
+            let (p, h) = at("");
+            assert!(e.only_move(&p, &h).is_none());
+            e.search(&p, &h, 6000, (None, false));
+            let rate = e.rate;
+            // 1...Rd1+ and the king has one square
+            let (p, h) = at(" d8d1");
+            let (mv, info) = e.only_move(&p, &h).expect("one legal move");
+            assert_eq!(mv.map(Position::uci).unwrap(), "h1g2");
+            assert!(info.contains(" nodes 1 ") || info.contains(" nodes 0 "), "{info}");
+            assert_eq!(e.rate, rate);
+            let kept = visits(&e);
+            assert!(kept > 50, "{threads} threads: {kept} visits kept");
+            // two plies on, the tree is still the one of the first search
+            let (p, h) = at(" d8d1 h1g2 d1d2");
+            e.search(&p, &h, 100, (None, false));
+            assert!(visits(&e) > 101, "{threads} threads: {}", visits(&e));
+        }
+    }
+    /// `Hash` bounds the tree over a game, with one thread and on the shared
+    /// tree; its default is the limits from before the option was read.
+    #[test]
+    fn hash_limits_the_tree() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("MCTS_ROOTPUCT", "1");
+        let nets = concat!(env!("CARGO_MANIFEST_DIR"), "/../t80-bootstrap/nets/");
+        for threads in [1, 2] {
+            let mut e = Engine::new(Some(McNet::load(format!("{nets}r3.mcn")).unwrap()), None);
+            e.threads = threads;
+            let shared = threads > 1;
+            let free = (shared.then_some(4_000_000), 400_000 * threads);
+            assert_eq!(e.limits(shared), free);
+            e.set_hash(16);
+            let (Some(most), cap) = e.limits(shared) else { panic!() };
+            assert!(most * 1024 <= (16 << 20) || shared && most == 3 * par::CHUNK, "{most}");
+            assert!(cap * 300 <= 2 << 20, "the evaluations get an eighth: {cap}");
+            // (64 parts, each rounded up)
+            let cap = if shared { cap + 64 } else { cap };
+            let (mut pos, mut hist) = (Position::from_fen_plain(BENCH_FENS[2]).unwrap(), vec![]);
+            for _ in 0..4 {
+                let visits = |e: &Engine| if shared { e.shared.as_ref().unwrap().0.root_visits() } else { e.last.as_ref().unwrap().root_visits() };
+                let (mv, _) = e.search(&pos, &hist, 40_000, (None, false));
+                assert!(visits(&e) >= 40_000, "a full tree does not end the search: {}", visits(&e));
+                let (nodes, evals) = if shared { let (t, c) = e.shared.as_ref().unwrap(); (t.capacity(), c.len()) } else { (e.last.as_ref().unwrap().len(), e.cache.borrow().len()) };
+                assert!(nodes > most / 3 && nodes <= most && evals > 0 && evals <= cap, "{threads} threads: {nodes} nodes, {evals} evaluations");
+                hist.push(pos.hash());
+                pos = pos.play(mv.unwrap());
+            }
+            // another value starts with another tree
+            e.set_hash(17592186044416);
+            assert!(e.shared.is_none() && e.last.is_none() && e.cache.borrow().is_empty());
+            assert_eq!(e.limits(shared), { e.set_hash(HASH_MAX); e.limits(shared) });
+            assert!(e.limits(shared).0.unwrap() > 50_000_000);
+            e.set_hash(HASH_DEFAULT);
+            assert_eq!(e.limits(shared), free);
+        }
     }
     /// Net combinations that cannot play are refused with a reason.
     #[test]
