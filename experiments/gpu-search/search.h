@@ -137,22 +137,28 @@ INL void net_service(NetReq& rq, int& evalres, WP W, AP A, u32, u32) {
 template <class LP, class WP, class AP>
 INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool alive) {
     bool active = alive && !L->finished;
-    int ply = L->ply, ret = L->ret, phase = L->phase, D = L->D, evalres = L->evalres;
-    u32 nodes = L->nodes, start = nodes, node_limit = L->node_limit;
-    bool aborted = L->aborted != 0, finished = false;
-    Pos cur = L->cur; int fused = L->fused;
-    u16 pv_move = (u16)L->pv_move;
+    int ply = 0, ret = 0, phase = 0, D = 0, evalres = 0, fused = 0;
+    u32 nodes = 0, node_limit = 0;
+    bool aborted = false, finished = false;
+    Pos cur = {};
+    u16 pv_move = 0;
+    if (alive) {
+        ply = L->ply; ret = L->ret; phase = L->phase; D = L->D; evalres = L->evalres;
+        nodes = L->nodes; node_limit = L->node_limit; aborted = L->aborted;
+        cur = L->cur; fused = L->fused; pv_move = (u16)L->pv_move;
+    }
+    u32 start = nodes;
     NetReq rq; rq.type = 0; rq.ply = 0; rq.stm = 0; rq.lo = 0; rq.hi = 0; rq.n = 0;
     for (;;) {
         if (active) {
             if (phase == 0) {
                 if (nodes - start >= slice) active = false;  // yield
+                else if (nodes >= node_limit) { aborted = true; ret = 0; phase = 2; }
                 else {
                     nodes++;
                     bool done = false;
                     bool had_fused = fused != 0; fused = 0;
-                    if (nodes > node_limit) { aborted = true; ret = 0; done = true; }
-                    else if (ply > 0 && cur.hm >= 100) { ret = 0; done = true; }
+                    if (ply > 0 && cur.hm >= 100 && !in_check(cur)) { ret = 0; done = true; }
                     else if (ply > 0) {
                         for (int k = 2; k <= cur.hm && k <= ply; k += 2)
                             if (L->st[ply - k].key == cur.key) { ret = 0; done = true; break; }
@@ -166,7 +172,7 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                         L->F[ply].dep = dp;
                         L->F[ply].qs = dp <= 0;
                         L->F[ply].best = -S_INF; L->F[ply].bestmv = 0; L->F[ply].legal = 0;
-                        if (dp <= 0) {
+                        if (dp <= 0 && !chk) {
 #if NETW > 0
                             if (!had_fused) { rq.type = 2; rq.ply = ply; rq.stm = cur.stm; }
 #endif
@@ -189,7 +195,7 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                 L->F[ply].base = b;
                 if (b + 256 > S_MVCAP) { ret = eval_stm(cur); phase = 2; }
                 else {
-                    int cnt = gen_moves(cur, L->mv + b, L->F[ply].qs);
+                    int cnt = gen_moves(cur, L->mv + b, L->F[ply].qs && !L->F[ply].chk);
                     L->F[ply].n = cnt; L->F[ply].idx = 0;
                     u16 kl = L->F[ply].killer;
                     for (int i = 0; i < cnt; i++) {
@@ -203,7 +209,9 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
             } else if (phase == 1) {
                 int b = L->F[ply].base, ix = L->F[ply].idx, cnt = L->F[ply].n;
                 if (ix >= cnt) {
-                    if (!L->F[ply].qs && L->F[ply].legal == 0) ret = L->F[ply].chk ? -S_MATE + ply : 0;
+                    if ((!L->F[ply].qs || L->F[ply].chk) && L->F[ply].legal == 0)
+                        ret = L->F[ply].chk ? -S_MATE + ply : 0;
+                    else if (cur.hm >= 100 && ply > 0) ret = 0;
                     else ret = L->F[ply].best;
                     phase = 2;
                 } else {
@@ -214,15 +222,20 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                     L->mv[b + ix] = m; L->sc[b + ix] = ss; L->F[ply].idx = ix + 1;
                     Pos child; make_move(cur, m, child);
                     if (legal_after(child, cur.stm)) {
-                        L->F[ply].legal++; L->F[ply].cur = m;
-                        L->F[ply + 1].alpha = -L->F[ply].beta; L->F[ply + 1].beta = -L->F[ply].alpha;
-                        L->F[ply + 1].dep = L->F[ply].dep - 1;
+                        L->F[ply].legal++;
+                        if (cur.hm >= 100 && ply > 0) {
+                            ret = 0; phase = 2;  // a legal evasion exists, so mate does not outrank the claim
+                        } else {
+                            L->F[ply].cur = m;
+                            L->F[ply + 1].alpha = -L->F[ply].beta; L->F[ply + 1].beta = -L->F[ply].alpha;
+                            L->F[ply + 1].dep = L->F[ply].dep - 1;
 #if NETW > 0
-                        fused = L->F[ply].dep - 1 <= 0;  // the child will stand-pat: evaluate it in the same pass
-                        rq.type = fused ? 3 : 1; rq.ply = ply; rq.stm = child.stm; move_deltas(cur, m, rq.lo, rq.hi, rq.n);
+                            fused = L->F[ply].dep - 1 <= 0;  // the child will stand-pat: evaluate it in the same pass
+                            rq.type = fused ? 3 : 1; rq.ply = ply; rq.stm = child.stm; move_deltas(cur, m, rq.lo, rq.hi, rq.n);
 #endif
-                        L->st[ply] = cur; cur = child;
-                        ply++; phase = 0;
+                            L->st[ply] = cur; cur = child;
+                            ply++; phase = 0;
+                        }
                     }
                 }
             } else if (phase == 2) {
@@ -230,7 +243,7 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                     if (aborted) { finished = true; active = false; }
                     else {
                         L->res.move = L->F[0].bestmv; L->res.score = ret; L->res.depth = D; pv_move = L->F[0].bestmv;
-                        if (ret > S_MATE - 100 || ret < -S_MATE + 100 || D >= L->max_depth) { finished = true; active = false; }
+                        if (!pv_move || ret > S_MATE - 100 || ret < -S_MATE + 100 || D >= L->max_depth) { finished = true; active = false; }
                         else {
                             D++; cur = L->root; L->F[0].alpha = -S_INF; L->F[0].beta = S_INF; L->F[0].dep = D;
                             phase = 0;
@@ -260,7 +273,7 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
     L->ply = ply; L->ret = ret; L->phase = phase; L->D = D; L->nodes = nodes; L->aborted = aborted;
     L->cur = cur; L->pv_move = pv_move; L->evalres = evalres; L->fused = fused;
     if (finished) {
-        if (L->res.move == 0) {  // budget ran out inside depth 1: play the first legal move
+        if (L->res.depth == 0) {  // budget ran out inside depth 1: play the first legal move
             Pos r0 = L->root; u16 m0[256]; int k = gen_moves(r0, m0, false); Pos d;
             for (int i = 0; i < k; i++) { make_move(r0, m0[i], d); if (legal_after(d, r0.stm)) { L->res.move = m0[i]; break; } }
             L->res.score = 0;

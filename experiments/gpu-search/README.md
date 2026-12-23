@@ -59,7 +59,7 @@ up to 140 ms long. The host now sizes chunks adaptively to keep buffers near 15-
 subtree size); search will be worse.
 
 
-### Steps 2-3: evaluation and search (`search.h`, `search_main.mm`)
+### Initial search checkpoint (before resumable lanes)
 
 - Eval: material + a table-free piece-square formula (integers; same source on CPU and GPU). No net yet.
 - Search: iterative deepening to a fixed node budget, explicit-stack alpha-beta (state machine, no recursion),
@@ -91,10 +91,42 @@ What was learned on the way (each a measurement, not a guess):
 - With identical positions in every lane the same kernel runs at 330 M nodes/s, so lane divergence is
   expensive (the random-position kernel is about 10x slower per node); this is the main thing to attack.
 - A single lane takes about 11 microseconds a node. With 1000 nodes a lane, a dispatch lasts at least ~100 ms
-  however few lanes it has. Getting under 30 ms needs resumable lanes (state kept in device memory, a slice of
-  nodes per dispatch). NOT yet built; today's search timings use dispatches longer than the 30 ms target.
+  however few lanes it has. This led to resumable lanes, built in the next checkpoint.
 
-## Not yet done
+### Resumable search and fixed-node self-play (23 December)
 
-Resumable slices (short command buffers), divergence remedies, sustained/interleaved timing, steps 4a-4c
-(games per hour, strength match, net cost estimate).
+Metal keeps search state on the device between short dispatches and refills
+finished lanes with new positions. The cost probe can add an incrementally
+updated NNUE-shaped evaluator. Its weights are pseudo-random and its scores are
+for measuring evaluation cost. The CPU build uses NEON, and Metal can share a
+weight-row update across a SIMD group.
+
+The CPU and Metal backends now play the same positions from seeded random openings to a
+fixed node budget and compare complete game traces, including moves, scores,
+depths, node counts and outcomes. The CPU finishes independent games per worker.
+Metal keeps one pipeline and buffer set across rounds and searches the unfinished
+games in batches. Both paths include host game handling in their elapsed time.
+The driver claims threefold repetition and the fifty-move draw when available,
+checks checkmate and stalemate first, and handles common dead-material cases.
+Games that reach the ply cap remain unfinished. Search still considers
+repetitions within its current line. The self-play driver owns the actual game history.
+
+```sh
+./build.sh
+./bin/search_w0 --check --cpu 1 --gpu
+./bin/search_w128 --selfplay --n 24 --nodes 400 --plies 200 --seed 23 --cpu 1 --gpu
+```
+
+On the loaded M3 the smoke run finished 24 games on each path with identical
+traces over 1,027 plies, 13 decisive games, 11 threefold draws and zero illegal
+moves. The two backends also matched on all 128 random width-512 searches at a
+500-node budget with 64 refillable lanes, and all 96 width-1024 searches at a
+300-node budget with 32 lanes. Width 0 and 128 passed the mate, stalemate,
+quiet-evasion and budget fixtures. These were correctness runs with too few
+lanes for a throughput conclusion. CPU and GPU compete for memory bandwidth
+and thermal headroom on this machine.
+
+Next measure completed games per hour with a larger pool of simultaneous games,
+a fixed seed, both execution orders and the same node and ply budgets. Record
+the share of capped games and completed search depth as well as throughput.
+A strength test against an external opponent needs a playable evaluator.

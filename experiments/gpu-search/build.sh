@@ -4,5 +4,5 @@ set -e
 cd "$(dirname "$0")"
 mkdir -p bin
 clang++ -std=c++17 -O3 -ObjC++ -framework Metal -framework Foundation perft_main.mm -o bin/perft
-# one search binary per net width (0 = no net), two compiles at a time
-printf '%s\n' 0 128 512 1024 | xargs -P 2 -I{} clang++ -std=c++17 -O3 -mcpu=native -DNETW={} -ObjC++ -framework Metal -framework Foundation search_main.mm -o bin/search_w{}
+# one search binary per net width (0 = no net), one compile at a time by default
+printf '%s\n' 0 128 512 1024 | xargs -P "${BUILD_JOBS:-1}" -I{} clang++ -std=c++17 -O3 -mcpu=native -DNETW={} -ObjC++ -fobjc-arc -framework Metal -framework Foundation "$PWD/search_main.mm" -o bin/search_w{}
