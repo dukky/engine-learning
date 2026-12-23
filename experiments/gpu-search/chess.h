@@ -106,7 +106,7 @@ INL u16 mk(int f, int t, int fl) { return (u16)(f | (t << 6) | (fl << 12)); }
 #define MV_TO(m) ((int)(((m) >> 6) & 63))
 #define MV_FL(m) ((int)((m) >> 12))
 
-INL void add_pawn_moves(TH u16* mv, TH int& n, u64 tg, int delta, int fl, u64 promo_rank, bool qonly) {
+template <class P> INL void add_pawn_moves(P mv, TH int& n, u64 tg, int delta, int fl, u64 promo_rank, bool qonly) {
     while (tg) {
         int to = CTZ(tg); tg &= tg - 1;
         int from = to - delta;
@@ -118,7 +118,7 @@ INL void add_pawn_moves(TH u16* mv, TH int& n, u64 tg, int delta, int fl, u64 pr
         } else mv[n++] = mk(from, to, fl);
     }
 }
-INL void add_moves(TH u16* mv, TH int& n, int from, u64 tg, u64 opp) {
+template <class P> INL void add_moves(P mv, TH int& n, int from, u64 tg, u64 opp) {
     while (tg) {
         int to = CTZ(tg); tg &= tg - 1;
         mv[n++] = mk(from, to, (BIT(to) & opp) ? 4 : 0);
@@ -126,7 +126,7 @@ INL void add_moves(TH u16* mv, TH int& n, int from, u64 tg, u64 opp) {
 }
 
 // Pseudo-legal moves. caps_only: captures and queen promotions (for quiescence).
-INL int gen_moves(const TH Pos& p, TH u16* mv, bool caps_only) {
+template <class P> INL int gen_moves(const TH Pos& p, P mv, bool caps_only) {
     int n = 0, us = p.stm, them = us ^ 1;
     u64 own = p.col[us], opp = p.col[them], occ = own | opp, empty = ~occ;
     u64 tg = caps_only ? opp : ~own;

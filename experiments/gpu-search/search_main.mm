@@ -3,7 +3,7 @@
 #include "common.h"
 #include "search.h"
 
-struct SearchParams { uint32_t n, base, node_limit, max_depth; };
+struct StepParams { uint32_t lanes, slice, total, node_limit, max_depth; };
 static u64 rng_s = 88172645463325252ull;
 static u64 rnd() { rng_s ^= rng_s << 13; rng_s ^= rng_s >> 7; rng_s ^= rng_s << 17; return rng_s; }
 
@@ -29,12 +29,12 @@ static std::string mvstr(u32 m) {
     int fl = m >> 12; if (fl >= 8) b[4] = "nbrq"[fl & 3]; return b;
 }
 int main(int argc, char** argv) {
-    int n = 512, tg = 32, chunk = 0, maxd = 40; uint32_t nodes = 1000; std::vector<int> cpus; bool gpu = false, show = false;
+    int n = 512, tg = 32, lanes = 8192, maxd = 40; uint32_t slice0 = 64; double target_ms = 20; bool adapt = false; uint32_t nodes = 1000; std::vector<int> cpus; bool gpu = false, show = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "--n") n = atoi(argv[++i]); else if (a == "--nodes") nodes = atoi(argv[++i]);
         else if (a == "--cpu") cpus.push_back(atoi(argv[++i])); else if (a == "--gpu") gpu = true;
-        else if (a == "--chunk") chunk = atoi(argv[++i]); else if (a == "--tg") tg = atoi(argv[++i]);
+        else if (a == "--lanes") lanes = atoi(argv[++i]); else if (a == "--slice") { slice0 = atoi(argv[++i]); adapt = false; } else if (a == "--target") target_ms = atof(argv[++i]); else if (a == "--tg") tg = atoi(argv[++i]);
         else if (a == "--seed") rng_s ^= (u64)atoll(argv[++i]) * 0x9E3779B97F4A7C15ull; else if (a == "--show") show = true;
         else if (a == "--maxd") maxd = atoi(argv[++i]);
     }
@@ -52,30 +52,44 @@ int main(int argc, char** argv) {
     if (gpu) {
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice(); id<MTLCommandQueue> q = [dev newCommandQueue];
         id<MTLLibrary> lib = build_library(dev, {"chess.h", "search.h", "kernels.metal"}, getenv("MSLDEF") ? getenv("MSLDEF") : "");
-        id<MTLComputePipelineState> ps = make_pipe(dev, lib, "search_k"); printf("pipeline: maxThreads %d execWidth %d\n", (int)ps.maxTotalThreadsPerThreadgroup, (int)ps.threadExecutionWidth);
+        id<MTLComputePipelineState> ps = make_pipe(dev, lib, "step_k");
+        int nl = std::min(lanes, n);
+        id<MTLBuffer> bl = [dev newBufferWithLength:(size_t)nl * sizeof(LaneMem) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bi = [dev newBufferWithBytes:pos.data() length:n * sizeof(Pos) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bo = [dev newBufferWithLength:n * sizeof(SearchResult) options:MTLResourceStorageModeShared];
-        size_t ck = chunk ? chunk : n; double worst = 0, t0 = now_s();
-        for (int rep = 0; rep < 2; rep++) { if (rep == 1) { worst = 0; t0 = now_s(); }  // rep 0 = warm-up (first dispatch pays a JIT cost)
-        for (size_t base = 0; base < (size_t)n; base += ck) {
-            SearchParams pr = {(uint32_t)std::min(ck, n - base), (uint32_t)base, nodes, (uint32_t)maxd};
-            id<MTLCommandBuffer> cb = [q commandBuffer]; id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
-            [e setComputePipelineState:ps]; [e setBuffer:bi offset:0 atIndex:0]; [e setBuffer:bo offset:0 atIndex:1];
-            [e setBytes:&pr length:sizeof pr atIndex:2];
-            [e dispatchThreads:MTLSizeMake(pr.n, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
-            [e endEncoding]; double c0 = now_s(); [cb commit]; [cb waitUntilCompleted]; worst = std::max(worst, now_s() - c0); if (getenv("GPUT")) printf("  gpu exec %.0f ms (wall %.0f)\n", (cb.GPUEndTime - cb.GPUStartTime) * 1e3, (now_s() - c0) * 1e3);
-            if (cb.error) { fprintf(stderr, "GPU error: %s\n", cb.error.localizedDescription.UTF8String); return 1; }
-        } }
-        double dt = now_s() - t0; SearchResult* o = (SearchResult*)bo.contents; u64 tot = 0; for (int i = 0; i < n; i++) tot += o[i].nodes;
-        printf("gpu: %llu nodes %.3fs %.3f Mnodes/s (longest command buffer %.0f ms)\n", (unsigned long long)tot, dt, tot / dt / 1e6, worst * 1e3);
-        if (!ref.empty()) {
-            int bad = 0;
-            for (int i = 0; i < n; i++) {
-                bool same = o[i].move == ref[i].move && o[i].score == ref[i].score && o[i].nodes == ref[i].nodes && o[i].depth == ref[i].depth;
-                if (!same && bad++ < 5) printf("MISMATCH %d: cpu %s %d n%u d%d  gpu %s %d n%u d%d\n", i, mvstr(ref[i].move).c_str(), ref[i].score, ref[i].nodes, ref[i].depth, mvstr(o[i].move).c_str(), o[i].score, o[i].nodes, o[i].depth);
+        id<MTLBuffer> bc = [dev newBufferWithLength:16 options:MTLResourceStorageModeShared];
+        printf("lane state %zu bytes, %d lanes = %.0f MB\n", sizeof(LaneMem), nl, (double)nl * sizeof(LaneMem) / 1e6);
+        uint32_t slice = slice0; double worst = 0, sum_cb = 0; int ncb = 0;
+        for (int rep = 0; rep < 2; rep++) {  // rep 0 = warm-up on a few lanes (first dispatch pays a JIT cost)
+            memset(bl.contents, 0, (size_t)nl * sizeof(LaneMem)); memset(bc.contents, 0, 16);
+            int total = rep == 0 ? std::min(n, 64) : n; double t0 = now_s(); worst = 0; ncb = 0; sum_cb = 0;
+            for (;;) {
+                StepParams pr = {(uint32_t)nl, slice, (uint32_t)total, nodes, (uint32_t)maxd};
+                id<MTLCommandBuffer> cb = [q commandBuffer]; id<MTLComputeCommandEncoder> e = [cb computeCommandEncoder];
+                [e setComputePipelineState:ps]; [e setBuffer:bl offset:0 atIndex:0]; [e setBuffer:bi offset:0 atIndex:1];
+                [e setBuffer:bo offset:0 atIndex:2]; [e setBuffer:bc offset:0 atIndex:3]; [e setBytes:&pr length:sizeof pr atIndex:4];
+                [e dispatchThreads:MTLSizeMake(nl, 1, 1) threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+                [e endEncoding]; double c0 = now_s(); [cb commit]; [cb waitUntilCompleted];
+                double el = now_s() - c0; worst = std::max(worst, el); sum_cb += el; ncb++;
+                if (cb.error) { fprintf(stderr, "GPU error: %s\n", cb.error.localizedDescription.UTF8String); return 1; }
+                if (((uint32_t*)bc.contents)[1] >= (uint32_t)total) break;
+                if (adapt) { double f = (target_ms / 1e3) / std::max(el, 1e-4); f = std::min(std::max(f, 0.5), 2.0);
+                    slice = std::max(4u, std::min(4096u, (uint32_t)(slice * f))); }
             }
-            printf("parity: %d of %d identical (move, score, nodes, depth)\n", n - bad, n);
-            double ad = 0; for (auto& x : ref) ad += x.depth; printf("mean depth reached %.2f\n", ad / n);
+            if (rep == 1) {
+                double dt = now_s() - t0; SearchResult* o = (SearchResult*)bo.contents; u64 tot = 0; for (int i = 0; i < n; i++) tot += o[i].nodes;
+                printf("gpu: %llu nodes %.3fs %.3f Mnodes/s (%d command buffers, longest %.0f ms, mean %.1f ms, final slice %u)\n",
+                       (unsigned long long)tot, dt, tot / dt / 1e6, ncb, worst * 1e3, sum_cb / ncb * 1e3, slice);
+                if (!ref.empty()) {
+                    int bad = 0;
+                    for (int i = 0; i < n; i++) {
+                        bool same = o[i].move == ref[i].move && o[i].score == ref[i].score && o[i].nodes == ref[i].nodes && o[i].depth == ref[i].depth;
+                        if (!same && bad++ < 5) printf("MISMATCH %d: cpu %s %d n%u d%d  gpu %s %d n%u d%d\n", i, mvstr(ref[i].move).c_str(), ref[i].score, ref[i].nodes, ref[i].depth, mvstr(o[i].move).c_str(), o[i].score, o[i].nodes, o[i].depth);
+                    }
+                    printf("parity: %d of %d identical (move, score, nodes, depth)\n", n - bad, n);
+                    double ad = 0; for (auto& x : ref) ad += x.depth; printf("mean depth reached %.2f\n", ad / n);
+                }
+            }
         }
     }
 }

@@ -50,96 +50,139 @@ INL int mvv_lva(const TH Pos& p, u16 m) {
     return s;
 }
 
+// Resumable lane: the whole search state lives in LaneMem (device memory on the GPU), so a
+// lane can run a slice of nodes, yield, and be resumed by a later dispatch; a finished lane
+// is refilled with a new position by the kernel.
+struct LaneMem {
+    Pos st[S_MAXPLY + 2];
+    Frame F[S_MAXPLY + 1];
+    u16 mv[S_MVCAP]; short sc[S_MVCAP];
+    Pos root, cur;
+    SearchResult res;
+    int ply, ret, phase, D, aborted, finished, state, item, max_depth;
+    u32 nodes, node_limit, pv_move, pad;
+};
+
+template <class LP> INL void search_init(LP L, const TH Pos& root, u32 node_limit, int max_depth) {
+    for (int i = 0; i <= S_MAXPLY; i++) L->F[i].killer = 0;
+    L->root = root; L->cur = root;
+    L->res.move = 0; L->res.score = 0; L->res.nodes = 0; L->res.depth = 0;
+    L->ply = 0; L->ret = 0; L->phase = 0; L->D = 1; L->aborted = 0; L->finished = 0;
+    L->nodes = 0; L->node_limit = node_limit; L->max_depth = max_depth; L->pv_move = 0;
+    L->F[0].alpha = -S_INF; L->F[0].beta = S_INF; L->F[0].dep = 1;
+}
+
+// Runs up to `slice` more nodes; returns true when the search is finished (result in L->res).
 // Iterative deepening to a node budget. Plain alpha-beta, check extension,
 // MVV-LVA + one killer, quiescence on captures. No transposition table.
-INL SearchResult search_run(const TH Pos& root, u32 node_limit, int max_depth) {
-    Pos st[S_MAXPLY + 2];
-    u16 mv[S_MVCAP]; short sc[S_MVCAP];
-    Frame F[S_MAXPLY + 1];
-    for (int i = 0; i <= S_MAXPLY; i++) F[i].killer = 0;
-    SearchResult res; res.move = 0; res.score = 0; res.nodes = 0; res.depth = 0;
-    u32 nodes = 0; bool aborted = false;
-    u16 pv_move = 0;
-    st[0] = root;
-    for (int D = 1; D <= max_depth; D++) {
-        F[0].alpha = -S_INF; F[0].beta = S_INF; F[0].dep = D;
-        int ply = 0, ret = 0, phase = 0;  // 0 enter, 1 next move, 2 return, 3 child returned
-        for (;;) {
-            if (phase == 0) {
-                nodes++;
-                bool done = false;
-                if (nodes > node_limit) { aborted = true; ret = 0; done = true; }
-                else if (ply > 0 && (st[ply].hm >= 100)) { ret = 0; done = true; }
-                else if (ply > 0) {
-                    for (int k = 2; k <= st[ply].hm && k <= ply; k += 2)
-                        if (st[ply - k].key == st[ply].key) { ret = 0; done = true; break; }
-                }
-                if (!done && ply >= S_MAXPLY) { ret = eval_stm(st[ply]); done = true; }
-                if (!done) {
-                    F[ply].chk = in_check(st[ply]);
-                    if (F[ply].chk && F[ply].dep > 0) F[ply].dep++;
-                    F[ply].qs = F[ply].dep <= 0;
-                    F[ply].best = -S_INF; F[ply].bestmv = 0; F[ply].legal = 0;
-                    if (F[ply].qs) {
-                        int stand = eval_stm(st[ply]);
-                        if (stand >= F[ply].beta) { ret = stand; done = true; }
-                        else { F[ply].best = stand; if (stand > F[ply].alpha) F[ply].alpha = stand; }
-                    }
-                }
-                if (!done) {
-                    F[ply].base = ply == 0 ? 0 : F[ply - 1].base + F[ply - 1].n;
-                    if (F[ply].base + 256 > S_MVCAP) { ret = eval_stm(st[ply]); done = true; }
-                    else {
-                        F[ply].n = gen_moves(st[ply], mv + F[ply].base, F[ply].qs); F[ply].idx = 0;
-                        for (int i = 0; i < F[ply].n; i++) {
-                            u16 m = mv[F[ply].base + i]; int s = mvv_lva(st[ply], m);
-                            if (s == 0 && m == F[ply].killer) s = 5000;
-                            if (ply == 0 && m == pv_move) s = 20000;
-                            sc[F[ply].base + i] = (short)s;
-                        }
-                    }
-                }
-                phase = done ? 2 : 1;
-            } else if (phase == 1) {
-                int b = F[ply].base;
-                if (F[ply].idx >= F[ply].n) {
-                    if (!F[ply].qs && F[ply].legal == 0) ret = F[ply].chk ? -S_MATE + ply : 0;
-                    else ret = F[ply].best;
-                    phase = 2; continue;
-                }
-                int bi = F[ply].idx;  // selection of the best-scored remaining move
-                for (int i = bi + 1; i < F[ply].n; i++) if (sc[b + i] > sc[b + bi]) bi = i;
-                u16 m = mv[b + bi]; short ss = sc[b + bi];
-                mv[b + bi] = mv[b + F[ply].idx]; sc[b + bi] = sc[b + F[ply].idx];
-                mv[b + F[ply].idx] = m; sc[b + F[ply].idx] = ss; F[ply].idx++;
-                make_move(st[ply], m, st[ply + 1]);
-                if (!legal_after(st[ply + 1], st[ply].stm)) continue;
-                F[ply].legal++; F[ply].cur = m;
-                F[ply + 1].alpha = -F[ply].beta; F[ply + 1].beta = -F[ply].alpha; F[ply + 1].dep = F[ply].dep - 1;
-                ply++; phase = 0;
-            } else if (phase == 2) {
-                if (ply == 0) break;
-                ply--; ret = -ret; phase = 3;
-            } else {
-                if (aborted) { ret = 0; phase = 2; continue; }
-                if (ret > F[ply].best) { F[ply].best = ret; F[ply].bestmv = F[ply].cur; }
-                if (ret > F[ply].alpha) F[ply].alpha = ret;
-                if (F[ply].alpha >= F[ply].beta) {
-                    if (mvv_lva(st[ply], F[ply].cur) == 0) F[ply].killer = F[ply].cur;
-                    ret = F[ply].best; phase = 2;
-                } else phase = 1;
+template <class LP> INL bool search_step(LP L, u32 slice) {
+    if (L->finished) return true;
+    int ply = L->ply, ret = L->ret, phase = L->phase, D = L->D;
+    u32 nodes = L->nodes, start = nodes, node_limit = L->node_limit;
+    bool aborted = L->aborted != 0, finished = false;
+    Pos cur = L->cur;
+    u16 pv_move = (u16)L->pv_move;
+    for (;;) {
+        if (phase == 0) {
+            if (nodes - start >= slice) break;  // yield
+            nodes++;
+            bool done = false;
+            if (nodes > node_limit) { aborted = true; ret = 0; done = true; }
+            else if (ply > 0 && cur.hm >= 100) { ret = 0; done = true; }
+            else if (ply > 0) {
+                for (int k = 2; k <= cur.hm && k <= ply; k += 2)
+                    if (L->st[ply - k].key == cur.key) { ret = 0; done = true; break; }
             }
+            if (!done && ply >= S_MAXPLY) { ret = eval_stm(cur); done = true; }
+            if (!done) {
+                bool chk = in_check(cur);
+                L->F[ply].chk = chk;
+                int dp = L->F[ply].dep;
+                if (chk && dp > 0) dp++;
+                L->F[ply].dep = dp;
+                bool q = dp <= 0;
+                L->F[ply].qs = q;
+                L->F[ply].best = -S_INF; L->F[ply].bestmv = 0; L->F[ply].legal = 0;
+                if (q) {
+                    int stand = eval_stm(cur);
+                    if (stand >= L->F[ply].beta) { ret = stand; done = true; }
+                    else { L->F[ply].best = stand; if (stand > L->F[ply].alpha) L->F[ply].alpha = stand; }
+                }
+            }
+            if (!done) {
+                int b = ply == 0 ? 0 : L->F[ply - 1].base + L->F[ply - 1].n;
+                L->F[ply].base = b;
+                if (b + 256 > S_MVCAP) { ret = eval_stm(cur); done = true; }
+                else {
+                    int cnt = gen_moves(cur, L->mv + b, L->F[ply].qs);
+                    L->F[ply].n = cnt; L->F[ply].idx = 0;
+                    u16 kl = L->F[ply].killer;
+                    for (int i = 0; i < cnt; i++) {
+                        u16 m = L->mv[b + i]; int s = mvv_lva(cur, m);
+                        if (s == 0 && m == kl) s = 5000;
+                        if (ply == 0 && m == pv_move) s = 20000;
+                        L->sc[b + i] = (short)s;
+                    }
+                }
+            }
+            phase = done ? 2 : 1;
+        } else if (phase == 1) {
+            int b = L->F[ply].base, ix = L->F[ply].idx, cnt = L->F[ply].n;
+            if (ix >= cnt) {
+                if (!L->F[ply].qs && L->F[ply].legal == 0) ret = L->F[ply].chk ? -S_MATE + ply : 0;
+                else ret = L->F[ply].best;
+                phase = 2; continue;
+            }
+            int bi = ix;
+            for (int i = ix + 1; i < cnt; i++) if (L->sc[b + i] > L->sc[b + bi]) bi = i;
+            u16 m = L->mv[b + bi]; short ss = L->sc[b + bi];
+            L->mv[b + bi] = L->mv[b + ix]; L->sc[b + bi] = L->sc[b + ix];
+            L->mv[b + ix] = m; L->sc[b + ix] = ss; L->F[ply].idx = ix + 1;
+            Pos child; make_move(cur, m, child);
+            if (!legal_after(child, cur.stm)) continue;
+            L->F[ply].legal++; L->F[ply].cur = m;
+            L->F[ply + 1].alpha = -L->F[ply].beta; L->F[ply + 1].beta = -L->F[ply].alpha;
+            L->F[ply + 1].dep = L->F[ply].dep - 1;
+            L->st[ply] = cur; cur = child;
+            ply++; phase = 0;
+        } else if (phase == 2) {
+            if (ply == 0) {  // iteration finished
+                if (aborted) { finished = true; break; }
+                L->res.move = L->F[0].bestmv; L->res.score = ret; L->res.depth = D; pv_move = L->F[0].bestmv;
+                if (ret > S_MATE - 100 || ret < -S_MATE + 100 || D >= L->max_depth) { finished = true; break; }
+                D++; cur = L->root; L->F[0].alpha = -S_INF; L->F[0].beta = S_INF; L->F[0].dep = D;
+                phase = 0; continue;
+            }
+            ply--; cur = L->st[ply]; ret = -ret; phase = 3;
+        } else {
+            if (aborted) { ret = 0; phase = 2; continue; }
+            if (ret > L->F[ply].best) { L->F[ply].best = ret; L->F[ply].bestmv = L->F[ply].cur; }
+            if (ret > L->F[ply].alpha) L->F[ply].alpha = ret;
+            if (L->F[ply].alpha >= L->F[ply].beta) {
+                if (mvv_lva(cur, L->F[ply].cur) == 0) L->F[ply].killer = L->F[ply].cur;
+                ret = L->F[ply].best; phase = 2;
+            } else phase = 1;
         }
-        if (aborted) break;
-        res.move = F[0].bestmv; res.score = ret; res.depth = D; pv_move = F[0].bestmv;
-        if (ret > S_MATE - 100 || ret < -S_MATE + 100) break;
     }
-    if (res.move == 0) {  // budget ran out inside depth 1: play the first legal move
-        u16 m0[256]; int k = gen_moves(root, m0, false); Pos d;
-        for (int i = 0; i < k; i++) { make_move(root, m0[i], d); if (legal_after(d, root.stm)) { res.move = m0[i]; break; } }
-        res.score = 0;
+    L->ply = ply; L->ret = ret; L->phase = phase; L->D = D; L->nodes = nodes; L->aborted = aborted;
+    L->cur = cur; L->pv_move = pv_move;
+    if (finished) {
+        if (L->res.move == 0) {  // budget ran out inside depth 1: play the first legal move
+            Pos r0 = L->root; u16 m0[256]; int k = gen_moves(r0, m0, false); Pos d;
+            for (int i = 0; i < k; i++) { make_move(r0, m0[i], d); if (legal_after(d, r0.stm)) { L->res.move = m0[i]; break; } }
+            L->res.score = 0;
+        }
+        L->res.nodes = nodes; L->finished = 1;
     }
-    res.nodes = nodes;
-    return res;
+    return finished;
 }
+#ifndef __METAL_VERSION__
+INL SearchResult search_run(const Pos& root, u32 node_limit, int max_depth) {
+    static thread_local LaneMem* L = nullptr;
+    if (!L) L = (LaneMem*)calloc(1, sizeof(LaneMem));
+    search_init(L, root, node_limit, max_depth);
+    while (!search_step(L, 1u << 30)) {}
+    return L->res;
+}
+#endif
 #endif
