@@ -547,7 +547,7 @@ fifty-move cases. Raising one futility margin by 1 makes 176 of 500 differ.
 ### What its tables are worth, with a cold start for every move
 
 Each reduction against the full port, 400 colour pairs at 1,000 / 2,000 / 5,000 nodes on the CPU, 95% intervals
-from nothing (identical games) to +-27 Elo (`port/ablate.sh`, `results/table-ablation-cold.txt`). None costs a
+from nothing (identical games) to about +-20 Elo (`port/ablate.sh`, `results/table-ablation-cold.txt`). None costs a
 measurable amount: 2,048 table entries instead of a million 0 / 0 / -5; no continuation history +6 / -5 / -8; no
 correction history -8 / +1 / -12; no threat split in the quiet history -5 / +3 / -4; 8,192 table entries,
 4,096 continuation and 1,024 correction entries together -7 / -2 / -7.

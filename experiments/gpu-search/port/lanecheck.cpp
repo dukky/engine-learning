@@ -133,7 +133,7 @@ int main(int argc, char** argv) {
     int same = 0, over = 0, max_fp = 0, max_arena = 0;
     unsigned long long total = 0, evals = 0;
     auto positions = make_positions(only >= 0 ? only + 1 : n, plies);
-    printf("lane %zu bytes, tables %u bytes\n", sizeof(rg::Lane), g.words * 2);
+    printf("lane %zu bytes, frame %zu, tables %u bytes\n", sizeof(rg::Lane), sizeof(rg::Frame), g.words * 2);
     for (int i = only >= 0 ? only : 0; i < (int)positions.size(); i++) {
         const Pos& p = positions[i];
         std::string fen = fen_text(p);
