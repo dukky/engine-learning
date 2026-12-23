@@ -288,11 +288,38 @@ Rustduck's, and the best net width.
 
 `--features` takes a list of `tt` (private 4096-entry table per lane, 64 KB),
 `order` (two killers, piece-to history, losing captures last), `null`, `lmr`
-(with principal variation search), `rfp`, `qsee`, `asp`, `lmp`, or `all`.
+(with principal variation search), `rfp`, `qsee`, `asp`, `lmp`, `fut`
+(frontier futility), `seep` (exchange pruning in the main search), or `all`.
 With none the search is the plain one above (same node counts and depths). All
 are private to a lane, so CPU and GPU still agree exactly: checked with none
-and all at widths 0, 128 and, batched, 512. At 1,000 nodes all of them raise
-mean depth from 1.46 to 3.01. Strength is not yet measured.
+and all (1,023) at widths 0 and 128.
+
+**Strength at 2,000 nodes a move**, Rustduck's net on both sides, 600 colour
+pairs from 8-ply openings the net calls within 80 cp, seed 41, adjudicated at
++-1200 cp for 8 plies, 95% intervals about +-16 to +-25 Elo (`./strength.sh`,
+`./ablate.sh`). GPU speed: M nodes/s on 32768 positions, random nets.
+
+| features (cumulative) | vs plain | full search ahead by | GPU, no net | GPU, 512 |
+|---|---|---|---|---|
+| none | 0 | 429 | 25.4 | 8.29 |
+| + tt | +3 | 442 | 24.0 | 7.92 |
+| + order | +38 | 398 | 19.4 | 7.38 |
+| + null | +38 | 398 | 19.6 | 7.30 |
+| + lmr | +95 | 368 | 18.3 | 7.18 |
+| + rfp | +134 | 323 | 19.4 | 7.28 |
+| + qsee | +156 | 292 | 17.8 | 6.81 |
+| + asp | +189 | 273 | 17.8 | 6.79 |
+| + lmp, fut, seep | +222 | 201 | 12.6 | 5.60 |
+
+`null` and table cutoffs act only at zero-window nodes, which exist only once
+`lmr` brings in principal variation search. So each feature's worth is better
+read from removing it from the full set (Elo the full search gains on us):
+lmr 214, tt 93, rfp 81, order 58, qsee 54, seep 48, asp 19, fut 16, lmp 8,
+null 7. `seep` is also the costly one on the GPU (most of the last row's drop).
+
+Not yet ported: repetition against the game's history, a table kept between
+moves, singular extensions, continuation and correction history, any tuning of
+margins.
 
 Match options: `--paired --against-eval` with `--rustduck-eval` or
 `--rustduck-full`, `--opp-features`, `--opp-nodes`, `--open-plies N` (random

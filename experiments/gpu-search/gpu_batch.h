@@ -41,6 +41,9 @@ public:
         queue = [device newCommandQueue];
         if (!queue) throw std::runtime_error("cannot create Metal command queue");
         std::string defs = "#define NETW " + std::to_string(NETW) + "\n";
+#ifdef REAL_NET
+        defs += "#define REAL_NET 1\n";
+#endif
         if (this->split) defs += "#define SPLIT_NET 1\n#define EVAL_K " + std::to_string(eval_k) + "\n";
         if (const char* opts = getenv("MSLDEF")) defs += opts;
         id<MTLLibrary> library = build_library(device, {"chess.h", "search.h", "kernels.metal"}, defs);

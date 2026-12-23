@@ -1,6 +1,7 @@
 // CPU vs GPU alpha-beta on random positions and fixed-node self-play.
 // usage: search [--n N] [--nodes L] [--cpu T]... [--gpu] [--chunk N] [--tg N] [--seed S] [--show]
 #include <algorithm>
+#include <dlfcn.h>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -31,7 +32,7 @@ static std::vector<Pos> make_positions(int count, int fixed_plies = 0) {
     return v;
 }
 static u32 parse_features(const std::string& list) {
-    const char* names[] = {"tt", "order", "null", "lmr", "rfp", "qsee", "asp", "lmp"};
+    const char* names[] = {"tt", "order", "null", "lmr", "rfp", "qsee", "asp", "lmp", "fut", "seep"};
     u32 bits = 0;
     size_t at = 0;
     while (at <= list.size()) {
@@ -39,8 +40,8 @@ static u32 parse_features(const std::string& list) {
         if (end == std::string::npos) end = list.size();
         std::string name = list.substr(at, end - at);
         bool found = name == "none";
-        if (name == "all") { bits = 255; found = true; }
-        for (int i = 0; i < 8; ++i)
+        if (name == "all") { bits = 1023; found = true; }
+        for (int i = 0; i < 10; ++i)
             if (name == names[i]) { bits |= 1u << i; found = true; }
         if (!found) throw std::runtime_error("unknown feature " + name);
         at = end + 1;
@@ -92,12 +93,42 @@ static const char* mode_name(CpuMode mode) {
     return "plain";
 }
 
+static std::vector<short> load_weights(const std::string& path, size_t count) {
+    FILE* file = fopen(path.c_str(), "rb");
+    if (!file) throw std::runtime_error("cannot read net " + path);
+    std::vector<short> weights(count);
+    bool ok = fread(weights.data(), 2, count, file) == count && fgetc(file) == EOF;
+    fclose(file);
+    if (!ok) throw std::runtime_error("net " + path + " does not have " + std::to_string(count) + " weights");
+    return weights;
+}
+
+// A side of a match given as "library,net,nodes": player.mm built at the net's width.
+struct Player {
+    void (*go)(const Pos*, u32, int, const short*, u32, SearchResult*) = nullptr;
+    std::vector<short> weights;
+    u32 nodes = 0;
+    explicit Player(const std::string& spec) {
+        size_t a = spec.find(','), b = spec.rfind(',');
+        if (a == std::string::npos || a == b) throw std::runtime_error("a player is library,net,nodes");
+        void* handle = dlopen(spec.substr(0, a).c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!handle) throw std::runtime_error(dlerror());
+        go = (decltype(go))dlsym(handle, "player_go");
+        auto count = (int (*)())dlsym(handle, "player_weights");
+        if (!go || !count) throw std::runtime_error("not a player library: " + spec);
+        weights = load_weights(spec.substr(a + 1, b - a - 1), count());
+        nodes = std::stoul(spec.substr(b + 1));
+    }
+};
+static const Player* players[2];  // set for a match between two player libraries
+
 class CpuSearch {
     const short* weights;
     std::unique_ptr<CpuEval> evaluator;
     std::unique_ptr<FullRustduck> full;
     u32 features;
 public:
+    const Player* player = nullptr;
     CpuSearch(CpuMode mode, const RustduckApi* api, const short* weights, u32 hash, bool verify, u32 features = 0)
         : weights(weights), features(features) {
         if (mode == CpuMode::RustduckEval) evaluator = std::make_unique<CpuEval>(*api, verify);
@@ -106,6 +137,11 @@ public:
     void reset(const Pos& p) { if (full) full->reset(p); }
     void play(u16 move) { if (full) full->play(move); }
     SearchResult go(const Pos& p, u32 nodes, int depth) {
+        if (player) {
+            SearchResult result;
+            player->go(&p, player->nodes, depth, player->weights.data(), features, &result);
+            return result;
+        }
         if (full) return full->go(nodes, depth);
         return search_run(p, nodes, depth, weights, evaluator.get(), features);
     }
@@ -157,6 +193,8 @@ static std::vector<Game> cpu_games(const std::vector<Pos>& starts, int threads, 
     auto workers = cpu_workers(threads, mode, api, weights, hash, verify, features);
     auto opponents = paired ? cpu_workers(threads, opponent, api, weights, hash, false, opp_features)
                             : std::vector<std::unique_ptr<CpuSearch>>{};
+    for (auto& w : workers) w->player = players[0];
+    for (auto& w : opponents) w->player = players[1];
     parallel_items(games.size(), threads, [&](size_t i, int t) {
         auto& game = games[i];
         auto& backend = *workers[t];
@@ -252,7 +290,7 @@ int main(int argc, char** argv) {
         try {
             int n = 512, tg = 32, lanes = 8192, maxd = 40, nodes = 1000, slice = 8;
             int max_plies = 250, hash_mb = 16;
-            std::string bridge_path;
+            std::string bridge_path, net_path, spec_a, spec_b;
             std::vector<Pos> explicit_positions;
             double target = 18;
             bool split = false;
@@ -281,6 +319,9 @@ int main(int argc, char** argv) {
                     if (i + 1 >= argc) throw std::runtime_error("missing value for " + a);
                     const char* value = argv[++i];
                     if (a == "--bridge") bridge_path = value;
+                    else if (a == "--net") net_path = value;
+                    else if (a == "--a") spec_a = value;
+                    else if (a == "--b") spec_b = value;
                     else if (a == "--features") features = parse_features(value);
                     else if (a == "--opp-features") opp_features = parse_features(value);
                     else if (a == "--fen") {
@@ -313,9 +354,19 @@ int main(int argc, char** argv) {
                 }
             }
             bool use_rustduck = rd_eval || rd_full;
+            bool match = !spec_a.empty() || !spec_b.empty();
+            std::unique_ptr<Player> player_a, player_b;
+            if (match) {
+                if (!selfplay || !paired || spec_a.empty() || spec_b.empty() || use_rustduck || gpu)
+                    throw std::runtime_error("--a and --b need --selfplay --paired and no other mode");
+                player_a = std::make_unique<Player>(spec_a);
+                player_b = std::make_unique<Player>(spec_b);
+                players[0] = player_a.get();
+                players[1] = player_b.get();
+            }
             if (eval_k != 1 && eval_k != 32) throw std::runtime_error("--eval-k must be 1 or 32");
             if (opp_nodes && !paired) throw std::runtime_error("--opp-nodes needs --paired");
-            if (paired && (!selfplay || !use_rustduck || gpu))
+            if (paired && !match && (!selfplay || !use_rustduck || gpu))
                 throw std::runtime_error("--paired needs --selfplay and a Rustduck CPU mode");
             if (opponent == CpuMode::RustduckEval && (!paired || rd_full == rd_eval || plain))
                 throw std::runtime_error("--against-eval needs a paired match with one of --rustduck-full or --rustduck-eval");
@@ -325,11 +376,14 @@ int main(int argc, char** argv) {
             if (NETW > 0 && use_rustduck) throw std::runtime_error("use search_w0 for the real Rustduck net");
             if (cpus.empty() && (!gpu || use_rustduck)) cpus.push_back(1);
             std::unique_ptr<RustduckApi> api;
-            if (use_rustduck) {
+            if (use_rustduck || (match && open_plies)) {
                 if (bridge_path.empty()) bridge_path = src_dir() + "/bin/librustduck_bridge.dylib";
                 api = std::make_unique<RustduckApi>(bridge_path.c_str());
             }
-#if NETW > 0
+#ifdef REAL_NET
+            auto weights = net_path.empty() ? std::vector<short>(NET_WSIZE, 0) : load_weights(net_path, NET_WSIZE);
+            if (net_path.empty() && !match) throw std::runtime_error("this build needs --net");
+#elif NETW > 0
             auto weights = make_weights();
 #else
             std::vector<short> weights(8, 0);
@@ -374,7 +428,7 @@ int main(int argc, char** argv) {
             } else if (!explicit_positions.empty()) pos = std::move(explicit_positions);
             else if (open_plies) {
                 // balanced openings: a few random plies, kept if Rustduck's net calls them near level
-                if (!use_rustduck) throw std::runtime_error("--open-plies needs a Rustduck mode");
+                if (!api) throw std::runtime_error("--open-plies needs a Rustduck mode");
                 CpuEval judge(*api);
                 while ((int)pos.size() < n) {
                     Pos p = make_positions(1, open_plies)[0];
@@ -395,7 +449,7 @@ int main(int argc, char** argv) {
             std::vector<Game> game_ref;
             bool ok = true;
             std::vector<CpuMode> modes;
-            if (!use_rustduck || gpu || plain) modes.push_back(CpuMode::Plain);
+            if (!use_rustduck || gpu || plain) modes.push_back(CpuMode::Plain);  // a match is played in this mode
             if (rd_eval) modes.push_back(CpuMode::RustduckEval);
             if (rd_full) modes.push_back(CpuMode::RustduckFull);
             for (CpuMode mode : modes) for (int threads : cpus) {

@@ -73,7 +73,7 @@ kernel void eval_k(device LaneMem* lanes [[buffer(0)]], device const uint* ctr [
     s = simd_sum(s);
     if (lane != 0) return;
 #endif
-    if (rq.type != 1) L->evalres = net_term(s);
+    if (rq.type != 1) L->evalres = net_term(s, (int)rq.stm, W);
     L->rq.type = 0;
 }
 #endif

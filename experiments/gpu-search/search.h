@@ -47,6 +47,8 @@ INL int eval_stm(const TH Pos& p) {
 #define F_QSEE 32   // no losing captures in quiescence
 #define F_ASP 64    // aspiration windows
 #define F_LMP 128   // late quiet moves skipped near the leaves
+#define F_FUT 256   // quiet moves skipped when the static eval is far below alpha
+#define F_SEEP 512  // moves that lose material skipped near the leaves
 #ifndef TT_BITS
 #define TT_BITS 12
 #endif
@@ -151,7 +153,7 @@ INL void net_service(TH NetReq& rq, TH int& evalres, WP W, AP ABASE, uint gid, u
     if (rq.type != 0) {
         AP par = ABASE + (size_t)gid * NET_ACC_STRIDE + rq.ply * 2 * NETW;
         int v = net_vec_range(par, par + 2 * NETW, W, rq.type, rq.lo, rq.hi, rq.n, (int)rq.stm, 0u, 1u);
-        if (rq.type != 1) evalres = net_term(v);
+        if (rq.type != 1) evalres = net_term(v, (int)rq.stm, W);
     }
 #else   // the SIMD group serves its lanes' requests one by one
     simd_vote::vote_t m = static_cast<simd_vote::vote_t>(simd_ballot(rq.type != 0));
@@ -170,7 +172,7 @@ INL void net_service(TH NetReq& rq, TH int& evalres, WP W, AP ABASE, uint gid, u
         else s = net_dot_range(par, (int)stm, W, lane, 32u);
 #endif
         s = simd_sum(s);
-        if (lane == j && type != 1) evalres = net_term(s);
+        if (lane == j && type != 1) evalres = net_term(s, (int)stm, W);
         simdgroup_barrier(mem_flags::mem_device);
     }
 #endif
@@ -183,8 +185,8 @@ INL void net_service(NetReq& rq, int& evalres, WP W, AP A, u32, u32) {
 #if NETW > 0
     if (rq.type == 1 || rq.type == 3) {
         acc_apply_cpu(A + rq.ply * 2 * NETW, A + (rq.ply + 1) * 2 * NETW, W, rq.lo, rq.hi, rq.n);
-        if (rq.type == 3) evalres = net_term(net_dot_cpu(A + (rq.ply + 1) * 2 * NETW, (int)rq.stm, W));
-    } else if (rq.type == 2) evalres = net_term(net_dot_cpu(A + rq.ply * 2 * NETW, (int)rq.stm, W));
+        if (rq.type == 3) evalres = net_term(net_dot_cpu(A + (rq.ply + 1) * 2 * NETW, (int)rq.stm, W), (int)rq.stm, W);
+    } else if (rq.type == 2) evalres = net_term(net_dot_cpu(A + rq.ply * 2 * NETW, (int)rq.stm, W), (int)rq.stm, W);
     rq.type = 0;
 #endif
 }
@@ -231,7 +233,7 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                     nodes++;
                     bool done = false;
                     bool had_fused = fused != 0; fused = 0;
-                    L->F[ply].store = 0; L->F[ply].stage = 0; L->F[ply].ttm = 0;
+                    L->F[ply].store = 0; L->F[ply].stage = 0; L->F[ply].ttm = 0; L->F[ply].se = S_INF;
                     L->F[ply].base = ply == 0 ? 0 : L->F[ply - 1].base + L->F[ply - 1].n;
                     L->F[ply].n = 0;
                     if (ply > 0 && cur.hm >= 100 && !in_check(cur)) { ret = 0; done = true; }
@@ -267,20 +269,24 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                         }
                     }
                     if (!done) {
-                        bool decide = (feat & (F_RFP | F_NULL)) && ply > 0 && !chk && dp > 0 &&
+                        bool decide = (feat & (F_RFP | F_NULL | F_FUT)) && ply > 0 && !chk && dp > 0 &&
                                       L->F[ply].beta - L->F[ply].alpha == 1;
                         if ((dp <= 0 && !chk) || decide) {
 #if NETW > 0
-                            if (!had_fused) { rq.type = 2; rq.ply = ply; rq.stm = cur.stm; }
+                            if (!had_fused) { rq.type = 2; rq.ply = ply; rq.stm = NET_STM(cur); }
 #endif
                             phase = dp <= 0 ? 5 : 7;
                         } else phase = 6;
                     } else phase = 2;
                 }
             } else if (phase == 5) {  // stand pat
+                #ifdef REAL_NET
+                int stand = evalres;
+#else
                 int stand = SEARCH_STATIC(cur);
 #if NETW > 0
                 stand += evalres;
+#endif
 #endif
                 if (stand >= L->F[ply].beta) { ret = stand; phase = 2; }
                 else {
@@ -288,9 +294,13 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                     phase = 6;
                 }
             } else if (phase == 7) {  // prune or pass on the static eval (zero-window interior nodes)
+                #ifdef REAL_NET
+                int se = evalres;
+#else
                 int se = SEARCH_STATIC(cur);
 #if NETW > 0
                 se += evalres;
+#endif
 #endif
                 int dp = L->F[ply].dep, beta = L->F[ply].beta;
                 L->F[ply].se = se;
@@ -311,7 +321,7 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                     L->F[ply + 1].dep = dp - 1 - r > 0 ? dp - 1 - r : 0;
 #if NETW > 0
                     fused = L->F[ply + 1].dep <= 0;
-                    rq.type = fused ? 3 : 1; rq.ply = ply; rq.stm = child.stm; rq.lo = 0; rq.hi = 0; rq.n = 0;
+                    rq.type = fused ? 3 : 1; rq.ply = ply; rq.stm = NET_STM(child); rq.lo = 0; rq.hi = 0; rq.n = 0;
 #endif
 #ifndef __METAL_VERSION__
                     if (evaluator) evaluator->push_null();
@@ -356,6 +366,11 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                     L->mv[b + bi] = L->mv[b + ix]; L->sc[b + bi] = L->sc[b + ix];
                     L->mv[b + ix] = m; L->sc[b + ix] = ss; L->F[ply].idx = ix + 1;
                     bool skip = (feat & F_QSEE) && L->F[ply].qs && !L->F[ply].chk && !see_ge(cur, m, 0);
+                    // prunings at zero-window nodes, once one move has been searched
+                    bool prunable = ply > 0 && !L->F[ply].chk && !L->F[ply].qs && L->F[ply].beta - L->F[ply].alpha == 1 &&
+                                    L->F[ply].legal > 0 && L->F[ply].best > -S_MATE + 100;
+                    if (!skip && prunable && (feat & F_SEEP) && L->F[ply].dep <= 4)
+                        skip = !see_ge(cur, m, (is_quiet(m) ? -60 : -100) * L->F[ply].dep);
                     Pos child;
                     if (!skip) { make_move(cur, m, child); skip = !legal_after(child, cur.stm); }
                     if (!skip) {
@@ -365,6 +380,9 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                         if ((feat & F_LMP) && ply > 0 && !pv && !L->F[ply].chk && quiet && dp > 0 && dp <= 3 &&
                             legal > 3 + dp * dp * 2 && L->F[ply].best > -S_MATE + 100 && !in_check(child)) {
                             // late quiet move near the leaves: not searched
+                        } else if ((feat & F_FUT) && prunable && quiet && dp <= 5 && L->F[ply].se != S_INF &&
+                                   L->F[ply].se + 100 + 90 * dp <= alpha && alpha > -S_MATE + 100 && !in_check(child)) {
+                            // futile: a quiet move will not lift an eval this far below alpha
                         } else if (cur.hm >= 100 && ply > 0) {
                             ret = 0; phase = 2;  // a legal evasion exists, so mate does not outrank the claim
                         } else {
@@ -384,7 +402,7 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                             L->F[ply + 1].dep = depth;
 #if NETW > 0
                             fused = depth <= 0;  // the child will stand-pat: evaluate it in the same pass
-                            rq.type = fused ? 3 : 1; rq.ply = ply; rq.stm = child.stm; move_deltas(cur, m, rq.lo, rq.hi, rq.n);
+                            rq.type = fused ? 3 : 1; rq.ply = ply; rq.stm = NET_STM(child); move_deltas(cur, m, rq.lo, rq.hi, rq.n);
 #endif
 #ifndef __METAL_VERSION__
                             if (evaluator) evaluator->push(m, child);

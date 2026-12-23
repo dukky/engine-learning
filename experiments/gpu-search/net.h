@@ -2,6 +2,9 @@
 // (incrementally updated int16 accumulators) -> clipped ReLU [0,255] -> 2*NETW dot product.
 // Weights are pseudo-random (cost only). Same integer arithmetic on CPU (NEON) and GPU.
 // Weight buffer layout (int16): W1[768][NETW], b1[NETW], W2[2][NETW].
+// With REAL_NET the weights are a trained net as tools/nnue-trainer writes it for
+// (768 -> NETW)x2 -> 8: squared clipped ReLU, 8 output buckets by piece count, then
+// W2[8][2][NETW] and 8 output biases. The net is then the whole evaluation.
 #ifndef NET_HDR
 #define NET_HDR
 #ifndef NETW
@@ -12,7 +15,19 @@
 #define NET_W1 0
 #define NET_B1 (768 * NETW)
 #define NET_W2 (768 * NETW + NETW)
+#ifdef REAL_NET
+#define NET_OB (NET_W2 + 16 * NETW)
+#define NET_WSIZE (NET_OB + 8)
+// the request's side-to-move field also carries the output bucket
+#define NET_STM(p) ((p).stm | (((POPC((p).col[0] | (p).col[1]) - 2) * 8 / 32) << 1))
+#define NET_OUT(stm) (NET_W2 + ((stm) >> 1) * 2 * NETW)
+#define NET_ACT(c, w) ((c) * (w) * (c))
+#else
 #define NET_WSIZE (768 * NETW + 3 * NETW)
+#define NET_STM(p) ((p).stm)
+#define NET_OUT(stm) NET_W2
+#define NET_ACT(c, w) ((c) * (w))
+#endif
 
 INL u32 feat_idx(int persp, int pt, int col, int sq) {
     return (u32)(((col == persp ? 0 : 6) + pt) * 64 + (persp == 0 ? sq : (sq ^ 56)));
@@ -64,7 +79,7 @@ INL int acc_apply_dot_range(AP par, AP chi, WP W, u32 lo, u32 hi, u32 n, int stm
             for (u32 i = 0; i < n; i++) v += sg[i] * (int)W[NET_W1 + fi[p][i] * NETW + h];
             chi[p * NETW + h] = (short)v;
             int c = v < 0 ? 0 : v > 255 ? 255 : v;
-            s += c * (int)W[NET_W2 + (p == stm ? 0 : NETW) + h];
+            s += NET_ACT(c, (int)W[NET_OUT(stm) + (p == (stm & 1) ? 0 : NETW) + h]);
         }
     return s;
 }
@@ -72,13 +87,21 @@ template <class AP, class WP>
 INL int net_dot_range(AP acc, int stm, WP W, u32 h0, u32 hstep) {
     int s = 0;
     for (u32 h = h0; h < NETW; h += hstep) {
-        int a = acc[stm * NETW + h], b = acc[(stm ^ 1) * NETW + h];
+        int a = acc[(stm & 1) * NETW + h], b = acc[((stm & 1) ^ 1) * NETW + h];
         a = a < 0 ? 0 : a > 255 ? 255 : a; b = b < 0 ? 0 : b > 255 ? 255 : b;
-        s += a * (int)W[NET_W2 + h] + b * (int)W[NET_W2 + NETW + h];
+        s += NET_ACT(a, (int)W[NET_OUT(stm) + h]) + NET_ACT(b, (int)W[NET_OUT(stm) + NETW + h]);
     }
     return s;
 }
-INL int net_term(int sum) { int v = sum >> 6; return v < -128 ? -128 : v > 128 ? 128 : v; }
+template <class WP>
+INL int net_term(int sum, int stm, WP W) {
+#ifdef REAL_NET
+    int v = (sum / 255 + (int)W[NET_OB + (stm >> 1)]) * 400 / (255 * 64);
+    return v < -20000 ? -20000 : v > 20000 ? 20000 : v;
+#else
+    int v = sum >> 6; return v < -128 ? -128 : v > 128 ? 128 : v;
+#endif
+}
 #ifdef __METAL_VERSION__
 // Four int16 per load. One loop for all request types (no divergence between them): type 1
 // updates, 2 evaluates the current ply, 3 does both. Elements h = h0, h0+hstep, ... in units of 4.
@@ -104,7 +127,12 @@ INL int net_vec_range(device short* par, device short* chi, const device short* 
             if (cnt > 2) { v += row[p][2][h] * sg[2]; v += row[p][3][h] * sg[3]; }
             if (write) ((device short4*)(chi + p * NETW))[h] = v;
             short4 c = clamp(v, short4(0), short4(255));
-            s += int4(c) * int4(((const device short4*)(W + NET_W2 + (p == stm ? 0 : NETW)))[h]);
+            int4 x = int4(c);
+            int4 w = x * int4(((const device short4*)(W + NET_OUT(stm) + (p == (stm & 1) ? 0 : NETW)))[h]);
+#ifdef REAL_NET
+            w *= x;
+#endif
+            s += w;
         }
     return s.x + s.y + s.z + s.w;
 }
@@ -177,10 +205,13 @@ static inline int net_dot_cpu(const short* acc, int stm, const short* W) {
     const int16x8_t z = vdupq_n_s16(0), m = vdupq_n_s16(255);
     int32x4_t s[4] = {vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0), vdupq_n_s32(0)};  // independent chains
     for (int side = 0; side < 2; side++) {
-        const short* a = acc + (stm ^ side) * NETW; const short* w = W + NET_W2 + side * NETW;
+        const short* a = acc + ((stm & 1) ^ side) * NETW; const short* w = W + NET_OUT(stm) + side * NETW;
         for (u32 h = 0; h < NETW; h += 16) {
             int16x8_t x = vminq_s16(vmaxq_s16(vld1q_s16(a + h), z), m), y = vminq_s16(vmaxq_s16(vld1q_s16(a + h + 8), z), m);
             int16x8_t wx = vld1q_s16(w + h), wy = vld1q_s16(w + h + 8);
+#ifdef REAL_NET
+            wx = vmulq_s16(wx, x); wy = vmulq_s16(wy, y);  // fits int16: |w| <= 127 and x <= 255
+#endif
             s[0] = vmlal_s16(s[0], vget_low_s16(x), vget_low_s16(wx)); s[1] = vmlal_high_s16(s[1], x, wx);
             s[2] = vmlal_s16(s[2], vget_low_s16(y), vget_low_s16(wy)); s[3] = vmlal_high_s16(s[3], y, wy);
         }
