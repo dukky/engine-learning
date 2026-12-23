@@ -1,35 +1,51 @@
 {
  "tc": "10+0.1",
  "pairs_per_shard": 25,
- "request": "questions 28 and 29",
+ "request": "questions 30 and 31",
  "configs": [
   {
    "opp": "mcts",
-   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25",
+   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2",
    "b_net": "experiments/t80-bootstrap/nets/policy-18.mcn",
    "a_nnue": "cc39ca13",
    "b_nnue": "cc39ca13",
-   "openings": "openings-d.txt",
-   "name": "q28-policy18-long",
-   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_XCLIP=8",
-   "net": "own/policy-18-long.mcn",
-   "nodes": 16000,
-   "shards": 20,
-   "skip": 4700,
-   "fetch_net": "policy-18-long.mcn 800dca77f7306b1a86ae455ed6fb1fb4695c346f713e9cb7fd995efdc93abd1f"
+   "name": "q30-policy18-more-timed",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=8",
+   "net": "own/policy-18-more.mcn",
+   "shards": 24,
+   "skip": 0,
+   "openings": "openings-e.txt",
+   "fetch_net": "policy-18-more.mcn bb523e2a7ceb2f9cf294ba416b454b0cf54369ace9fe4d6a02099e577141afe7"
   },
   {
    "opp": "mcts",
-   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25",
+   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2",
    "b_net": "experiments/t80-bootstrap/nets/policy-18.mcn",
    "a_nnue": "cc39ca13",
    "b_nnue": "cc39ca13",
-   "openings": "openings-d.txt",
-   "name": "q29-ptemp120-timed",
-   "env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2",
+   "name": "q31-own-B-r25",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/own/own-B-r25.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2",
    "net": "experiments/t80-bootstrap/nets/policy-18.mcn",
-   "shards": 24,
-   "skip": 5200
+   "nodes": 16000,
+   "shards": 20,
+   "skip": 5350,
+   "openings": "openings-c.txt",
+   "fetch_net": "own-B-r25.bin 666273b0fd4092a512a7f6ee82d0fe879e1c1364492b9c947282c81cba466ec0"
+  },
+  {
+   "opp": "mcts",
+   "b_env": "MCTS_VNET=$GITHUB_WORKSPACE/experiments/t80-bootstrap/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2",
+   "b_net": "experiments/t80-bootstrap/nets/policy-18.mcn",
+   "a_nnue": "cc39ca13",
+   "b_nnue": "cc39ca13",
+   "name": "q31-own-B-r00",
+   "env": "MCTS_VNET=$GITHUB_WORKSPACE/own/own-B-r00.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2",
+   "net": "experiments/t80-bootstrap/nets/policy-18.mcn",
+   "nodes": 16000,
+   "shards": 20,
+   "skip": 5350,
+   "openings": "openings-c.txt",
+   "fetch_net": "own-B-r00.bin 215c7f1bd70baaff9f74359e38a3fe76ef3e09b4bf896e4d90e49b5b28c1f8ef"
   }
  ]
 }

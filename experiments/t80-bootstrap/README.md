@@ -34,10 +34,11 @@ Adopted since that rating, each at 10+0.1 on fresh openings: Rustduck's newer NN
 the position after the best capture line (`MCTS_NRESOLVE=1`, +17 [+7, +27], question 8). After the rating of question 13: exploration that follows the spread of a node's values
 (`MCTS_VSPREAD=1.0 MCTS_VREF=0.25`, +18 [+9, +26], question 18; played with one thread; the shared tree of several threads follows it, not yet rated).
 Then our own value net B in place of v1 (`nets/own-B.bin`, +23 [+14, +31], question 21), and policy net
-policy-18 in place of p1b (`nets/policy-18.mcn`, +13 [+3, +24], question 22, played with v1 on both sides). Together the newer NNUE is worth +8 [-2, +17] (question 12), so do not
+policy-18 in place of p1b (`nets/policy-18.mcn`, +13 [+3, +24], question 22, played with v1 on both sides), and a flatter policy
+(`MCTS_PTEMP=1.2`, +14 [+6, +21], question 29). Together the newer NNUE is worth +8 [-2, +17] (question 12), so do not
 add the two figures; the rating of question 13 gives the total.
 
-Run it with `MCTS_NET=nets/policy-18.mcn MCTS_VNET=nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 mcts_uci`, built with
+Run it with `MCTS_NET=nets/policy-18.mcn MCTS_VNET=nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 mcts_uci`, built with
 `chesscore-nnue/net/nnue.bin` from Rustduck cc39ca13 (md5 3eb4bf08f6136d78f61c6a3077b9324e; the scale belongs to that net).
 
 ## In progress and parked (22 Dec 2026, 12:20 UTC)

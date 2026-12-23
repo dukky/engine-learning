@@ -90,6 +90,9 @@ Of the policy nets one plays: 1,000 games at 16,000 simulations, then 1,200 at 1
 Run 2 is done: **0.02971**, only 0.5% below own-B-long's 0.029855; it needed 0.02941. No games. own-B-long itself had 1.5% less loss than own-B and scored +6 [-5, +17]
 in games (question 27): at this shape more data and longer training no longer pay, and a small gain in held-out loss is no promise of a gain in games.
 
+Run 3 is done: **2.2142**, 0.2% below run 1's 2.2191 (top move 43.1%): twice the data is worth little at this length. By the rule it takes policy-18-long's place. policy-18-long
+had already scored +29 [+17, +41] at 16,000 simulations (question 28), so policy-18-more goes straight to the timed match, which decides in any case.
+
 Further runs, rules written at 13:00 UTC, before their start:
 
 5. **own-B-r25, own-B-r00**: own-B-data with the result weighing 0.25 or 0 instead of 0.5 in the second stage (Lc0's Q for the rest). Their loss is measured on another
