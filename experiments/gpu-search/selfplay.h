@@ -31,6 +31,21 @@ struct Game {
     std::vector<u16> legal;
     Outcome outcome = Playing;
 
+    bool adjudicate = false;  // strength matches: decided and overlong games are scored
+
+    // +1 / -1 when the last 8 scores, both sides', agree that White / Black is far ahead
+    int decided() const {
+        if (trace.size() < 8) return 0;
+        int side = 0;
+        for (size_t j = 1; j <= 8; ++j) {
+            int score = trace[trace.size() - j].score * ((pos.stm ^ (int)(j & 1)) ? -1 : 1);
+            int s = score >= 1200 ? 1 : score <= -1200 ? -1 : 0;
+            if (!s || (side && s != side)) return 0;
+            side = s;
+        }
+        return side;
+    }
+
     explicit Game(const Pos& p) : pos(p), history{repetition_key(p)} {}
 
     void prepare(size_t max_plies) {
@@ -49,7 +64,8 @@ struct Game {
         else {
             size_t start = history.size() - std::min(history.size(), (size_t)pos.hm + 1);
             if (std::count(history.begin() + start, history.end(), history.back()) >= 3) outcome = Repetition;
-            else if (trace.size() >= max_plies) outcome = PlyCap;
+            else if (adjudicate && decided()) outcome = decided() > 0 ? WhiteWin : BlackWin;
+            else if (trace.size() >= max_plies) outcome = adjudicate ? DeadMaterial : PlyCap;
         }
     }
 

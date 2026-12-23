@@ -47,6 +47,8 @@ public:
     void (*eval_reset)(void*, const char*);
     void (*eval_push)(void*, u16);
     void (*eval_pop)(void*);
+    void (*eval_push_null)(void*);
+    void (*eval_pop_null)(void*);
     int (*eval_score)(const void*);
     int (*eval_check)(const void*, const char*);
     void* (*full_new)(u32);
@@ -63,6 +65,8 @@ public:
             eval_reset = symbol<decltype(eval_reset)>("rd_eval_reset");
             eval_push = symbol<decltype(eval_push)>("rd_eval_push");
             eval_pop = symbol<decltype(eval_pop)>("rd_eval_pop");
+            eval_push_null = symbol<decltype(eval_push_null)>("rd_eval_push_null");
+            eval_pop_null = symbol<decltype(eval_pop_null)>("rd_eval_pop_null");
             eval_score = symbol<decltype(eval_score)>("rd_eval_score");
             eval_check = symbol<decltype(eval_check)>("rd_eval_check");
             full_new = symbol<decltype(full_new)>("rd_full_new");
@@ -96,6 +100,8 @@ public:
     }
     void push(u16 move, const Pos& child) { api.eval_push(ctx, move); check(child); }
     void pop(const Pos& parent) { api.eval_pop(ctx); check(parent); }
+    void push_null() { api.eval_push_null(ctx); }
+    void pop_null() { api.eval_pop_null(ctx); }
     int score() const { return api.eval_score(ctx); }
 };
 

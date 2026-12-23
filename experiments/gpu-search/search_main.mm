@@ -13,11 +13,11 @@
 static u64 rng_s = 88172645463325252ull;
 static u64 rnd() { rng_s ^= rng_s << 13; rng_s ^= rng_s >> 7; rng_s ^= rng_s << 17; return rng_s; }
 
-static std::vector<Pos> make_positions(int count) {
+static std::vector<Pos> make_positions(int count, int fixed_plies = 0) {
     std::vector<Pos> v;
     while ((int)v.size() < count) {
         Pos p; pos_from_fen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", p);
-        int plies = 6 + rnd() % 70; bool ok = true;
+        int plies = fixed_plies ? fixed_plies : 6 + rnd() % 70; bool ok = true;
         for (int i = 0; i < plies && ok; i++) {
             u16 mv[256]; int n = gen_moves(p, mv, false); u16 lg[256]; int k = 0; Pos d;
             for (int j = 0; j < n; j++) { make_move(p, mv[j], d); if (legal_after(d, p.stm)) lg[k++] = mv[j]; }
@@ -29,6 +29,23 @@ static std::vector<Pos> make_positions(int count) {
         if (k) v.push_back(p);
     }
     return v;
+}
+static u32 parse_features(const std::string& list) {
+    const char* names[] = {"tt", "order", "null", "lmr", "rfp", "qsee", "asp", "lmp"};
+    u32 bits = 0;
+    size_t at = 0;
+    while (at <= list.size()) {
+        size_t end = list.find(',', at);
+        if (end == std::string::npos) end = list.size();
+        std::string name = list.substr(at, end - at);
+        bool found = name == "none";
+        if (name == "all") { bits = 255; found = true; }
+        for (int i = 0; i < 8; ++i)
+            if (name == names[i]) { bits |= 1u << i; found = true; }
+        if (!found) throw std::runtime_error("unknown feature " + name);
+        at = end + 1;
+    }
+    return bits;
 }
 static std::string mvstr(u32 m) {
     char b[8] = {(char)('a' + (m & 7)), (char)('1' + ((m & 63) >> 3)), (char)('a' + ((m >> 6) & 7)), (char)('1' + (((m >> 6) & 63) >> 3)), 0, 0};
@@ -79,9 +96,10 @@ class CpuSearch {
     const short* weights;
     std::unique_ptr<CpuEval> evaluator;
     std::unique_ptr<FullRustduck> full;
+    u32 features;
 public:
-    CpuSearch(CpuMode mode, const RustduckApi* api, const short* weights, u32 hash, bool verify)
-        : weights(weights) {
+    CpuSearch(CpuMode mode, const RustduckApi* api, const short* weights, u32 hash, bool verify, u32 features = 0)
+        : weights(weights), features(features) {
         if (mode == CpuMode::RustduckEval) evaluator = std::make_unique<CpuEval>(*api, verify);
         if (mode == CpuMode::RustduckFull) full = std::make_unique<FullRustduck>(*api, hash);
     }
@@ -89,7 +107,7 @@ public:
     void play(u16 move) { if (full) full->play(move); }
     SearchResult go(const Pos& p, u32 nodes, int depth) {
         if (full) return full->go(nodes, depth);
-        return search_run(p, nodes, depth, weights, evaluator.get());
+        return search_run(p, nodes, depth, weights, evaluator.get(), features);
     }
 };
 
@@ -121,20 +139,23 @@ static void parallel_items(size_t count, int threads, Work work) {
 }
 
 static std::vector<std::unique_ptr<CpuSearch>> cpu_workers(
-    int threads, CpuMode mode, const RustduckApi* api, const short* weights, u32 hash, bool verify) {
+    int threads, CpuMode mode, const RustduckApi* api, const short* weights, u32 hash, bool verify,
+    u32 features = 0) {
     std::vector<std::unique_ptr<CpuSearch>> workers;
     for (int t = 0; t < threads; ++t)
-        workers.push_back(std::make_unique<CpuSearch>(mode, api, weights, hash, verify));
+        workers.push_back(std::make_unique<CpuSearch>(mode, api, weights, hash, verify, features));
     return workers;
 }
 
 static std::vector<Game> cpu_games(const std::vector<Pos>& starts, int threads, int max_plies,
                                    u32 nodes, int max_depth, const short* weights, CpuMode mode,
                                    const RustduckApi* api, u32 hash, bool verify, bool paired,
-                                   CpuMode opponent) {
+                                   CpuMode opponent, u32 opp_nodes,
+                                   u32 features, u32 opp_features, bool adjudicate) {
     auto games = make_games(starts);
-    auto workers = cpu_workers(threads, mode, api, weights, hash, verify);
-    auto opponents = paired ? cpu_workers(threads, opponent, api, weights, hash, false)
+    for (auto& game : games) game.adjudicate = adjudicate;
+    auto workers = cpu_workers(threads, mode, api, weights, hash, verify, features);
+    auto opponents = paired ? cpu_workers(threads, opponent, api, weights, hash, false, opp_features)
                             : std::vector<std::unique_ptr<CpuSearch>>{};
     parallel_items(games.size(), threads, [&](size_t i, int t) {
         auto& game = games[i];
@@ -143,8 +164,9 @@ static std::vector<Game> cpu_games(const std::vector<Pos>& starts, int threads, 
         for (;;) {
             game.prepare(max_plies);
             if (game.outcome != Playing) break;
-            auto& to_move = paired && game.pos.stm != (i & 1) ? *opponents[t] : backend;
-            SearchResult result = to_move.go(game.pos, nodes, max_depth);
+            bool other = paired && game.pos.stm != (i & 1);
+            auto& to_move = other ? *opponents[t] : backend;
+            SearchResult result = to_move.go(game.pos, other && opp_nodes ? opp_nodes : nodes, max_depth);
             game.play(result);
             if (game.outcome == Illegal) break;
             backend.play((u16)result.move);
@@ -155,6 +177,8 @@ static std::vector<Game> cpu_games(const std::vector<Pos>& starts, int threads, 
 
 static void report_pairing(const std::vector<Game>& games, CpuMode mode, CpuMode opponent) {
     int wins = 0, losses = 0, draws = 0, skipped = 0;
+    double sum = 0, squares = 0;
+    int pairs = 0;
     for (size_t i = 0; i < games.size(); i += 2) {
         // Only colour pairs with two completed games contribute to the score.
         auto a = games[i].outcome, b = games[i + 1].outcome;
@@ -165,6 +189,14 @@ static void report_pairing(const std::vector<Game>& games, CpuMode mode, CpuMode
         wins += (a == WhiteWin) + (b == BlackWin);
         losses += (a == BlackWin) + (b == WhiteWin);
         draws += (a >= Stalemate) + (b >= Stalemate);
+        double score = ((a == WhiteWin) + (b == BlackWin) + 0.5 * ((a >= Stalemate) + (b >= Stalemate))) / 2;
+        sum += score; squares += score * score; ++pairs;
+    }
+    if (pairs > 1) {
+        auto elo = [](double s) { s = std::min(std::max(s, 0.002), 0.998); return -400 * std::log10(1 / s - 1); };
+        double mean = sum / pairs, error = 1.96 * std::sqrt(std::max(squares / pairs - mean * mean, 0.0) / (pairs - 1));
+        printf("score %.3f over %d pairs, Elo %+.0f (95%% %+.0f to %+.0f)\n", mean, pairs, elo(mean),
+               elo(mean - error), elo(mean + error));
     }
     printf("%s vs %s: %d wins, %d draws, %d losses in completed colour pairs; %d unfinished pairs\n",
            mode_name(mode), mode_name(opponent), wins, draws, losses, skipped);
@@ -223,6 +255,10 @@ int main(int argc, char** argv) {
             std::string bridge_path;
             std::vector<Pos> explicit_positions;
             double target = 18;
+            bool split = false;
+            int eval_k = 1, opp_nodes = 0, open_plies = 0;
+            u32 features = 0, opp_features = 0;
+            bool adjudicate = false;
             std::vector<int> cpus;
             bool gpu = false, selfplay = false, check = false, show = false;
             bool rd_eval = false, rd_full = false, verify_eval = false, paired = false, plain = false;
@@ -238,11 +274,15 @@ int main(int argc, char** argv) {
                 else if (a == "--verify-eval") verify_eval = true;
                 else if (a == "--paired") paired = true;
                 else if (a == "--plain") plain = true;
+                else if (a == "--split") split = true;
+                else if (a == "--adjudicate") adjudicate = true;
                 else if (a == "--against-eval") opponent = CpuMode::RustduckEval;
                 else {
                     if (i + 1 >= argc) throw std::runtime_error("missing value for " + a);
                     const char* value = argv[++i];
                     if (a == "--bridge") bridge_path = value;
+                    else if (a == "--features") features = parse_features(value);
+                    else if (a == "--opp-features") opp_features = parse_features(value);
                     else if (a == "--fen") {
                         Pos position;
                         if (!pos_from_fen(value, position) || POPC(position.bb[KING] & position.col[0]) != 1 ||
@@ -264,16 +304,21 @@ int main(int argc, char** argv) {
                         else if (a == "--slice") { slice = number; target = 0; }
                         else if (a == "--maxd") maxd = number;
                         else if (a == "--plies") max_plies = number;
+                        else if (a == "--eval-k") eval_k = number;
+                        else if (a == "--opp-nodes") opp_nodes = number;
+                        else if (a == "--open-plies") open_plies = number;
                         else if (a == "--hash") hash_mb = number;
                         else throw std::runtime_error("unknown option " + a);
                     }
                 }
             }
             bool use_rustduck = rd_eval || rd_full;
+            if (eval_k != 1 && eval_k != 32) throw std::runtime_error("--eval-k must be 1 or 32");
+            if (opp_nodes && !paired) throw std::runtime_error("--opp-nodes needs --paired");
             if (paired && (!selfplay || !use_rustduck || gpu))
                 throw std::runtime_error("--paired needs --selfplay and a Rustduck CPU mode");
-            if (opponent == CpuMode::RustduckEval && (!paired || !rd_full || rd_eval || plain))
-                throw std::runtime_error("--against-eval needs a paired match with --rustduck-full only");
+            if (opponent == CpuMode::RustduckEval && (!paired || rd_full == rd_eval || plain))
+                throw std::runtime_error("--against-eval needs a paired match with one of --rustduck-full or --rustduck-eval");
             if (paired && plain) throw std::runtime_error("--plain is implicit as the default paired opponent");
             if (verify_eval && !rd_eval) throw std::runtime_error("--verify-eval needs --rustduck-eval");
             if (hash_mb > 2048) throw std::runtime_error("--hash must be at most 2048 MB");
@@ -308,7 +353,7 @@ int main(int argc, char** argv) {
                 pos_from_fen("7k/8/8/8/8/8/8/K6R b - - 0 1", checking);
                 LaneMem quiet_evasion{};
                 std::vector<short> accum(NET_ACC_STRIDE);
-                search_init(&quiet_evasion, checking, 1000, 1, weights.data(), accum.data());
+                search_init(&quiet_evasion, checking, 1000, 1, 0, weights.data(), accum.data());
                 quiet_evasion.F[0].dep = 0;  // enter quiescence directly
                 quiet_evasion.F[0].beta = -10000;  // stand pat would cut off immediately
                 search_step(&quiet_evasion, 1000, weights.data(), accum.data(), 0, 0, true);
@@ -327,6 +372,16 @@ int main(int argc, char** argv) {
                 puts("game rules and alpha-beta boundary fixtures passed");
                 if (rd_eval) check_rustduck_eval(*api);
             } else if (!explicit_positions.empty()) pos = std::move(explicit_positions);
+            else if (open_plies) {
+                // balanced openings: a few random plies, kept if Rustduck's net calls them near level
+                if (!use_rustduck) throw std::runtime_error("--open-plies needs a Rustduck mode");
+                CpuEval judge(*api);
+                while ((int)pos.size() < n) {
+                    Pos p = make_positions(1, open_plies)[0];
+                    judge.reset(p);
+                    if (std::abs(judge.score()) <= 80) pos.push_back(p);
+                }
+            }
             else pos = make_positions(n);
             if (paired) {
                 std::vector<Pos> both;
@@ -349,13 +404,14 @@ int main(int argc, char** argv) {
                 name += " x" + std::to_string(threads);
                 if (selfplay) {
                     auto games = cpu_games(pos, threads, max_plies, nodes, maxd, weights.data(),
-                                           mode, api.get(), hash_mb, verify_eval, paired, opponent);
+                                           mode, api.get(), hash_mb, verify_eval, paired, opponent, opp_nodes,
+                                           features, opp_features, adjudicate);
                     ok &= report_games(name.c_str(), games, now_s() - start);
                     if (paired) report_pairing(games, mode, opponent);
                     if (mode == CpuMode::Plain && game_ref.empty()) game_ref = std::move(games);
                     continue;
                 }
-                auto workers = cpu_workers(threads, mode, api.get(), weights.data(), hash_mb, verify_eval);
+                auto workers = cpu_workers(threads, mode, api.get(), weights.data(), hash_mb, verify_eval, features);
                 std::vector<SearchResult> results(pos.size());
                 parallel_items(pos.size(), threads, [&](size_t i, int t) {
                     workers[t]->reset(pos[i]);
@@ -382,8 +438,9 @@ int main(int argc, char** argv) {
                 if (mode == CpuMode::Plain && ref.empty()) ref = std::move(results);
             }
             if (!gpu) return ok ? 0 : 1;
-            GpuBatch batch(pos.size(), lanes, tg, weights);
+            GpuBatch batch(pos.size(), lanes, tg, weights, split, eval_k);
             batch.describe();
+            batch.features = features;
             // Compile and run the first dispatch before measuring either Metal workload.
             std::vector<Pos> warm(pos.begin(), pos.begin() + std::min(pos.size(), size_t{64}));
             batch.run(warm, std::min(nodes, 256), maxd, slice, target);

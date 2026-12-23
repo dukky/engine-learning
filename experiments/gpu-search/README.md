@@ -126,10 +126,7 @@ quiet-evasion and budget fixtures. These were correctness runs with too few
 lanes for a throughput conclusion. CPU and GPU compete for memory bandwidth
 and thermal headroom on this machine.
 
-Next measure completed games per hour with a larger pool of simultaneous games,
-a fixed seed, both execution orders and the same node and ply budgets. Record
-the share of capped games and completed search depth as well as throughput.
-A strength test against an external opponent needs a playable evaluator.
+These early figures are replaced by the measurements below.
 
 ### Trained Rustduck evaluator and complete CPU search
 
@@ -182,3 +179,122 @@ on best move, score, completed depth and nodes on three test positions at
 special-move fixtures and the search paths of 48 random positions.
 Metal still runs the prototype with its own evaluator. These CPU modes
 establish the reference for a later Metal port.
+
+## Measurements (23 December)
+
+M3 MacBook Air (fanless, 24 GB, desktop session in use). CPU = 2 threads, never
+running while the GPU is measured. Each figure is the mean of two runs taken
+alternately (A B A B; the two agreed within 2%). Some runs overlapped a stray
+single-core process or Spotlight; `bench.sh` marks them `OTHER-LOAD` in its log
+and they did not differ from their unmarked twins. 65536 positions at 1,000
+nodes, 16384 at 5,000, seed 21, weights random (cost only). Evaluation is the
+prototype's material and piece-square score plus the net. Reproduce with
+`./bench.sh matrix|lanes|sustain|ceiling|full`.
+
+M nodes/s (width = net neurons per perspective, 0 = no net):
+
+| width | nodes/search | CPU x2 | GPU (cooperative) | GPU (batched) | best GPU / CPU |
+|---|---|---|---|---|---|
+| 0 | 1000 | 11.55 | 27.8 | - | 2.4 |
+| 128 | 1000 | 9.94 | 16.9 | 19.3 | 1.9 |
+| 512 | 1000 | 7.10 | 9.01 | 9.15 | 1.3 |
+| 1024 | 1000 | 4.99 | 4.98 | 4.70 | 1.0 |
+| 0 | 5000 | 12.2 | 28.2 | - | 2.3 |
+| 128 | 5000 | 10.35 | 17.3 | 18.1 | 1.7 |
+| 512 | 5000 | 7.40 | 9.77 | 9.68 | 1.3 |
+| 1024 | 5000 | 5.17 | 5.94 | 6.16 | 1.2 |
+
+Both sides search the same trees, so these ratios are also the ratios of
+finished games per hour, apart from host overhead and the thinning tail of a
+self-play round (measured under "Whole games").
+
+**Lanes** (width 512, 1,000 nodes): cooperative 3.1 / 5.5 / 9.0 / 7.3 / 6.8 at
+1024 / 2048 / 4096 / 8192 / 16384 lanes; batched 1.3 / 2.35 / 3.9 / 5.8 / 7.7 /
+9.1 at 1024 to 32768. With no net, cooperative keeps rising: 7.2 / 13.8 / 23.5 /
+24.7 / 28.0.
+
+**Batched mode** (`--split`) is the one round of remedies for the net: the
+search kernel stops each lane at its net request and a second kernel
+(`eval_k`) serves the gathered requests, so no SIMD lane waits. It matches the
+CPU on every position. It gains 15% at width 128 and nothing at 512 or 1024,
+because the net arithmetic and its memory traffic are the limit, not divergence.
+
+**Net-only ceiling** (`netbench`, update plus output, M per second):
+
+| width | CPU x2 | GPU kernel alone | requests in flight |
+|---|---|---|---|
+| 128 | 57.6 | 29.7 | 16384 |
+| 512 | 18.7 | 11.2 | 32768 |
+| 1024 | 9.2 | 6.1 | 16384 |
+| 1536 | 5.9 | 3.6 | 4096 only |
+
+The GPU never beat 2 CPU cores on the net alone; its search is ahead only
+because the search logic costs the CPU more per node than the net does the GPU.
+That the GPU's limit is memory bandwidth is an inference from the bytes moved
+per update, not measured.
+
+**Is the CPU net code fair?** At 1536 wide, ours does 3.01 M update+output/s on
+one thread (5.9 on two) against 2.63 (4.99) for Rustduck's make + evaluate +
+undo, on the same moves (its make + undo alone is 24 ns of those 380 ns). The
+nets differ (Rustduck has king buckets, output buckets and squared clipping),
+so this shows the CPU side is not handicapped, no more.
+
+**Command buffers** were under 30 ms except: cooperative at width 1024 (up to
+41 ms, at most 16 per run), cooperative at 8192+ lanes (up to 68 ms), batched
+at 32768 lanes (up to 125 ms, when many lanes refill at once).
+
+The kernels are now compiled from a copy `build.sh` takes (`bin/kernels`):
+editing a source while an old binary ran once hung a run.
+
+**Sustained** (width 512, 1,000 nodes, back to back for 5.5 minutes each): CPU
+7.1 M nodes/s flat; GPU cooperative 8.2 to 8.4 throughout, against 9.0 in short
+runs.
+
+**Rustduck's full search, 2 threads** (its own net and hash, `./bench.sh
+full`): 1.15 M nodes/s and mean depth 4.1 at 1,000 nodes a move; 2.92 M and
+depth 7.4 at 5,000 (the node rate includes per-search set-up). The plain
+prototype reaches depth 1.5 and 2.5.
+
+### Whole games
+
+Self-play at 1,000 nodes, seed 31, games identical on the two sides for the
+prototype. The GPU driver searches one ply of every unfinished game per round,
+so it loses time when fewer games than lanes remain. Single runs.
+
+| width | games | CPU x2 games/hour | GPU games/hour | GPU / CPU |
+|---|---|---|---|---|
+| 0 | 4096 | 936k | 697k | 0.75 |
+| 0 | 65536 | 944k | 1665k | 1.76 |
+| 128 | 4096 | 722k | 475k | 0.66 |
+| 512 | 4096 | 527k | 324k | 0.61 |
+| 512 | 16384 | 527k | 472k | 0.90 |
+| 1024 | 4096 | 357k | 210k | 0.59 |
+
+No game hit the 250-ply cap. **So the GPU is only ahead in real game making when
+the pool is many times the lane count**; the steady-state ratios above need a
+driver that refills lanes with other games' next moves instead of waiting for
+the ply. Rustduck's full search made 267k games/hour at 1,000 nodes (512
+starts, 7 capped) and 51k at 5,000 (256 starts, 5 capped), games of a quality
+the prototype does not approach.
+
+### Verdict at this point
+
+The plain GPU search is at or behind 2 CPU cores at width 512 and above once
+whole games are counted, and its search is far weaker per node than
+Rustduck's. The owner asked to carry on with two goals: a search much closer to
+Rustduck's, and the best net width.
+
+## Search features
+
+`--features` takes a list of `tt` (private 4096-entry table per lane, 64 KB),
+`order` (two killers, piece-to history, losing captures last), `null`, `lmr`
+(with principal variation search), `rfp`, `qsee`, `asp`, `lmp`, or `all`.
+With none the search is the plain one above (same node counts and depths). All
+are private to a lane, so CPU and GPU still agree exactly: checked with none
+and all at widths 0, 128 and, batched, 512. At 1,000 nodes all of them raise
+mean depth from 1.46 to 3.01. Strength is not yet measured.
+
+Match options: `--paired --against-eval` with `--rustduck-eval` or
+`--rustduck-full`, `--opp-features`, `--opp-nodes`, `--open-plies N` (random
+openings Rustduck's net calls within 80 cp of level), `--adjudicate`; scores
+come with 95% intervals from colour pairs.

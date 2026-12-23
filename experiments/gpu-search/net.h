@@ -155,6 +155,7 @@ static inline void acc_rows_neon(const short* par, short* chi, const short* cons
 #endif
 static inline void acc_apply_cpu(const short* par, short* chi, const short* W, u32 lo, u32 hi, u32 n) {
 #if defined(__ARM_NEON) && !defined(NET_SCALAR)
+    if (!n) { for (u32 h = 0; h < 2 * NETW; h++) chi[h] = par[h]; return; }  // null move
     for (int p = 0; p < 2; p++) {
         const short *sub[2], *add[2]; int ns = 0, na = 0;
         for (u32 i = 0; i < n; i++) {

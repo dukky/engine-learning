@@ -38,10 +38,63 @@ INL int eval_stm(const TH Pos& p) {
 #define S_INF 32000
 #define S_MATE 30000
 
-struct Frame { int alpha, beta, best, dep, base, n, idx, legal; u16 cur, bestmv, killer; u8 qs, chk; };
+// Search features, each a bit so either side of a match can have any set. 0 is the plain search.
+#define F_TT 1      // private transposition table per lane
+#define F_ORDER 2   // two killers, piece-to history, losing captures last
+#define F_NULL 4    // null-move pruning
+#define F_LMR 8     // late move reductions with principal variation search
+#define F_RFP 16    // reverse futility pruning
+#define F_QSEE 32   // no losing captures in quiescence
+#define F_ASP 64    // aspiration windows
+#define F_LMP 128   // late quiet moves skipped near the leaves
+#ifndef TT_BITS
+#define TT_BITS 12
+#endif
+#define TT_SIZE (1 << TT_BITS)
+// An entry counts only for the search that wrote it (gen), so there is nothing to clear.
+struct TTEntry { u32 key, gen; u16 move; short score; short depth, bound; };  // bound 1 lower, 2 upper, 3 exact
+// stage of the child being searched: 0 full window, 1 reduced, 2 zero window, 3 null move
+struct Frame { int alpha, beta, best, dep, base, n, idx, legal, se, alpha0; u16 cur, bestmv, killer, killer2, ttm; u8 qs, chk, stage, store; };
 #ifdef __METAL_VERSION__
 struct SearchResult { u32 move; int score; u32 nodes; int depth; };
 #endif
+
+INL int see_value(int pt) {
+    return pt == PAWN ? 100 : pt == KNIGHT ? 320 : pt == BISHOP ? 330 : pt == ROOK ? 500 : pt == QUEEN ? 900 : 20000;
+}
+// Static exchange evaluation by swapping attackers off the target square: true if m wins at least thr.
+INL bool see_ge(const TH Pos& p, u16 m, int thr) {
+    int from = MV_FROM(m), to = MV_TO(m), fl = MV_FL(m);
+    if (fl == 2 || fl == 3 || fl >= 8 || fl == 5) return 0 >= thr;  // castling, promotion, en passant: not examined
+    int swap = (fl == 4 ? see_value(piece_at(p, to)) : 0) - thr;
+    if (swap < 0) return false;
+    swap = see_value(piece_at(p, from)) - swap;
+    if (swap <= 0) return true;
+    u64 occ = (p.col[0] | p.col[1]) & ~(BIT(from) | BIT(to));
+    u64 target = BIT(to);
+    u64 diag = p.bb[BISHOP] | p.bb[QUEEN], orth = p.bb[ROOK] | p.bb[QUEEN];
+    u64 leapers = (pawn_att(target, 1) & p.bb[PAWN] & p.col[0]) | (pawn_att(target, 0) & p.bb[PAWN] & p.col[1]) |
+                  (knight_att(target) & p.bb[KNIGHT]) | (king_att(target) & p.bb[KING]);
+    int stm = p.stm, res = 1;
+    for (;;) {
+        stm ^= 1;
+        u64 att = (leapers | (bishop_att(to, occ) & diag) | (rook_att(to, occ) & orth)) & occ;
+        u64 mine = att & p.col[stm];
+        if (!mine) break;
+        res ^= 1;
+        int pt = PAWN;
+        while (pt < KING && !(mine & p.bb[pt])) pt++;
+        if (pt == KING) return (att & p.col[stm ^ 1]) ? !res : res != 0;
+        swap = see_value(pt) - swap;
+        if (swap < res) break;
+        u64 b = mine & p.bb[pt];
+        occ &= ~(b & (0 - b));
+    }
+    return res != 0;
+}
+INL bool is_quiet(u16 m) { int fl = MV_FL(m); return fl != 4 && fl != 5 && fl < 8; }
+INL int ilog2i(int v) { int r = 0; while (v > 1) { v >>= 1; r++; } return r; }
+INL void history_add(TH short& h, int bonus) { h = (short)(h + bonus - h * (bonus < 0 ? -bonus : bonus) / 8192); }
 
 INL int mvv_lva(const TH Pos& p, u16 m) {
     int fl = MV_FL(m), v = 0;
@@ -51,6 +104,8 @@ INL int mvv_lva(const TH Pos& p, u16 m) {
     if (fl >= 8) s += (fl & 3) == 3 ? 9000 : 0;
     return s;
 }
+
+struct NetReq { u32 type, ply, stm, lo, hi, n; };  // type 0 none, 1 accumulator update, 2 net dot, 3 both
 
 // Resumable lane: the whole search state lives in LaneMem (device memory on the GPU), so a
 // lane can run a slice of nodes, yield, and be resumed by a later dispatch; a finished lane
@@ -62,20 +117,24 @@ struct LaneMem {
     Pos root, cur;
     SearchResult res;
     int ply, ret, phase, D, aborted, finished, state, item, max_depth, evalres, fused;
-    u32 nodes, node_limit, pv_move, pad;
+    u32 nodes, node_limit, pv_move, feat;
+    u32 gen; int asp_alpha, asp_beta, asp_width;
+    short hist[12 * 64];
+    TTEntry tt[TT_SIZE];
+    NetReq rq;  // split mode: the request this lane is waiting on
 };
 
 #include "net.h"
 
-struct NetReq { u32 type, ply, stm, lo, hi, n; };  // type 0 none, 1 accumulator update, 2 net dot
-
 template <class LP, class WP, class AP>
-INL void search_init(LP L, const TH Pos& root, u32 node_limit, int max_depth, WP W, AP A) {
-    for (int i = 0; i <= S_MAXPLY; i++) L->F[i].killer = 0;
+INL void search_init(LP L, const TH Pos& root, u32 node_limit, int max_depth, u32 feat, WP W, AP A) {
+    for (int i = 0; i <= S_MAXPLY; i++) { L->F[i].killer = 0; L->F[i].killer2 = 0; L->F[i].stage = 0; }
+    L->feat = feat; L->gen = L->gen + 1;
+    if (feat & F_ORDER) for (int i = 0; i < 12 * 64; i++) L->hist[i] = 0;
     L->root = root; L->cur = root;
     L->res.move = 0; L->res.score = 0; L->res.nodes = 0; L->res.depth = 0;
     L->ply = 0; L->ret = 0; L->phase = 0; L->D = 1; L->aborted = 0; L->finished = 0; L->evalres = 0; L->fused = 0;
-    L->nodes = 0; L->node_limit = node_limit; L->max_depth = max_depth; L->pv_move = 0;
+    L->nodes = 0; L->node_limit = node_limit; L->max_depth = max_depth; L->pv_move = 0; L->rq.type = 0;
     L->F[0].alpha = -S_INF; L->F[0].beta = S_INF; L->F[0].dep = 1;
 #if NETW > 0
     net_refresh(A, W, root);
@@ -138,10 +197,12 @@ INL void net_service(NetReq& rq, int& evalres, WP W, AP A, u32, u32) {
 #endif
 
 // Runs up to `slice` more nodes; returns true when the search is finished (result in L->res).
-// Iterative deepening to a node budget. Plain alpha-beta, check extension,
-// MVV-LVA + one killer, quiescence on captures. No transposition table.
+// Iterative deepening to a node budget: alpha-beta with check extension and quiescence on captures,
+// plus the features set in L->feat. With none it is plain alpha-beta with MVV-LVA and one killer.
 // On the GPU all 32 lanes of a SIMD group stay in the loop together (for the cooperative net
 // service); `alive` is false for padding lanes that only help.
+// Phases: 0 enter a node, 5 stand pat, 7 static eval decisions, 6 generate, 1 next move,
+// 3 take a child's score, 2 return.
 template <class LP, class WP, class AP>
 INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool alive
 #ifndef __METAL_VERSION__
@@ -150,14 +211,14 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
 ) {
     bool active = alive && !L->finished;
     int ply = 0, ret = 0, phase = 0, D = 0, evalres = 0, fused = 0;
-    u32 nodes = 0, node_limit = 0;
+    u32 nodes = 0, node_limit = 0, feat = 0;
     bool aborted = false, finished = false;
     Pos cur = {};
     u16 pv_move = 0;
     if (alive) {
         ply = L->ply; ret = L->ret; phase = L->phase; D = L->D; evalres = L->evalres;
         nodes = L->nodes; node_limit = L->node_limit; aborted = L->aborted;
-        cur = L->cur; fused = L->fused; pv_move = (u16)L->pv_move;
+        cur = L->cur; fused = L->fused; pv_move = (u16)L->pv_move; feat = L->feat;
     }
     u32 start = nodes;
     NetReq rq; rq.type = 0; rq.ply = 0; rq.stm = 0; rq.lo = 0; rq.hi = 0; rq.n = 0;
@@ -165,30 +226,54 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
         if (active) {
             if (phase == 0) {
                 if (nodes - start >= slice) active = false;  // yield
-                else if (nodes >= node_limit) { aborted = true; ret = 0; phase = 2; }
+                else if (nodes >= node_limit) { aborted = true; ret = 0; phase = 2; L->F[ply].store = 0; }
                 else {
                     nodes++;
                     bool done = false;
                     bool had_fused = fused != 0; fused = 0;
+                    L->F[ply].store = 0; L->F[ply].stage = 0; L->F[ply].ttm = 0;
+                    L->F[ply].base = ply == 0 ? 0 : L->F[ply - 1].base + L->F[ply - 1].n;
+                    L->F[ply].n = 0;
                     if (ply > 0 && cur.hm >= 100 && !in_check(cur)) { ret = 0; done = true; }
                     else if (ply > 0) {
                         for (int k = 2; k <= cur.hm && k <= ply; k += 2)
                             if (L->st[ply - k].key == cur.key) { ret = 0; done = true; break; }
                     }
                     if (!done && ply >= S_MAXPLY) { ret = SEARCH_STATIC(cur); done = true; }
+                    bool chk = false;
+                    int dp = 0;
                     if (!done) {
-                        bool chk = in_check(cur);
+                        chk = in_check(cur);
                         L->F[ply].chk = chk;
-                        int dp = L->F[ply].dep;
+                        dp = L->F[ply].dep;
                         if (chk && dp > 0) dp++;
+                        if (dp < 0) dp = 0;
                         L->F[ply].dep = dp;
                         L->F[ply].qs = dp <= 0;
                         L->F[ply].best = -S_INF; L->F[ply].bestmv = 0; L->F[ply].legal = 0;
-                        if (dp <= 0 && !chk) {
+                        L->F[ply].alpha0 = L->F[ply].alpha;
+                        if (feat & F_TT) {
+                            u32 slot = (u32)cur.key & (TT_SIZE - 1);
+                            if (L->tt[slot].gen == L->gen && L->tt[slot].key == (u32)(cur.key >> 32)) {
+                                L->F[ply].ttm = L->tt[slot].move;
+                                int s = L->tt[slot].score, bound = L->tt[slot].bound;
+                                s = s > S_MATE - 100 ? s - ply : s < -S_MATE + 100 ? s + ply : s;
+                                // cut off at zero-window nodes only, so principal variations are searched
+                                if (ply > 0 && L->tt[slot].depth >= dp && L->F[ply].beta - L->F[ply].alpha == 1 &&
+                                    (bound == 3 || (bound == 1 && s >= L->F[ply].beta) || (bound == 2 && s <= L->F[ply].alpha))) {
+                                    ret = s; done = true;
+                                }
+                            }
+                        }
+                    }
+                    if (!done) {
+                        bool decide = (feat & (F_RFP | F_NULL)) && ply > 0 && !chk && dp > 0 &&
+                                      L->F[ply].beta - L->F[ply].alpha == 1;
+                        if ((dp <= 0 && !chk) || decide) {
 #if NETW > 0
                             if (!had_fused) { rq.type = 2; rq.ply = ply; rq.stm = cur.stm; }
 #endif
-                            phase = 5;
+                            phase = dp <= 0 ? 5 : 7;
                         } else phase = 6;
                     } else phase = 2;
                 }
@@ -202,18 +287,56 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                     L->F[ply].best = stand; if (stand > L->F[ply].alpha) L->F[ply].alpha = stand;
                     phase = 6;
                 }
+            } else if (phase == 7) {  // prune or pass on the static eval (zero-window interior nodes)
+                int se = SEARCH_STATIC(cur);
+#if NETW > 0
+                se += evalres;
+#endif
+                int dp = L->F[ply].dep, beta = L->F[ply].beta;
+                L->F[ply].se = se;
+                phase = 6;
+                if ((feat & F_RFP) && dp <= 6 && se - 80 * dp >= beta && beta < S_MATE - 100 && beta > -S_MATE + 100) {
+                    ret = se; phase = 2;
+                } else if ((feat & F_NULL) && dp >= 2 && se >= beta && beta < S_MATE - 100 &&
+                           L->F[ply - 1].stage != 3 &&
+                           (cur.col[cur.stm] & (cur.bb[KNIGHT] | cur.bb[BISHOP] | cur.bb[ROOK] | cur.bb[QUEEN]))) {
+                    Pos child = cur;
+                    child.stm ^= 1;
+                    child.key ^= ZOB_STM;
+                    if (child.ep < 64) { child.key ^= zob_ep(child.ep); child.ep = 64; }
+                    child.hm = 0;  // no repetition reaches back across a null move
+                    int r = 3 + dp / 4;
+                    L->F[ply].stage = 3; L->F[ply].cur = 0;
+                    L->F[ply + 1].alpha = -beta; L->F[ply + 1].beta = -beta + 1;
+                    L->F[ply + 1].dep = dp - 1 - r > 0 ? dp - 1 - r : 0;
+#if NETW > 0
+                    fused = L->F[ply + 1].dep <= 0;
+                    rq.type = fused ? 3 : 1; rq.ply = ply; rq.stm = child.stm; rq.lo = 0; rq.hi = 0; rq.n = 0;
+#endif
+#ifndef __METAL_VERSION__
+                    if (evaluator) evaluator->push_null();
+#endif
+                    L->st[ply] = cur; cur = child;
+                    ply++; phase = 0;
+                }
             } else if (phase == 6) {  // generate and score moves
-                int b = ply == 0 ? 0 : L->F[ply - 1].base + L->F[ply - 1].n;
-                L->F[ply].base = b;
+                int b = L->F[ply].base;
                 if (b + 256 > S_MVCAP) { ret = SEARCH_STATIC(cur); phase = 2; }
                 else {
                     int cnt = gen_moves(cur, L->mv + b, L->F[ply].qs && !L->F[ply].chk);
-                    L->F[ply].n = cnt; L->F[ply].idx = 0;
-                    u16 kl = L->F[ply].killer;
+                    L->F[ply].n = cnt; L->F[ply].idx = 0; L->F[ply].store = 1;
+                    u16 kl = L->F[ply].killer, kl2 = L->F[ply].killer2, ttm = L->F[ply].ttm;
                     for (int i = 0; i < cnt; i++) {
                         u16 m = L->mv[b + i]; int s = mvv_lva(cur, m);
-                        if (s == 0 && m == kl) s = 5000;
+                        if (feat & F_ORDER) {
+                            if (s > 0) {
+                                if (!see_ge(cur, m, 0)) s -= 20000;
+                            } else if (m == kl) s = 9000;
+                            else if (m == kl2) s = 8999;
+                            else s = L->hist[(cur.stm * 6 + piece_at(cur, MV_FROM(m))) * 64 + MV_TO(m)];
+                        } else if (s == 0 && m == kl) s = 5000;
                         if (ply == 0 && m == pv_move) s = 20000;
+                        if (m == ttm) s = 30000;
                         L->sc[b + i] = (short)s;
                     }
                     phase = 1;
@@ -232,17 +355,35 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                     u16 m = L->mv[b + bi]; short ss = L->sc[b + bi];
                     L->mv[b + bi] = L->mv[b + ix]; L->sc[b + bi] = L->sc[b + ix];
                     L->mv[b + ix] = m; L->sc[b + ix] = ss; L->F[ply].idx = ix + 1;
-                    Pos child; make_move(cur, m, child);
-                    if (legal_after(child, cur.stm)) {
-                        L->F[ply].legal++;
-                        if (cur.hm >= 100 && ply > 0) {
+                    bool skip = (feat & F_QSEE) && L->F[ply].qs && !L->F[ply].chk && !see_ge(cur, m, 0);
+                    Pos child;
+                    if (!skip) { make_move(cur, m, child); skip = !legal_after(child, cur.stm); }
+                    if (!skip) {
+                        int legal = ++L->F[ply].legal;
+                        int dp = L->F[ply].dep, alpha = L->F[ply].alpha, beta = L->F[ply].beta;
+                        bool quiet = is_quiet(m), pv = beta - alpha > 1;
+                        if ((feat & F_LMP) && ply > 0 && !pv && !L->F[ply].chk && quiet && dp > 0 && dp <= 3 &&
+                            legal > 3 + dp * dp * 2 && L->F[ply].best > -S_MATE + 100 && !in_check(child)) {
+                            // late quiet move near the leaves: not searched
+                        } else if (cur.hm >= 100 && ply > 0) {
                             ret = 0; phase = 2;  // a legal evasion exists, so mate does not outrank the claim
                         } else {
                             L->F[ply].cur = m;
-                            L->F[ply + 1].alpha = -L->F[ply].beta; L->F[ply + 1].beta = -L->F[ply].alpha;
-                            L->F[ply + 1].dep = L->F[ply].dep - 1;
+                            int depth = dp - 1, stage = 0;
+                            if ((feat & F_LMR) && legal > 1) {
+                                stage = 2;
+                                if (dp >= 3 && legal > 2 && quiet && !L->F[ply].chk) {
+                                    int r = (5 + ilog2i(dp) * ilog2i(legal)) / 5;
+                                    if (!pv) r++;
+                                    if (m == L->F[ply].killer || m == L->F[ply].killer2) r--;
+                                    if (r > 0 && !in_check(child)) { stage = 1; depth = dp - 1 - r > 0 ? dp - 1 - r : 0; }
+                                }
+                            }
+                            L->F[ply].stage = (u8)stage;
+                            L->F[ply + 1].alpha = stage ? -alpha - 1 : -beta; L->F[ply + 1].beta = -alpha;
+                            L->F[ply + 1].dep = depth;
 #if NETW > 0
-                            fused = L->F[ply].dep - 1 <= 0;  // the child will stand-pat: evaluate it in the same pass
+                            fused = depth <= 0;  // the child will stand-pat: evaluate it in the same pass
                             rq.type = fused ? 3 : 1; rq.ply = ply; rq.stm = child.stm; move_deltas(cur, m, rq.lo, rq.hi, rq.n);
 #endif
 #ifndef __METAL_VERSION__
@@ -254,36 +395,93 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
                     }
                 }
             } else if (phase == 2) {
+                if ((feat & F_TT) && L->F[ply].store && !aborted) {
+                    u32 slot = (u32)cur.key & (TT_SIZE - 1);
+                    int s = ret > S_MATE - 100 ? ret + ply : ret < -S_MATE + 100 ? ret - ply : ret;
+                    L->tt[slot].key = (u32)(cur.key >> 32); L->tt[slot].gen = L->gen;
+                    L->tt[slot].move = L->F[ply].bestmv; L->tt[slot].score = (short)s;
+                    L->tt[slot].depth = (short)L->F[ply].dep;
+                    L->tt[slot].bound = (short)(ret >= L->F[ply].beta ? 1 : ret > L->F[ply].alpha0 ? 3 : 2);
+                }
                 if (ply == 0) {  // iteration finished
                     if (aborted) { finished = true; active = false; }
-                    else {
+                    else if ((feat & F_ASP) && D >= 3 && (ret <= L->asp_alpha || ret >= L->asp_beta)) {
+                        L->asp_width *= 4;
+                        if (ret <= L->asp_alpha) L->asp_alpha = L->asp_width > 500 ? -S_INF : ret - L->asp_width;
+                        else L->asp_beta = L->asp_width > 500 ? S_INF : ret + L->asp_width;
+                        cur = L->root; L->F[0].alpha = L->asp_alpha; L->F[0].beta = L->asp_beta; L->F[0].dep = D;
+                        phase = 0;
+                    } else {
                         L->res.move = L->F[0].bestmv; L->res.score = ret; L->res.depth = D; pv_move = L->F[0].bestmv;
                         if (!pv_move || ret > S_MATE - 100 || ret < -S_MATE + 100 || D >= L->max_depth) { finished = true; active = false; }
                         else {
-                            D++; cur = L->root; L->F[0].alpha = -S_INF; L->F[0].beta = S_INF; L->F[0].dep = D;
+                            D++; cur = L->root;
+                            L->asp_alpha = -S_INF; L->asp_beta = S_INF; L->asp_width = 30;
+                            if ((feat & F_ASP) && D >= 3) { L->asp_alpha = ret - 30; L->asp_beta = ret + 30; }
+                            L->F[0].alpha = L->asp_alpha; L->F[0].beta = L->asp_beta; L->F[0].dep = D;
                             phase = 0;
                         }
                     }
                 } else {
                     ply--; cur = L->st[ply];
 #ifndef __METAL_VERSION__
-                    if (evaluator) evaluator->pop(cur);
+                    if (evaluator) { if (L->F[ply].stage == 3) evaluator->pop_null(); else evaluator->pop(cur); }
 #endif
                     ret = -ret; phase = 3;
                 }
-            } else {
-                if (aborted) { ret = 0; phase = 2; }
-                else {
-                    if (ret > L->F[ply].best) { L->F[ply].best = ret; L->F[ply].bestmv = L->F[ply].cur; }
-                    if (ret > L->F[ply].alpha) L->F[ply].alpha = ret;
-                    if (L->F[ply].alpha >= L->F[ply].beta) {
-                        if (mvv_lva(cur, L->F[ply].cur) == 0) L->F[ply].killer = L->F[ply].cur;
+            } else {  // phase 3: a child's score
+                int stage = L->F[ply].stage, alpha = L->F[ply].alpha, beta = L->F[ply].beta;
+                if (aborted) { ret = 0; phase = 2; L->F[ply].store = 0; }
+                else if (stage == 3) {  // null move
+                    L->F[ply].stage = 0;
+                    if (ret >= beta) { ret = ret > S_MATE - 100 ? beta : ret; phase = 2; }
+                    else phase = 6;
+                } else if ((stage == 1 && ret > alpha) || (stage == 2 && ret > alpha && ret < beta)) {
+                    // search the same move again: at full depth, then with the full window
+                    u16 m = L->F[ply].cur;
+                    int next = stage == 1 ? 2 : 0;
+                    Pos child; make_move(cur, m, child);
+                    L->F[ply].stage = (u8)next;
+                    L->F[ply + 1].alpha = next ? -alpha - 1 : -beta; L->F[ply + 1].beta = -alpha;
+                    L->F[ply + 1].dep = L->F[ply].dep - 1;
+                    // the accumulator of this child is still in place from the first search
+#ifndef __METAL_VERSION__
+                    if (evaluator) evaluator->push(m, child);
+#endif
+                    fused = 0;
+                    L->st[ply] = cur; cur = child;
+                    ply++; phase = 0;
+                } else {
+                    u16 m = L->F[ply].cur;
+                    if (ret > L->F[ply].best) { L->F[ply].best = ret; L->F[ply].bestmv = m; }
+                    if (ret > alpha) L->F[ply].alpha = ret;
+                    if (L->F[ply].alpha >= beta) {
+                        if (mvv_lva(cur, m) == 0) {
+                            if (L->F[ply].killer != m) { L->F[ply].killer2 = L->F[ply].killer; L->F[ply].killer = m; }
+                            if (feat & F_ORDER) {
+                                int dp = L->F[ply].dep, b = L->F[ply].base;
+                                int bonus = 32 * dp * dp < 1200 ? 32 * dp * dp + 32 : 1200;
+                                for (int i = 0; i < L->F[ply].idx; i++) {  // reward the cutoff move, fault the quiets before it
+                                    u16 q = L->mv[b + i];
+                                    if (!is_quiet(q)) continue;
+                                    int k = (cur.stm * 6 + piece_at(cur, MV_FROM(q))) * 64 + MV_TO(q);
+                                    short h = L->hist[k];
+                                    history_add(h, q == m ? bonus : -bonus);
+                                    L->hist[k] = h;
+                                }
+                            }
+                        }
                         ret = L->F[ply].best; phase = 2;
                     } else phase = 1;
                 }
             }
         }
+#if defined(SPLIT_NET) && defined(__METAL_VERSION__)
+        // Batched mode: a lane with a net request stops here; eval_k serves it between rounds.
+        if (rq.type != 0) { L->rq = rq; rq.type = 0; active = false; }
+#else
         net_service(rq, evalres, W, ABASE, gid, lane);
+#endif
 #ifdef __METAL_VERSION__
         if (!simd_any(active)) break;
 #else
@@ -308,11 +506,11 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
 #include <vector>
 // CPU reference / baseline: one lane run to completion (weights/accumulators thread-local).
 INL SearchResult search_run(const Pos& root, u32 node_limit, int max_depth, const short* W,
-                            CpuEval* evaluator = nullptr) {
+                            CpuEval* evaluator = nullptr, u32 feat = 0) {
     static thread_local LaneMem lane{};
     static thread_local std::vector<short> accum(NET_ACC_STRIDE);
     if (evaluator) evaluator->reset(root);
-    search_init(&lane, root, node_limit, max_depth, W, accum.data());
+    search_init(&lane, root, node_limit, max_depth, feat, W, accum.data());
     while (!search_step(&lane, 1u << 30, W, accum.data(), 0u, 0u, true, evaluator)) {}
     return lane.res;
 }

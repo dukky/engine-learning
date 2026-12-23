@@ -2,7 +2,7 @@
 #pragma once
 #include <stdexcept>
 
-struct StepParams { u32 slice, total, node_limit, max_depth, reset; };
+struct StepParams { u32 slice, total, node_limit, max_depth, reset, feat; };
 
 struct BatchTiming {
     double longest = 0, total = 0;
@@ -13,7 +13,10 @@ struct BatchTiming {
 class GpuBatch {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
-    id<MTLComputePipelineState> pipeline;
+    id<MTLComputePipelineState> pipeline, prepare, evaluate;
+    id<MTLBuffer> list, args;
+    bool split;
+    u32 eval_k;
     id<MTLBuffer> lanes, input, output, weights, accum, counters;
     int max_lanes, group;
     size_t capacity;
@@ -26,16 +29,26 @@ class GpuBatch {
 
 public:
     BatchTiming timing;
+    u32 features = 0;
 
-    GpuBatch(size_t count, int requested_lanes, int group, const std::vector<short>& w)
-        : group(group), capacity(count) {
+    // split: batched mode, where net requests from all lanes are gathered and served by eval_k.
+    // In that mode the adapted quantity is search+eval rounds per command buffer, not nodes per lane.
+    GpuBatch(size_t count, int requested_lanes, int group, const std::vector<short>& w,
+             bool split = false, u32 eval_k = 1)
+        : split(split && NETW > 0), eval_k(eval_k), group(group), capacity(count) {
         device = MTLCreateSystemDefaultDevice();
         if (!device) throw std::runtime_error("no Metal device");
         queue = [device newCommandQueue];
         if (!queue) throw std::runtime_error("cannot create Metal command queue");
         std::string defs = "#define NETW " + std::to_string(NETW) + "\n";
+        if (this->split) defs += "#define SPLIT_NET 1\n#define EVAL_K " + std::to_string(eval_k) + "\n";
         if (const char* opts = getenv("MSLDEF")) defs += opts;
-        pipeline = make_pipe(device, build_library(device, {"chess.h", "search.h", "kernels.metal"}, defs), "step_k");
+        id<MTLLibrary> library = build_library(device, {"chess.h", "search.h", "kernels.metal"}, defs);
+        pipeline = make_pipe(device, library, "step_k");
+        if (this->split) {
+            prepare = make_pipe(device, library, "prepare_k");
+            evaluate = make_pipe(device, library, "eval_k");
+        }
         if (pipeline.threadExecutionWidth != 32 || group <= 0 || group % 32 ||
             (NSUInteger)group > pipeline.maxTotalThreadsPerThreadgroup)
             throw std::runtime_error("Metal needs 32-wide SIMD and --tg a supported multiple of 32");
@@ -46,7 +59,9 @@ public:
         weights = buffer(w.size() * sizeof(short));
         memcpy(weights.contents, w.data(), w.size() * sizeof(short));
         accum = buffer((size_t)max_lanes * NET_ACC_STRIDE * sizeof(short));
-        counters = buffer(2 * sizeof(u32));
+        counters = buffer(4 * sizeof(u32));
+        list = buffer((size_t)max_lanes * sizeof(u32));
+        args = buffer(3 * sizeof(u32));
     }
 
     void describe() const {
@@ -61,25 +76,40 @@ public:
         if (pos.size() > capacity) throw std::runtime_error("Metal batch exceeds allocated capacity");
         int live_lanes = std::min(max_lanes, (int)((pos.size() + 31) / 32 * 32));
         memcpy(input.contents, pos.data(), pos.size() * sizeof(Pos));
-        memset(counters.contents, 0, 2 * sizeof(u32));
+        memset(counters.contents, 0, 4 * sizeof(u32));
         timing = {};
         u32 slice = initial_slice;
+        u32 rounds = split ? 2 : 1;
         do {
             @autoreleasepool {
-                StepParams params = {slice, (u32)pos.size(), nodes, (u32)max_depth, (u32)(timing.buffers == 0)};
+                StepParams params = {slice, (u32)pos.size(), nodes, (u32)max_depth, (u32)(timing.buffers == 0), features};
                 id<MTLCommandBuffer> command = [queue commandBuffer];
                 id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
                 if (!encoder) throw std::runtime_error("cannot create Metal compute encoder");
-                [encoder setComputePipelineState:pipeline];
-                [encoder setBuffer:lanes offset:0 atIndex:0];
-                [encoder setBuffer:input offset:0 atIndex:1];
-                [encoder setBuffer:output offset:0 atIndex:2];
-                [encoder setBuffer:counters offset:0 atIndex:3];
-                [encoder setBytes:&params length:sizeof params atIndex:4];
-                [encoder setBuffer:weights offset:0 atIndex:5];
-                [encoder setBuffer:accum offset:0 atIndex:6];
-                [encoder dispatchThreads:MTLSizeMake(live_lanes, 1, 1)
-                    threadsPerThreadgroup:MTLSizeMake(group, 1, 1)];
+                if (split) params.slice = 8;  // at most this many request-free nodes per lane per round
+                for (u32 round = 0; round < rounds; ++round) {
+                    if (round) params.reset = 0;
+                    [encoder setComputePipelineState:pipeline];
+                    [encoder setBuffer:lanes offset:0 atIndex:0];
+                    [encoder setBuffer:input offset:0 atIndex:1];
+                    [encoder setBuffer:output offset:0 atIndex:2];
+                    [encoder setBuffer:counters offset:0 atIndex:3];
+                    [encoder setBytes:&params length:sizeof params atIndex:4];
+                    [encoder setBuffer:weights offset:0 atIndex:5];
+                    [encoder setBuffer:accum offset:0 atIndex:6];
+                    if (split) [encoder setBuffer:list offset:0 atIndex:7];
+                    [encoder dispatchThreads:MTLSizeMake(live_lanes, 1, 1)
+                        threadsPerThreadgroup:MTLSizeMake(group, 1, 1)];
+                    if (!split) continue;
+                    // A serial encoder orders these dispatches, so each sees the previous one's writes.
+                    [encoder setComputePipelineState:prepare];
+                    [encoder setBuffer:args offset:0 atIndex:8];
+                    [encoder setBytes:&eval_k length:sizeof eval_k atIndex:9];
+                    [encoder dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+                    [encoder setComputePipelineState:evaluate];
+                    [encoder dispatchThreadgroupsWithIndirectBuffer:args indirectBufferOffset:0
+                        threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+                }
                 [encoder endEncoding];
                 double start = now_s();
                 [command commit];
@@ -93,10 +123,11 @@ public:
                 timing.total += elapsed;
                 timing.buffers++;
                 timing.over_30ms += elapsed > 0.030;
-                timing.last_slice = slice;
+                timing.last_slice = split ? rounds : slice;
                 if (target_ms > 0) {
                     double factor = std::clamp((target_ms / 1e3) / std::max(elapsed, 1e-4), 0.5, 1.3);
-                    slice = std::clamp((u32)(slice * factor), 1u, 4096u);
+                    if (split) rounds = std::clamp(std::max((u32)(rounds * factor + 0.5), rounds + (factor > 1.15)), 1u, 1024u);
+                    else slice = std::clamp((u32)(slice * factor), 1u, 4096u);
                 }
             }
         } while (((const u32*)counters.contents)[1] < pos.size());

@@ -21,9 +21,12 @@ static inline std::string read_file(const std::string& path) {
 static inline std::string src_dir() {
     std::string f = __FILE__; return f.substr(0, f.rfind('/'));
 }
+// The kernels are compiled at run time, from the copy build.sh took when it built the binary, so that
+// editing a source cannot pair a new kernel with an old host.
+static inline std::string kernel_dir() { return src_dir() + "/bin/kernels"; }
 // Reads a source file, expanding local #include "x" lines (the run-time compiler has no include path).
 static inline std::string read_expanded(const std::string& name) {
-    std::string src = read_file(src_dir() + "/" + name), out; size_t pos = 0;
+    std::string src = read_file(kernel_dir() + "/" + name), out; size_t pos = 0;
     while (pos < src.size()) {
         size_t e = src.find('\n', pos); if (e == std::string::npos) e = src.size();
         std::string line = src.substr(pos, e - pos);

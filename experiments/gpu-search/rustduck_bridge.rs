@@ -67,6 +67,7 @@ fn pack(board: &Board, mv: Move) -> u16 {
 pub struct Eval {
     board: Board,
     undo: Vec<(Move, Undo)>,
+    null_ep: Vec<(Option<u8>, u32)>,
 }
 
 #[no_mangle]
@@ -76,6 +77,7 @@ pub extern "C" fn rd_eval_new() -> *mut Eval {
     Box::into_raw(Box::new(Eval {
         board,
         undo: Vec::with_capacity(MAX_PLY),
+        null_ep: Vec::new(),
     }))
 }
 
@@ -107,6 +109,24 @@ pub unsafe extern "C" fn rd_eval_pop(ctx: *mut Eval) {
     let ctx = &mut *ctx;
     let (mv, undo) = ctx.undo.pop().expect("prototype evaluator stack underflow");
     ctx.board.undo_move(mv, undo);
+}
+
+// A null move only passes the turn: the net input does not change.
+#[no_mangle]
+pub unsafe extern "C" fn rd_eval_push_null(ctx: *mut Eval) {
+    let ctx = &mut *ctx;
+    let ep = ctx.board.en_passant;
+    ctx.null_ep.push((ep, ctx.board.halfmove_clock));
+    ctx.board.halfmove_clock = 0; // as the experiment's search does
+    ctx.board.en_passant = None;
+    ctx.board.side_to_move = ctx.board.side_to_move.opposite();
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn rd_eval_pop_null(ctx: *mut Eval) {
+    let ctx = &mut *ctx;
+    ctx.board.side_to_move = ctx.board.side_to_move.opposite();
+    (ctx.board.en_passant, ctx.board.halfmove_clock) = ctx.null_ep.pop().expect("no null move to undo");
 }
 
 #[no_mangle]
