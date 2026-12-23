@@ -34,3 +34,10 @@ positions with the same settings: 0.03853 before, 0.02985 after (-22.5%), agains
 does not see in these positions, many of them with captures pending; only an experiment with captures resolved first, or other inputs, could show more.
 Not separated: noise of the label itself (1,000 nodes).
 
+## Games (question 36): the pilot net loses, -37 Elo [-48, -25] at 16,000 simulations
+
+22% less error on the leaves, and clearly weaker. So the error against a 1,000-node search does not say how good a net is inside the mix. Not separated, possible reasons:
+(1) it forgot what T80 games taught it (27% more loss there; the rule for step 1 asked for T80 positions to be mixed in above 15%, and this net was played without);
+(2) its errors became those of Rustduck's NNUE, whose search wrote the labels, and the mix lives from two different opinions; (3) step 0 was played at 800 simulations,
+where a better single value counts more than at 16,000, where averages do. Step 1 is closed with this; nothing more is planned without a new decision.
+
