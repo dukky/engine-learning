@@ -1,0 +1,2 @@
+Own value nets of the MCTS engine (question 17). Trained on Lc0 test80 data (ODbL 1.0 / DbCL 1.0; see CREDITS.md on the main branches).
+Fetched by mcts-match.yml; this branch may be deleted when the question is closed.
