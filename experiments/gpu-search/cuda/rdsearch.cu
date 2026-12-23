@@ -361,6 +361,8 @@ int main(int argc, char** argv) {
 #endif
     auto cycles = build_cycles(g.cycles.mul_a, g.cycles.mul_b);
     g.cycles.slot = (const Cycle*)upload(cycles.data(), cycles.size() * sizeof(Cycle));
+    auto filter = cycle_filter(cycles);
+    g.cycles.filter = (const u32*)upload(filter.data(), filter.size() * 4);
     std::vector<u8> lmr(4096);
     make_reductions(lmr.data());
 

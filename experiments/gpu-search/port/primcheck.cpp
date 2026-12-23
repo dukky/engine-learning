@@ -25,6 +25,8 @@ int main(int argc, char** argv) {
     rg::CycleTable cycles;
     auto table = rg::build_cycles(cycles.mul_a, cycles.mul_b);
     cycles.slot = table.data();
+    auto filter = rg::cycle_filter(table);
+    cycles.filter = filter.data();
     u64 r = 4242;
     auto rnd = [&] { r ^= r << 13; r ^= r >> 7; r ^= r << 17; return r; };
     const char* starts[] = {"rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",

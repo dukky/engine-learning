@@ -125,6 +125,8 @@ int main(int argc, char** argv) {
     rg::cfg_layout(g);
     auto cycles = rg::build_cycles(g.cycles.mul_a, g.cycles.mul_b);
     g.cycles.slot = cycles.data();
+    auto filter = rg::cycle_filter(cycles);
+    g.cycles.filter = filter.data();
     std::vector<u8> lmr(4096);
     for (int i = 0; i < 4096; i++) lmr[i] = (u8)port->lmr_table[i / 64][i % 64];
     g.lmr = lmr.data();
