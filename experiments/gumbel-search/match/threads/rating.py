@@ -1,7 +1,7 @@
 """rating.py THREADS[,THREADS..] [NAME=VALUE..]: ci-match.json for a rating at 10+0.1 on the GitHub runners (4 vCPUs).
 
 Anchors, openings (block 1600-1649 per anchor), clock and draw rules of question 4 (3209 [3184, 3234], one thread), with
-today's nets and NNUE. NAME=VALUE: further engine options, e.g. MCTS_VLOSS=0.2. One game at a time at every thread count, so
+today's nets, NNUE and exploration by value spread. NAME=VALUE: further engine options, e.g. MCTS_VLOSS=0.2. One game at a time at every thread count, so
 that one thread is the control for four (questions 4 and 13 played two games at once: no control). Options that the shared tree
 cannot do (it would search with one thread) are refused. The limit: 4 vCPUs, probably 2 cores with two threads each (the job
 prints `lscpu -e`), so this is not the gain on 4 cores. 700 games per thread count.
@@ -12,7 +12,7 @@ import json, os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 NETS = "experiments/t80-bootstrap/nets/"
 anchors = json.load(open(HERE + "/../../../t80-bootstrap/anchors-tc.json"))["anchors"]
-env = f"MCTS_VNET=$GITHUB_WORKSPACE/{NETS}v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309"
+env = f"MCTS_VNET=$GITHUB_WORKSPACE/{NETS}v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25"
 # the table of tests/options.rs says which options need the one-thread search; their value that is no change:
 refused = set(re.findall(r'\("(MCTS_\w+)", [^\n]*, Refused\)', open(HERE + "/../../tests/options.rs").read()))
 off = {"MCTS_ROOTPUCT": "1", "MCTS_PUCT": "1"}

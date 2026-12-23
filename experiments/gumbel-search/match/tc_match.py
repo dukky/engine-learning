@@ -12,7 +12,7 @@ from multiprocessing import Pool
 
 import chess
 
-from match import load_openings, elo
+from match import drawn, load_openings, elo
 
 
 class Uci:
@@ -76,7 +76,7 @@ def play(job):
     while res_w is None:
         if board.is_checkmate():
             res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), "checkmate"; break
-        if board.is_stalemate() or board.is_insufficient_material() or board.can_claim_draw() or board.halfmove_clock >= 100:
+        if drawn(board):
             res_w, reason = 0.5, "draw"; break
         if len(moves) >= plies:
             res_w, reason = 0.5, "ply cap"; break

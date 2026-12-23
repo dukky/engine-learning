@@ -136,6 +136,13 @@ impl Engine {
             TOLD.call_once(|| eprintln!("MCTS_PROVENMEAN does not go with MCTS_GRAPH or MCTS_BEST: switched off"));
             proven_mean = false;
         }
+        let mut clock_from = envf("MCTS_CLOCKFROM", 100.0);
+        if clock_from < 100.0 && envf("MCTS_GRAPH", 0.0) != 0.0 {
+            // the graph shares a node between paths with different clocks
+            static TOLD: std::sync::Once = std::sync::Once::new();
+            TOLD.call_once(|| eprintln!("MCTS_CLOCKFROM does not go with MCTS_GRAPH: switched off"));
+            clock_from = 100.0;
+        }
         let cfg = Config {
             simulations: sims.max(1),
             max_considered: self.considered,
@@ -160,7 +167,7 @@ impl Engine {
             lcb: envf("MCTS_LCB", 0.0),
             solver: envf("MCTS_SOLVER", 1.0) != 0.0,
             rep_count: envf("MCTS_REPCOUNT", 0.0) != 0.0,
-            clock_from: envf("MCTS_CLOCKFROM", 100.0),
+            clock_from,
             proven_mean,
             deadline: limit.0,
             early_stop: limit.1,

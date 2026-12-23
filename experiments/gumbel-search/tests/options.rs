@@ -80,11 +80,11 @@ const OPTIONS: &[(&str, &str, Kind)] = &[
     ("MCTS_VLOSS", "0.2", Outside("shared tree only")),
     ("MCTS_VMIX", "0.6", Same),
     ("MCTS_VNET", "", Outside("in the base settings")),
-    ("MCTS_VREF", "0.3", NoEffect), // needs MCTS_VSPREAD
+    ("MCTS_VREF", "0.3", With("MCTS_VSPREAD")),
     ("MCTS_VRESOLVE", "1", Same),
     ("MCTS_VSCALE", "0.3", NoEffect),
     ("MCTS_VSHADOW", "", Outside("timing of another net, its value unused")),
-    ("MCTS_VSPREAD", "0.5", Refused),
+    ("MCTS_VSPREAD", "0.5", Same),
     ("MCTS_XCLIP", "3", Same),
 ];
 
@@ -194,5 +194,19 @@ fn isready_keeps_the_tree() {
     let asked = GO.replace("\nposition", "\nisready\nposition").replace("\ngo", "\nisready\ngo");
     for threads in ["0", "1"] {
         assert_eq!(play_lines(GO, &[("MCTS_PAR", threads)]).0, play_lines(&asked, &[("MCTS_PAR", threads)]).0);
+    }
+}
+
+/// The switches that touch counts, sums or values, together with the
+/// exploration by value spread as it is played.
+#[test]
+fn switches_go_with_the_value_spread() {
+    let spread = [("MCTS_VSPREAD", "1.0"), ("MCTS_VREF", "0.25")];
+    let base = play(&spread).0;
+    for x in [("MCTS_PROVENMEAN", "1"), ("MCTS_CLOCKFROM", "20"), ("MCTS_REPCOUNT", "1")] {
+        let one = play(&[spread[0], spread[1], x]);
+        let shared = play(&[spread[0], spread[1], x, ("MCTS_PAR", "1")]);
+        assert_eq!(one, shared, "{x:?}");
+        assert_ne!(one.0, base, "{x:?} changes nothing");
     }
 }

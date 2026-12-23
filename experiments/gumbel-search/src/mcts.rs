@@ -303,6 +303,19 @@ struct Node {
     proven: i8,
 }
 
+/// `vspread`: what the exploration of a node is multiplied by, from the count,
+/// sum and sum of squares of the values backed up through it. The spread has a
+/// prior of 8 visits at the reference `vref`.
+#[inline(always)]
+fn spread_factor(cfg: &Config, visits: u32, vsum: f32, vsq: f32) -> f32 {
+    let n = visits as f32;
+    let m = vsum / n.max(1.0);
+    let var = (vsq / n.max(1.0) - m * m).max(0.0);
+    let r2 = cfg.vref * cfg.vref;
+    let sd = ((var * n + 8.0 * r2) / (n + 8.0)).sqrt();
+    1.0 - cfg.vspread + cfg.vspread * sd / cfg.vref.max(1e-3)
+}
+
 const NO_CHILD: u32 = u32::MAX;
 /// Positions with this many plies since a capture or pawn move are not shared.
 const GRAPH_CLOCK: u32 = 60;
@@ -1005,24 +1018,37 @@ impl Tree {
     /// The last move of `path` was proven lost and its node has others: every
     /// lost move of the node now counts with the mean of what remains (the
     /// node's own evaluation and its other moves), here and in all nodes
-    /// above. Visits stay as they are; `vsq` too, so the spread is approximate.
+    /// above; the squares likewise, so the spread is that of what remains too.
+    /// Visits stay as they are.
     fn discount(&mut self, path: &[(usize, usize)]) {
         let (&(at, _), above) = path.split_last().expect("a move");
-        let node = &mut self.nodes[at];
+        let node = &self.nodes[at];
         let (k, sum) = node.edges.iter().filter(|e| e.proven != 1).fold((0, 0.0), |(k, sum), e| (k + e.visits, sum + e.value_sum));
         let mean = (node.value + sum) / (1 + k) as f32;
-        let mut change = 0.0;
-        for e in node.edges.iter_mut().filter(|e| e.proven == 1) {
-            let new = mean * e.visits as f32;
+        let sq: f32 = self.nodes[at].edges.iter().filter(|e| e.proven != 1 && e.visits > 0).map(|e| self.nodes[e.child as usize].vsq).sum();
+        let mean_sq = (self.nodes[at].value * self.nodes[at].value + sq) / (1 + k) as f32;
+        let (mut change, mut change_sq) = (0.0, 0.0);
+        for i in 0..self.nodes[at].edges.len() {
+            let e = &mut self.nodes[at].edges[i];
+            if e.proven != 1 {
+                continue;
+            }
+            let (new, new_sq) = (mean * e.visits as f32, mean_sq * e.visits as f32);
             change += new - e.value_sum;
             e.value_sum = new;
             e.mean = new / e.visits as f32;
+            // the lost node agrees with its edge
+            let c = e.child as usize;
+            change_sq += new_sq - self.nodes[c].vsq;
+            (self.nodes[c].vsum, self.nodes[c].vsq) = (-new, new_sq);
         }
-        node.vsum += change;
+        self.nodes[at].vsum += change;
+        self.nodes[at].vsq += change_sq;
         for &(n, e) in above.iter().rev() {
             change = -change;
             let node = &mut self.nodes[n];
             node.vsum += change;
+            node.vsq += change_sq;
             let e = &mut node.edges[e];
             e.value_sum += change;
             e.mean = e.value_sum / e.visits as f32;
@@ -1232,13 +1258,7 @@ impl Tree {
             c += self.cfg.cgrow * (1.0 + node.edge_visits as f32 / self.cfg.cbase).ln();
         }
         if self.cfg.vspread > 0.0 {
-            // spread with a prior of 8 visits at the reference
-            let n = node.visits as f32;
-            let m = node.vsum / n.max(1.0);
-            let var = (node.vsq / n.max(1.0) - m * m).max(0.0);
-            let r2 = self.cfg.vref * self.cfg.vref;
-            let sd = ((var * n + 8.0 * r2) / (n + 8.0)).sqrt();
-            c *= 1.0 - self.cfg.vspread + self.cfg.vspread * sd / self.cfg.vref;
+            c *= spread_factor(&self.cfg, node.visits, node.vsum, node.vsq);
         }
         let c = c * (node.edge_visits.max(1) as f32).sqrt();
         // First-play value: the node's value (or mean), less `fpu` times the root of the

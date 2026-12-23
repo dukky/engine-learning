@@ -6,8 +6,15 @@
 //!
 //! The rules are those of [`super::Tree`] with a PUCT root. With one
 //! simulation in flight the two searches make the same choices (see the tests).
-//! Not supported (see `unsupported`): Gumbel selection, the graph, `vspread`,
-//! `best_mix`, `lcb`.
+//! Not supported (see `unsupported`): Gumbel selection, the graph, `best_mix`,
+//! `lcb`.
+//!
+//! `vspread` needs the count, sum and sum of squares of the values through a
+//! node. The edge to the node already has the first two (sign flipped), so the
+//! squares are kept there too, on a cache line every backup writes anyway; only
+//! the root, which has no such edge, has a line of its own (`Root`). The
+//! squares are a second atomic: no update is lost, but while others back up a
+//! thread can read squares that are a few visits behind (or ahead of) the count.
 
 use std::alloc::{alloc, dealloc, handle_alloc_error, Layout};
 use std::cell::UnsafeCell;
@@ -16,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicI8, AtomicPtr, AtomicU16, AtomicU32, A
 use std::sync::Mutex;
 use std::time::Instant;
 
-use super::{softmax_shifted, terminal_value, Board, Config, EvalOut, Evaluator, KeyMap, Move, SearchReport, NO_CHILD};
+use super::{softmax_shifted, spread_factor, terminal_value, Board, Config, EvalOut, Evaluator, KeyMap, Move, SearchReport, NO_CHILD};
 
 /// Parallel settings beside [`Config`].
 #[derive(Clone, Copy, Debug)]
@@ -44,33 +51,42 @@ struct Edge {
     /// The child's `proven` state.
     proven: AtomicI8,
     prior: f32,
-    /// Prior mass of the edges before this one.
-    before: f32,
+    /// f32 bits. Until the edge is handed out: the prior mass of the edges
+    /// before this one. After that, with `vspread`: the sum of the squares of
+    /// the values in `stat` (without it the prior mass stays and nobody reads it).
+    before_or_sq: AtomicU32,
+}
+
+/// With `vspread`: the values backed up through the root from its side to move
+/// (as `Edge::stat`) and the sum of their squares. Its own evaluation is among
+/// them if the root was once a node further down, as in the sequential tree.
+#[derive(Default)]
+#[repr(align(64))]
+struct Root {
+    stat: AtomicU64,
+    sq: AtomicU32,
 }
 
 impl Edge {
     /// Change visits and sum together, then the caches: (before, after).
-    #[inline(always)]
     fn update(&self, change: impl Fn(u32, f32) -> (u32, f32)) -> ((u32, f32), (u32, f32)) {
-        let mut now = self.stat.load(Relaxed);
-        let done = loop {
-            let old = unpack(now);
-            let new = change(old.0, old.1);
-            match self.stat.compare_exchange_weak(now, (new.0 as u64) << 32 | new.1.to_bits() as u64, Relaxed, Relaxed) {
-                Ok(_) => break (old, new),
-                Err(x) => now = x,
-            }
-        };
-        // The caches follow; a thread that finds a newer count after its
-        // own stores writes again. A value one visit old can survive a
-        // race until the next visit; `stat` is always right.
+        let done = update(&self.stat, change);
+        self.refresh();
+        done
+    }
+
+    /// The caches follow `stat`; a thread that finds a newer count after its
+    /// own stores writes again. A value one visit old can survive a race until
+    /// the next visit; `stat` is always right.
+    #[inline(always)]
+    fn refresh(&self) {
         loop {
             let x = self.stat.load(Relaxed);
             let (k, sum) = unpack(x);
             self.mean.store((sum / k.max(1) as f32).to_bits(), Relaxed);
             self.pu.store((self.prior / (1.0 + k as f32)).to_bits(), Relaxed);
             if self.stat.load(Relaxed) == x {
-                break done;
+                return;
             }
         }
     }
@@ -304,6 +320,9 @@ impl Store {
 pub struct ParTree {
     arena: Arena,
     root: u32,
+    through: Root,
+    /// The tree was searched with `vspread`: its edges hold sums of squares.
+    squares: bool,
     stores: Vec<Store>,
     /// Counters of the last search.
     pub stats: Stats,
@@ -326,12 +345,23 @@ pub struct Stats {
 #[derive(Default)]
 pub struct Sim {
     path: Vec<(u32, u16)>,
-    /// Visits of the edges of the node it stands at, those in flight included
-    /// (read off the edge it came by; not used at the root).
-    below: u32,
+    /// Read off the edge it came by; not used at the root.
+    below: Below,
     keys: Vec<u64>,
     at: u32,
     running: bool,
+}
+
+/// About the node a simulation stands at.
+#[derive(Default, Clone, Copy)]
+struct Below {
+    /// Visits of its edges, those in flight included.
+    visits: u32,
+    /// With `vspread`: finished visits of the node, their values (the sign does
+    /// not matter) and the squares.
+    done: u32,
+    sum: f32,
+    sq: f32,
 }
 
 /// What a simulation needs next.
@@ -364,6 +394,47 @@ fn f(x: &AtomicU32) -> f32 {
 
 fn unpack(s: u64) -> (u32, f32) {
     ((s >> 32) as u32, f32::from_bits(s as u32))
+}
+
+/// Add a visit with value `v` to a count and sum.
+#[inline(always)]
+fn add_visit(stat: &AtomicU64, v: f32) {
+    let mut now = stat.load(Relaxed);
+    loop {
+        let (k, sum) = unpack(now);
+        let new = ((k + 1) as u64) << 32 | (sum + v).to_bits() as u64;
+        match stat.compare_exchange_weak(now, new, Relaxed, Relaxed) {
+            Ok(_) => return,
+            Err(x) => now = x,
+        }
+    }
+}
+
+#[inline(always)]
+fn add_square(sq: &AtomicU32, v: f32) {
+    add(sq, v * v)
+}
+
+/// Add to an f32.
+#[inline(always)]
+fn add(to: &AtomicU32, x: f32) {
+    let mut now = to.load(Relaxed);
+    while let Err(y) = to.compare_exchange_weak(now, (f32::from_bits(now) + x).to_bits(), Relaxed, Relaxed) {
+        now = y;
+    }
+}
+
+/// Change a count and sum together: (before, after).
+fn update(stat: &AtomicU64, change: impl Fn(u32, f32) -> (u32, f32)) -> ((u32, f32), (u32, f32)) {
+    let mut now = stat.load(Relaxed);
+    loop {
+        let old = unpack(now);
+        let new = change(old.0, old.1);
+        match stat.compare_exchange_weak(now, (new.0 as u64) << 32 | new.1.to_bits() as u64, Relaxed, Relaxed) {
+            Ok(_) => return (old, new),
+            Err(x) => now = x,
+        }
+    }
 }
 
 /// The search of one position on a [`ParTree`]; shared by all threads.
@@ -461,7 +532,8 @@ impl Search<'_> {
                 }
                 // all visits through the edge but the one that evaluated the child
                 let fly = e.fly.fetch_add(1, Relaxed) as u32;
-                s.below = (unpack(e.stat.load(Relaxed)).0 + fly).saturating_sub(1);
+                let (done, sum) = unpack(e.stat.load(Relaxed));
+                s.below = Below { visits: (done + fly).saturating_sub(1), done, sum, sq: if self.cfg.vspread > 0.0 { f(&e.before_or_sq) } else { 0.0 } };
                 take(s);
                 s.at = c;
                 continue;
@@ -476,6 +548,11 @@ impl Search<'_> {
                 e.fly.fetch_sub(1, Release); // another simulation took it
                 store.0.discarded.push(c);
                 continue;
+            }
+            if self.cfg.vspread > 0.0 {
+                // Ours alone until the child is published below. Release: who
+                // reads this 0 (or a sum built on it) also sees the new `seen`.
+                e.before_or_sq.store(0, Release);
             }
             take(s);
             let board = cold.board.as_ref().expect("a node in use has a board").play(cold.moves[i]);
@@ -494,21 +571,43 @@ impl Search<'_> {
 
     /// PUCT choice: (edge, is it the first visit). Same rule as
     /// `Tree::pick_puct_edge`, with the simulations in flight counted in.
-    /// `visits`: of all edges together, if known.
-    fn pick(&self, node: &Node, edges: &[Edge], visits: Option<u32>) -> (usize, bool) {
-        let n = node.seen.load(Acquire) as usize;
+    /// `below`: not known at the root.
+    fn pick(&self, node: &Node, edges: &[Edge], below: Option<Below>) -> (usize, bool) {
+        let mut n = node.seen.load(Acquire) as usize;
+        let mass = loop {
+            let Some(e) = edges.get(n) else { break 1.0 };
+            let before = f32::from_bits(e.before_or_sq.load(Acquire));
+            if self.cfg.vspread <= 0.0 {
+                break before;
+            }
+            // handed out in the meantime? Then this may be a sum of squares.
+            let now = node.seen.load(Acquire) as usize;
+            if now == n {
+                break before;
+            }
+            n = now;
+        };
+        #[cfg(test)]
+        assert!((mass - edges[..n].iter().map(|e| e.prior).sum::<f32>()).abs() < 1e-3, "{mass} is not the prior mass of the first {n} edges");
         // (not counted in the node: one atomic less that every simulation
         // through the node would have to write)
-        let visits = visits.unwrap_or_else(|| edges[..n].iter().map(|e| unpack(e.stat.load(Relaxed)).0 + e.fly.load(Relaxed) as u32).sum());
+        let visits = below.map(|b| b.visits).unwrap_or_else(|| edges[..n].iter().map(|e| unpack(e.stat.load(Relaxed)).0 + e.fly.load(Relaxed) as u32).sum());
         let mut c = self.cfg.cpuct;
         if self.cfg.cgrow != 0.0 {
             c += self.cfg.cgrow * (1.0 + visits as f32 / self.cfg.cbase).ln();
         }
+        if self.cfg.vspread > 0.0 {
+            // finished visits only: those in flight have no value yet
+            let (done, sum, sq) = match below {
+                Some(b) => (b.done, b.sum, b.sq),
+                None => {
+                    let (done, sum) = unpack(self.tree.through.stat.load(Relaxed));
+                    (done, sum, f(&self.tree.through.sq))
+                }
+            };
+            c *= spread_factor(self.cfg, done, sum, sq);
+        }
         let c = c * (visits.max(1) as f32).sqrt();
-        let mass = match edges.get(n) {
-            Some(e) => e.before,
-            None => 1.0,
-        };
         let base = if self.cfg.fpu_mean {
             let (k, sum) = edges[..n].iter().fold((0, 0.0), |(k, sum), e| {
                 let (a, b) = unpack(e.stat.load(Relaxed));
@@ -608,7 +707,7 @@ impl Search<'_> {
         let moves: Vec<Move> = order.iter().map(|&o| cold.moves[o as u32 as usize]).collect();
         cold.moves.copy_from_slice(&moves);
         let (p, class) = store.0.edge_block(&self.tree.arena, n);
-        let mut before = 0.0;
+        let mut before = 0.0f32;
         for (i, &o) in order.iter().enumerate() {
             let prior = f32::from_bits((o >> 32) as u32);
             // SAFETY: the block has room for n edges and nobody else sees it.
@@ -621,7 +720,7 @@ impl Search<'_> {
                     fly: AtomicU16::new(0),
                     proven: AtomicI8::new(0),
                     prior,
-                    before,
+                    before_or_sq: AtomicU32::new(before.to_bits()),
                 });
             }
             before += prior;
@@ -635,12 +734,22 @@ impl Search<'_> {
     /// Add the simulation's result `v` (from the side to move at its last
     /// node) to the path and take its virtual visits off.
     fn backup(&self, s: &mut Sim, mut v: f32) {
+        let squares = self.cfg.vspread > 0.0;
         for &(n, i) in s.path.iter().rev() {
             v = -v;
             let node = self.node(n);
             let e = &self.edges(node)[i as usize];
-            e.update(|k, sum| (k + 1, sum + v));
+            add_visit(&e.stat, v);
+            if squares {
+                add_square(&e.before_or_sq, v);
+            }
+            e.refresh();
             e.fly.fetch_sub(1, Release);
+        }
+        if squares && !s.path.is_empty() {
+            // (the evaluation of a new root is not a visit)
+            add_visit(&self.tree.through.stat, v);
+            add_square(&self.tree.through.sq, v);
         }
         if self.cfg.solver {
             self.prove(&s.path);
@@ -657,6 +766,10 @@ impl Search<'_> {
         let ((k, _), _) = edge(last).update(|_, sum| (0, sum));
         for x in above {
             edge(x).update(|n, sum| (n.saturating_sub(k), sum));
+        }
+        // (the squares are 0 like the values)
+        if self.cfg.vspread > 0.0 {
+            update(&self.tree.through.stat, |n, sum| (n.saturating_sub(k), sum));
         }
     }
 
@@ -700,14 +813,31 @@ impl Search<'_> {
             (k + a, sum + b)
         });
         let mean = (f(&node.value) + sum) / (1 + k) as f32;
-        let mut change = 0.0;
+        let squares = self.cfg.vspread > 0.0;
+        // (an edge not handed out holds its prior mass there)
+        let sq: f32 = if squares { edges.iter().filter(|e| e.proven.load(SeqCst) != 1 && unpack(e.stat.load(Relaxed)).0 > 0).map(|e| f(&e.before_or_sq)).sum() } else { 0.0 };
+        let mean_sq = (f(&node.value) * f(&node.value) + sq) / (1 + k) as f32;
+        let (mut change, mut change_sq) = (0.0, 0.0);
         for e in edges.iter().filter(|e| e.proven.load(SeqCst) == 1) {
-            let ((_, old), (_, new)) = e.update(|k, _| (k, mean * k as f32));
+            let ((_, old), (k, new)) = e.update(|k, _| (k, mean * k as f32));
             change += new - old;
+            if squares {
+                let new = mean_sq * k as f32;
+                change_sq += new - f32::from_bits(e.before_or_sq.swap(new.to_bits(), Relaxed));
+            }
         }
         for &(n, i) in above.iter().rev() {
             change = -change;
-            self.edges(self.node(n))[i as usize].update(|k, sum| (k, sum + change));
+            let e = &self.edges(self.node(n))[i as usize];
+            e.update(|k, sum| (k, sum + change));
+            if squares {
+                add(&e.before_or_sq, change_sq);
+            }
+        }
+        if squares {
+            let root = &self.tree.through;
+            update(&root.stat, |k, sum| (k, sum + change));
+            add(&root.sq, change_sq);
         }
     }
 
@@ -781,7 +911,7 @@ impl ParTree {
         let mut store = Store::default();
         let i = store.node(&arena).expect("an empty arena has room");
         create(&arena, i, root.clone(), false, true, false);
-        ParTree { arena, root: i, stores: vec![store], stats: Stats::default() }
+        ParTree { arena, root: i, through: Root::default(), squares: false, stores: vec![store], stats: Stats::default() }
     }
 
     /// Make the position `board` the root: the node within two plies of the
@@ -826,6 +956,10 @@ impl ParTree {
                 // SAFETY: as in `kids`.
                 let e = unsafe { &*nd.edges.load(Relaxed).add(i) };
                 if e.child.load(Relaxed) == c {
+                    // what the edge knows of the node goes with it (`squares`
+                    // says if the last part means anything)
+                    let (k, sum) = unpack(e.stat.load(Relaxed));
+                    self.through = Root { stat: AtomicU64::new((k as u64) << 32 | (-sum).to_bits() as u64), sq: AtomicU32::new(e.before_or_sq.load(Relaxed)) };
                     e.child.store(NO_CHILD, Relaxed);
                 }
             }
@@ -846,6 +980,7 @@ impl ParTree {
         self.stores[0].discarded.push(self.root);
         self.root = self.stores[0].node(&self.arena).expect("the old root is free");
         create(&self.arena, self.root, board.clone(), false, true, false);
+        self.through = Root::default();
     }
 
     /// Hand every thread a share of the discarded subtrees and of the free
@@ -928,18 +1063,17 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
     // below or listed as one this file follows (or that only matters with a refused one).
     #[rustfmt::skip]
     let Config {
-        root_puct, full_gumbel_interior, graph, vspread, best_mix, lcb,
+        root_puct, full_gumbel_interior, graph, best_mix, lcb,
         // followed
-        simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, proven_mean: _, clock_from: _, rep_count: _, mate1: _, deadline: _, early_stop: _, stop_share: _,
+        simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, proven_mean: _, clock_from: _, rep_count: _, mate1: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
         // Gumbel selection, and the summary of the root (`Tree::finish`)
         max_considered: _, maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, gumbel_scale: _, seed: _,
         // details of refused settings
-        vref: _, best_k: _, graph_eps: _,
+        best_k: _, graph_eps: _,
     } = *cfg;
     [
         (!root_puct || full_gumbel_interior, "Gumbel selection"),
         (graph, "the transposition graph"),
-        (vspread != 0.0, "vspread"),
         (best_mix != 0.0, "best_mix"),
         (lcb != 0.0, "lcb"),
     ]
@@ -969,6 +1103,11 @@ pub fn search<E: Evaluator>(tree: &mut ParTree, cfg: &Config, setup: Setup, hist
     if let Some(x) = unsupported(cfg) {
         panic!("the parallel tree does not support {x}: check with `unsupported`");
     }
+    let squares = cfg.vspread > 0.0;
+    if matches!(tree.arena.get(tree.root).state.load(Acquire), OPEN | HAS_VALUE) {
+        assert_eq!(tree.squares, squares, "vspread cannot be switched on or off on a tree that is kept: `reset` it");
+    }
+    tree.squares = squares;
     let threads = setup.threads.max(1);
     let start = Instant::now();
     tree.share(threads);
@@ -1229,6 +1368,15 @@ mod tests {
         Setup { threads, inflight, vloss }
     }
 
+    /// Over the node's visited edges: the sums of their values and squares.
+    fn totals(n: &Node) -> (f32, f32) {
+        if n.state.load(Acquire) != OPEN {
+            return (0.0, 0.0);
+        }
+        let e = unsafe { std::slice::from_raw_parts(n.edges.load(Relaxed), n.seen.load(Relaxed) as usize) };
+        (e.iter().map(|x| unpack(x.stat.load(Relaxed)).1).sum(), e.iter().map(|x| f(&x.before_or_sq)).sum())
+    }
+
     /// Walk the tree: (nodes, evaluated nodes, visits that ended in terminal
     /// nodes); checks every count and sum on the way.
     fn check(t: &ParTree) -> (usize, u64, u64) {
@@ -1253,6 +1401,23 @@ mod tests {
             let (k, len) = (n.seen.load(Relaxed) as usize, n.n_edges.load(Relaxed) as usize);
             assert!(k <= len);
             let edges = unsafe { std::slice::from_raw_parts(n.edges.load(Relaxed), len) };
+            let mut before = 0.0f32;
+            for e in edges {
+                if !t.squares || e.stat.load(Relaxed) == 0 {
+                    assert_eq!(f(&e.before_or_sq).to_bits(), before.to_bits(), "the prior mass before an edge not visited, or without vspread");
+                }
+                before += e.prior;
+            }
+            if i == t.root && t.squares {
+                // all visits of the moves, and the root's own if it was once further down
+                let (v, s) = unpack(t.through.stat.load(Relaxed));
+                let own = v - visits(n);
+                assert!(own <= 1);
+                let (sum, sq) = totals(n);
+                let x = f(&n.value);
+                assert!((s - sum - own as f32 * x).abs() < 2e-3 * v as f32 + 1e-3, "root: {s} {sum}");
+                assert!((f(&t.through.sq) - sq - own as f32 * x * x).abs() < 1e-3 * v as f32 + 1e-3, "root squares: {} {sq}", f(&t.through.sq));
+            }
             for (j, e) in edges.iter().enumerate() {
                 let (v, s) = unpack(e.stat.load(Relaxed));
                 assert_eq!(e.fly.load(Relaxed), 0, "no virtual visit is left");
@@ -1267,18 +1432,23 @@ mod tests {
                 if c.state.load(Relaxed) >= TERMINAL {
                     ends += v as u64;
                     assert!((s + v as f32 * f(&c.value)).abs() < 1e-3 * v as f32);
+                    if t.squares {
+                        assert!((f(&e.before_or_sq) - v as f32 * f(&c.value).powi(2)).abs() < 1e-3 * v as f32);
+                    }
                     continue;
                 }
                 // the child's own evaluation and its moves' visits
                 assert_eq!(v, 1 + visits(c));
-                let below: f32 = if c.state.load(Relaxed) == OPEN {
-                    let ce = unsafe { std::slice::from_raw_parts(c.edges.load(Relaxed), c.n_edges.load(Relaxed) as usize) };
-                    ce.iter().map(|x| unpack(x.stat.load(Relaxed)).1).sum()
-                } else {
-                    0.0
-                };
-                // (a move proven lost may stand for the others: `discount`)
-                assert!(lost_differ && e.proven.load(Relaxed) == 1 || (s + f(&c.value) + below).abs() < 2e-3 * v as f32 + 1e-3, "sums: {s} {below}");
+                if lost_differ && e.proven.load(Relaxed) == 1 {
+                    continue; // a move proven lost may stand for the others: `discount`
+                }
+                let (below, below_sq) = totals(c);
+                assert!((s + f(&c.value) + below).abs() < 2e-3 * v as f32 + 1e-3, "sums: {s} {below}");
+                if t.squares {
+                    let sq = f(&e.before_or_sq);
+                    assert!((sq - f(&c.value).powi(2) - below_sq).abs() < 1e-3 * v as f32 + 1e-3, "squares: {sq} {below_sq}");
+                    assert!(s * s <= sq * v as f32 * 1.001 + 1e-3, "no negative variance: {v} {s} {sq}");
+                }
             }
             let p = |x: &Edge| x.proven.load(Relaxed);
             match n.proven.load(Relaxed) {
@@ -1297,8 +1467,13 @@ mod tests {
         }
     }
 
-    /// Same edges, visits, sums (bit for bit), values and proofs everywhere.
+    /// Same edges, visits, sums (bit for bit), values and proofs everywhere;
+    /// with `vspread` also the squares, and all three of the root.
     fn same_tree(t: &ParTree, s: &Tree) {
+        if t.squares {
+            let ((k, sum), m) = (unpack(t.through.stat.load(Relaxed)), &s.nodes[0]);
+            assert_eq!((k, sum.to_bits(), f(&t.through.sq).to_bits()), (m.visits, m.vsum.to_bits(), m.vsq.to_bits()));
+        }
         let mut stack = vec![(t.root, 0usize)];
         while let Some((i, j)) = stack.pop() {
             let (n, m) = (t.arena.get(i), &s.nodes[j]);
@@ -1313,9 +1488,18 @@ mod tests {
                 let x = &m.edges[k];
                 let (v, sum) = unpack(e.stat.load(Relaxed));
                 assert_eq!((cold.moves[k], v, sum.to_bits(), e.prior.to_bits()), (x.mv, x.visits, x.value_sum.to_bits(), x.prior.to_bits()));
+                if t.squares {
+                    let c = &s.nodes[x.child as usize];
+                    assert_eq!((v, sum, f(&e.before_or_sq).to_bits()), (c.visits, -c.vsum, c.vsq.to_bits()));
+                }
                 stack.push((e.child.load(Relaxed), x.child as usize));
             }
         }
+    }
+
+    /// `cfg` with exploration by value spread: off, half, and as it is played.
+    fn spreads(sims: u32) -> [super::super::Config; 3] {
+        [(0.0, 0.15), (0.5, 0.15), (1.0, 0.25)].map(|(vspread, vref)| super::super::Config { vspread, vref, ..cfg(sims) })
     }
 
     #[test]
@@ -1324,17 +1508,19 @@ mod tests {
             for lazy in [false, true] {
                 for (early, stop_share) in [(false, 1.0), (true, 1.0), (true, 0.3)] {
                     for (mate1, fpu_mean, proven_mean, clock_from) in [(false, false, false, 100.0), (true, false, false, 100.0), (false, true, false, 100.0), (false, false, true, 100.0), (false, false, false, 2.0), (true, true, true, 2.0)] {
-                        let ev = noise(lazy);
-                        let b = Board::from_fen_plain(fen).unwrap();
-                        let c = super::super::Config { early_stop: early, stop_share, mate1, fpu_mean, proven_mean, clock_from, ..cfg(6000) };
-                        // `search_reuse` holds the stop rule
-                        let (r, s) = super::super::search_reuse(c.clone(), &b, vec![], &ev, None);
-                        let mut t = ParTree::new(&b, NODES);
-                        let q = search(&mut t, &c, setup(1, 1, 0.0), &[], &|| noise(lazy));
-                        same_tree(&t, &s);
-                        check_with(&t, proven_mean);
-                        assert_eq!(r.best_move, q.best_move);
-                        assert_eq!(r.leaf_evals, q.leaf_evals);
+                        for c in spreads(6000) {
+                            let ev = noise(lazy);
+                            let b = Board::from_fen_plain(fen).unwrap();
+                            let c = super::super::Config { early_stop: early, stop_share, mate1, fpu_mean, proven_mean, clock_from, ..c };
+                            // `search_reuse` holds the stop rule
+                            let (r, s) = super::super::search_reuse(c.clone(), &b, vec![], &ev, None);
+                            let mut t = ParTree::new(&b, NODES);
+                            let q = search(&mut t, &c, setup(1, 1, 0.0), &[], &|| noise(lazy));
+                            same_tree(&t, &s);
+                            check_with(&t, proven_mean);
+                            assert_eq!(r.best_move, q.best_move);
+                            assert_eq!(r.leaf_evals, q.leaf_evals);
+                        }
                     }
                 }
             }
@@ -1347,10 +1533,12 @@ mod tests {
     fn proven_means_add_up_with_threads() {
         for threads in [1, 2, 8] {
             for fen in [FENS[3], "rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR w KQkq - 0 2", "4k3/8/8/8/8/8/3QP3/4K3 w - - 90 90"] {
-                let mut t = ParTree::new(&Board::from_fen_plain(fen).unwrap(), NODES);
-                let c = super::super::Config { proven_mean: true, ..cfg(30_000) };
-                search(&mut t, &c, setup(threads, 1, 0.0), &[], &|| noise(true));
-                check_with(&t, true);
+                for c in spreads(30_000) {
+                    let mut t = ParTree::new(&Board::from_fen_plain(fen).unwrap(), NODES);
+                    let c = super::super::Config { proven_mean: true, ..c };
+                    search(&mut t, &c, setup(threads, 1, 0.0), &[], &|| noise(true));
+                    check_with(&t, true);
+                }
             }
         }
     }
@@ -1359,12 +1547,12 @@ mod tests {
     /// sums agree afterwards.
     #[test]
     fn repetition_marks_end_with_threads() {
-        for threads in [1, 2, 8] {
+        for (threads, c) in [1, 2, 8].into_iter().flat_map(|n| spreads(20_000).map(|c| (n, c))) {
             let mut b = Board::from_fen_plain("4k3/8/8/8/8/8/3Q4/4K3 w - - 4 40").unwrap();
             let mut t = ParTree::new(&b, NODES);
             let mut hist = vec![];
             for _ in 0..12 {
-                let c = super::super::Config { rep_count: true, ..cfg(20_000) };
+                let c = super::super::Config { rep_count: true, ..c.clone() };
                 let r = search(&mut t, &c, setup(threads, 1, 0.0), &hist, &|| noise(true));
                 check(&t);
                 hist.push(b.hash());
@@ -1374,15 +1562,82 @@ mod tests {
         }
     }
 
+    /// The spread changes the search at all (else the tests above show nothing).
+    #[test]
+    fn the_spread_changes_the_choices() {
+        let b = Board::from_fen_plain(MID).unwrap();
+        let seen = spreads(6000).map(|c| {
+            let mut t = ParTree::new(&b, NODES);
+            search(&mut t, &c, setup(1, 1, 0.0), &[], &|| noise(true));
+            t.report(&c).edges.iter().map(|e| e.visits).collect::<Vec<_>>()
+        });
+        assert!(seen[0] != seen[1] && seen[1] != seen[2] && seen[0] != seen[2]);
+    }
+
+    /// A whole game with the tree kept, one or two plies at a time: the
+    /// statistics move along with the root.
+    #[test]
+    fn a_game_with_reuse_is_the_sequential_game() {
+        let all = |c: super::super::Config| [
+            c.clone(),
+            super::super::Config { proven_mean: true, ..c.clone() },
+            super::super::Config { clock_from: 2.0, ..c.clone() },
+            super::super::Config { rep_count: true, ..c.clone() },
+            super::super::Config { proven_mean: true, clock_from: 2.0, rep_count: true, fpu_mean: true, ..c },
+        ];
+        for c in spreads(1500).into_iter().flat_map(all) {
+            let ev = noise(true);
+            let mut b = Board::from_fen_plain(MID).unwrap();
+            let (mut t, mut s, mut hist, mut kept) = (ParTree::new(&b, NODES), None, vec![], 0);
+            for ply in 0..40 {
+                let (r, tree) = super::super::search_reuse(c.clone(), &b, hist.clone(), &ev, s);
+                let q = search(&mut t, &c, setup(1, 1, 0.0), &hist, &|| noise(true));
+                same_tree(&t, &tree);
+                check_with(&t, c.proven_mean);
+                assert_eq!(r.best_move, q.best_move);
+                let Some(m) = r.best_move else { break };
+                hist.push(b.hash());
+                b = b.play(m);
+                if ply % 3 != 0 {
+                    // the reply the tree expects
+                    let n = tree.nodes[0].edges.iter().find(|e| e.mv == m).unwrap().child as usize;
+                    let Some(e) = tree.nodes[n].edges.iter().max_by_key(|e| e.visits) else { break };
+                    hist.push(b.hash());
+                    b = b.play(e.mv);
+                }
+                if b.legal_moves().is_empty() {
+                    break;
+                }
+                s = Tree::reuse(tree, c.clone(), b.hash());
+                assert_eq!(t.advance_to(&b), s.is_some());
+                kept += s.is_some() as u32;
+            }
+            assert!(kept >= 10, "{kept}");
+        }
+    }
+
+    /// Settings cannot change under a tree that is kept, only after `reset`.
+    #[test]
+    #[should_panic(expected = "vspread cannot be switched")]
+    fn the_spread_cannot_be_switched_on_a_kept_tree() {
+        let b = Board::from_fen_plain(MID).unwrap();
+        let mut t = ParTree::new(&b, NODES);
+        let [off, _, on] = spreads(100);
+        search(&mut t, &off, setup(1, 1, 0.0), &[], &|| noise(true));
+        t.reset(&b);
+        search(&mut t, &on, setup(1, 1, 0.0), &[], &|| noise(true));
+        search(&mut t, &off, setup(1, 1, 0.0), &[], &|| noise(true));
+    }
+
     #[test]
     fn totals_add_up_with_threads_and_in_flight() {
         for (threads, inflight) in [(1, 2), (1, 13), (2, 1), (4, 1), (16, 1)] {
             for vloss in [0.0, 0.5] {
                 for fen in FENS {
-                    for lazy in [false, true] {
+                    for (lazy, c) in [false, true].into_iter().flat_map(|l| spreads(20_000).map(|c| (l, c))) {
                         let b = Board::from_fen_plain(fen).unwrap();
                         let mut t = ParTree::new(&b, NODES);
-                        search(&mut t, &cfg(20_000), setup(threads, inflight, vloss), &[], &|| noise(lazy));
+                        search(&mut t, &c, setup(threads, inflight, vloss), &[], &|| noise(lazy));
                         let (_, evaluated, ends) = check(&t);
                         assert_eq!(t.stats.sims, 20_000);
                         assert_eq!(t.root_visits(), 20_000);
@@ -1397,13 +1652,13 @@ mod tests {
     /// A game's worth of moves on one tree: subtrees kept, memory reused.
     #[test]
     fn reuse_with_threads_over_a_game() {
-        for threads in [1, 6] {
+        for (threads, c) in [1, 6].into_iter().flat_map(|k| spreads(5000).map(|c| (k, c))) {
             let mut b = Board::from_fen_plain(MID).unwrap();
             let mut t = ParTree::new(&b, NODES);
             let mut hist = vec![];
             for ply in 0..60 {
                 let before = t.root_visits();
-                let r = search(&mut t, &cfg(5000), setup(threads, 1, 0.2), &hist, &|| noise(true));
+                let r = search(&mut t, &c, setup(threads, 1, 0.2), &hist, &|| noise(true));
                 assert_eq!(t.root_visits(), before + 5000);
                 check(&t);
                 let Some(m) = r.best_move else { break };
