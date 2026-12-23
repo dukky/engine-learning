@@ -29,6 +29,7 @@ const BENCH_FENS: [&str; 6] = [
 
 /// UCI `Hash` in MB; this value means the limits that hold without the option.
 const HASH_DEFAULT: usize = 4096;
+const HASH_MAX: usize = 65536;
 
 struct Engine {
     net: Option<McNet>,
@@ -101,7 +102,7 @@ impl Engine {
 
     /// Memory for tree and evaluations, in MB. The nets (about 200 MB) come on top.
     fn set_hash(&mut self, mb: usize) {
-        self.hash_mb = (mb != HASH_DEFAULT).then_some(mb.max(1));
+        self.hash_mb = (mb != HASH_DEFAULT).then_some(mb.clamp(1, HASH_MAX));
         self.cache = Default::default();
         self.last = None;
         self.shared = None;
@@ -111,7 +112,8 @@ impl Engine {
     /// Most nodes in the tree (`None`: no limit beside the simulations) and
     /// evaluations in the cache. Measured: 0.9 to 1.1 KB a node, 0.2 to 0.3 KB
     /// an evaluation. The shared tree needs at least a block of nodes for each
-    /// thread, about 13 MB, whatever `Hash` says.
+    /// thread, about 13 MB, whatever `Hash` says. A full tree is pruned and the
+    /// search goes on.
     fn limits(&self, shared: bool) -> (Option<usize>, usize) {
         let threads = if shared { self.threads } else { 1 };
         let cache = envf("MCTS_CACHE", 400000.0) as usize * threads;
@@ -195,6 +197,8 @@ impl Engine {
             // the same number of nodes however many threads
             let (nodes, cap) = self.limits(true);
             let nodes = nodes.expect("the shared tree has a limit");
+            // without `Hash` a full tree ends the search
+            let cfg = Config { max_nodes: if self.hash_mb.is_some() { nodes } else { 0 }, ..cfg };
             let (tree, cache) = self.shared.get_or_insert_with(|| (par::ParTree::new(pos, nodes), par::SharedCache::new(cap)));
             if envf("MCTS_REUSE", 1.0) != 0.0 { tree.advance_to(pos); } else { tree.reset(pos); }
             let reuse_ms = t.elapsed().as_secs_f64() * 1000.0;
@@ -214,15 +218,9 @@ impl Engine {
         let eval = mk();
         let (nodes, cap) = self.limits(false);
         let reuse = cfg.root_puct && envf("MCTS_REUSE", 1.0) != 0.0;
-        let mut cfg = cfg;
-        let mut prior = if reuse { self.last.take().and_then(|t| gumbel_search::mcts::Tree::reuse(t, cfg.clone(), pos.hash())) } else { None };
+        let cfg = Config { max_nodes: nodes.unwrap_or(0), ..cfg };
+        let prior = if reuse { self.last.take().and_then(|t| gumbel_search::mcts::Tree::reuse(t, cfg.clone(), pos.hash())) } else { None };
         let reuse_ms = t.elapsed().as_secs_f64() * 1000.0;
-        if let Some(n) = nodes {
-            cfg.simulations = cfg.simulations.min(n as u32);
-            if let Some(t) = &mut prior {
-                t.limit(n);
-            }
-        }
         let reused = prior.as_ref().map_or(0, |t| t.root_visits());
         let (rep, tree) = if cap > 0 {
             let cached = gumbel_search::mcnet::CachedEval { inner: &eval, cache: &self.cache, cap };
@@ -486,7 +484,7 @@ fn main() {
                 writeln!(out, "option name ValueScale type string default 0.1").ok();
                 writeln!(out, "option name MaxConsidered type spin default 16 min 1 max 256").ok();
                 writeln!(out, "option name GumbelScale type string default 1.0").ok();
-                writeln!(out, "option name Hash type spin default {HASH_DEFAULT} min 1 max 65536").ok();
+                writeln!(out, "option name Hash type spin default {HASH_DEFAULT} min 1 max {HASH_MAX}").ok();
                 writeln!(out, "option name Threads type spin default 1 min 1 max 256").ok();
                 writeln!(out, "uciok").ok();
             }
@@ -758,14 +756,23 @@ mod tests {
             e.set_hash(16);
             let (Some(most), cap) = e.limits(shared) else { panic!() };
             assert!(most * 1024 <= (16 << 20) || shared && most == 3 * par::CHUNK, "{most}");
+            // (64 parts, each rounded up)
+            let cap = if shared { cap + 64 } else { cap };
             let (mut pos, mut hist) = (Position::from_fen_plain(BENCH_FENS[2]).unwrap(), vec![]);
             for _ in 0..4 {
+                let visits = |e: &Engine| if shared { e.shared.as_ref().unwrap().0.root_visits() } else { e.last.as_ref().unwrap().root_visits() };
                 let (mv, _) = e.search(&pos, &hist, 40_000, (None, false));
-                let (nodes, evals) = if shared { (e.shared.as_ref().unwrap().0.capacity(), 0) } else { (e.last.as_ref().unwrap().len(), e.cache.borrow().len()) };
-                assert!(nodes > most / 2 && nodes <= most && evals <= cap, "{threads} threads: {nodes} nodes, {evals} evaluations");
+                assert!(visits(&e) >= 40_000, "a full tree does not end the search: {}", visits(&e));
+                let (nodes, evals) = if shared { let (t, c) = e.shared.as_ref().unwrap(); (t.capacity(), c.len()) } else { (e.last.as_ref().unwrap().len(), e.cache.borrow().len()) };
+                assert!(nodes > most / 3 && nodes <= most && evals > 0 && evals <= cap, "{threads} threads: {nodes} nodes, {evals} evaluations");
                 hist.push(pos.hash());
                 pos = pos.play(mv.unwrap());
             }
+            // another value starts with another tree
+            e.set_hash(17592186044416);
+            assert!(e.shared.is_none() && e.last.is_none() && e.cache.borrow().is_empty());
+            assert_eq!(e.limits(shared), { e.set_hash(HASH_MAX); e.limits(shared) });
+            assert!(e.limits(shared).0.unwrap() > 50_000_000);
             e.set_hash(HASH_DEFAULT);
             assert_eq!(e.limits(shared), free);
         }

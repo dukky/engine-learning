@@ -202,11 +202,64 @@ fn isready_keeps_the_tree() {
 #[test]
 fn switches_go_with_the_value_spread() {
     let spread = [("MCTS_VSPREAD", "1.0"), ("MCTS_VREF", "0.25")];
+    // (the last: Kf2 brings back a position of the game)
+    let go = GO.replace("quit\n", "position fen 8/5pk1/6p1/3P4/1p3P2/1P4P1/5K2/8 w - - 0 40 moves f2e3 g7f8 e3f2 f8g7 f2f3 g7f8\ngo nodes 3000\nquit\n");
+    let play = |x: &[(&str, &str)]| play_lines(&go, x);
     let base = play(&spread).0;
     for x in [("MCTS_PROVENMEAN", "1"), ("MCTS_CLOCKFROM", "20"), ("MCTS_REPCOUNT", "1")] {
         let one = play(&[spread[0], spread[1], x]);
         let shared = play(&[spread[0], spread[1], x, ("MCTS_PAR", "1")]);
         assert_eq!(one, shared, "{x:?}");
         assert_ne!(one.0, base, "{x:?} changes nothing");
+    }
+}
+
+fn field(line: &str, name: &str) -> i64 {
+    line.split_once(&format!(" {name} ")).unwrap_or_else(|| panic!("{line}")).1.split(' ').next().unwrap().parse().unwrap()
+}
+
+/// `go` with one legal move: no search, and the game's repetitions still count.
+#[test]
+fn a_forced_move_is_played_at_once() {
+    // White has one move each time, and is a queen down; after 1.Kh1 Ka7 2.Kg1 Ka8
+    // the next Kh1 repeats, which is scored as a draw
+    let start = "position fen k7/8/8/8/8/8/4q3/6K1 w - - 0 1 moves";
+    let ask = |moves: &str| format!("uci\nisready\n{start}{moves}\ngo nodes 3000\ngo wtime 10000 btime 10000\nquit\n").replace(" moves\n", "\n");
+    for par in ["0", "1"] {
+        let x = [("MCTS_PAR", par)];
+        for (moves, mv, drawn) in [("", "g1h1", false), (" g1h1 a8a7", "h1g1", false), (" g1h1 a8a7 h1g1 a7a8", "g1h1", true)] {
+            let r = play_lines(&ask(moves), &x).0;
+            for two in r.chunks(2) {
+                assert_eq!(two[1], format!("bestmove {mv}"));
+                assert!(field(&two[0], "nodes") <= 2, "{}", two[0]);
+                assert_eq!(field(&two[0], "score cp") == 0, drawn, "{moves}: {}", two[0]);
+            }
+        }
+    }
+}
+
+/// The option reaches the search, also in the middle of a game: a small `Hash`
+/// changes a search that outgrows it, 4096 does not, and all simulations are done.
+#[test]
+fn the_hash_option_is_followed() {
+    let fen = "position fen r2q1rk1/pp2bppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R2Q1RK1 w - - 0 10";
+    let game = |first: &str, then: &str| format!("uci\n{first}isready\n{fen}\ngo nodes 30000\n{then}{fen} moves a2a3 a7a6\ngo nodes 30000\nquit\n");
+    let hash = |mb: &str| format!("setoption name Hash value {mb}\n");
+    for par in ["0", "1"] {
+        let x = [("MCTS_PAR", par), ("MCTS_EARLYSTOP", "0")];
+        let run = |a: &str, b: &str| play_lines(&game(a, b), &x).0;
+        let base = run("", "");
+        assert_eq!(run(&hash("4096"), ""), base);
+        let small = run(&hash("4"), "");
+        assert!(small[0] != base[0] && small[2] != base[2], "{small:?}");
+        // set between two moves: the first search is as without it, the second starts anew
+        let later = run("", &hash("4"));
+        assert_eq!(later[..2], base[..2]);
+        assert_ne!(later[2], base[2]);
+        let fresh = play_lines(&format!("uci\n{}isready\n{fen} moves a2a3 a7a6\ngo nodes 30000\nquit\n", hash("4")), &x).0;
+        assert_eq!(later[2..], fresh[..], "nothing of the old tree is left");
+        for l in small.iter().chain(&later).filter(|l| l.starts_with("info")) {
+            assert!(field(l, "nodes") > 25_000, "the search goes on: {l}");
+        }
     }
 }

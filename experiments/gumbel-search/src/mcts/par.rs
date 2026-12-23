@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicI8, AtomicPtr, AtomicU16, AtomicU32, A
 use std::sync::Mutex;
 use std::time::Instant;
 
-use super::{softmax_shifted, spread_factor, terminal_value, Board, Config, EvalOut, Evaluator, KeyMap, Move, SearchReport, NO_CHILD};
+use super::{softmax_shifted, spread_factor, terminal_value, Board, Config, Cut, EvalOut, Evaluator, KeyMap, Move, SearchReport, NO_CHILD};
 
 /// Parallel settings beside [`Config`].
 #[derive(Clone, Copy, Debug)]
@@ -983,6 +983,51 @@ impl ParTree {
         self.through = Root::default();
     }
 
+    /// As `Tree::prune`, and everything free goes to one store: `share` it
+    /// before the next search.
+    fn prune(&mut self, keep: usize) -> bool {
+        let ParTree { arena, stores, root, .. } = self;
+        let kids = |n: &Node| -> &[Edge] {
+            if n.state.load(Acquire) != OPEN {
+                return &[];
+            }
+            // SAFETY: an open node has `seen` initialised edges with a child
+            // each; no search is running (`&mut self`).
+            unsafe { std::slice::from_raw_parts(n.edges.load(Relaxed), n.seen.load(Relaxed) as usize) }
+        };
+        let fixed = |i: u32| i == *root || arena.get(i).proven.load(Relaxed) != 0;
+        let mut cut = Cut::new();
+        let mut stack = vec![(*root, 0)];
+        while let Some((i, visits)) = stack.pop() {
+            let e = kids(arena.get(i));
+            cut.count(visits, fixed(i), e.len());
+            stack.extend(e.iter().map(|e| (e.child.load(Relaxed), unpack(e.stat.load(Relaxed)).0)));
+        }
+        cut.choose(keep);
+        let mut spare: Vec<u32> = stores.iter_mut().flat_map(|s| std::mem::take(&mut s.fresh)).collect();
+        let free = &mut stores[0];
+        let mut kept = 0;
+        stack.push((*root, 0));
+        while let Some((i, visits)) = stack.pop() {
+            kept += 1;
+            let n = arena.get(i);
+            let e = kids(n);
+            if !cut.strips(visits, fixed(i)) {
+                stack.extend(e.iter().map(|e| (e.child.load(Relaxed), unpack(e.stat.load(Relaxed)).0)));
+            } else if n.state.load(Relaxed) == OPEN {
+                spare.extend(e.iter().map(|e| e.child.load(Relaxed)));
+                let k = n.class.load(Relaxed) as usize;
+                free.blocks.resize_with(free.blocks.len().max(k + 1), Vec::new);
+                free.blocks[k].push(n.edges.swap(null_mut(), Relaxed));
+                n.n_edges.store(0, Relaxed);
+                n.seen.store(0, Relaxed);
+                n.state.store(HAS_VALUE, Release);
+            }
+        }
+        free.discarded.append(&mut spare);
+        Cut::enough(kept, keep)
+    }
+
     /// Hand every thread a share of the discarded subtrees and of the free
     /// edge blocks.
     fn share(&mut self, threads: usize) {
@@ -1065,7 +1110,7 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
     let Config {
         root_puct, full_gumbel_interior, graph, best_mix, lcb,
         // followed
-        simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, proven_mean: _, clock_from: _, rep_count: _, mate1: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
+        simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, proven_mean: _, clock_from: _, rep_count: _, max_nodes: _, mate1: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
         // Gumbel selection, and the summary of the root (`Tree::finish`)
         max_considered: _, maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, gumbel_scale: _, seed: _,
         // details of refused settings
@@ -1110,18 +1155,19 @@ pub fn search<E: Evaluator>(tree: &mut ParTree, cfg: &Config, setup: Setup, hist
     tree.squares = squares;
     let threads = setup.threads.max(1);
     let start = Instant::now();
-    tree.share(threads);
-    let mut stores: Vec<Stores> = tree.stores.drain(..).map(Stores).collect();
-    let spare = stores.split_off(threads);
     let total = Mutex::new(Stats::default());
     let tickets = AtomicU32::new(0);
-    let (stop, dead) = (AtomicBool::new(false), AtomicBool::new(false));
-    {
+    // once, and again whenever the tree was full and has been pruned
+    loop {
+        tree.share(threads);
+        let mut stores: Vec<Stores> = tree.stores.drain(..).map(Stores).collect();
+        let spare = stores.split_off(threads);
+        let (stop, full, dead) = (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
         let s = Search { tree, cfg, history, vloss: setup.vloss };
         let work = |first: bool, store: &mut Stores| {
             let _alarm = Alarm(&dead);
             let eval = mk();
-            let st = s.work(first, store, &eval, if threads == 1 { setup.inflight.max(1) } else { 1 }, threads, start, &tickets, &stop, &dead);
+            let st = s.work(first, store, &eval, if threads == 1 { setup.inflight.max(1) } else { 1 }, threads, start, &tickets, &stop, &full, &dead);
             let mut t = total.lock().unwrap();
             t.sims += st.sims;
             t.evals += st.evals;
@@ -1140,8 +1186,12 @@ pub fn search<E: Evaluator>(tree: &mut ParTree, cfg: &Config, setup: Setup, hist
             }
             work(true, mine);
         });
+        tree.stores = stores.into_iter().chain(spare).map(|s| s.0).collect();
+        let time = !cfg.deadline.is_some_and(|d| Instant::now() >= d);
+        if !(cfg.max_nodes > 0 && full.into_inner() && time && tree.prune(tree.arena.limit * CHUNK / 2)) {
+            break;
+        }
     }
-    tree.stores = stores.into_iter().chain(spare).map(|s| s.0).collect();
     tree.stats = total.into_inner().unwrap();
     let mut rep = tree.report(cfg);
     rep.nodes = tree.capacity();
@@ -1154,7 +1204,7 @@ impl Search<'_> {
     /// `k` simulations are kept in flight, each evaluated only after the
     /// others have moved on.
     #[allow(clippy::too_many_arguments)]
-    fn work(&self, first: bool, store: &mut Stores, eval: &dyn Evaluator, k: usize, threads: usize, start: Instant, tickets: &AtomicU32, stop: &AtomicBool, dead: &AtomicBool) -> Stats {
+    fn work(&self, first: bool, store: &mut Stores, eval: &dyn Evaluator, k: usize, threads: usize, start: Instant, tickets: &AtomicU32, stop: &AtomicBool, full: &AtomicBool, dead: &AtomicBool) -> Stats {
         let mut st = Stats::default();
         // The first thread evaluates a new root (it gets no visit); the others
         // wait for it like for any other node.
@@ -1239,6 +1289,9 @@ impl Search<'_> {
                     }
                     Step::Done => break,
                     Step::Full => {
+                        // this simulation is still to do
+                        tickets.fetch_sub(1, Relaxed);
+                        full.store(true, Relaxed);
                         stop.store(true, Relaxed);
                         break;
                     }
@@ -1285,6 +1338,15 @@ pub struct SharedCache {
 impl SharedCache {
     pub fn new(cap: usize) -> Self {
         SharedCache { shards: (0..64).map(|_| Mutex::new(KeyMap::default())).collect(), cap: cap.div_ceil(64) }
+    }
+
+    /// Evaluations kept.
+    pub fn len(&self) -> usize {
+        self.shards.iter().map(|s| s.lock().unwrap().len()).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     pub fn clear(&self) {
@@ -1380,11 +1442,12 @@ mod tests {
     /// Walk the tree: (nodes, evaluated nodes, visits that ended in terminal
     /// nodes); checks every count and sum on the way.
     fn check(t: &ParTree) -> (usize, u64, u64) {
-        check_with(t, false)
+        check_with(t, false, false)
     }
 
     /// `lost_differ`: moves proven lost do not have the sum of their subtree.
-    fn check_with(t: &ParTree, lost_differ: bool) -> (usize, u64, u64) {
+    /// `pruned`: nodes may have visits that their moves no longer show.
+    fn check_with(t: &ParTree, lost_differ: bool, pruned: bool) -> (usize, u64, u64) {
         let (mut nodes, mut evaluated, mut ends) = (0, 0u64, 0u64);
         let mut seen = std::collections::HashSet::new();
         let mut stack = vec![t.root];
@@ -1408,7 +1471,7 @@ mod tests {
                 }
                 before += e.prior;
             }
-            if i == t.root && t.squares {
+            if i == t.root && t.squares && !pruned {
                 // all visits of the moves, and the root's own if it was once further down
                 let (v, s) = unpack(t.through.stat.load(Relaxed));
                 let own = v - visits(n);
@@ -1438,6 +1501,9 @@ mod tests {
                     continue;
                 }
                 // the child's own evaluation and its moves' visits
+                if pruned && v > 1 + visits(c) {
+                    continue;
+                }
                 assert_eq!(v, 1 + visits(c));
                 if lost_differ && e.proven.load(Relaxed) == 1 {
                     continue; // a move proven lost may stand for the others: `discount`
@@ -1479,7 +1545,7 @@ mod tests {
             let (n, m) = (t.arena.get(i), &s.nodes[j]);
             assert_eq!(f(&n.value).to_bits(), m.value.to_bits());
             assert_eq!(n.proven.load(Relaxed), m.proven);
-            assert_eq!(visits(n), m.edge_visits);
+            assert_eq!(visits(n), m.edges.iter().map(|e| e.visits).sum::<u32>());
             let cold = unsafe { &*n.cold.get() };
             assert_eq!(cold.key, m.key);
             assert_eq!(n.state.load(Relaxed) == OPEN, !m.edges.is_empty());
@@ -1517,7 +1583,7 @@ mod tests {
                             let mut t = ParTree::new(&b, NODES);
                             let q = search(&mut t, &c, setup(1, 1, 0.0), &[], &|| noise(lazy));
                             same_tree(&t, &s);
-                            check_with(&t, proven_mean);
+                            check_with(&t, proven_mean, false);
                             assert_eq!(r.best_move, q.best_move);
                             assert_eq!(r.leaf_evals, q.leaf_evals);
                         }
@@ -1537,7 +1603,7 @@ mod tests {
                     let mut t = ParTree::new(&Board::from_fen_plain(fen).unwrap(), NODES);
                     let c = super::super::Config { proven_mean: true, ..c };
                     search(&mut t, &c, setup(threads, 1, 0.0), &[], &|| noise(true));
-                    check_with(&t, true);
+                    check_with(&t, true, false);
                 }
             }
         }
@@ -1593,7 +1659,7 @@ mod tests {
                 let (r, tree) = super::super::search_reuse(c.clone(), &b, hist.clone(), &ev, s);
                 let q = search(&mut t, &c, setup(1, 1, 0.0), &hist, &|| noise(true));
                 same_tree(&t, &tree);
-                check_with(&t, c.proven_mean);
+                check_with(&t, c.proven_mean, false);
                 assert_eq!(r.best_move, q.best_move);
                 let Some(m) = r.best_move else { break };
                 hist.push(b.hash());
@@ -1612,7 +1678,9 @@ mod tests {
                 assert_eq!(t.advance_to(&b), s.is_some());
                 kept += s.is_some() as u32;
             }
-            assert!(kept >= 10, "{kept}");
+            // (with a switch the game is another one, and may be shorter)
+            let plain = !c.proven_mean && !c.rep_count && c.clock_from == 100.0;
+            assert!(kept >= if plain { 10 } else { 5 }, "{kept}");
         }
     }
 
@@ -1802,6 +1870,69 @@ mod tests {
                 search(&mut t, &cfg(500), setup(threads, 1, 0.0), &[], &|| noise(true));
                 assert!(t.root_visits() > before, "room again");
                 check(&t);
+            }
+        }
+    }
+
+    /// With `max_nodes` a full tree is pruned and every simulation is done.
+    #[test]
+    fn a_full_tree_goes_on_when_told() {
+        for (threads, inflight) in [(1, 1), (1, 4), (6, 1)] {
+            for c in spreads(200_000) {
+                let mut b = Board::from_fen_plain(MID).unwrap();
+                let limit = (threads + 1) * CHUNK;
+                let mut t = ParTree::new(&b, limit);
+                let c = super::super::Config { max_nodes: limit, proven_mean: true, ..c };
+                let mut hist = vec![];
+                for _ in 0..3 {
+                    let before = t.root_visits();
+                    let r = search(&mut t, &c, setup(threads, inflight, 0.0), &hist, &|| noise(true));
+                    assert_eq!(t.stats.sims, 200_000);
+                    assert_eq!(t.root_visits(), before + 200_000);
+                    assert!(t.capacity() <= limit);
+                    check_with(&t, true, true);
+                    hist.push(b.hash());
+                    b = b.play(r.best_move.expect("a move"));
+                    t.advance_to(&b);
+                }
+            }
+        }
+    }
+
+    /// Pruning cuts both trees alike, and the searches stay the same after it.
+    #[test]
+    fn pruning_is_the_same_in_both_trees() {
+        for fen in FENS {
+            for c in spreads(6000) {
+                for fpu_mean in [false, true] {
+                    let c = super::super::Config { fpu_mean, ..c.clone() };
+                    let ev = noise(true);
+                    let mut b = Board::from_fen_plain(fen).unwrap();
+                    let (_, mut s) = super::super::search_reuse(c.clone(), &b, vec![], &ev, None);
+                    let mut t = ParTree::new(&b, NODES);
+                    search(&mut t, &c, setup(1, 1, 0.0), &[], &|| noise(true));
+                    let mut before = check(&t).0;
+                    assert_eq!(before, s.len());
+                    for keep in [2000, 300] {
+                        assert_eq!(t.prune(keep), s.prune(keep));
+                        let (n, ..) = check_with(&t, false, true);
+                        assert_eq!(n, s.len());
+                        assert!(n <= keep || s.nodes[0].proven != 0, "{n} nodes, {keep} wanted");
+                        assert!(if before <= keep { n == before } else { n < before && n * 20 > keep }, "{n} of {before} nodes left, {keep} wanted");
+                        before = n;
+                        same_tree(&t, &s);
+                    }
+                    // one move on, with what is left
+                    let e = s.nodes[0].edges.iter().max_by_key(|e| e.visits).unwrap();
+                    b = b.play(e.mv);
+                    let next = Tree::reuse(s, c.clone(), b.hash());
+                    assert_eq!(t.advance_to(&b), next.is_some());
+                    if let Some(next) = next {
+                        let (_, s) = super::super::search_reuse(c.clone(), &b, vec![], &ev, Some(next));
+                        search(&mut t, &c, setup(1, 1, 0.0), &[], &|| noise(true));
+                        same_tree(&t, &s);
+                    }
+                }
             }
         }
     }

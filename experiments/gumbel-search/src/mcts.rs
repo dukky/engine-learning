@@ -63,6 +63,10 @@ pub struct Config {
     /// A position the game has seen once before is no draw yet (the rule asks
     /// for three occurrences); one that comes back within the search still is.
     pub rep_count: bool,
+    /// Most nodes in the tree (0 = no limit; the shared tree has its own and
+    /// only takes from this that it shall go on when it is full). A full tree
+    /// is pruned to half of that and searched on.
+    pub max_nodes: usize,
     /// Evaluations fade to a draw as the fifty-move clock runs from this ply
     /// to 100 (100 = off, see `fade`).
     pub clock_from: f32,
@@ -121,6 +125,7 @@ impl Default for Config {
             solver: false,
             proven_mean: false,
             clock_from: 100.0,
+            max_nodes: 0,
             rep_count: false,
             fpu: 0.0,
             fpu_mean: false,
@@ -316,6 +321,47 @@ fn spread_factor(cfg: &Config, visits: u32, vsum: f32, vsq: f32) -> f32 {
     1.0 - cfg.vspread + cfg.vspread * sd / cfg.vref.max(1e-3)
 }
 
+/// Which nodes `prune` strips of their moves: those with fewer visits than a
+/// bound, except the root and proven ones (`fixed`).
+struct Cut {
+    /// Children of the nodes that stay, and of the others by their visits.
+    fixed: usize,
+    by_visits: Vec<usize>,
+    bound: usize,
+}
+
+impl Cut {
+    const TOP: usize = 1 << 16;
+
+    fn new() -> Cut {
+        Cut { fixed: 0, by_visits: vec![0; Self::TOP], bound: 0 }
+    }
+
+    fn count(&mut self, visits: u32, fixed: bool, children: usize) {
+        if fixed { self.fixed += children } else { self.by_visits[(visits as usize).min(Self::TOP - 1)] += children }
+    }
+
+    /// The lowest bound that leaves at most `keep` nodes. (No node has more
+    /// visits than its parent, so whatever stays hangs together.)
+    fn choose(&mut self, keep: usize) {
+        let mut nodes = 1 + self.fixed;
+        self.bound = Self::TOP;
+        while self.bound > 0 && nodes + self.by_visits[self.bound - 1] <= keep {
+            self.bound -= 1;
+            nodes += self.by_visits[self.bound];
+        }
+    }
+
+    fn strips(&self, visits: u32, fixed: bool) -> bool {
+        !fixed && (visits as usize).min(Self::TOP - 1) < self.bound
+    }
+
+    /// `keep` is half of the limit: is an eighth of it free now?
+    fn enough(nodes: usize, keep: usize) -> bool {
+        nodes <= 2 * keep - keep / 4
+    }
+}
+
 const NO_CHILD: u32 = u32::MAX;
 /// Positions with this many plies since a capture or pawn move are not shared.
 const GRAPH_CLOCK: u32 = 60;
@@ -504,6 +550,8 @@ impl Tree {
             }
             ni += 1;
         }
+        // (more only if the node was pruned: the root counts what it has)
+        nodes[0].edge_visits = nodes[0].edges.iter().map(|e| e.visits).sum();
         let mut index = KeyMap::default();
         if cfg.graph {
             index.reserve(nodes.len());
@@ -643,10 +691,47 @@ impl Tree {
         self.nodes.is_empty()
     }
 
-    /// Search only as long as the tree stays within `nodes` (each simulation
-    /// adds one at most); at least one simulation.
-    pub fn limit(&mut self, nodes: usize) {
-        self.cfg.simulations = self.cfg.simulations.min(nodes.saturating_sub(self.nodes.len()).max(1) as u32);
+    /// Make room: nodes with few visits lose their moves and all below, and
+    /// become leaves that keep their visits, value and place in the means. If
+    /// the search comes back, it asks for their policy again. The visits asked
+    /// for are the fewest that leave at most `keep` nodes. The root and proven
+    /// nodes keep their moves. False if that does not free enough to go on.
+    fn prune(&mut self, keep: usize) -> bool {
+        if self.cfg.graph {
+            return false; // nodes with several parents
+        }
+        let kids = |n: &Node| n.edges.iter().filter(|e| e.child != NO_CHILD).count();
+        let mut cut = Cut::new();
+        for (i, n) in self.nodes.iter().enumerate() {
+            cut.count(n.visits, i == 0 || n.proven != 0, kids(n));
+        }
+        cut.choose(keep);
+        // a node comes after its parent, so one pass finds what stays
+        let mut to = vec![NO_CHILD; self.nodes.len()];
+        to[0] = 0;
+        let mut kept = 0;
+        for i in 0..self.nodes.len() {
+            if to[i] == NO_CHILD {
+                continue;
+            }
+            let n = &mut self.nodes[i];
+            if cut.strips(n.visits, i == 0 || n.proven != 0) {
+                (n.edges, n.seen, n.seen_prior, n.next_ready, n.best) = (Vec::new(), 0, 0.0, false, 0);
+            }
+            for e in n.edges.iter().filter(|e| e.child != NO_CHILD) {
+                to[e.child as usize] = 0; // (its place follows when we get there)
+            }
+            to[i] = kept as u32;
+            self.nodes.swap(kept, i);
+            self.cold.swap(kept, i);
+            kept += 1;
+        }
+        self.nodes.truncate(kept);
+        self.cold.truncate(kept);
+        for e in self.nodes.iter_mut().flat_map(|n| &mut n.edges).filter(|e| e.child != NO_CHILD) {
+            e.child = to[e.child as usize];
+        }
+        Cut::enough(kept, keep)
     }
 
     /// Simulations run so far in this search.
@@ -682,6 +767,10 @@ impl Tree {
                 if self.next_sim % 64 == 63 && (Instant::now() >= d || self.nodes[0].proven != 0) {
                     break;
                 }
+            }
+            let max = self.cfg.max_nodes;
+            if max > 0 && self.nodes.len() >= max && self.resume.is_none() && !self.prune(max / 2) {
+                break;
             }
             let considered_visit = self.considered_seq.get(self.next_sim).copied().unwrap_or(0);
             if self.run_simulation(considered_visit) {
@@ -1264,8 +1353,9 @@ impl Tree {
         // First-play value: the node's value (or mean), less `fpu` times the root of the
         // prior mass already visited (0 = off).
         let base = if self.cfg.fpu_mean {
-            let sum: f32 = node.edges[..n].iter().map(|e| e.value_sum).sum();
-            (node.value + sum) / (1 + node.edge_visits) as f32
+            // (not `edge_visits`: a pruned node keeps those of moves it lost)
+            let (k, sum) = node.edges[..n].iter().fold((0, 0.0), |(k, sum), e| (k + e.visits, sum + e.value_sum));
+            (node.value + sum) / (1 + k) as f32
         } else {
             node.value
         };
@@ -2173,6 +2263,15 @@ mod tree_rules {
             assert_eq!(e.mean < -0.01, wrong, "{on}: Black's value of e5 {} after {} visits, {} of them g4", e.mean, e.visits, lost.visits);
             assert!((n.vsum + e.value_sum).abs() < 1e-3);
             check_solver(&t);
+            // the report calls the move lost, whatever its sum stands for
+            let c = Config { proven_mean: on, ..cfg(1000) };
+            let r = run(&after.to_fen(), c.clone(), vec![], &ev).finish();
+            let mut p = par::ParTree::new(&Board::from_fen_plain(&after.to_fen()).unwrap(), 1 << 20);
+            let q = par::search(&mut p, &c, par::Setup { threads: 1, inflight: 1, vloss: 0.0 }, &[], &|| Fake { value: ev.value, logit: ev.logit, lazy: false });
+            for r in [r, q] {
+                let x = r.edges.iter().find(|e| e.mv == g4).unwrap();
+                assert!(if on { x.q_value == -1.0 } else { x.q_value > -1.0 }, "{on}: {}", x.q_value);
+            }
         }
     }
 
