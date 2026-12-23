@@ -446,3 +446,67 @@ clip 3: info depth 1 nodes 4917 score cp 243
 clip 3: bestmove f6e4
 clip 3: info depth 1 nodes 2473 score cp 261
 clip 3: bestmove e4d2
+own net: info depth 1 nodes 4446 score cp 418
+own net: bestmove e5d6
+own net: info depth 1 nodes 3559 score cp 452
+own net: bestmove e5d6
+own net: info depth 1 nodes 4384 score cp -407
+own net: bestmove c4c6
+own net: info depth 1 nodes 3509 score cp -353
+own net: bestmove c6c5
+own net: info depth 1 nodes 1800 score cp -18
+own net: bestmove g6h7
+own net: info depth 1 nodes 2480 score cp 259
+own net: bestmove g6f5
+own net: info depth 1 nodes 3457 score cp -5
+own net: bestmove d8b8
+own net: info depth 1 nodes 2688 score cp 12
+own net: bestmove b6b5
+own net: info depth 1 nodes 3583 score cp -388
+own net: bestmove c5c4
+own net: info depth 1 nodes 4211 score cp -436
+own net: bestmove g8f7
+own net: info depth 1 nodes 3383 score cp 40
+own net: bestmove g1h1
+own net: info depth 1 nodes 2686 score cp 60
+own net: bestmove b3b4
+own net: info depth 1 nodes 3393 score cp 33
+own net: bestmove e5e4
+own net: info depth 1 nodes 4608 score cp 65
+own net: bestmove e5e4
+own net: info depth 1 nodes 3137 score cp -24
+own net: bestmove d1d3
+own net: info depth 1 nodes 4415 score cp -25
+own net: bestmove a4a5
+own net: info depth 1 nodes 4031 score cp -15
+own net: bestmove e2f3
+own net: info depth 1 nodes 2493 score cp -5
+own net: bestmove c1c3
+own net: info depth 1 nodes 3194 score cp 0
+own net: bestmove c3h8
+own net: info depth 1 nodes 4282 score cp 0
+own net: bestmove d2e2
+own net: info depth 1 nodes 3008 score cp -58
+own net: bestmove f3f4
+own net: info depth 1 nodes 4083 score cp -62
+own net: bestmove d1d3
+own net: info depth 1 nodes 3212 score cp 267
+own net: bestmove e4f5
+own net: info depth 1 nodes 2673 score cp 471
+own net: bestmove f5g5
+own net: info depth 1 nodes 3009 score cp -10
+own net: bestmove b7b5
+own net: info depth 1 nodes 2944 score cp -16
+own net: bestmove g4d7
+own net: info depth 1 nodes 3776 score cp 0
+own net: bestmove a1d1
+own net: info depth 1 nodes 3275 score cp 0
+own net: bestmove a7d7
+own net: info depth 1 nodes 4765 score cp -428
+own net: bestmove c3e5
+own net: info depth 1 nodes 4576 score cp -388
+own net: bestmove c6b7
+own net: info depth 1 nodes 4282 score cp 231
+own net: bestmove f6e4
+own net: info depth 1 nodes 2476 score cp 253
+own net: bestmove e4d2
