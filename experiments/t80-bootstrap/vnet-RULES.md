@@ -118,3 +118,7 @@ hours. Expected loss about 2.15, +8 to +14 Elo; no cost in speed.
   int8 and float as before.
 - 1,000 games at 16,000 simulations against the head: +10 Elo or more. Then 1,200 at 10+0.1: adopted if the lower bound is above 0.500.
 
+**22:05 UTC: download stopped, nothing trained.** 18 of the first 24 files failed (the server answered HEAD requests with an error, code not logged; the same links worked again minutes later),
+6 arrived (about 30 M positions). The server's robots.txt disallows all automated access; the data is ODbL and offered for download, but no more is fetched before this has been
+decided. The run stays armed only for the complete data and ends by itself at 06:00.
+
