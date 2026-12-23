@@ -763,9 +763,17 @@ impl UciValue {
     }
 
     fn value(&mut self, fen: &str) -> f32 {
-        let go = format!("position fen {fen}\ngo nodes {}\n", self.nodes);
-        self.send(&go);
-        let cp = self.until("bestmove").unwrap_or_else(|| panic!("no score for {fen}"));
+        // a first iteration of more than NODES nodes ends without a score: ask for more then
+        let mut nodes = self.nodes;
+        let cp = loop {
+            self.send(&format!("position fen {fen}\ngo nodes {nodes}\n"));
+            if let Some(cp) = self.until("bestmove") {
+                break cp;
+            }
+            assert!(nodes < 100_000_000, "no score for {fen}");
+            nodes *= 10;
+            eprintln!("value engine: no score, {nodes} nodes for {fen}");
+        };
         (cp / self.scale).tanh().clamp(-0.999, 0.999)
     }
 }
