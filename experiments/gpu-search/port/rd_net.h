@@ -132,8 +132,8 @@ INL int finish(const Net& net, int bucket, int64_t lin, const int32_t* z1) {
     return (int)r / 2;
 }
 
-#ifndef __CUDACC__
-// The net file as host arrays.
+#ifndef __METAL_VERSION__
+// The net file as host arrays (host functions only).
 struct HostNet {
     std::vector<uint8_t> file;
     std::vector<int16_t> ft_b, out_w;
@@ -183,7 +183,7 @@ struct HostNet {
 };
 
 // A position's evaluation from nothing, chunk by chunk as a warp would do it.
-INL int evaluate(const Net& net, const uint64_t pieces[2][6], int stm) {
+static inline int evaluate(const Net& net, const uint64_t pieces[2][6], int stm) {
     alignas(16) int16_t acc[2][H];
     uint32_t count = 0;
     for (int persp = 0; persp < 2; persp++) {
