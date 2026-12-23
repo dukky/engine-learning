@@ -69,27 +69,35 @@ enum StageG : u8 { SG_TT, SG_GOOD, SG_PRIORITY, SG_QUIET, SG_BAD };
 
 struct alignas(16) Frame {
     int alpha, beta, alpha0, best;
-    int raw, corr_eval, se, nfloor, qfloor, futility, score;
     u64 tt;  // the probed entry, 0 when there is none
-    u64 thr_pawn, thr_minor, thr_rook, thr_all;
-    u16 corr[4];
-    short ccont, depth, base, n;
+    u64 thr_all;  // squares the opponent attacks
+    short raw, se;  // the net's evaluation, and the one the node uses
+    short depth, base, n;
     u16 prev, best_move, tt_move, counter, k0, k1, cur;
     short null_save;
     u16 ex;  // the move a singular verification leaves out
     // the picker: unscored quiets, then priority quiets from the front and the others from the back, in
     // [base, base+nu); good captures from the front and bad ones from the back in [base+nu, base+n)
     u8 nu, pending, np, nq, ng, nb, tt_pending, idx, ntq, ntc;
-    u8 ply, mode, pick, resume, stage, check, cut, allow_null, improving, tt_pv, futile, quiet, exempt, gives, test, passed, xs;  // xs: extensions on the way here
+    u8 ply, mode, pick, resume, stage, check, cut, allow_null, improving, tt_pv, futile, quiet, exempt, gives, test, passed, xs, floor0, qfloor0;  // xs: extensions on the way here
+    // floor0, qfloor0: the node, or the quiescence search, can have a draw by repetition
     // test: PH_GO first asks whether the move wins `thr`; passed: the futility test has let the move through
     int thr;
     signed char known, ext;
 };
 
+// Parts of a frame that few steps need, in arrays of their own.
+struct alignas(16) CorrAt { u16 slot[4]; int eval; short cont, pad; };  // correction entries, corrected evaluation
+struct alignas(16) Threats { u64 pawn, minor, rook, pad; };             // squares attacked by pieces up to this kind
+// The best a quiet move can promise by the futility rule.
+INL int futility_of(const Frame& f) { return f.check ? 2147483647 : f.se + 78 * f.depth / 2; }
+
 struct Result { u32 move; int score; u32 nodes; int depth; };
 struct alignas(16) Lane {
     BPos P[RG_PLY + 2];
     Frame F[RG_FRAMES];
+    CorrAt C[RG_FRAMES];
+    Threats T[RG_FRAMES];
     alignas(16) Ent A[RG_ARENA];
     u64 akey[RG_SLOTS];  // the position each accumulator (and its evaluation) belongs to
     int aval[RG_SLOTS];
@@ -182,7 +190,7 @@ INL u32 cap_at(const Cfg& g, const BPos& p, u32 m) {
     return g.o_cap + (u32)(((p.stm * 6 + imax(kind_at(p, mfrom(m)), 0)) * 64 + mto(m)) * 6 + victim);
 }
 INL u64 corr_hash(u64 b, u64 mul) { return (b ^ (b >> 29)) * mul; }
-RG_BIG void corr_index(const Cfg& g, const BPos& p, u32 prev, Frame& f) {
+RG_BIG void corr_index(const Cfg& g, const BPos& p, u32 prev, CorrAt& c) {
     u64 w = side_of(p, 0), b = p.blk;
     u64 wp = corr_hash(pawns(p) & w, 0x04ABCDAB2DBC1C77ull), bp = corr_hash(pawns(p) & b, 0x1854234621EBEA3Bull);
     u64 wmin = corr_hash(knights(p) & w, 0x21709310D5842321ull) ^ corr_hash(bishops(p) & w, 0xEB4995A65D3437A3ull);
@@ -191,33 +199,33 @@ RG_BIG void corr_index(const Cfg& g, const BPos& p, u32 prev, Frame& f) {
     u64 bmaj = corr_hash(rooks(p) & b, 0x99A4FA061C160B2Bull) ^ corr_hash(queens(p) & b, 0x07F4651D4E08B4EFull);
     u64 wk = corr_hash(kings(p) & w, 0x83EEEB6E10D13959ull), bk = corr_hash(kings(p) & b, 0xE2D49E4A4CAE7BE7ull);
     int s = 64 - g.corr_bits;
-    f.corr[0] = f.corr[1] = f.corr[2] = f.corr[3] = 0;
+    c.slot[0] = c.slot[1] = c.slot[2] = c.slot[3] = 0;
     if (g.corr_bits) {
-        f.corr[0] = (u16)((wp ^ bp) >> s);
-        f.corr[1] = (u16)((wmin ^ wmaj ^ wk) >> s);
-        f.corr[2] = (u16)((bmin ^ bmaj ^ bk) >> s);
-        f.corr[3] = (u16)((wmin ^ bmin ^ wk ^ bk) >> s);
+        c.slot[0] = (u16)((wp ^ bp) >> s);
+        c.slot[1] = (u16)((wmin ^ wmaj ^ wk) >> s);
+        c.slot[2] = (u16)((bmin ^ bmaj ^ bk) >> s);
+        c.slot[3] = (u16)((wmin ^ bmin ^ wk ^ bk) >> s);
     }
-    f.ccont = (short)cont_row(p, prev);
+    c.cont = (short)cont_row(p, prev);
 }
 INL u32 corr_at(const Cfg& g, int stm, int k, int slot) { return g.o_corr + ((u32)(stm * 4 + k) << g.corr_bits) + (u32)slot; }
-INL int corr_apply(const Cfg& g, const short* w, const Frame& f, int stm, int raw) {
+INL int corr_apply(const Cfg& g, const short* w, const CorrAt& c, int stm, int raw) {
     if (!g.corr_bits) return iclamp(raw, -CORR_BOUND, CORR_BOUND);
-    int sum = 59 * w[corr_at(g, stm, 0, f.corr[0])] + 50 * w[corr_at(g, stm, 1, f.corr[1])] +
-              50 * w[corr_at(g, stm, 2, f.corr[2])] + 47 * w[corr_at(g, stm, 3, f.corr[3])];
-    if (f.ccont >= 0) sum += 42 * w[g.o_ccorr + stm * 768 + f.ccont];
+    int sum = 59 * w[corr_at(g, stm, 0, c.slot[0])] + 50 * w[corr_at(g, stm, 1, c.slot[1])] +
+              50 * w[corr_at(g, stm, 2, c.slot[2])] + 47 * w[corr_at(g, stm, 3, c.slot[3])];
+    if (c.cont >= 0) sum += 42 * w[g.o_ccorr + stm * 768 + c.cont];
     return iclamp(raw + (sum >> 10), -CORR_BOUND, CORR_BOUND);
 }
 INL bool is_capture(const BPos& p, u32 m) { return mkind(m) == 5 || ((occ_of(p) >> mto(m)) & 1); }
-INL void corr_update(const Cfg& g, short* w, const Frame& f, const BPos& p, int depth, int best, u32 best_move, int bound) {
+INL void corr_update(const Cfg& g, short* w, const CorrAt& c, const BPos& p, int depth, int best, u32 best_move, int bound) {
     if (!g.corr_bits || iabs(best) >= 25000 - MAXP) return;
     if (best_move && (promo_kind(best_move) >= 0 || is_capture(p, best_move))) return;
-    if (bound == LOWER && best <= f.corr_eval) return;
-    if (bound == UPPER && best >= f.corr_eval) return;
-    int bonus = iclamp((best - f.corr_eval) * depth / 5, -(1107 / 4), 1107 / 4);
+    if (bound == LOWER && best <= c.eval) return;
+    if (bound == UPPER && best >= c.eval) return;
+    int bonus = iclamp((best - c.eval) * depth / 5, -(1107 / 4), 1107 / 4);
     for (int k = 0; k < 5; k++) {
-        if (k == 4 && f.ccont < 0) break;
-        u32 at = k == 4 ? g.o_ccorr + p.stm * 768 + f.ccont : corr_at(g, p.stm, k, f.corr[k]);
+        if (k == 4 && c.cont < 0) break;
+        u32 at = k == 4 ? g.o_ccorr + p.stm * 768 + c.cont : corr_at(g, p.stm, k, c.slot[k]);
         int v = w[at];
         w[at] = (short)iclamp(v + bonus - v * iabs(bonus) / 1107, -1107, 1107);
     }
@@ -362,7 +370,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
             if (nodes >= g.node_limit) { finished = true; budget = 0; break; }
             if (ply >= RG_PLY || fp >= RG_FRAMES - 1) { L->overflow = 1; finished = true; budget = 0; break; }
             if (fp > L->max_fp) L->max_fp = fp;
-            f.nfloor = f.qfloor = -INF;
+            f.floor0 = f.qfloor0 = 0;
             f.n = 0;
             phase = PH_RETURN;
             ret = 0;
@@ -373,8 +381,8 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
                 ret = 0;
                 if (f.beta > 0) {
                     f.alpha = 0;
-                    if (f.mode == M_NEG) f.nfloor = 0;
-                    else f.qfloor = 0;
+                    if (f.mode == M_NEG) f.floor0 = 1;
+                    else f.qfloor0 = 1;
                     phase = PH_BODY;
                 }
             } else phase = PH_BODY;
@@ -411,12 +419,12 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
                 bool usable = f.mode == M_QS || (!ex && !pv && e_depth(e) >= (!f.tt_move && depth >= 4 ? depth - 1 : depth));
                 int s = from_tt(e_score(e), ply), b = e_bound(e);
                 if (usable && (b == EXACT || (b == LOWER && s >= beta) || (b == UPPER && s <= alpha)) && e_fits(e, cur.hm)) {
-                    ret = f.mode == M_QS ? imax(s, f.qfloor) : s;
+                    ret = f.mode == M_QS && f.qfloor0 ? imax(s, 0) : s;
                     cut = true;
                 }
             }
             if (cut) { phase = PH_RETURN; break; }
-            f.best = f.qfloor;
+            f.best = f.qfloor0 ? 0 : -INF;
             f.best_move = 0;
             f.improving = 0;
             if (check) {
@@ -428,19 +436,27 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
                 phase = PH_GEN;
                 break;
             }
-            corr_index(g, cur, f.prev, f);
-            if (e && e_eval(e) != -32768) { f.raw = e_eval(e); phase = PH_EVALED; }
+            {
+                CorrAt c;
+                corr_index(g, cur, f.prev, c);
+                c.eval = c.pad = 0;
+                L->C[fp] = c;
+            }
+            if (e && e_eval(e) != -32768) { f.raw = (short)e_eval(e); phase = PH_EVALED; }
             else { RG_WANT_EVAL(ply, PH_EVALWAIT, PH_EVALWAIT) }
             break;
         }
         case PH_EVALWAIT:
-            f.raw = RG_EVAL_OF(ply);
+            f.raw = (short)RG_EVAL_OF(ply);
             phase = PH_EVALED;
             // fall through
         case PH_EVALED: {
             int alpha = f.alpha, beta = f.beta, depth = f.depth;
-            f.corr_eval = corr_apply(g, w, f, cur.stm, scale_eval(f.raw, cur.hm));
-            int se = f.se = refine(f.tt, f.corr_eval, ply);
+            const CorrAt c = L->C[fp];
+            const int corrected = corr_apply(g, w, c, cur.stm, scale_eval(f.raw, cur.hm));
+            L->C[fp].eval = corrected;
+            const int se = refine(f.tt, corrected, ply);
+            f.se = (short)se;
             if (f.mode == M_QS) {
                 if (se >= beta) {
                     u64 own = side_of(cur, cur.stm);
@@ -526,7 +542,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
                 phase = PH_RETURN;
                 if (f.ex) { ret = best == -INF ? f.alpha : best; break; }
                 int bound = best <= f.alpha0 ? UPPER : EXACT;
-                if (!f.check) corr_update(g, w, f, cur, f.depth, best, f.best_move, bound);
+                if (!f.check) corr_update(g, w, L->C[fp], cur, f.depth, best, f.best_move, bound);
                 tt_store(g, tt, L->age, cur.key, f.depth, to_tt(best, ply), !f.check, f.raw, bound, bound == UPPER ? 0 : f.best_move, f.tt_pv);
                 ret = best;
                 break;
@@ -559,7 +575,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
             phase = PH_NEXT;  // when the move is left out
             if (quiet && !exempt && prunable) {
                 if (depth <= 3 && f.best > -(MATE - 1000) && idx >= lmp_limit(depth)) { f.nq = 0; break; }
-                if (depth <= 8 && idx > 0 && f.futility <= f.alpha && !f.passed) { phase = PH_FUTILE; break; }
+                if (depth <= 8 && idx > 0 && !f.passed && futility_of(f) <= f.alpha) { phase = PH_FUTILE; break; }
                 if (idx > 0 && depth <= 8 && f.best > -(MATE - 1000)) {
                     bool safe = !(f.thr_all & (BIT(mfrom(mv)) | BIT(mto(mv))));
                     if (!safe) { f.test = 1; f.thr = -(19 * depth * depth); }
@@ -606,7 +622,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
         }
         case PH_AFTER: {  // a move of the main list has its score
             const u32 mv = f.cur;
-            const int score = f.score, us = cur.stm, depth = f.depth;
+            const int score = ret, us = cur.stm, depth = f.depth;
             const bool quiet = f.quiet;
             Ent* a = L->A + f.base;
             if (score > f.best) { f.best = score; f.best_move = (u16)mv; }
@@ -637,14 +653,14 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
             }
             ret = f.alpha;
             if (!f.ex) {
-                if (!f.check) corr_update(g, w, f, cur, depth, f.best, f.best_move, LOWER);
+                if (!f.check) corr_update(g, w, L->C[fp], cur, depth, f.best, f.best_move, LOWER);
                 tt_store(g, tt, L->age, cur.key, depth, to_tt(ret, ply), !f.check, f.raw, LOWER, f.best_move, f.tt_pv);
             }
             phase = PH_RETURN;
             break;
         }
         case PH_RETURN:
-            ret = imax(ret, f.nfloor);
+            if (f.floor0) ret = imax(ret, 0);
             f = L->F[--fp];
             cur = L->P[f.ply];
             phase = PH_RET;
@@ -690,7 +706,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
                     phase = PH_ENTER;
                     break;
                 }
-                f.score = score;
+                ret = score;
                 phase = PH_AFTER;
                 break;
             case R_ZW:
@@ -703,7 +719,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
                 // fall through
             case R_FIRST:
             case R_FULL:
-                f.score = score;
+                ret = score;
                 phase = PH_AFTER;
                 break;
             case R_QS:
@@ -724,7 +740,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
                     phase = PH_ENTER;
                     break;
                 }
-                f.score = score;
+                ret = score;
                 phase = PH_ROOTAFTER;
                 break;
             case RR_ZW:
@@ -736,7 +752,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
                 }
                 // fall through
             default:
-                f.score = score;
+                ret = score;
                 phase = PH_ROOTAFTER;
             }
             break;
@@ -762,8 +778,13 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
             phase = PH_ROOTORDER;
             f.check = f.known;
             if (f.check) { L->se[0] = NO_EVAL; break; }
-            corr_index(g, cur, 0, f);
-            if (f.tt && e_eval(f.tt) != -32768) { f.raw = e_eval(f.tt); f.passed = 1; }
+            {
+                CorrAt c;
+                corr_index(g, cur, 0, c);
+                c.eval = c.pad = 0;
+                L->C[0] = c;
+            }
+            if (f.tt && e_eval(f.tt) != -32768) { f.raw = (short)e_eval(f.tt); f.passed = 1; }
             else { f.passed = 0; RG_WANT_EVAL(0, PH_ROOTORDER, PH_ROOTORDER) }
             break;
         }
@@ -773,8 +794,8 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
             phase = PH_GO;
             break;
         case PH_ROOTAFTER:
-            if (f.score > f.best) { f.best = f.score; f.best_move = f.cur; }
-            if (f.score > f.alpha) f.alpha = f.score;
+            if (ret > f.best) { f.best = ret; f.best_move = f.cur; }
+            if (ret > f.alpha) f.alpha = ret;
             f.idx++;
             phase = f.alpha >= f.beta || f.idx >= f.n ? PH_ROOTEND : PH_ROOTNEXT;
             break;
@@ -835,7 +856,10 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
             lost_queen = lost_rook | (guarded & rooks(cur));
         } else if (list) {
             Maps m = threat_maps(cur, us ^ 1);
-            f.thr_pawn = m.pawn; f.thr_minor = m.minor; f.thr_rook = m.rook; f.thr_all = m.all;
+            f.thr_all = m.all;
+            Threats t;
+            t.pawn = m.pawn; t.minor = m.minor; t.rook = m.rook; t.pad = 0;
+            L->T[fp] = t;
             if (f.pick == PK_MAIN) known = m.all;
         }
         int n = gen(cur, caps, known, buf);
@@ -898,8 +922,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
             f.k0 = L->kill[ply][0]; f.k1 = L->kill[ply][1];
             f.best = -INF;
             f.best_move = 0;
-            f.futility = f.check ? 2147483647 : f.se + 78 * f.depth / 2;
-            f.futile = !f.check && f.beta - f.alpha <= 1 && f.depth <= 8 && f.futility <= f.alpha;
+            f.futile = !f.check && f.beta - f.alpha <= 1 && f.depth <= 8 && futility_of(f) <= f.alpha;
         }
         phase = PH_NEXT;
     } while (0);
@@ -920,14 +943,15 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
             if (!special) {
                 f.pending = 0;
                 phase = PH_NEXT;
-                if (f.best <= -(MATE - 1000) || f.idx < lmp_limit(f.depth)) f.best = imax(f.best, f.futility);
+                if (f.best <= -(MATE - 1000) || f.idx < lmp_limit(f.depth)) f.best = imax(f.best, futility_of(f));
                 break;
             }
         }
         int count = f.pending, np = 0, nq = 0;
         int row = main && g.cont_bits ? cont_row(cur, f.prev) : -1;
         u64 own = side_of(cur, us);
-        u64 threatened = own & (((knights(cur) | bishops(cur)) & f.thr_pawn) | (rooks(cur) & f.thr_minor) | (queens(cur) & f.thr_rook));
+        const Threats t = L->T[fp];
+        u64 threatened = own & (((knights(cur) | bishops(cur)) & t.pawn) | (rooks(cur) & t.minor) | (queens(cur) & t.rook));
         for (int i = 0; i < count; i++) buf[i] = a[i].mv;
         for (int i = 0; i < count; i++) {
             u32 m = buf[i];
@@ -937,7 +961,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
             int score = h + ch - 100 + (k0 ? 30000 : ctr ? 20000 : k1 ? 10000 : 0);
             if (special == 6) score += 10;
             else if (special >= 1 && special <= 4) score += piece_value(special);
-            u64 lesser = kind == KNIGHT || kind == BISHOP ? f.thr_pawn : kind == ROOK ? f.thr_minor : kind == QUEEN ? f.thr_rook : 0;
+            u64 lesser = kind == KNIGHT || kind == BISHOP ? t.pawn : kind == ROOK ? t.minor : kind == QUEEN ? t.rook : 0;
             int esc = ((threatened >> from) & ~(lesser >> to) & 1) ? 8085 : 0;
             if (refutation || h > 0 || ch > 0) { a[np].sc = score + esc; a[np++].mv = (u16)m; }
             else { int at = nu - 1 - nq++; a[at].sc = imax(score, h) + esc; a[at].mv = (u16)m; }
@@ -951,7 +975,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
         phase = PH_NEXT;
             CheckInfo ci = check_info(cur);
             if (!gives_check(cur, ci, mv)) {
-                f.best = imax(f.best, f.futility);
+                f.best = imax(f.best, futility_of(f));
                 if (f.futile) {  // of the quiets left, only refutations and checks can still matter
                     f.futile = 0;
                     for (int list = 0; list < 2; list++) {
@@ -984,8 +1008,8 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
     }
     if ((WHAT & W_RARE) && phase == PH_ROOTORDER && !L->rq) {  // the root's evaluation must have arrived
         if (!f.check) {
-            if (!f.passed) f.raw = RG_EVAL_OF(0);
-            L->se[0] = refine(f.tt, corr_apply(g, w, f, cur.stm, scale_eval(f.raw, cur.hm)), 0);
+            if (!f.passed) f.raw = (short)RG_EVAL_OF(0);
+            L->se[0] = refine(f.tt, corr_apply(g, w, L->C[0], cur.stm, scale_eval(f.raw, cur.hm)), 0);
         }
         Maps mp = threat_maps(cur, cur.stm ^ 1);
         u64 own = side_of(cur, cur.stm);
