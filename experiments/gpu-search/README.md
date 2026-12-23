@@ -1,7 +1,8 @@
 # gpu-search
 
 **Where it stands (23 December, evening):** Rustduck's whole search with its shipped net runs on a GTX 1080 Ti
-with the same moves, scores, depths and node counts as Rustduck itself. See "Rustduck's whole search on the
+with the same moves, scores, depths and node counts as Rustduck itself, at about 252,000 self-play games an hour
+of 1,000 nodes a move (0.84 of the desktop CPU's 12 threads, whose speed was not measured here). See "Rustduck's whole search on the
 card" at the end. The verdicts further up are about the earlier, simpler search and are kept as history.
 
 Experiment: can an alpha-beta search running on the Apple GPU, with thousands of
@@ -599,15 +600,26 @@ entries (143 KB of tables a game).
 | small, nothing kept | full | -126 (-139 to -113) | 1,024 |
 | tiny (1,024 entries, plain quiet history, corrections; 51 KB), kept | full | -9 (-19 to +2) | 1,500 |
 | the same without corrections (32 KB), kept | full | -30 (-40 to -20) | 1,500 |
+| small, 5,000 nodes, kept | full, 5,000 nodes | -10 (-19 to 0) | 1,200 |
 | small, 2,000 nodes | small, 1,000 nodes | +258 (+248 to +268) | 2,500 |
 | small, 500 nodes | small, 1,000 nodes | -269 (-279 to -258) | 2,500 |
 
-So the small tables lose nothing measurable, provided the state is kept, and 10% more speed is worth about 35
+So the small tables lose nothing measurable at 1,000 nodes and about 10 Elo at 5,000, provided the state is kept,
+and 10% more speed is worth about 35
 Elo at this node count (from the last row).
 
 Blunders per 100 moves (0.2 or more of expected score lost), 100 self-play games each, judged by the card's full
-search at 50,000 nodes with a 1 MB table: small 2.46, full 2.17 at 1,000 nodes; small 3.02 at 500 nodes. With
-about 300 blunders a sample, the gap between small and full is within noise.
+search at 50,000 nodes with a 1 MB table:
+
+| nodes a move | small | full |
+|---|---|---|
+| 500 | 3.02 | - |
+| 1,000 | 2.46 (309 blunders) | 2.17 (279) |
+| 5,000 | 0.93 (142) | 0.69 (100) |
+
+At 1,000 nodes the gap is within noise. At 5,000 it is about 2.7 standard errors if blunders are independent
+(those of one game are not quite), so the small tables may blunder more often there; 300 games a side are in
+`cuda/next.sh` to settle it.
 
 ### Speed
 
@@ -622,9 +634,18 @@ about 300 blunders a sample, the gap between small and full is within noise.
 | all steps in one fixed order, options known to the compiler | 24,000 | 9.75 |
 | the same | 32,000 | 9.97 |
 | the same, tiny tables | 48,000 | 10.3 |
+| the same, small tables, **5,000 nodes** a move, 25 s | 32,000 | 9.56 |
 
-Against about 11 M nodes/s for the desktop's 12 threads (a figure from elsewhere, not measured here) that is
-0.9. What did not help: register caps of 48 to 96 (2.9 to 6.8 M), real function calls (7.0), a kernel per group
+**Whole games:** those runs are short and start from openings. Over 8 minutes with 32,000 games going, through
+middlegames and endings (`rds9`, 1,000 nodes), the card did **9.28 M nodes/s, 9,277 moves a second**. The 512
+complete games of this player averaged 132.7 plies, which gives **about 252,000 games an hour**. That is worked out:
+the run itself finished 20,610 games, a low count because all of them started together. At 5,000 nodes the short-run
+speed and 148.9 plies a game give 46,000 an hour; if long games cost the same 7% there, about 43,000.
+
+Against about 11 M nodes/s for the desktop's 12 threads (a figure from elsewhere, not measured here, and not
+known for whole games) that is 0.84 over whole games. What did not help: register caps (with the
+switch, 48 to 96 registers: 2.9 to 6.8 M; with the ordered pass, 128 and 176: 8.4 and 9.0), real function calls,
+letting the rarer steps gather over several rounds (10.0, no change), a kernel per group
 of steps (0 to -10%, measured on branch gpu-search-speed), skipping the net where the parent's value is far
 outside the window, capped captures, a cheaper exchange test, no singular extensions or ProbCut (all within 1%).
 
@@ -632,9 +653,19 @@ outside the window, capped captures, a cheaper exchange test, no singular extens
 memory, which cost OpenBench games on time there. `cuda/rds.sh` caps builds at 6 GB and 240 s; the groups in
 `lane_step` keep the compiler at about 0.2 GB.
 
+Time is now split about evenly: 45% in the step kernel, 52% in the net (`--profile 1`, 32,000 lanes, one run).
+The ordered pass uses 255 registers, the most a card allows, so at most 8 warps fit in a processor at once.
+
 How well a warp works together now, counted on the CPU (200 searches of 1,000 nodes, one pass a launch): 1.42
 passes a node; 58% of passes end at a wanted evaluation, 23% at a node that returned at once (table hit, draw).
 The common steps have 20 to 23 of 32 lanes active, move generation 6, quiet scoring 1.3.
+
+### Next
+
+`cuda/next.sh` is ready for the next free card time (nothing starts it by itself; how to start and stop it is in its
+header). It checks exactness, then firms up whole-game speed, small and tiny tables at 5,000 nodes on new
+openings, and the blunder rates on 300 games a player.
+
 
 
 ## Speed work on the card (branch gpu-search-speed)
@@ -680,10 +711,31 @@ Cycle counts read inside the kernel, switch version (c48afd6), 24,000 lanes, bud
   its exchange and check tests 15%, scoring quiets 6%, the rest bookkeeping and loads.
 - Capping registers at 96 brings 16 warps in, but the spilled values make each about 3 times slower.
 
-### Design: a warp per game
+### A warp per game: tried on its heaviest step, slower, dropped
 
-One game's state is held once a warp, the hot part in shared memory; serial steps run in one thread, and generation,
-exchange values, scoring and picking are spread over 32. Fewer registers let more warps wait at the same time.
-Today's ordered pass costs about 2,400 cycles a node on each processor (calculated from 9.75 M nodes/s and 52 ns a node
-for the net). Unchanged steps with 16 resident warps would cost 1,540; with the parallel steps the estimate is 500 to
-950, so 2 to 4 times on the search and 1.4 to 1.6 times overall, after which the net is the larger half.
+The idea: one game a warp, serial steps in one thread, generation, exchange values, scoring and picking spread over 32.
+It was estimated at 2 to 4 times on the search, from the counts above. Those come from the switch version, where the
+threads of a warp hardly helped each other; in the ordered pass they do. Tests, 24,000 games:
+
+- `cuda/warpgen.cu`: threats, legal moves in order and exchange values of the captures by 32 threads for one
+  position, against a thread a position; identical lists on 48,000 positions. Captures 0.42 ms against 0.079, all
+  moves 0.69 against 0.36 (blocks of 64 threads).
+- A bookkeeping kernel of 71 registers: one game a warp 0.35 ms a launch, 32 games a warp 0.37.
+- The ordered pass: one game a warp 4.7 ms a launch, 32 games 1.1.
+
+### Splitting the ordered pass, and the transposed frame
+
+The pass needs 255 registers, so 8 warps fit a processor. Cut into kernels with fewer (24,000 lanes, M nodes/s): one
+9.7, two 9.0, three 8.3, four 7.6, seven 5.6; with caps of 128 registers two give 8.1 and three 7.3. Each further load and
+store of the open frame cost about 7%, more than the extra warps bring.
+
+So the frame, its position and four counters (192 bytes) are now kept transposed over the 32 lanes of a warp
+(`RG_HOT`): neighbouring threads read neighbouring bytes. 9.58 / 9.53 M nodes/s before, 9.93 / 9.91 after (25 s runs in turn, 149-150 W).
+With it two kernels give 10.0, no better than one. Identical: the CPU's results on all card reference sets but
+`rsfull` (not run), and 17,047 of 17,047 searches of 128 whole games.
+
+### What is left
+
+The net is about half of the time and near its floor in rows; a narrower net is the larger lever (see the
+widths above). In the search, what remains is each lane's own loads: table probe, frames pushed and popped, lists.
+Not tried: leaving out the accumulator's write where a cutoff is expected (at most 2 to 3%, calculated).

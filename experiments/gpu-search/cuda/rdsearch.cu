@@ -375,7 +375,7 @@ int main(int argc, char** argv) {
     std::string net_path, ref_path, starts_path, games_path;
     int games = 0;
     bool profile = false;
-    int every_gen = 1, every_list = 1, every_root = 1;
+    int every_gen = 1, every_list = 1, every_root = 1, skip = 0;
     Player a_side, b_side;  // --a "tt=9 keep=7 ...", --b for a match
     Cfg& g = a_side.g;
     bool match = false;
@@ -399,6 +399,7 @@ int main(int argc, char** argv) {
         else if (a == "--dump") games_path = v; else if (a == "--games") games = std::stoi(v);
         else if (a == "--lanes") lanes = std::stoi(v); else if (a == "--nodes") nodes = std::stoul(v);
         else if (a == "--budget") budget = std::stoi(v); else if (a == "--rounds") rounds = std::stoi(v);
+        else if (a == "--skip") skip = std::stoi(v);  // a match starts at this opening of the file
         else if (a == "--gen") every_gen = std::stoi(v); else if (a == "--list") every_list = std::stoi(v);
         else if (a == "--root") every_root = std::stoi(v);
         else if (a == "--profile") profile = std::stoi(v);
@@ -450,7 +451,7 @@ int main(int argc, char** argv) {
         other.keep = b_side.keep;
         dev.budget = other.budget = budget; dev.rounds = other.rounds = rounds;
         printf("A: %s nodes=%u | B: %s nodes=%u\n", a_side.text.c_str(), g.node_limit, b_side.text.c_str(), h.node_limit);
-        return play_match(dev, other, starts_path, games);
+        return play_match(dev, other, starts_path, games, skip);
     }
     dev.budget = budget; dev.rounds = rounds; dev.profile = profile;
     dev.every_gen = every_gen; dev.every_list = every_list; dev.every_root = every_root;
