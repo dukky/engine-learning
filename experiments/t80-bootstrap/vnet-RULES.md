@@ -87,3 +87,14 @@ learning; it does not pay for a search 15 to 21% slower by this rule.
 
 Of the policy nets one plays: 1,000 games at 16,000 simulations, then 1,200 at 10+0.1 if it scores at least +10 Elo.
 
+Run 2 is done: **0.02971**, only 0.5% below own-B-long's 0.029855; it needed 0.02941. No games. own-B-long itself had 1.5% less loss than own-B and scored +6 [-5, +17]
+in games (question 27): at this shape more data and longer training no longer pay, and a small gain in held-out loss is no promise of a gain in games.
+
+Further runs, rules written at 13:00 UTC, before their start:
+
+5. **own-B-r25, own-B-r00**: own-B-data with the result weighing 0.25 or 0 instead of 0.5 in the second stage (Lc0's Q for the rest). Their loss is measured on another
+   target, so it cannot choose: a net plays 1,000 games at 16,000 simulations against own-B unless its loss on the usual target is more than 5% above v1's; +10 Elo or
+   more goes on to a timed match.
+6. **policy-2048-long**: 400,000 steps on old and new data (about 65 minutes). To games if its loss is at least 2% below the best 1024-wide net's.
+7. **policy-18-xl**: 720,000 steps at 1024 on old and new data, the same time: says whether width or time is the better use, and is the control for run 6.
+
