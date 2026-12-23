@@ -12,7 +12,7 @@ import json, os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 NETS = "experiments/t80-bootstrap/nets/"
 anchors = json.load(open(HERE + "/../../../t80-bootstrap/anchors-tc.json"))["anchors"]
-env = f"MCTS_VNET=$GITHUB_WORKSPACE/{NETS}v1.mcn MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25"
+env = f"MCTS_VNET=$GITHUB_WORKSPACE/{NETS}own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25"
 # the table of tests/options.rs says which options need the one-thread search; their value that is no change:
 refused = set(re.findall(r'\("(MCTS_\w+)", [^\n]*, Refused\)', open(HERE + "/../../tests/options.rs").read()))
 off = {"MCTS_ROOTPUCT": "1", "MCTS_PUCT": "1"}
