@@ -51,7 +51,11 @@ __global__ void step_k(LaneMem* all, const Pos* items, const GameKeys* games, Se
     if (L->rq.type != 0) list[atomicAdd(&ctr[2], 1u)] = gid;
 }
 
-__global__ void prepare_k(u32* ctr) { ctr[3] = ctr[2]; ctr[2] = 0; }
+__global__ void prepare_k(u32* ctr) {
+    if (blockIdx.x * blockDim.x + threadIdx.x) return;  // one thread: any other would read the cleared count
+    ctr[3] = ctr[2];
+    ctr[2] = 0;
+}
 
 #if NETW > 0
 __global__ void eval_k(LaneMem* all, const u32* ctr, const short* W, short* acc, const u32* list) {

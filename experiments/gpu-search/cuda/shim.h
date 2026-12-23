@@ -10,8 +10,9 @@
 struct Dim3 { unsigned x = 0, y = 0, z = 0; };
 static Dim3 blockIdx, threadIdx, blockDim;
 static inline unsigned atomicAdd(unsigned* p, unsigned v) { unsigned old = *p; *p += v; return old; }
+// As on the card, the thread count is rounded up to whole blocks of 256, so a kernel must bound itself.
 #define LAUNCH(kernel, threads, ...)                                                  \
-    for (unsigned t_ = 0; t_ < (unsigned)(threads); ++t_) {                           \
+    for (unsigned t_ = 0; t_ < ((unsigned)(threads) + 255) / 256 * 256; ++t_) {       \
         blockDim.x = 256; blockIdx.x = t_ / 256; threadIdx.x = t_ % 256;              \
         kernel(__VA_ARGS__);                                                          \
     }
