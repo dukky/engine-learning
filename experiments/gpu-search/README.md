@@ -628,3 +628,53 @@ outside the window, capped captures, a cheaper exchange test, no singular extens
 memory, which cost OpenBench games on time there. `cuda/rds.sh` caps builds at 6 GB and 240 s; the groups in
 `lane_step` keep the compiler at about 0.2 GB.
 
+## Speed work on the card (branch gpu-search-speed)
+
+GTX 1080 Ti held at 150 W, 23 December. nvprof's kernel times work under WSL; its hardware counters do not, so
+bytes and thread use below are counted on the CPU stand-in or calculated.
+
+**First profile**, prototype search with the shipped net, 8,192 / 12,288 lanes: 2.50 / 2.73 M nodes/s at 148 / 147 W.
+Net evaluation 41 / 44% of kernel time, search step 41 / 37%, accumulator updates 18 / 18%, everything else under 1%.
+Counted: 100 of the 1,536 inputs of the first head layer are not zero, but all 49 KB of its weights were read;
+13% of the step's threads worked at a time; about 21% of lane rounds were idle, waiting for the slowest game.
+
+**What helped** (prototype search, same results on 256 positions, plain and final)
+
+| change | lanes | M nodes/s |
+|---|---|---|
+| start | 8,192 | 2.50 |
+| `cuda/net_fast.h`: one net kernel that reads only the weights of non-zero inputs, adds rows two values at a time, finds accumulators by content | 8,192 | 5.08 |
+| at most 6 search steps a launch, blocks of 64 threads | 8,192 | 6.90 |
+| more lanes (36 KB of accumulators a lane, not 307) | 24,000 | 7.85 |
+
+**The net kernel alone**, replayed on real requests without its writes: 19 M evaluations/s at 149 W and 1,470 MHz, so
+it is held back by power. Without the row additions 36 M, without the head weights 25 M, without either 48 M. About 7
+rows are added an evaluation, close to the least a move needs.
+
+**Net width**, whole program with the exact search (switch version), 28,000 lanes, budget 10, a net cut down for
+timing only: 1,536 wide 8.2, 1,024 wide 10.0, 512 wide 11.1 M nodes/s.
+
+**What did not help the exact search**: a kernel per group of steps over compact lists (0 to -10%); two halves of the
+lanes with overlapping kernels and no waits for the host (-2%); requests sorted by king block (-1%); a second short
+step for lanes without a request (-2 to -4%); caching all loads in level 1, `-dlcm=ca` (-6%); 8-bit head and output
+weights with 4 + 4 accumulator slots (-4%, although +3% in the prototype); step blocks of 32 or 128 threads (same).
+
+### Where the search step's time goes
+
+Cycle counts read inside the kernel, switch version (c48afd6), 24,000 lanes, budget 10:
+
+- About 7 warps are resident on a processor, as each needs 190 registers. A warp takes 610,000 cycles a launch, and
+  still 375,000 with the card nearly to itself: it mostly waits for its own results and loads.
+- With one game a warp, 31 of 32 threads idle, a launch over all games takes 3.1 times as long, not 32 times. A
+  warp then takes 50,000 cycles a launch, 43,000 alone.
+- One game a warp costs 24,600 cycles a node (all games) or 20,000 (alone): move generation 19%, playing a move with
+  its exchange and check tests 15%, scoring quiets 6%, the rest bookkeeping and loads.
+- Capping registers at 96 brings 16 warps in, but the spilled values make each about 3 times slower.
+
+### Design: a warp per game
+
+One game's state is held once a warp, the hot part in shared memory; serial steps run in one thread, and generation,
+exchange values, scoring and picking are spread over 32. Fewer registers let more warps wait at the same time.
+Today's ordered pass costs about 2,400 cycles a node on each processor (calculated from 9.75 M nodes/s and 52 ns a node
+for the net). Unchanged steps with 16 resident warps would cost 1,540; with the parallel steps the estimate is 500 to
+950, so 2 to 4 times on the search and 1.4 to 1.6 times overall, after which the net is the larger half.
