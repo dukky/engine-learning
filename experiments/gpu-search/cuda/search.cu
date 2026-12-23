@@ -33,22 +33,27 @@
 #include "../positions.h"
 #include "../selfplay.h"
 
-struct StepParams { u32 lanes, slice, total, node_limit, max_depth, reset, feat; };
+// Searches are handed out through a ring: the host writes search number i to items[i % ring] and games[i % ring]
+// and raises `total`; a free lane takes the next number, and leaves the result in the done ring.
+struct StepParams { u32 lanes, slice, total, node_limit, max_depth, reset, feat, ring; };
+struct Done { u32 item; SearchResult res; };
+// ctr: 0 searches taken, 1 finished, 2 requests being collected, 3 requests to serve, 4 requests served so far
 
-__global__ void step_k(LaneMem* all, const Pos* items, const GameKeys* games, SearchResult* out, u32* ctr,
+
+__global__ void step_k(LaneMem* all, const Pos* items, const GameKeys* games, Done* done, u32* ctr,
                        StepParams prm, const short* W, short* acc, u32* list,
                        TTEntry* games_tt, KeepState* keep) {
     u32 gid = blockIdx.x * blockDim.x + threadIdx.x;
     if (gid >= prm.lanes) return;
     LaneMem* L = all + gid;
     if (prm.reset) { L->state = 0; L->rq.type = 0; }
-    if (L->state == 2) return;
     if (L->state == 0) {
-        u32 i = atomicAdd(&ctr[0], 1u);
-        if (i >= prm.total) { L->state = 2; return; }
+        if (*(volatile u32*)&ctr[0] >= prm.total) return;
+        const u32 number = atomicAdd(&ctr[0], 1u), i = number % prm.ring;
+        if (number >= prm.total) return;  // prepare_k takes the overshoot back
         Pos root = items[i];
         u32 feat = prm.feat;
-        L->ttslot = games[i].slot & ~SLOT_FRESH;
+        L->ttslot = prm.feat & F_KEEP ? games[i].slot & ~SLOT_FRESH : gid;
         if (prm.feat & F_KEEP) feat = keep_load(L, keep + L->ttslot, games[i].slot, feat);
         search_init(L, root, prm.node_limit, (int)prm.max_depth, feat, W, acc + (size_t)gid * NET_ACC_STRIDE,
                     games + i);
@@ -61,18 +66,20 @@ __global__ void step_k(LaneMem* all, const Pos* items, const GameKeys* games, Se
         return;
 #endif
     }
-    if (search_step(L, prm.slice, W, acc, gid, 0u, true, (prm.feat & F_KEEP) ? games_tt : nullptr)) {
-        out[L->item] = L->res;
+    if (search_step(L, prm.slice, W, acc, gid, 0u, true, games_tt)) {
         if (prm.feat & F_KEEP) keep_store(L, keep + L->ttslot, prm.feat);
-        atomicAdd(&ctr[1], 1u);
+        Done d = {(u32)L->item, L->res};
+        done[atomicAdd(&ctr[1], 1u) % prm.ring] = d;
         L->state = 0;
     }
     if (L->rq.type != 0) list[atomicAdd(&ctr[2], 1u)] = gid;
 }
 
-__global__ void prepare_k(u32* ctr) {
+__global__ void prepare_k(u32* ctr, u32 total) {
     if (blockIdx.x * blockDim.x + threadIdx.x) return;  // one thread: any other would read the cleared count
+    if (ctr[0] > total) ctr[0] = total;
     ctr[3] = ctr[2];
+    ctr[4] += ctr[2];
     ctr[2] = 0;
 }
 
@@ -240,12 +247,12 @@ static void gpu_sync() {
 }
 #endif
 
-// The device buffers and the search of one batch of positions.
-struct Batch {
+// The device buffers, and searches handed to the card while others still run.
+struct Card {
     LaneMem* lanes;
     Pos* items;
     GameKeys* games;
-    SearchResult* out;
+    Done* done;
     u32* ctr;
     short* w;
     short* acc;
@@ -253,22 +260,34 @@ struct Batch {
     TTEntry* tt;
     KeepState* keep;
     int max_lanes, rounds;
-    u32 nodes, features;
+    StepParams prm;
+    u32 seen = 0;  // results read by the host
 #ifdef FAST_NET
     nf::Net net;
     nf::Head* heads;
 #elif defined(RD_NET)
     rn::Net net;
 #endif
+#ifndef GPU_EMU
+    cudaStream_t copies;          // moves data while kernels run
+    static const int AHEAD = 2;   // chunks of rounds queued on the card
+    cudaEvent_t ready[AHEAD];
+    u32* snap;                    // the counters after each queued chunk
+#endif
+    u32 first = 0, queued = 0;    // chunks waited for, chunks launched
 
-    Batch(int capacity, int want_lanes, int rounds, u32 nodes, u32 features, const std::vector<short>& weights)
-        : max_lanes(std::min(want_lanes, capacity)), rounds(rounds), nodes(nodes), features(features) {
+    // capacity: games kept at once
+    Card(int capacity, int want_lanes, int rounds, u32 nodes, u32 features, const std::vector<short>& weights)
+        : max_lanes(std::min(want_lanes, capacity)), rounds(rounds) {
         bool kept = features & F_KEEP;
+        const u32 ring = 2 * (u32)capacity;
+        // without a net a lane never stops for a request, so it may run further in one launch
+        prm = {(u32)max_lanes, NETW ? 8u : 64u, 0, nodes, 40, 1, features, ring};
         lanes = (LaneMem*)gpu_alloc((size_t)max_lanes * sizeof(LaneMem));
-        items = (Pos*)gpu_alloc((size_t)capacity * sizeof(Pos));
-        games = (GameKeys*)gpu_alloc((size_t)capacity * sizeof(GameKeys));
-        out = (SearchResult*)gpu_alloc((size_t)capacity * sizeof(SearchResult));
-        ctr = (u32*)gpu_alloc(4 * sizeof(u32));
+        items = (Pos*)gpu_alloc((size_t)ring * sizeof(Pos));
+        games = (GameKeys*)gpu_alloc((size_t)ring * sizeof(GameKeys));
+        done = (Done*)gpu_alloc((size_t)ring * sizeof(Done));
+        ctr = (u32*)gpu_alloc(8 * sizeof(u32));
         w = (short*)gpu_alloc(weights.size() * 2);
 #ifdef FAST_NET
         acc = (short*)gpu_alloc((size_t)max_lanes * NF_STRIDE * 16);
@@ -278,45 +297,80 @@ struct Batch {
         acc = (short*)gpu_alloc((size_t)max_lanes * NET_ACC_STRIDE * 2);
 #endif
         list = (u32*)gpu_alloc((size_t)max_lanes * 4);
-        tt = (TTEntry*)gpu_alloc(kept ? (size_t)capacity * TT_SIZE * sizeof(TTEntry) : 16);
+        tt = (TTEntry*)gpu_alloc((size_t)capacity * TT_SIZE * sizeof(TTEntry));  // a game's, or a lane's without F_KEEP
         keep = (KeepState*)gpu_alloc(kept ? (size_t)capacity * sizeof(KeepState) : 16);
         gpu_up(w, weights.data(), weights.size() * 2);
+#ifndef GPU_EMU
+        cudaStreamCreate(&copies);
+        for (auto& e : ready) cudaEventCreateWithFlags(&e, cudaEventBlockingSync | cudaEventDisableTiming);
+        cudaHostAlloc((void**)&snap, AHEAD * 8 * sizeof(u32), cudaHostAllocDefault);
+#endif
     }
 
-    void run(const std::vector<Pos>& pos, const std::vector<GameKeys>& history, std::vector<SearchResult>& results) {
-        u32 n = (u32)pos.size(), done = 0;
-        int live = std::min(max_lanes, (int)n);
-        u32 zero[4] = {0, 0, 0, 0};
-        gpu_up(ctr, zero, sizeof zero);
-        gpu_up(items, pos.data(), n * sizeof(Pos));
-        gpu_up(games, history.data(), n * sizeof(GameKeys));
-        // without a net a lane never stops for a request, so it may run further in one launch
-        StepParams prm = {(u32)live, NETW ? 8u : 64u, n, nodes, 40, 1, features};
-        while (done < n) {
-            for (int r = 0; r < rounds; ++r, prm.reset = 0) {
-#ifdef GPU_EMU
-                LAUNCH(step_k, live, lanes, items, games, out, ctr, prm, w, acc, list, tt, keep);
-#else
-                step_k<<<(live + STEP_BLOCK - 1) / STEP_BLOCK, STEP_BLOCK>>>(lanes, items, games, out, ctr, prm, w, acc, list, tt, keep);
-#endif
-                LAUNCH(prepare_k, 1, ctr);
-#if NETW > 0
-#ifdef FAST_NET
-                net_k<<<(live + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(lanes, ctr, net, (int4*)acc, heads, list);
-#elif defined(RD_NET)
-                LAUNCH(update_k, live * 32, lanes, ctr, net, acc, list);
-                LAUNCH(eval_k, live * 32, lanes, ctr, net, acc, list);
-#else
-                LAUNCH(eval_k, live * 32, lanes, ctr, w, acc, list);
-#endif
-#endif
-            }
-            gpu_sync();
-            gpu_down(&done, ctr + 1, 4);
+    // Adds searches; entries of the ring are free again once their result has been read.
+    void submit(const std::vector<Pos>& pos, const std::vector<GameKeys>& history) {
+        for (size_t at = 0; at < pos.size();) {
+            const u32 i = prm.total % prm.ring;
+            const size_t n = std::min(pos.size() - at, (size_t)(prm.ring - i));
+            up(items + i, pos.data() + at, n * sizeof(Pos));
+            up(games + i, history.data() + at, n * sizeof(GameKeys));
+            at += n;
+            prm.total += (u32)n;
         }
-        results.resize(n);
-        gpu_down(results.data(), out, n * sizeof(SearchResult));
     }
+    void chunk() {
+        for (int r = 0; r < rounds; ++r, prm.reset = 0) {
+#ifdef GPU_EMU
+            LAUNCH(step_k, max_lanes, lanes, items, games, done, ctr, prm, w, acc, list, tt, keep);
+#else
+            step_k<<<(max_lanes + STEP_BLOCK - 1) / STEP_BLOCK, STEP_BLOCK>>>(lanes, items, games, done, ctr, prm, w, acc, list, tt, keep);
+#endif
+            LAUNCH(prepare_k, 1, ctr, prm.total);
+#ifdef FAST_NET
+            net_k<<<(max_lanes + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(lanes, ctr, net, (int4*)acc, heads, list);
+#elif defined(RD_NET)
+            LAUNCH(update_k, max_lanes * 32, lanes, ctr, net, acc, list);
+            LAUNCH(eval_k, max_lanes * 32, lanes, ctr, net, acc, list);
+#elif NETW > 0
+            LAUNCH(eval_k, max_lanes * 32, lanes, ctr, w, acc, list);
+#endif
+        }
+#ifndef GPU_EMU
+        cudaMemcpyAsync(snap + queued % AHEAD * 8, ctr, 8 * sizeof(u32), cudaMemcpyDeviceToHost, 0);
+        cudaEventRecord(ready[queued % AHEAD]);
+#endif
+        queued++;
+    }
+    // Keeps the card supplied with work, waits for the oldest chunk and returns the searches it finished.
+    void results(std::vector<Done>& out) {
+#ifdef GPU_EMU
+        chunk();
+        const u32* now = ctr;
+#else
+        while (queued - first < (u32)AHEAD) chunk();
+        cudaError_t e = cudaEventSynchronize(ready[first % AHEAD]);
+        if (e != cudaSuccess) { fprintf(stderr, "CUDA: %s\n", cudaGetErrorString(e)); exit(1); }
+        const u32* now = snap + first % AHEAD * 8;
+#endif
+        first++;
+        served = now[4];
+        out.resize(now[1] - seen);
+        for (size_t at = 0; at < out.size();) {
+            const u32 i = seen % prm.ring;
+            const size_t n = std::min(out.size() - at, (size_t)(prm.ring - i));
+            down(out.data() + at, done + i, n * sizeof(Done));
+            at += n;
+            seen += (u32)n;
+        }
+    }
+    u32 served = 0;
+#ifdef GPU_EMU
+    void up(void* d, const void* s, size_t n) { gpu_up(d, s, n); }
+    void down(void* d, const void* s, size_t n) { gpu_down(d, s, n); }
+#else
+    void up(void* d, const void* s, size_t n) { cudaMemcpyAsync(d, s, n, cudaMemcpyHostToDevice, copies); cudaStreamSynchronize(copies); }
+    void down(void* d, const void* s, size_t n) { cudaMemcpyAsync(d, s, n, cudaMemcpyDeviceToHost, copies); cudaStreamSynchronize(copies); }
+#endif
 };
 
 static double seconds_since(std::chrono::steady_clock::time_point t) {
@@ -324,7 +378,7 @@ static double seconds_since(std::chrono::steady_clock::time_point t) {
 }
 
 int main(int argc, char** argv) {
-    int n = 512, nodes = 1000, lanes = 4096, rounds = 8, max_plies = 300;
+    int n = 512, nodes = 1000, lanes = 4096, rounds = 16, max_plies = 300;
     u32 features = 0;
     bool show = false, adjudicate = true;
     double seconds = 0;
@@ -382,20 +436,26 @@ int main(int argc, char** argv) {
         starts = read_starts(starts_path.c_str());
         if (starts.empty()) { fprintf(stderr, "no positions in %s\n", starts_path.c_str()); return 1; }
     } else starts = make_positions(n);
-    Batch batch(n, lanes, rounds, (u32)nodes, features, weights);
+    Card card(n, lanes, rounds, (u32)nodes, features, weights);
 #ifdef RD_NET
-    batch.net = device;
+    card.net = device;
 #endif
-    std::vector<SearchResult> results;
+    std::vector<Done> finished_now;
     auto begin = std::chrono::steady_clock::now();
     if (starts_path.empty()) {  // independent positions
         std::vector<GameKeys> history(n, GameKeys{});
         for (int i = 0; i < n; ++i) history[i].slot = (u32)i | SLOT_FRESH;
-        batch.run(starts, history, results);
+        card.submit(starts, history);
+        std::vector<SearchResult> results(n);
+        for (size_t have = 0; have < (size_t)n;) {
+            card.results(finished_now);
+            for (const Done& d : finished_now) results[d.item] = d.res;  // the ring has not wrapped: number = position
+            have += finished_now.size();
+        }
         double took = seconds_since(begin);
         unsigned long long total = 0;
         for (const auto& r : results) total += r.nodes;
-        printf("cuda w=%d lanes=%d: %llu nodes %.3fs %.3f Mnodes/s\n", NETW, batch.max_lanes, total, took,
+        printf("cuda w=%d lanes=%d: %llu nodes %.3fs %.3f Mnodes/s\n", NETW, card.max_lanes, total, took,
                total / took / 1e6);
         if (show)
             for (int i = 0; i < n; ++i) {
@@ -408,46 +468,64 @@ int main(int argc, char** argv) {
             }
         return 0;
     }
-    // games: one ply of every unfinished game per batch; with --seconds a finished game's slot takes a new one
+    // games: a finished search is played and its game's next one submitted while the other lanes go on;
+    // with --seconds a finished game's slot takes a new one. n above lanes keeps a few searches waiting.
     std::vector<Game> games;
     size_t next = 0;
+    std::vector<Pos> positions;
+    std::vector<GameKeys> histories;
+    std::vector<u32> game_of(card.prm.ring, 0);
+    std::vector<char> busy(card.prm.ring, 0);
+    std::vector<u32> waiting;  // games whose next search still needs a free ring entry
+    unsigned long long total = 0, plies = 0, finished = 0, running = 0;
+    auto enter = [&](u32 g) {
+        games[g].prepare(max_plies);
+        if (games[g].outcome != Playing && seconds) {
+            ++finished;
+            games[g] = Game(starts[next++ % starts.size()]);
+            games[g].adjudicate = adjudicate;
+            games[g].prepare(max_plies);
+        }
+        if (games[g].outcome == Playing) waiting.push_back(g);
+    };
     for (; next < (size_t)n; ++next) {
         games.emplace_back(starts[next % starts.size()]);
         games.back().adjudicate = adjudicate;
     }
-    std::vector<size_t> active;
-    std::vector<Pos> positions;
-    std::vector<GameKeys> histories;
-    unsigned long long total = 0, plies = 0, finished = 0;
+    for (u32 g = 0; g < (u32)n; ++g) enter(g);
     while (!seconds || seconds_since(begin) < seconds) {
-        active.clear();
         positions.clear();
         histories.clear();
-        for (size_t i = 0; i < games.size(); ++i) {
-            games[i].prepare(max_plies);
-            if (games[i].outcome != Playing && seconds) {
-                ++finished;
-                games[i] = Game(starts[next++ % starts.size()]);
-                games[i].adjudicate = adjudicate;
-                games[i].prepare(max_plies);
-            }
-            if (games[i].outcome != Playing) continue;
-            active.push_back(i);
-            positions.push_back(games[i].pos);
-            histories.push_back(games[i].past());
-            histories.back().slot = (u32)i | (games[i].trace.empty() ? SLOT_FRESH : 0);
+        size_t used = 0;
+        for (; used < waiting.size(); ++used) {
+            const u32 g = waiting[used], entry = (card.prm.total + (u32)used) % card.prm.ring;
+            if (busy[entry]) break;
+            busy[entry] = 1;
+            game_of[entry] = g;
+            positions.push_back(games[g].pos);
+            histories.push_back(games[g].past());
+            histories.back().slot = g | (games[g].trace.empty() ? SLOT_FRESH : 0);
         }
-        if (active.empty()) break;
-        batch.run(positions, histories, results);
-        for (size_t i = 0; i < active.size(); ++i) {
-            games[active[i]].play(results[i]);
-            total += results[i].nodes;
+        waiting.erase(waiting.begin(), waiting.begin() + used);
+        running += used;
+        if (used) card.submit(positions, histories);
+        if (!running) break;
+        card.results(finished_now);
+        for (const Done& d : finished_now) {
+            const u32 g = game_of[d.item];
+            busy[d.item] = 0;
+            games[g].play(d.res);
+            total += d.res.nodes;
+            enter(g);
         }
-        plies += active.size();
+        plies += finished_now.size();
+        running -= finished_now.size();
     }
     double took = seconds_since(begin);
     printf("RESULT w=%d features=%u games=%d lanes=%d seconds=%.1f plies=%llu nodes=%llu mnps=%.3f plies_s=%.1f\n",
-           NETW, features, n, batch.max_lanes, took, plies, total, total / took / 1e6, plies / took);
+           NETW, features, n, card.max_lanes, took, plies, total, total / took / 1e6, plies / took);
+    printf("lanes asking for the net: %.1f%% a round, %.3f evaluations a node\n",
+           100.0 * card.served / ((double)card.first * rounds * card.max_lanes), (double)card.served / total);
     if (!dump_path.empty()) write_games(dump_path.c_str(), games);
     if (!check_path.empty()) {
         size_t same = same_as_file(check_path.c_str(), games);

@@ -196,7 +196,11 @@ struct LaneMem {
     short corr[2 * CORR_SIZE];
     short cont[CONT_SIZE];
     u32 ttslot;
+#ifdef GPU_CUDA
+    TTEntry tt[1];  // on an NVIDIA card every table is in the array of tables
+#else
     TTEntry tt[TT_SIZE];
+#endif
     NetReq rq;  // split mode: the request this lane is waiting on
 };
 
