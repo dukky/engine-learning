@@ -5,6 +5,13 @@
 #include <utility>
 #include <vector>
 
+// The larger functions, kept as calls on a card when RG_CALLS is set (smaller code, fewer registers).
+#if defined(__CUDACC__) && defined(RG_CALLS)
+#define RG_BIG __host__ __device__ __noinline__
+#else
+#define RG_BIG INL
+#endif
+
 namespace rg {
 constexpr int VAL[7] = {100, 320, 330, 500, 900, 20000, 0};
 INL int piece_value(int k) {
@@ -84,7 +91,7 @@ INL u64 between(int a, int b) {
 }
 
 // Whether `sq` is attacked by side `by` when the board's occupied squares are `occ` and by's pieces `mine`.
-INL bool attacked_by(const BPos& p, int sq, int by, u64 mine, u64 occ) {
+RG_BIG bool attacked_by(const BPos& p, int sq, int by, u64 mine, u64 occ) {
     u64 s = BIT(sq);
     if ((pawn_att(s, by ^ 1) & pawns(p) & mine) | (knight_att(s) & knights(p) & mine) | (king_att(s) & kings(p) & mine)) return true;
     u64 d = diag_sliders(p) & mine, o = ortho_sliders(p) & mine;
@@ -117,7 +124,7 @@ INL bool ep_capturable(const BPos& p, int to, int cap) {
     return false;
 }
 INL int rights_lost(int sq) { return sq == 0 ? 2 : sq == 4 ? 3 : sq == 7 ? 1 : sq == 56 ? 8 : sq == 60 ? 12 : sq == 63 ? 4 : 0; }
-INL void make(const BPos& src, u32 m, BPos& d) {
+RG_BIG void make(const BPos& src, u32 m, BPos& d) {
     int us = src.stm, from = mfrom(m), to = mto(m), kind = mkind(m);
     int pc = kind_at(src, from), cap = kind == 5 ? PAWN : kind_at(src, to);
     int cap_sq = kind == 5 ? (us == 0 ? to - 8 : to + 8) : to;
@@ -157,7 +164,7 @@ INL void make_null(const BPos& src, BPos& d) {
 
 // ---- threat maps ----
 struct Maps { u64 pawn, minor, rook, all; };
-INL Maps threat_maps(const BPos& p, int by) {
+RG_BIG Maps threat_maps(const BPos& p, int by) {
     Maps m;
     u64 mine = side_of(p, by), occ = occ_of(p), b;
     m.pawn = pawn_att(pawns(p) & mine, by);
@@ -186,7 +193,7 @@ INL void put_promos(u16* out, int& n, u64 t, int delta) {
 INL u64 up(u64 b, int us, int white, int black) { return us == 0 ? b << white : b >> black; }
 
 // enemy_att: every square the opponent attacks if known (used only when not in check), else 0.
-INL int gen(const BPos& p, bool caps, u64 enemy_att, u16* out) {
+RG_BIG int gen(const BPos& p, bool caps, u64 enemy_att, u16* out) {
     int n = 0, us = p.stm, e = us ^ 1;
     u64 occ = occ_of(p), them = side_of(p, e), own = occ & ~them, empty = ~occ;
     int k = king_of(p, us);
@@ -348,7 +355,7 @@ INL void swap_next(const BPos& p, Swap& s, u64 mine) {
     s.occ &= ~least_valuable(p, mine, s.t, s.value);
     s.attackers |= (bishop_att(s.t, s.occ) & s.diag) | (rook_att(s.t, s.occ) & s.ortho);
 }
-INL int see(const BPos& p, u32 m) {
+RG_BIG int see(const BPos& p, u32 m) {
     if (mkind(m) == 6) return 0;
     Swap s;
     swap_start(p, m, s);
@@ -372,7 +379,7 @@ INL int see(const BPos& p, u32 m) {
     }
     return gain[0];
 }
-INL bool see_ge(const BPos& p, u32 m, int thr) {
+RG_BIG bool see_ge(const BPos& p, u32 m, int thr) {
     if (mkind(m) == 6) return 0 >= thr;
     Swap s;
     swap_start(p, m, s);
@@ -401,7 +408,7 @@ INL bool see_ge(const BPos& p, u32 m, int thr) {
 
 // ---- does a legal move give check ----
 struct CheckInfo { u64 b_att, r_att, discoverers; int k; };
-INL CheckInfo check_info(const BPos& p) {
+RG_BIG CheckInfo check_info(const BPos& p) {
     CheckInfo c;
     int us = p.stm;
     u64 occ = occ_of(p), own = side_of(p, us);
@@ -415,7 +422,7 @@ INL CheckInfo check_info(const BPos& p) {
     }
     return c;
 }
-INL bool gives_check(const BPos& p, const CheckInfo& c, u32 m) {
+RG_BIG bool gives_check(const BPos& p, const CheckInfo& c, u32 m) {
     int us = p.stm, from = mfrom(m), to = mto(m), kind = mkind(m);
     u64 own = side_of(p, us), fb = BIT(from), tb = BIT(to), kb = BIT(c.k);
     int pc = kind_at(p, from);

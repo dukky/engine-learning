@@ -59,8 +59,9 @@ struct Ent { int sc; u16 mv, tried; };
 enum Mode : u8 { M_ROOT, M_NEG, M_QS };
 enum Pick : u8 { PK_QCAPS, PK_QEVADE, PK_PROBCUT, PK_MAIN };
 enum Resume : u8 { R_NULL, R_PCQ, R_PCN, R_SE, R_FIRST, R_RED, R_ZW, R_FULL, R_QS, RR_FIRST, RR_RED, RR_ZW, RR_FULL };
-enum Phase { PH_ENTER, PH_BODY, PH_EVALWAIT, PH_EVALED, PH_PROBCUT, PH_GEN, PH_NEXT, PH_MOVE, PH_REDUCE, PH_AFTER, PH_RETURN,
-             PH_RET, PH_ROOT, PH_ROOTEVAL, PH_ROOTNEXT, PH_ROOTAFTER, PH_ROOTEND, PH_COUNT };
+enum Phase { PH_ENTER, PH_BODY, PH_EVALWAIT, PH_EVALED, PH_PROBCUT, PH_NEXT, PH_MOVE, PH_REDUCE, PH_AFTER, PH_RETURN,
+             PH_RET, PH_ROOT, PH_ROOTEVAL, PH_ROOTNEXT, PH_ROOTAFTER, PH_ROOTEND,
+             PH_GEN, PH_SCORE, PH_COUNT };  // the last two are heavy: the lanes of a warp wait for each other before them
 enum StageG : u8 { SG_TT, SG_GOOD, SG_PRIORITY, SG_QUIET, SG_BAD };
 
 struct alignas(16) Frame {
@@ -83,7 +84,7 @@ struct Result { u32 move; int score; u32 nodes; int depth; };
 struct alignas(16) Lane {
     BPos P[RG_PLY + 2];
     Frame F[RG_FRAMES];
-    Ent A[RG_ARENA];
+    alignas(16) Ent A[RG_ARENA];
     u64 akey[RG_SLOTS];  // the position each accumulator (and its evaluation) belongs to
     int aval[RG_SLOTS];
     int se[RG_PLY + 2];
@@ -123,7 +124,7 @@ INL u64 tt_probe(const Cfg& g, const Slot* tt, u64 key) {
     }
     return 0;
 }
-INL void tt_store(const Cfg& g, Slot* tt, int age, u64 key, int depth, int score, bool has_eval, int raw, int bound, u32 best, bool pv) {
+RG_BIG void tt_store(const Cfg& g, Slot* tt, int age, u64 key, int depth, int score, bool has_eval, int raw, int bound, u32 best, bool pv) {
     Slot* b = tt + ((key & ((1ull << g.tt_bits) - 1)) << 2);
     int victim = 0, value = 2147483647;
     u64 old = 0;
@@ -176,7 +177,7 @@ INL u32 cap_at(const Cfg& g, const BPos& p, u32 m) {
     return g.o_cap + (u32)(((p.stm * 6 + imax(kind_at(p, mfrom(m)), 0)) * 64 + mto(m)) * 6 + victim);
 }
 INL u64 corr_hash(u64 b, u64 mul) { return (b ^ (b >> 29)) * mul; }
-INL void corr_index(const Cfg& g, const BPos& p, u32 prev, Frame& f) {
+RG_BIG void corr_index(const Cfg& g, const BPos& p, u32 prev, Frame& f) {
     u64 w = side_of(p, 0), b = p.blk;
     u64 wp = corr_hash(pawns(p) & w, 0x04ABCDAB2DBC1C77ull), bp = corr_hash(pawns(p) & b, 0x1854234621EBEA3Bull);
     u64 wmin = corr_hash(knights(p) & w, 0x21709310D5842321ull) ^ corr_hash(bishops(p) & w, 0xEB4995A65D3437A3ull);
@@ -258,15 +259,18 @@ INL int two_knights(const BPos& p, int ply, u16* buf) {
 
 // ---- move lists ----
 // The first of the highest scores is taken and the last entry fills the gap (dir: which way the list grows).
-INL u32 take_best(Ent* a, int dir, int n) {
-    int best = 0, bs = a[0].sc;
-    for (int i = 1; i < n; i++) {
-        int s = a[dir * i].sc;
-        if (s > bs) { bs = s; best = i; }
+struct alignas(16) Ent2 { int s0; u32 m0; int s1; u32 m1; };  // two entries in one load
+RG_BIG u32 take_best(Ent* arena, int first, int dir, int n) {
+    const int last = first + dir * (n - 1), lo = dir > 0 ? first : last, hi = dir > 0 ? last : first;
+    int best = lo, bs = NO_EVAL;
+    u32 m = 0;
+    for (int i = lo & ~1; i <= hi; i += 2) {
+        const Ent2 e = *(const Ent2*)(arena + i);
+        if (i >= lo && (dir > 0 ? e.s0 > bs : e.s0 >= bs)) { bs = e.s0; best = i; m = e.m0; }
+        if (i < hi && (dir > 0 ? e.s1 > bs : e.s1 >= bs)) { bs = e.s1; best = i + 1; m = e.m1; }
     }
-    u32 m = a[dir * best].mv;
-    if (best != n - 1) { a[dir * best].sc = a[dir * (n - 1)].sc; a[dir * best].mv = a[dir * (n - 1)].mv; }
-    return m;
+    if (best != last) { arena[best].sc = arena[last].sc; arena[best].mv = arena[last].mv; }
+    return m & 0xffff;
 }
 INL int lmp_limit(int d) { return d == 1 ? 6 : d == 2 ? 9 : d == 3 ? 13 : 2147483647; }
 
@@ -308,7 +312,7 @@ INL void lane_start(Lane* L, const BPos& root, const u64* keys, int nkeys, int c
 struct RefHead { u32 nodes; int depth, tt, cont, corr, counter, capture, threat, singular, probcut, n, pad; };
 struct Ref { BPos root; Result want; };
 
-// Runs a search on, for at most `budget` transitions. Returns 1 when it is finished (L->res), 0 otherwise;
+// Runs a search on, for at most `budget` light transitions. Returns 1 when it is finished (L->res), 0 otherwise;
 // L->rq is 1 when the evaluation of L->P[L->rq_ply] is wanted (into slot rq_ply % RG_SLOTS).
 INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
     int fp = L->fp, phase = L->phase, ret = L->ret;
@@ -320,7 +324,9 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
     if (L->akey[(at) & (RG_SLOTS - 1)] == L->P[at].key) phase = then;                      \
     else { L->rq = 1; L->rq_ply = (at); phase = next; budget = 0; }
 #define RG_EVAL_OF(at) L->aval[(at) & (RG_SLOTS - 1)]
-    while (budget-- > 0) {
+    while (budget > 0) {
+      while (budget > 0 && phase < PH_GEN) {
+        budget--;
         Frame& f = L->F[fp];
         const int ply = f.ply;
         switch (phase) {
@@ -460,81 +466,6 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
                 !(f.tt && e_depth(f.tt) >= depth - 3 && from_tt(e_score(f.tt), ply) < beta + 223))
                 f.pick = PK_PROBCUT;
             phase = PH_GEN;
-        }
-            // fall through
-        case PH_GEN: {
-            bool caps = f.pick == PK_QCAPS || f.pick == PK_PROBCUT;
-            const int us = cur.stm;
-            u64 known = 0, lost_minor = 0, lost_rook = 0, lost_queen = 0;
-            u64 them = side_of(cur, us ^ 1);
-            if (caps) {
-                u64 guarded = pawn_att(pawns(cur) & them, us ^ 1) & them;
-                lost_minor = guarded & pawns(cur);
-                lost_rook = guarded & (pawns(cur) | knights(cur) | bishops(cur));
-                lost_queen = lost_rook | (guarded & rooks(cur));
-            } else {
-                Maps m = threat_maps(cur, us ^ 1);
-                f.thr_pawn = m.pawn; f.thr_minor = m.minor; f.thr_rook = m.rook; f.thr_all = m.all;
-                if (f.pick == PK_MAIN) known = m.all;
-            }
-            int n = gen(cur, caps, known, buf);
-            if (!n) {
-                if (f.pick == PK_PROBCUT) { f.pick = PK_MAIN; break; }  // again, for all moves
-                phase = PH_RETURN;
-                if (f.check) ret = -MATE + ply;
-                else if (f.pick == PK_MAIN) ret = 0;
-                else {
-                    u64 own = side_of(cur, us);
-                    ret = !(own & ~(pawns(cur) | kings(cur))) && !gen(cur, false, 0, buf) ? 0 : f.best;
-                }
-                break;
-            }
-            int base = f.base;
-            f.n = (short)n;
-            if (base + n > RG_ARENA) { L->overflow = 2; finished = true; budget = 0; break; }
-            if (base + n > L->max_arena) L->max_arena = base + n;
-            Ent* a = L->A + base;
-            u64 tac_to = them;
-            int nu = 0;
-            bool found = false;
-            for (int i = 0; i < n; i++) {  // quiets to the front of the block, in order; tacticals stay in buf
-                u32 m = buf[i];
-                if (m == f.tt_move) { found = true; buf[i] = 0; continue; }
-                int kind = mkind(m);
-                if (!(((tac_to >> mto(m)) & 1) || kind == 4 || kind == 5)) { a[nu++].mv = (u16)m; buf[i] = 0; }
-            }
-            Ent *good = a + nu, *bad = a + n - 1;
-            int ng = 0, nb = 0;
-            for (int i = 0; i < n; i++) {
-                u32 m = buf[i];
-                if (!m) continue;
-                int mover = kind_at(cur, mfrom(m)), to = mto(m);
-                if (caps) {
-                    u64 lost = mover == KNIGHT || mover == BISHOP ? lost_minor : mover == ROOK ? lost_rook : mover == QUEEN ? lost_queen : 0;
-                    if ((lost >> to) & 1) continue;
-                }
-                int s = see(cur, m);
-                if (caps && s < 0) continue;
-                int vk = mkind(m) == 5 ? PAWN : kind_at(cur, to);
-                int victim = vk >= 0 ? piece_value(vk) : 0, attacker = piece_value(mover);
-                int score = s >= 0 ? (victim * 16 + s) * 1024 - imin(attacker, 1023) : s * 16 + victim - attacker;
-                if (!caps && g.capture) score += w[cap_at(g, cur, m)] / 8;
-                if (s >= 0) { good[ng].sc = score; good[ng++].mv = (u16)m; }
-                else { bad[-nb].sc = score; bad[-nb++].mv = (u16)m; }
-            }
-            f.nu = f.pending = (u8)nu; f.ng = (u8)ng; f.nb = (u8)nb; f.np = f.nq = 0;
-            f.tt_pending = found;
-            f.idx = f.ntq = f.ntc = 0;
-            f.counter = f.k0 = f.k1 = 0;
-            if (f.pick == PK_MAIN) {
-                f.counter = f.prev && g.counter ? (u16)w[g.o_counter + (us << 12 | mfrom(f.prev) << 6 | mto(f.prev))] : 0;
-                f.k0 = L->kill[ply][0]; f.k1 = L->kill[ply][1];
-                f.best = -INF;
-                f.best_move = 0;
-                f.futility = f.check ? 2147483647 : f.se + 78 * f.depth / 2;
-                f.futile = !f.check && f.beta - f.alpha <= 1 && f.depth <= 8 && f.futility <= f.alpha;
-            }
-            phase = PH_NEXT;
             break;
         }
         case PH_NEXT: {
@@ -558,32 +489,12 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
             u32 mv = 0;
             int stage = SG_TT;
             if (f.tt_pending) { f.tt_pending = 0; mv = f.tt_move; }
-            else if (f.ng) { mv = take_best(a + nu, 1, f.ng); f.ng--; stage = SG_GOOD; }
+            else if (f.ng) { mv = take_best(L->A, f.base + nu, 1, f.ng); f.ng--; stage = SG_GOOD; }
             else {
-                if (f.pending) {  // score the quiets
-                    int count = f.pending, np = 0, nq = 0;
-                    int row = main && g.cont_bits ? cont_row(cur, f.prev) : -1;
-                    u64 own = side_of(cur, us);
-                    u64 threatened = own & (((knights(cur) | bishops(cur)) & f.thr_pawn) | (rooks(cur) & f.thr_minor) | (queens(cur) & f.thr_rook));
-                    for (int i = 0; i < count; i++) buf[i] = a[i].mv;
-                    for (int i = 0; i < count; i++) {
-                        u32 m = buf[i];
-                        int from = mfrom(m), to = mto(m), kind = kind_at(cur, from), special = mkind(m);
-                        int h = w[hist_at(g, us, threats, m)], ch = row < 0 ? 0 : w[cont_at(g, row, kind, to)];
-                        bool k0 = m == f.k0, k1 = m == f.k1, ctr = m == f.counter, refutation = k0 || k1 || ctr;
-                        int score = h + ch - 100 + (k0 ? 30000 : ctr ? 20000 : k1 ? 10000 : 0);
-                        if (special == 6) score += 10;
-                        else if (special >= 1 && special <= 4) score += piece_value(special);
-                        u64 lesser = kind == KNIGHT || kind == BISHOP ? f.thr_pawn : kind == ROOK ? f.thr_minor : kind == QUEEN ? f.thr_rook : 0;
-                        int esc = ((threatened >> from) & ~(lesser >> to) & 1) ? 8085 : 0;
-                        if (refutation || h > 0 || ch > 0) { a[np].sc = score + esc; a[np++].mv = (u16)m; }
-                        else { int at = nu - 1 - nq++; a[at].sc = imax(score, h) + esc; a[at].mv = (u16)m; }
-                    }
-                    f.pending = 0; f.np = (u8)np; f.nq = (u8)nq;
-                }
-                if (f.np) { mv = take_best(a, 1, f.np); f.np--; stage = SG_PRIORITY; }
-                else if (f.nq) { mv = take_best(a + nu - 1, -1, f.nq); f.nq--; stage = SG_QUIET; }
-                else if (f.nb) { mv = take_best(a + f.n - 1, -1, f.nb); f.nb--; stage = SG_BAD; }
+                if (f.pending) { phase = PH_SCORE; break; }
+                if (f.np) { mv = take_best(L->A, f.base, 1, f.np); f.np--; stage = SG_PRIORITY; }
+                else if (f.nq) { mv = take_best(L->A, f.base + nu - 1, -1, f.nq); f.nq--; stage = SG_QUIET; }
+                else if (f.nb) { mv = take_best(L->A, f.base + f.n - 1, -1, f.nb); f.nb--; stage = SG_BAD; }
             }
             f.cur = (u16)mv;
             f.stage = (u8)stage;
@@ -965,6 +876,115 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
             break;
         }
         }
+      }
+      if (budget > 0) {
+        Frame& f = L->F[fp];
+        const int ply = f.ply;
+        switch (phase) {
+        case PH_GEN: {
+            bool caps = f.pick == PK_QCAPS || f.pick == PK_PROBCUT;
+            const int us = cur.stm;
+            u64 known = 0, lost_minor = 0, lost_rook = 0, lost_queen = 0;
+            u64 them = side_of(cur, us ^ 1);
+            if (caps) {
+                u64 guarded = pawn_att(pawns(cur) & them, us ^ 1) & them;
+                lost_minor = guarded & pawns(cur);
+                lost_rook = guarded & (pawns(cur) | knights(cur) | bishops(cur));
+                lost_queen = lost_rook | (guarded & rooks(cur));
+            } else {
+                Maps m = threat_maps(cur, us ^ 1);
+                f.thr_pawn = m.pawn; f.thr_minor = m.minor; f.thr_rook = m.rook; f.thr_all = m.all;
+                if (f.pick == PK_MAIN) known = m.all;
+            }
+            int n = gen(cur, caps, known, buf);
+            if (!n) {
+                if (f.pick == PK_PROBCUT) { f.pick = PK_MAIN; break; }  // again, for all moves
+                phase = PH_RETURN;
+                if (f.check) ret = -MATE + ply;
+                else if (f.pick == PK_MAIN) ret = 0;
+                else {
+                    u64 own = side_of(cur, us);
+                    ret = !(own & ~(pawns(cur) | kings(cur))) && !gen(cur, false, 0, buf) ? 0 : f.best;
+                }
+                break;
+            }
+            int base = f.base;
+            f.n = (short)n;
+            if (base + n > RG_ARENA) { L->overflow = 2; finished = true; budget = 0; break; }
+            if (base + n > L->max_arena) L->max_arena = base + n;
+            Ent* a = L->A + base;
+            u64 tac_to = them;
+            int nu = 0;
+            bool found = false;
+            for (int i = 0; i < n; i++) {  // quiets to the front of the block, in order; tacticals stay in buf
+                u32 m = buf[i];
+                if (m == f.tt_move) { found = true; buf[i] = 0; continue; }
+                int kind = mkind(m);
+                if (!(((tac_to >> mto(m)) & 1) || kind == 4 || kind == 5)) { a[nu++].mv = (u16)m; buf[i] = 0; }
+            }
+            Ent *good = a + nu, *bad = a + n - 1;
+            int ng = 0, nb = 0;
+            for (int i = 0; i < n; i++) {
+                u32 m = buf[i];
+                if (!m) continue;
+                int mover = kind_at(cur, mfrom(m)), to = mto(m);
+                if (caps) {
+                    u64 lost = mover == KNIGHT || mover == BISHOP ? lost_minor : mover == ROOK ? lost_rook : mover == QUEEN ? lost_queen : 0;
+                    if ((lost >> to) & 1) continue;
+                }
+                int s = see(cur, m);
+                if (caps && s < 0) continue;
+                int vk = mkind(m) == 5 ? PAWN : kind_at(cur, to);
+                int victim = vk >= 0 ? piece_value(vk) : 0, attacker = piece_value(mover);
+                int score = s >= 0 ? (victim * 16 + s) * 1024 - imin(attacker, 1023) : s * 16 + victim - attacker;
+                if (!caps && g.capture) score += w[cap_at(g, cur, m)] / 8;
+                if (s >= 0) { good[ng].sc = score; good[ng++].mv = (u16)m; }
+                else { bad[-nb].sc = score; bad[-nb++].mv = (u16)m; }
+            }
+            f.nu = f.pending = (u8)nu; f.ng = (u8)ng; f.nb = (u8)nb; f.np = f.nq = 0;
+            f.tt_pending = found;
+            f.idx = f.ntq = f.ntc = 0;
+            f.counter = f.k0 = f.k1 = 0;
+            if (f.pick == PK_MAIN) {
+                f.counter = f.prev && g.counter ? (u16)w[g.o_counter + (us << 12 | mfrom(f.prev) << 6 | mto(f.prev))] : 0;
+                f.k0 = L->kill[ply][0]; f.k1 = L->kill[ply][1];
+                f.best = -INF;
+                f.best_move = 0;
+                f.futility = f.check ? 2147483647 : f.se + 78 * f.depth / 2;
+                f.futile = !f.check && f.beta - f.alpha <= 1 && f.depth <= 8 && f.futility <= f.alpha;
+            }
+            phase = PH_NEXT;
+            break;
+        }
+        case PH_SCORE: {
+            Ent* a = L->A + f.base;
+            const int nu = f.nu, us = cur.stm;
+            const bool main = f.pick == PK_MAIN;
+            u64 threats = g.threat ? f.thr_all : 0;
+            int count = f.pending, np = 0, nq = 0;
+            int row = main && g.cont_bits ? cont_row(cur, f.prev) : -1;
+            u64 own = side_of(cur, us);
+            u64 threatened = own & (((knights(cur) | bishops(cur)) & f.thr_pawn) | (rooks(cur) & f.thr_minor) | (queens(cur) & f.thr_rook));
+            for (int i = 0; i < count; i++) buf[i] = a[i].mv;
+            for (int i = 0; i < count; i++) {
+                u32 m = buf[i];
+                int from = mfrom(m), to = mto(m), kind = kind_at(cur, from), special = mkind(m);
+                int h = w[hist_at(g, us, threats, m)], ch = row < 0 ? 0 : w[cont_at(g, row, kind, to)];
+                bool k0 = m == f.k0, k1 = m == f.k1, ctr = m == f.counter, refutation = k0 || k1 || ctr;
+                int score = h + ch - 100 + (k0 ? 30000 : ctr ? 20000 : k1 ? 10000 : 0);
+                if (special == 6) score += 10;
+                else if (special >= 1 && special <= 4) score += piece_value(special);
+                u64 lesser = kind == KNIGHT || kind == BISHOP ? f.thr_pawn : kind == ROOK ? f.thr_minor : kind == QUEEN ? f.thr_rook : 0;
+                int esc = ((threatened >> from) & ~(lesser >> to) & 1) ? 8085 : 0;
+                if (refutation || h > 0 || ch > 0) { a[np].sc = score + esc; a[np++].mv = (u16)m; }
+                else { int at = nu - 1 - nq++; a[at].sc = imax(score, h) + esc; a[at].mv = (u16)m; }
+            }
+            f.pending = 0; f.np = (u8)np; f.nq = (u8)nq;
+            phase = PH_NEXT;
+            break;
+        }
+        }
+      }
     }
 #undef RG_WANT_EVAL
 #undef RG_EVAL_OF
