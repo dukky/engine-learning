@@ -34,6 +34,8 @@ shopt -s nullglob; rfp=("$RFP"/t80-2024-0[12456]-*.rfp); [ "${#rfp[@]}" -gt 0 ] 
 quiet=(); for f in "${rfp[@]}"; do quiet+=(--data "$f"); done
 n=$(($(wc -c < "$OWN/own32.bin") / 32))
 exec 9>"$LOCK"; flock 9
+OKLOSS=' val 0\.0[2-5][0-9]* \(quantized 0\.0[2-5]'
+[ -z "${RESULT:-}" ] || OKLOSS=' val 0\.0([1-5]|0[2-9])[0-9]* \(quantized 0\.0([1-5]|0[2-9])'  # Q is easier to predict than results
 stage() { # name of the stage, name of the net it starts from ("" = scratch), trainer arguments
   local net=$OUT/own-$name-$1.bin from=$2; local start=(); shift 2
   [ ! -e "$net.done" ] || { echo "$net is finished"; return; }
@@ -44,7 +46,7 @@ stage() { # name of the stage, name of the net it starts from ("" = scratch), tr
     --king-buckets kb16m-s4 --factorise --head pairwise --batch "${BATCH:-16384}" --threads 2 --lambda ${RESULT:-0.5} --half \
     --seed "${SEED:-1}" "$@" ${start[@]+"${start[@]}"} >> "${net%.bin}.log" 2>&1
   grep " val" "${net%.bin}.log" | tail -1
-  grep '^epoch' "${net%.bin}.log" | tail -1 | grep -qE ' val 0\.0[2-5][0-9]* \(quantized 0\.0[2-5]' || { echo "$net FAILED: loss out of range"; exit 1; }
+  grep '^epoch' "${net%.bin}.log" | tail -1 | grep -qE "$OKLOSS" || { echo "$net FAILED: loss out of range"; exit 1; }
   touch "$net.done"; rm -f "${net%.bin}".e[0-9]*.bin "${net%.bin}.ckpt"
 }
 M=${MILLION:-1000000}
