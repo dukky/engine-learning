@@ -1,5 +1,5 @@
 #!/bin/bash
-# GPU arms for the MCTS engine's own value net: own-arms.sh NAME   (A | A-direct | B | B-long | C). Nothing starts without a name.
+# GPU arms for the MCTS engine's own value net: own-arms.sh NAME   (A | A-direct | B | B-long | B-data | C). Nothing starts without a name.
 # Rules, fixed before the runs: ../vnet-RULES.md. Rerun the same command to resume: finished stages are skipped, an
 # interrupted one goes on from its last epoch (C starts again, it is short).
 #
@@ -10,6 +10,7 @@
 #   B         A at 512 a side.
 #   B-long    B with four times the first stage (8.0 G samples) and ONE pass of own32.bin instead of three: in A and in B the
 #             held-out loss was lowest after the first pass and rose with the second and third.
+#   B-data    B-long's first stage (its net, not trained again), then ONE pass of own32.bin and own32b.bin together (OWN2), streamed.
 #   C         DROPPED at step 1 (too slow in the search), kept for the record: v1's threat inputs seen from both sides, 512 a side, 32 outputs (train2.py, PyTorch), 100k steps x 4096.
 #
 # Environment: TRAINER (nnue-trainer-cuda of Rustduck with kb16m-s4 and H1 = 32; TRAINER_SHA its sha256), RFP (folder of the
@@ -23,7 +24,7 @@ if [ "$name" = C ]; then
   touch "$OUT/own-C.done"; exit 0
 fi
 : "${TRAINER:?}" "${TRAINER_SHA:?}" "${RFP:?}" "${OWN:?}"
-case "$name" in A|A-direct) H=1024;; B|B-long) H=512;; *) echo "unknown arm $name"; exit 1;; esac
+case "$name" in A|A-direct) H=1024;; B|B-long|B-data) H=512;; *) echo "unknown arm $name"; exit 1;; esac
 echo "$TRAINER_SHA  $TRAINER" | sha256sum -c --quiet
 free() { df -Pk "$1" | awk 'NR == 2 { print int($4 / 1048576) }'; }
 [ "$(free "$OUT")" -ge "${MIN_FREE_GB:-22}" ] || { echo "disk below the floor"; exit 1; }
@@ -46,7 +47,14 @@ stage() { # name of the stage, name of the net it starts from ("" = scratch), tr
   touch "$net.done"; rm -f "${net%.bin}".e[0-9]*.bin "${net%.bin}.ckpt"
 }
 M=${MILLION:-1000000}
-if [ "$name" = B-long ]; then
+if [ "$name" = B-data ]; then
+  : "${OWN2:?folder with both own32.bin and own32b.bin}"; [ -e "$OUT/own-B-long-quiet.bin.done" ] || { echo "own-B-long-quiet is missing"; exit 1; }
+  cp "$OUT/own-B-long-quiet.bin" "$OUT/own-B-data-quiet.bin"
+  both=$((n + $(wc -c < "$OWN2/own32b.bin") / 32)); mixed=(--data "$OWN2/own32.bin" --data "$OWN2/own32b.bin" --shuffle-buffer 16777216 --loader-threads 0)
+  stage tune quiet "${mixed[@]}" --epochs 1 --epoch-size "$both" --lr 2e-4 --lr-end 1e-6
+  stage grid tune "${mixed[@]}" --epochs 2 --epoch-size $((50 * M)) --lr 1e-5 --lr-end 1e-6 --ft-step 4
+  python3 "$here/pack8.py" "$OUT/own-$name-grid.bin" "$OUT/own-$name.bin" $H; exit 0
+elif [ "$name" = B-long ]; then
   stage quiet "" "${quiet[@]}" --epochs 8 --epoch-size $((1000 * M)) --stream-stride 4 --loader-threads 0 --lr 1e-3 --lr-end 1e-5
   stage tune quiet --data "$OWN/own32.bin" --epochs 1 --epoch-size "$n" --lr 2e-4 --lr-end 1e-6
 elif [ "$name" = A-direct ]; then

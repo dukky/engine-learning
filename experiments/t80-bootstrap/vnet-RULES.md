@@ -67,3 +67,17 @@ at least 1.5% below the better of own-B and own-B-long; then as question 27: 1,0
 Nothing is trained before the trainer report the coordinator asked for (about 13:00 UTC).
 
 The policy run (policy-18-long) is on hold until train2.py has been made faster; its rule stands.
+
+## Afternoon of 23 December: four runs, rules written before the start
+
+The policy trainer is six times as fast (branch policy-trainer-speed); nothing starts before its review is passed. All held-out losses on val200k.f.
+
+1. **policy-18-long** (360,000 steps on the old data): the rule above stands, at most 2.236. If it is not met, the reason is looked for first (a full-length
+   run of the new trainer has not been compared with the old one).
+2. **own-B-data**: the rule above, now in numbers: 0.02941 or less (1.5% below own-B-long's 0.029855).
+3. **policy-18-more** (360,000 steps on old and new data): plays instead of policy-18-long if its loss is lower; the same limit of 2.236.
+4. **policy-2048** (2048/256 on old and new data, as many steps as take the same time as run 3): costs 15 to 21% of the simulations, about 25 to 35 Elo, so it
+   goes to games only if its loss is at least 2% below the best of 1 and 3.
+
+Of the policy nets one plays: 1,000 games at 16,000 simulations, then 1,200 at 10+0.1 if it scores at least +10 Elo.
+
