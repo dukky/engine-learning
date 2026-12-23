@@ -433,53 +433,69 @@ worse than Rustduck at 1,000.
 
 `cuda/search.cu` compiles the same `chess.h`, `search.h` and `net.h` for an
 NVIDIA card: batched mode (a search kernel and a net kernel), per-game kept
-state, no SIMD-group operations. No card or `nvcc` was at hand, so **it has not
-been compiled by nvcc or timed**. What is checked: built as plain C++ with a
-stand-in that runs each "thread" in turn (`cuda/build.sh emu W`), it returns
-the CPU search's results on all 256 positions tried, with and without the
-features and with a 256 net (`cuda/check.sh`). To time it on a card:
+state, a self-play loop. Built with nvcc 12.8 for Pascal (`cuda/build.sh cuda
+W`). On a GTX 1080 Ti it returns the CPU's results (256 positions at widths
+256 and 1024, 128 whole games with no net). `cuda/build.sh emu W` runs the same
+source on a CPU, launches rounded up to 256 threads as a card rounds them.
 
-```sh
-cuda/build.sh cuda 256
-bin/search_cuda256 --net w256.bin --n 65536 --nodes 2000 --lanes 16384 --features 526335
-```
+Two faults found on the card, both fixed:
 
-526335 is the final set without `keep` (independent positions have nothing to
-keep). The net file comes from `train.sh`. The program searches positions only;
-it has no game loop yet.
+- A one-thread kernel is launched as 256 threads; the other 255 cleared the net
+  request count. The stand-in ran one thread and missed it.
+- **The net kernel was 10 to 20 times too slow**: one thread a request with
+  16-bit loads, so each warp touched 32 unrelated places and Pascal moved a
+  32-byte unit for every 2 bytes used
+  ([tuning guide](https://docs.nvidia.com/cuda/pascal-tuning-guide/index.html)).
+  Same reads, `cuda/memtest.cu`, M requests/s at width 256 / 1024: a thread a
+  request 2.15 / 0.53; a warp a request, 16-bit 8.94 / 2.75; a warp a request,
+  16-byte loads 21.8 / 10.95. The root accumulator is rebuilt the same way now.
 
-## Forecast for NVIDIA cards
+## Measured on a GTX 1080 Ti, and the earlier forecast
 
-An estimate from the M3 measurements and operation counts, not a measurement.
+150 W limit, final prototype search (`all,hist,keep,part`), 1,000 nodes, games
+running, M nodes/s (`cuda/card_run2.sh`, 30 s each, one run):
 
-Per node at width W: about 22W bytes of net data (read parent accumulator, 2 to
-3 weight rows a side, write child, output weights): 5.6 KB at 256, against
-roughly 0.5 KB of search state. Net arithmetic is about 6,000 integer
-operations. On the M3, with the final set, a node takes 138 ns in aggregate at
-256; without a net 79 ns, so the net's 59 ns moves 5.6 KB at 95 GB/s, the
-machine's nominal 100: memory bound.
+| width | 4,096 lanes | 8,192 | 16,384 | watts |
+|---|---|---|---|---|
+| 256 | 4.13 | 5.91 | 7.62 | 131 |
+| 1024 | 3.76 | 5.22 | not run | 136 |
 
-Assumptions: the non-net part speeds up 1.5 to 3x on a GTX 1080 Ti (about 3x
-the M3's FP32 rate, less for 64-bit bit operations in two halves and 32-bit
-multiplies) and 8 to 20x on an RTX 5090 (29x nominal, less for divergence and
-latency); memory delivers 50 to 80% of nominal (240 to 390 GB/s and 900 to
-1,400 GB/s); enough lanes fit (about 120 KB each at 256, plus 64 KB a game).
-Half-precision and int8 dot products are not used by this code.
+No net: plain 22.4, final 12.2 (first build). Speed still rises with lanes, and
+1,024 wide costs about 12% against 256 at equal lanes.
 
-| card | M nodes/s at width 256 |
-|---|---|
-| M3 GPU (measured) | 7.2 |
-| GTX 1080 Ti | 13 to 25 |
-| RTX 5090 | 60 to 125 |
+The forecast made before measuring said 13 to 25 M nodes/s at width 256. The
+card does 7.6 at 16,384 lanes and was still rising: **the forecast was too
+high**, by 1.7 times at least. An RTX 5090 is unmeasured; scaling the measured
+figure by memory bandwidth (3.7x) gives 28 M, by nominal compute (9x) 70 M,
+both rough.
 
-A desktop CPU with 12 threads does about 11 M Rustduck nodes/s. A node of ours
-is worth less than one of Rustduck's: with the same net the search needs about
-1.5 to 3 times the nodes (60 to 160 Elo at about 100 Elo per doubling), so the
-1080 Ti would be about 0.4 to 1.5 of the desktop CPU and the 5090 2 to 8 times
-it, **for games of Rustduck-net quality, if the GPU could run that net.** It
-cannot: at width 1,536 the net alone would hold a 1080 Ti to some 7 to 11 M
-nodes/s, and king buckets are not implemented. With today's 256 net the games
-are not of the same quality at any node count tried.
+Against a desktop CPU (12 threads, about 11 M Rustduck nodes/s, a figure not
+measured here): at 1,000 nodes a move the card's 7.6 M is about 0.7 of it in
+nodes, and a node of the prototype's is worth less than one of Rustduck's.
+
+### Memory
+
+Per lane: search state 99.5 KB (64 KB of it the table) plus the accumulator
+stack, 51 KB at width 256 or 205 KB at 1024. Per game, when state is kept
+between moves: 80 KB (table 64 KB, histories 14 KB, game keys). With twice as
+many games as lanes and 10 GB for the program: about 32,000 lanes at width 256
+and 21,000 at 1024; without kept state 66,000 and 33,000.
+
+### What Rustduck's shipped net would need
+
+1,536 wide, 16 mirrored king buckets times 4 material bands (64 input blocks),
+8-bit feature weights (76 MB, shared by all lanes), and a head of pairwise
+products into 32, 32 and 1 per output bucket. None of it is implemented here.
+
+- Accumulators are 6 KB a ply, 307 KB a lane at 48 plies: a lane becomes about
+  410 KB and 10 GB holds about 22,000 (fewer plies or lazy accumulators help).
+- A king move into another block, or a change of material band, needs a rebuild
+  of up to 30 rows of 1,536 bytes a side: a warp's job, as the root is now. A
+  cache of accumulators per block, as on a CPU, does not fit (about 400 KB a lane).
+- 8-bit rows halve the bytes per update against 16-bit at the same width;
+  Pascal has no 8-bit dot product, so the head's arithmetic is widened.
+- From the 256 and 1,024 figures, width itself should cost little; the lane
+  count it allows is what will.
 
 ## Final whole games, and the verdict
 

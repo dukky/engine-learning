@@ -17,6 +17,9 @@
 #include <vector>
 #include "../chess.h"
 #include "../search.h"
+#ifdef RD_NET  // Rustduck's shipped net as the evaluation (build with -DNETW=1536 -DREAL_NET -DRD_NET)
+#include "../port/rd_net.h"
+#endif
 #include "../positions.h"
 #include "../selfplay.h"
 
@@ -78,6 +81,99 @@ __device__ inline int warp_sum(int s, u32 lane) {
     return s;
 #endif
 }
+#ifdef RD_NET
+// The warp's sums of the linear output and the first head layer's 32 values, in lane 31.
+__device__ inline void warp_reduce(long long& lin, int32_t* z1, u32 lane) {
+#ifdef GPU_EMU
+    static long long total = 0;
+    static int32_t sums[rn::H1];
+    total += lin;
+    for (int k = 0; k < rn::H1; k++) sums[k] += z1[k];
+    if (lane != 31) return;
+    lin = total;
+    total = 0;
+    for (int k = 0; k < rn::H1; k++) z1[k] = sums[k], sums[k] = 0;
+#else
+    for (int off = 16; off; off >>= 1) {
+        lin += __shfl_xor_sync(0xffffffffu, lin, off);
+        for (int k = 0; k < rn::H1; k++) z1[k] += __shfl_xor_sync(0xffffffffu, z1[k], off);
+    }
+#endif
+}
+__device__ inline u32 rd_context(const Pos& p, int persp) {
+    u64 opp = p.col[persp ^ 1];
+    u32 faced = 3 * POPC((p.bb[KNIGHT] | p.bb[BISHOP]) & opp) + 5 * POPC(p.bb[ROOK] & opp) + 9 * POPC(p.bb[QUEEN] & opp);
+    return rn::context(persp, CTZ(p.bb[KING] & p.col[persp]), faced);
+}
+__device__ inline int rd_rows(const Pos& p, const Pos* without, u32 ctx, int persp, u32* out) {
+    int n = 0;
+    for (int c = 0; c < 2; c++)
+        for (int k = 0; k < 6; k++) {
+            u64 b = p.bb[k] & p.col[c];
+            if (without) b &= ~(without->bb[k] & without->col[c]);
+            for (; b; b &= b - 1) out[n++] = rn::feature(ctx, persp, c, k, CTZ(b));
+        }
+    return n;
+}
+// One warp per request, in two launches: update_k writes accumulators (rows from the positions the lane
+// holds: parent and child for a move, with a rebuild where the child's block differs; the root for a new
+// search), then eval_k reads them. The launch boundary orders the writes before the reads.
+__global__ void update_k(LaneMem* all, const u32* ctr, rn::Net net, short* acc, const u32* list) {
+    u32 g = blockIdx.x * blockDim.x + threadIdx.x;
+    u32 i = g / 32, lane = g % 32;
+    if (i >= ctr[3]) return;
+    LaneMem* L = all + list[i];
+    NetReq rq = L->rq;
+    if (rq.type == 2) return;
+    short* base = acc + (size_t)list[i] * NET_ACC_STRIDE;
+    const Pos* pos = rq.type == 4 ? &L->root : &L->cur;
+    const Pos* before = rq.type == 4 ? nullptr : &L->st[rq.ply];
+    short* parent = base + (rq.type == 4 ? 0 : rq.ply * 2 * NETW);
+    short* here = rq.type == 4 ? parent : parent + 2 * NETW;
+    for (int persp = 0; persp < 2; persp++) {
+        u32 ctx = rd_context(*pos, persp);
+        u32 add[34], sub[34];
+        int na, ns = 0;
+        const short* src = (const short*)net.ft_b;
+        if (before && rd_context(*before, persp) == ctx) {
+            src = parent + persp * NETW;
+            na = rd_rows(*pos, before, ctx, persp, add);
+            ns = rd_rows(*before, pos, ctx, persp, sub);
+        } else na = rd_rows(*pos, nullptr, ctx, persp, add);
+        for (int c = lane; c < rn::ACC_CHUNKS; c += 32) rn::acc_chunk(net, here + persp * NETW, src, add, na, sub, ns, c);
+    }
+}
+__global__ void eval_k(LaneMem* all, const u32* ctr, rn::Net net, short* acc, const u32* list) {
+    u32 g = blockIdx.x * blockDim.x + threadIdx.x;
+    u32 i = g / 32, lane = g % 32;
+    if (i >= ctr[3]) return;
+    LaneMem* L = all + list[i];
+    NetReq rq = L->rq;
+    if (rq.type == 1 || rq.type == 4) {
+        if (lane == 31) L->rq.type = 0;
+        return;
+    }
+    const Pos* pos = &L->cur;
+    short* here = acc + (size_t)list[i] * NET_ACC_STRIDE + (rq.ply + (rq.type == 3 ? 1 : 0)) * 2 * NETW;
+    u32 count = POPC(pos->col[0] | pos->col[1]);
+    int bucket = count < 2 ? 0 : (int)((count - 2) * rn::OUT / 32);
+    if (bucket > rn::OUT - 1) bucket = rn::OUT - 1;
+    long long lin = 0;
+    int32_t z1[rn::H1];
+    for (int k = 0; k < rn::H1; k++) z1[k] = 0;
+    int stm = pos->stm;
+    for (int c = lane; c < rn::EVAL_CHUNKS; c += 32) {
+        int p = c / (rn::H / 16), j = c % (rn::H / 16);
+        int64_t part = 0;
+        rn::eval_chunk(net, here + (stm ^ p) * NETW, bucket, p, j, &part, z1);
+        lin += part;
+    }
+    warp_reduce(lin, z1, lane);
+    if (lane != 31) return;
+    L->evalres = rn::finish(net, bucket, lin, z1);
+    L->rq.type = 0;
+}
+#else
 // One warp per request.
 __global__ void eval_k(LaneMem* all, const u32* ctr, const short* W, short* acc, const u32* list) {
     u32 g = blockIdx.x * blockDim.x + threadIdx.x;
@@ -100,6 +196,7 @@ __global__ void eval_k(LaneMem* all, const u32* ctr, const short* W, short* acc,
     if (rq.type != 1) L->evalres = net_term(s, (int)rq.stm, W);
     L->rq.type = 0;
 }
+#endif  // RD_NET
 #endif
 
 #ifndef GPU_EMU
@@ -131,6 +228,9 @@ struct Batch {
     KeepState* keep;
     int max_lanes, rounds;
     u32 nodes, features;
+#ifdef RD_NET
+    rn::Net net;
+#endif
 
     Batch(int capacity, int want_lanes, int rounds, u32 nodes, u32 features, const std::vector<short>& weights)
         : max_lanes(std::min(want_lanes, capacity)), rounds(rounds), nodes(nodes), features(features) {
@@ -162,7 +262,12 @@ struct Batch {
                 LAUNCH(step_k, live, lanes, items, games, out, ctr, prm, w, acc, list, tt, keep);
                 LAUNCH(prepare_k, 1, ctr);
 #if NETW > 0
+                #ifdef RD_NET
+                LAUNCH(update_k, live * 32, lanes, ctr, net, acc, list);
+                LAUNCH(eval_k, live * 32, lanes, ctr, net, acc, list);
+#else
                 LAUNCH(eval_k, live * 32, lanes, ctr, w, acc, list);
+#endif
 #endif
             }
             gpu_sync();
@@ -205,7 +310,20 @@ int main(int argc, char** argv) {
         }
     }
     std::vector<short> weights(8, 0);
-#if NETW > 0
+#ifdef RD_NET
+    rn::HostNet host(net.c_str());
+    auto upload = [](const void* data, size_t bytes) {
+        void* d = gpu_alloc(bytes);
+        gpu_up(d, data, bytes);
+        return d;
+    };
+    rn::Net device = host.net;
+    device.ft = (const int8_t*)upload(host.net.ft, (size_t)rn::BLOCKS * 768 * rn::H);
+    device.ft_b = (const int16_t*)upload(host.net.ft_b, rn::H * 2);
+    device.out_w = (const int16_t*)upload(host.net.out_w, (size_t)rn::OUT * 2 * rn::H * 2);
+    device.w1 = (const int8_t*)upload(host.net.w1, (size_t)rn::OUT * rn::H1 * rn::H);
+    device.tail = (const float*)upload(host.net.tail, (size_t)rn::OUT * rn::TAIL * 4);
+#elif NETW > 0
     weights.assign(NET_WSIZE, 0);
     FILE* f = fopen(net.c_str(), "rb");
     if (!f || fread(weights.data(), 2, weights.size(), f) != weights.size()) {
@@ -220,6 +338,9 @@ int main(int argc, char** argv) {
         if (starts.empty()) { fprintf(stderr, "no positions in %s\n", starts_path.c_str()); return 1; }
     } else starts = make_positions(n);
     Batch batch(n, lanes, rounds, (u32)nodes, features, weights);
+#ifdef RD_NET
+    batch.net = device;
+#endif
     std::vector<SearchResult> results;
     auto begin = std::chrono::steady_clock::now();
     if (starts_path.empty()) {  // independent positions

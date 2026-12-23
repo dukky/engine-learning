@@ -3,9 +3,10 @@
 set -e
 cd "$(dirname "$0")/.."; mkdir -p bin
 w=${2:-256}; real=""; [ "$w" != 0 ] && real=-DREAL_NET
+extra=""; [ "$w" = rd ] && { w=1536; real=-DREAL_NET; extra="-DRD_NET"; }
 case $1 in
-  cuda) ${NVCC:-nvcc} -std=c++17 -O3 -DNETW=$w $real cuda/search.cu -o bin/search_cuda$w ;;
-  emu) ${CXX:-c++} -std=c++17 -O3 -DNETW=$w $real -DGPU_EMU -x c++ cuda/search.cu -o bin/search_emu$w ;;
+  cuda) ${NVCC:-nvcc} -std=c++17 -O3 -DNETW=$w $real $extra --fmad=false cuda/search.cu -o bin/search_cuda$2 ;;
+  emu) ${CXX:-c++} -std=c++17 -O3 -DNETW=$w $real $extra -DGPU_EMU -ffp-contract=off -x c++ cuda/search.cu -o bin/search_emu$2 ;;
   memtest) ${NVCC:-nvcc} -std=c++17 -O3 -DNETW=$w $real cuda/memtest.cu -o bin/memtest$w ;;
   *) echo "usage: $0 cuda|emu WIDTH" >&2; exit 2 ;;
 esac

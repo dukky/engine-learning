@@ -60,7 +60,7 @@ struct Prim {
 // ---- constants (search.rs, tunables.rs, SearchParams defaults) ----
 constexpr int MATE = 30000, INF = 1000000, MAX_PLY = 128, NO_EVAL = INT32_MIN;
 constexpr int TB_WIN_BOUND = MATE - 1000;
-constexpr int HISTORY_MAX = 16384, CORR_SIZE = 1 << 14, CORR_EVAL_BOUND = MATE - 2 * MAX_PLY - 1;
+constexpr int HISTORY_MAX = 16384, RD_CORR_SIZE = 1 << 14, CORR_EVAL_BOUND = MATE - 2 * MAX_PLY - 1;
 constexpr int RFP_MAX_DEPTH = 7, PROBCUT_REDUCTION = 3, LMR_ONE = 1024;
 constexpr int futility_margin_d1 = 78, rfp_d1 = 43, rfp_d2 = 82, rfp_d3 = 257, rfp_deep_step = 91;
 constexpr int null_base = 4, null_div = 4, escape_bonus = 8085, lmp_d1 = 6, lmp_d2 = 9, lmp_d3 = 13;
@@ -98,9 +98,8 @@ struct TT {
     size_t mask = 0;
     int age = 0;
     std::vector<uint32_t> used;  // buckets written since the last clear
-    explicit TT(int mb) {
-        size_t n = (size_t)mb * 1024 * 1024 / 64;
-        while (n & (n - 1)) n &= n - 1;
+    explicit TT(int bits) {
+        size_t n = (size_t)1 << bits;  // 16 MB is 18 bits
         slots.assign(n * 4, {0, 0});
         mask = n - 1;
     }
@@ -167,7 +166,7 @@ struct Tables {
     Move counter[2][64][64];
     int16_t cont[768][6][64];
     int16_t capture[2][6][64][6];
-    int16_t corr[2][4][CORR_SIZE];
+    int16_t corr[2][4][RD_CORR_SIZE];
     int16_t corr_cont[2][768];
 };
 
@@ -213,8 +212,18 @@ struct Picker {
     Move killers[2] = {0, 0}, counter = 0, prev = 0;
 };
 
+// Reductions of Rustduck's state, for measuring what each is worth. The defaults are the engine's.
+struct Options {
+    int tt_bits = 18;    // buckets of four 16-byte entries
+    int cont_bits = -1;  // continuation history: -1 full (768x6x64), 0 none, else hashed into 2^bits
+    int corr_bits = 14;  // correction tables: 2^bits entries each, 0 none
+    bool counter = true, capture = true, threat = true, singular = true, probcut = true;
+};
+
 struct Search {
     Prim& api;
+    Options opt;
+    std::vector<int16_t> small_cont;
     State st;
     TT tt;
     Tables* t;
@@ -229,7 +238,8 @@ struct Search {
     std::vector<u64> rep;
     bool trace = false;
 
-    explicit Search(Prim& api) : api(api), tt(16), t((Tables*)calloc(1, sizeof(Tables))) {
+    explicit Search(Prim& api, const Options& o = {}) : api(api), opt(o), tt(o.tt_bits), t((Tables*)calloc(1, sizeof(Tables))) {
+        small_cont.assign(o.cont_bits > 0 ? (size_t)1 << o.cont_bits : 1, 0);
         for (int d = 0; d < 64; ++d)
             for (int m = 0; m < 64; ++m) {
                 lmr_table[d][m] = 0;
@@ -289,12 +299,13 @@ struct Search {
         u64 keys[4] = {h[0][0] ^ h[1][0], wminor ^ wmajor ^ h[0][5], bminor ^ bmajor ^ h[1][5],
                        wminor ^ bminor ^ h[0][5] ^ h[1][5]};
         c.stm = st.stm;
-        for (int k = 0; k < 4; ++k) c.slot[k] = (int)(keys[k] >> 50);
+        for (int k = 0; k < 4; ++k) c.slot[k] = opt.corr_bits ? (int)(keys[k] >> (64 - opt.corr_bits)) : 0;
         if (prev && st.squares[mto(prev)]) c.cont = piece_on(mto(prev)) * 64 + mto(prev);
         return c;
     }
     int corr_apply(const CorrIdx& c, int raw) const {
         static const int weights[4] = {59, 50, 50, 47};
+        if (!opt.corr_bits) return std::clamp(raw, -CORR_EVAL_BOUND, CORR_EVAL_BOUND);
         int sum = 0;
         for (int k = 0; k < 4; ++k) sum += weights[k] * t->corr[c.stm][k][c.slot[k]];
         if (c.cont >= 0) sum += 42 * t->corr_cont[c.stm][c.cont];
@@ -339,14 +350,19 @@ struct Search {
         if (!prev || !st.squares[mto(prev)]) return -1;
         return piece_on(mto(prev)) * 64 + mto(prev);
     }
+    int16_t& cont_ref(int row, int kind, int to) {
+        if (opt.cont_bits < 0) return t->cont[row][kind][to];
+        uint32_t i = (uint32_t)(row * 384 + kind * 64 + to) * 0x9E3779B1u >> (32 - opt.cont_bits);
+        return small_cont[i];
+    }
     int mover_kind(Move m) const { return std::max(kind_on(mfrom(m)), 0); }
-    int cont_score(Move prev, Move m) const {
+    int cont_score(Move prev, Move m) {
         int row = cont_row(prev);
-        return row < 0 ? 0 : t->cont[row][mover_kind(m)][mto(m)];
+        return row < 0 || !opt.cont_bits ? 0 : cont_ref(row, mover_kind(m), mto(m));
     }
     void cont_delta(Move prev, Move m, int delta) {
         int row = cont_row(prev);
-        if (row >= 0) gravity(t->cont[row][mover_kind(m)][mto(m)], delta);
+        if (row >= 0 && opt.cont_bits) gravity(cont_ref(row, mover_kind(m), mto(m)), delta);
     }
     int16_t& capture_ref(int side, Move m) {
         int mover = std::max(kind_on(mfrom(m)), 0);
@@ -378,7 +394,7 @@ struct Search {
         bool captures_only = !maps;
         if (maps) p.maps = *maps;
         int side = st.stm;
-        p.threats = p.maps.all;
+        p.threats = opt.threat ? p.maps.all : 0;
         p.threatened = threatened_pieces(p.maps);
         p.killers[0] = killers[0];
         p.killers[1] = killers[1];
@@ -409,7 +425,7 @@ struct Search {
             int victim = mkind(m) == 5 ? PIECE_VALUE[0] : st.squares[mto(m)] ? PIECE_VALUE[kind_on(mto(m))] : 0;
             int attacker = st.squares[mfrom(m)] ? PIECE_VALUE[kind_on(mfrom(m))] : PIECE_VALUE[0];
             int score = capture_stage_score(victim, attacker, s) +
-                        (captures_only ? 0 : capture_ref(side, m) / capture_history_div);
+                        (captures_only || !opt.capture ? 0 : capture_ref(side, m) / capture_history_div);
             (s >= 0 ? p.good : p.bad).push_back({m, score});
         }
     }
@@ -418,7 +434,7 @@ struct Search {
         for (Move m : p.unscored) {
             int from = mfrom(m), to = mto(m), kind = mover_kind(m);
             int h = hist_ref(side, p.threats, m);
-            int ch = row < 0 ? 0 : t->cont[row][kind][to];
+            int ch = row < 0 || !opt.cont_bits ? 0 : cont_ref(row, kind, to);
             bool k0 = m == p.killers[0], k1 = m == p.killers[1], counter = m == p.counter;
             int score = h + ch - PIECE_VALUE[0];
             bool refutation = k0 || k1 || counter;
@@ -682,7 +698,7 @@ struct Search {
                 if (score >= beta) return score >= MATE - MAX_PLY ? beta : score;
             }
         }
-        if (!check && !ex && beta - alpha <= 1 && depth >= probcut_min_depth && std::abs(beta) < MATE - MAX_PLY * 2) {
+        if (opt.probcut && !check && !ex && beta - alpha <= 1 && depth >= probcut_min_depth && std::abs(beta) < MATE - MAX_PLY * 2) {
             int probcut_beta = beta + probcut_margin;
             bool tt_says_no = hit && e.depth >= depth - 3 && score_from_tt(e.score, ply) < probcut_beta;
             if (!tt_says_no && has_eval) {
@@ -713,7 +729,7 @@ struct Search {
         }
 
         int side = st.stm;
-        Move counter = prev ? t->counter[side][mfrom(prev)][mto(prev)] : 0;
+        Move counter = prev && opt.counter ? t->counter[side][mfrom(prev)][mto(prev)] : 0;
         Move killer[2] = {killers[ply][0], killers[ply][1]};
         Maps maps = threat_maps();
         std::vector<Move> moves;
@@ -750,7 +766,7 @@ struct Search {
             if (mv == ex) continue;
             int extension = 0;
             bool se_budget = (int)se_ext[ply] * se_path_x4 < 4 * ply;
-            if (stage == STAGE_TT && !ex && se_budget && depth >= se_min_depth && hit) {
+            if (opt.singular && stage == STAGE_TT && !ex && se_budget && depth >= se_min_depth && hit) {
                 int s_tt = score_from_tt(e.score, ply);
                 if (e.best == mv && (e.bound == LOWER || e.bound == EXACT) && e.depth >= depth - se_slack &&
                     std::abs(s_tt) < MATE - MAX_PLY) {
@@ -799,7 +815,7 @@ struct Search {
             if (stage == BAD_CAPTURE && !check &&
                 !(depth == 1 && kind_on(mfrom(mv)) == 3 && (kind_on(mto(mv)) == 1 || kind_on(mto(mv)) == 2)) &&
                 beta - alpha <= 1 && depth <= see_capture_max_depth && idx > 0 && best > -(MATE - 1000) &&
-                !see_ge(mv, -see_capture_margin * depth - capture_ref(side, mv) / capture_see_div))
+                !see_ge(mv, -see_capture_margin * depth - (opt.capture ? capture_ref(side, mv) : 0) / capture_see_div))
                 continue;
 
             u64 child = make(mv, key);
@@ -898,7 +914,7 @@ struct Search {
                     u64 lesser = by_lesser(maps, kind_on(mfrom(m)));
                     if (((lesser >> mfrom(m)) & 1) && !((lesser >> mto(m)) & 1)) escape = escape_bonus;
                 }
-                s = hist_ref(st.stm, maps.all, m) + 0 / 2 + promo + castle + escape;
+                s = hist_ref(st.stm, opt.threat ? maps.all : 0, m) + 0 / 2 + promo + castle + escape;
             }
             keyed.push_back({s, m});
         }
@@ -951,14 +967,17 @@ struct Search {
     struct Result { Move move; int score; u64 nodes; int depth; };
 
     // `go nodes N depth D` on a cold engine after the moves `played` from the position `fen`.
-    Result go(const char* fen, u64 limit, int max_depth, const std::vector<Move>& played = {}) {
+    Result go(const char* fen, u64 limit, int max_depth, const std::vector<Move>& played = {},
+              const std::vector<u64>& before = {}) {
         u64 key = api.p_set(api.ctx, fen);
         sync();
-        std::vector<u64> history = {key};
+        std::vector<u64> history = before;  // keys of the game's earlier positions, oldest first
+        history.push_back(key);
         for (Move m : played) history.push_back(key = make(m, key));
         tt.clear();
         tt.age = 1;  // prepare_for_search on a cleared table
         memset(t, 0, sizeof(Tables));
+        std::fill(small_cont.begin(), small_cont.end(), 0);
         memset(killers, 0, sizeof killers);
         memset(se_ext, 0, sizeof se_ext);
         memset(excluded, 0, sizeof excluded);
