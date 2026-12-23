@@ -9,6 +9,13 @@
 #else
 #include <cuda_runtime.h>
 #define LAUNCH(kernel, threads, ...) kernel<<<((threads) + 255) / 256, 256>>>(__VA_ARGS__)
+#if defined(RD_NET) && !defined(OLD_NET)
+#define FAST_NET 1   // cuda/net_fast.h; the stand-in and OLD_NET builds keep the plain kernels below
+#define LAZY_ACC 1
+#endif
+#ifndef STEP_BLOCK
+#define STEP_BLOCK 256
+#endif
 #endif
 #include <algorithm>
 #include <chrono>
@@ -19,6 +26,9 @@
 #include "../search.h"
 #ifdef RD_NET  // Rustduck's shipped net as the evaluation (build with -DNETW=1536 -DREAL_NET -DRD_NET)
 #include "../port/rd_net.h"
+#endif
+#ifdef FAST_NET
+#include "net_fast.h"
 #endif
 #include "../positions.h"
 #include "../selfplay.h"
@@ -44,7 +54,7 @@ __global__ void step_k(LaneMem* all, const Pos* items, const GameKeys* games, Se
                     games + i);
         L->item = (int)i;
         L->state = 1;
-#if NETW > 0
+#if NETW > 0 && !defined(FAST_NET)
         // the root accumulator is a warp's work: ask for it and start searching next round
         L->rq.type = 4;
         list[atomicAdd(&ctr[2], 1u)] = gid;
@@ -81,7 +91,23 @@ __device__ inline int warp_sum(int s, u32 lane) {
     return s;
 #endif
 }
-#ifdef RD_NET
+#ifdef FAST_NET
+__global__ void net_k(LaneMem* all, const u32* ctr, nf::Net net, int4* acc, nf::Head* heads, const u32* list) {
+    __shared__ u32 share[NF_WARPS][768];
+    u32 g = blockIdx.x * blockDim.x + threadIdx.x;
+    u32 i = g / 32, lane = g % 32;
+    if (i >= ctr[3]) return;
+    const u32 id = list[i];
+    LaneMem* L = all + id;
+    const Pos& p = L->cur;
+    const u64 b = p.bb[BISHOP], q = p.bb[QUEEN], k = p.bb[KING];
+    nf::Planes planes = {p.bb[PAWN] | b | q, p.bb[KNIGHT] | b | k, p.bb[ROOK] | q | k, p.col[1]};
+    int v = nf::evaluate(net, planes, p.stm, L->ply, acc + (size_t)id * NF_STRIDE, heads + id, share[threadIdx.x / 32], lane);
+    if (lane) return;
+    L->evalres = v;
+    L->rq.type = 0;
+}
+#elif defined(RD_NET)
 // The warp's sums of the linear output and the first head layer's 32 values, in lane 31.
 __device__ inline void warp_reduce(long long& lin, int32_t* z1, u32 lane) {
 #ifdef GPU_EMU
@@ -196,7 +222,7 @@ __global__ void eval_k(LaneMem* all, const u32* ctr, const short* W, short* acc,
     if (rq.type != 1) L->evalres = net_term(s, (int)rq.stm, W);
     L->rq.type = 0;
 }
-#endif  // RD_NET
+#endif  // FAST_NET, RD_NET
 #endif
 
 #ifndef GPU_EMU
@@ -228,7 +254,10 @@ struct Batch {
     KeepState* keep;
     int max_lanes, rounds;
     u32 nodes, features;
-#ifdef RD_NET
+#ifdef FAST_NET
+    nf::Net net;
+    nf::Head* heads;
+#elif defined(RD_NET)
     rn::Net net;
 #endif
 
@@ -241,7 +270,13 @@ struct Batch {
         out = (SearchResult*)gpu_alloc((size_t)capacity * sizeof(SearchResult));
         ctr = (u32*)gpu_alloc(4 * sizeof(u32));
         w = (short*)gpu_alloc(weights.size() * 2);
+#ifdef FAST_NET
+        acc = (short*)gpu_alloc((size_t)max_lanes * NF_STRIDE * 16);
+        heads = (nf::Head*)gpu_alloc((size_t)max_lanes * sizeof(nf::Head));
+        cudaMemset(heads, 0xff, (size_t)max_lanes * sizeof(nf::Head));  // no accumulator yet
+#else
         acc = (short*)gpu_alloc((size_t)max_lanes * NET_ACC_STRIDE * 2);
+#endif
         list = (u32*)gpu_alloc((size_t)max_lanes * 4);
         tt = (TTEntry*)gpu_alloc(kept ? (size_t)capacity * TT_SIZE * sizeof(TTEntry) : 16);
         keep = (KeepState*)gpu_alloc(kept ? (size_t)capacity * sizeof(KeepState) : 16);
@@ -259,10 +294,16 @@ struct Batch {
         StepParams prm = {(u32)live, NETW ? 8u : 64u, n, nodes, 40, 1, features};
         while (done < n) {
             for (int r = 0; r < rounds; ++r, prm.reset = 0) {
+#ifdef GPU_EMU
                 LAUNCH(step_k, live, lanes, items, games, out, ctr, prm, w, acc, list, tt, keep);
+#else
+                step_k<<<(live + STEP_BLOCK - 1) / STEP_BLOCK, STEP_BLOCK>>>(lanes, items, games, out, ctr, prm, w, acc, list, tt, keep);
+#endif
                 LAUNCH(prepare_k, 1, ctr);
 #if NETW > 0
-                #ifdef RD_NET
+#ifdef FAST_NET
+                net_k<<<(live + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(lanes, ctr, net, (int4*)acc, heads, list);
+#elif defined(RD_NET)
                 LAUNCH(update_k, live * 32, lanes, ctr, net, acc, list);
                 LAUNCH(eval_k, live * 32, lanes, ctr, net, acc, list);
 #else
@@ -317,12 +358,16 @@ int main(int argc, char** argv) {
         gpu_up(d, data, bytes);
         return d;
     };
+#ifdef FAST_NET
+    nf::Net device = nf::make_net(host.net, upload);
+#else
     rn::Net device = host.net;
     device.ft = (const int8_t*)upload(host.net.ft, (size_t)rn::BLOCKS * 768 * rn::H);
     device.ft_b = (const int16_t*)upload(host.net.ft_b, rn::H * 2);
     device.out_w = (const int16_t*)upload(host.net.out_w, (size_t)rn::OUT * 2 * rn::H * 2);
     device.w1 = (const int8_t*)upload(host.net.w1, (size_t)rn::OUT * rn::H1 * rn::H);
     device.tail = (const float*)upload(host.net.tail, (size_t)rn::OUT * rn::TAIL * 4);
+#endif
 #elif NETW > 0
     weights.assign(NET_WSIZE, 0);
     FILE* f = fopen(net.c_str(), "rb");

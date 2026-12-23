@@ -334,6 +334,9 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
         cur = L->cur; fused = L->fused; pv_move = (u16)L->pv_move; feat = L->feat;
     }
     u32 start = nodes;
+#ifdef STEP_TURNS
+    int turns = 0;
+#endif
     NetReq rq; rq.type = 0; rq.ply = 0; rq.stm = 0; rq.lo = 0; rq.hi = 0; rq.n = 0;
     for (;;) {
         if (active) {
@@ -657,6 +660,12 @@ INL bool search_step(LP L, u32 slice, WP W, AP ABASE, u32 gid, u32 lane, bool al
         }
 #if defined(SPLIT_NET) && defined(DEVICE_BUILD)
         // Batched mode: a lane with a net request stops here; eval_k serves it between rounds.
+#ifdef LAZY_ACC  // the net kernel finds its own way to a position: a move alone asks for nothing
+        if (rq.type == 1) rq.type = 0;
+#endif
+#ifdef STEP_TURNS  // the rest of the group waits for its slowest lane: stop early, go on next round
+        if (++turns >= STEP_TURNS) active = false;
+#endif
         if (rq.type != 0) { L->rq = rq; rq.type = 0; active = false; }
 #else
         net_service(rq, evalres, W, ABASE, gid, lane);
