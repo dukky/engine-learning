@@ -21,6 +21,11 @@ static rg::BPos convert(const rd::State& st, u64 key, int castle, int ep) {
     p.stm = (u8)st.stm; p.hm = (u8)st.halfmove; p.key = key; p.castle = (u8)castle; p.ep = (u8)ep;
     return p;
 }
+// The engine to compare with: RD_BRIDGE, or the usual build of e9f66702.
+static std::string bridge_path() {
+    const char* set = getenv("RD_BRIDGE");
+    return set ? set : std::string(__FILE__).substr(0, std::string(__FILE__).rfind('/')) + "/../bin/librustduck_bridge.dylib";
+}
 static std::string fen_text(const Pos& p) {
         // the position as a FEN through the packed board
         std::string fen;
@@ -48,7 +53,7 @@ static int replay(rd::Search& port, const char* games, const char* starts_path, 
     std::unique_ptr<RustduckApi> api;
     std::unique_ptr<FullRustduck> full;
     if (keep < 0) {
-        std::string bridge = std::string(__FILE__).substr(0, std::string(__FILE__).rfind('/')) + "/../bin/librustduck_bridge.dylib";
+        std::string bridge = bridge_path();
         api = std::make_unique<RustduckApi>(bridge.c_str());
         full = std::make_unique<FullRustduck>(*api, 16);
     }
@@ -113,11 +118,12 @@ int main(int argc, char** argv) {
         else if (a == "singular") o.singular = v; else if (a == "probcut") o.probcut = v; else return 2;
     }
     if (!nodes) nodes = 0xffffffffu;
-    std::string bridge = std::string(__FILE__).substr(0, std::string(__FILE__).rfind('/')) + "/../bin/librustduck_bridge.dylib";
+    std::string bridge = bridge_path();
     rd::Prim prim(bridge.c_str()), side(bridge.c_str());
     auto port = std::make_unique<rd::Search>(prim, o);
     if (games) return replay(*port, games, starts, nodes, keep);
-    rn::HostNet host(argv[1]);
+    std::unique_ptr<rn::HostNet> host;
+    if (!dump) host = std::make_unique<rn::HostNet>(argv[1]);
     rg::Cfg g = {};
     g.node_limit = nodes; g.max_depth = depth;
     g.tt_bits = o.tt_bits; g.cont_bits = o.cont_bits; g.corr_bits = o.corr_bits;
@@ -169,7 +175,7 @@ int main(int argc, char** argv) {
                 uint64_t pieces[2][6];
                 for (int col = 0; col < 2; col++) for (int k = 0; k < 6; k++) pieces[col][k] = rg::of_kind(q, k) & rg::side_of(q, col);
                 L->akey[L->rq_ply & (RG_SLOTS - 1)] = q.key;
-                L->aval[L->rq_ply & (RG_SLOTS - 1)] = rn::evaluate(host.net, pieces, q.stm);
+                L->aval[L->rq_ply & (RG_SLOTS - 1)] = rn::evaluate(host->net, pieces, q.stm);
                 L->rq = 0;
                 evals++;
             }

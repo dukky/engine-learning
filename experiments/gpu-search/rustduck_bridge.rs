@@ -5,8 +5,14 @@ use std::sync::{Arc, OnceLock};
 
 fn net() -> Arc<nnue::Network> {
     static NET: OnceLock<Arc<nnue::Network>> = OnceLock::new();
-    NET.get_or_init(|| Arc::new(nnue::Network::embedded()))
-        .clone()
+    // RD_NETFILE: another net of the same king layout (16-bit file) in place of the built-in one.
+    NET.get_or_init(|| {
+        Arc::new(match std::env::var_os("RD_NETFILE") {
+            Some(path) => nnue::Network::from_bytes(&std::fs::read(path).expect("RD_NETFILE")).expect("a net of this layout"),
+            None => nnue::Network::embedded(),
+        })
+    })
+    .clone()
 }
 
 unsafe fn set_fen(board: &mut Board, ptr: *const c_char) {

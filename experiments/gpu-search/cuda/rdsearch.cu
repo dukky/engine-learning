@@ -378,10 +378,13 @@ int main(int argc, char** argv) {
     int lanes = 1024, depth = 40, budget = 12, rounds = 16;
     u32 nodes = 1000;
     double seconds = 0;
-    std::string net_path, ref_path, starts_path, games_path;
+    std::string net_path, net_b_path, ref_path, starts_path, games_path;
     int games = 0;
     bool profile = false;
     int every_gen = 1, every_list = 1, every_root = 1, skip = 0;
+#ifndef GPU_EMU
+    cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);  // wait asleep, not spinning a CPU core
+#endif
     Player a_side, b_side;  // --a "tt=9 keep=7 ...", --b for a match
     Cfg& g = a_side.g;
     bool match = false;
@@ -401,7 +404,7 @@ int main(int argc, char** argv) {
             continue;
         }
         if (a == "--judge") { judge_path = v; continue; }
-        if (a == "--net") net_path = v; else if (a == "--ref") ref_path = v; else if (a == "--starts") starts_path = v;
+        if (a == "--net") net_path = v; else if (a == "--net-b") net_b_path = v; else if (a == "--ref") ref_path = v; else if (a == "--starts") starts_path = v;
         else if (a == "--dump") games_path = v; else if (a == "--games") games = std::stoi(v);
         else if (a == "--lanes") lanes = std::stoi(v); else if (a == "--nodes") nodes = std::stoul(v);
         else if (a == "--budget") budget = std::stoi(v); else if (a == "--rounds") rounds = std::stoi(v);
@@ -412,10 +415,20 @@ int main(int argc, char** argv) {
         else if (a == "--seconds") seconds = std::stod(v); else if (a == "--depth") depth = std::stoi(v);
         else return 2;
     }
+#ifndef NF_GENERAL
     rn::HostNet host(net_path.c_str());
+#endif
     auto upload = [](const void* data, size_t bytes) { void* d = gpu_alloc(bytes); gpu_up(d, data, bytes); return d; };
 #ifdef GPU_EMU
     rn::Net net = host.net;
+#elif defined(NF_GENERAL)  // --net FILE:LAYOUT, and --net-b FILE:LAYOUT for player B
+    auto load = [&](const std::string& spec) {
+        size_t c = spec.rfind(':');
+        if (c == std::string::npos) { fprintf(stderr, "a net is FILE:LAYOUT here\n"); exit(2); }
+        ng::HostNet h(spec.substr(0, c), spec.substr(c + 1));
+        return nf::make_net(h, upload);
+    };
+    const nf::Net net = load(net_path), net_b = net_b_path.empty() ? net : load(net_b_path);
 #else
     nf::Net net = nf::make_net(host.net, upload);
 #endif
@@ -453,9 +466,14 @@ int main(int argc, char** argv) {
         h.cycles = g.cycles; h.lmr = g.lmr; h.max_depth = depth; h.node_limit = b_side.nodes ? b_side.nodes : nodes;
         cfg_layout(h);
         printf("bytes a lane, B: %zu\n", Device::bytes_a_lane(h));
+#ifdef NF_GENERAL
+        Device other(h, net_b, lanes);
+#else
         Device other(h, net, lanes);
+#endif
         other.keep = b_side.keep;
         dev.budget = other.budget = budget; dev.rounds = other.rounds = rounds;
+        if (!net_b_path.empty()) printf("net A %s | net B %s\n", net_path.c_str(), net_b_path.c_str());
         printf("A: %s nodes=%u | B: %s nodes=%u\n", a_side.text.c_str(), g.node_limit, b_side.text.c_str(), h.node_limit);
         return play_match(dev, other, starts_path, games, skip);
     }
