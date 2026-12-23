@@ -62,12 +62,25 @@ __global__ void tables_k(const Job* jobs, int njobs, short* tables, Cfg g, int k
         p[i] = v;
     }
 }
-__global__ void start_k(const Job* jobs, int njobs, Lane* lanes) {
+#ifdef RG_HOT
+__device__ inline Hot hot_of(int4* all, u32 id) { return Hot{all + (size_t)(id / 32) * (HOT * 32) + id % 32}; }
+#define HOT_ARG , hot_of(hot_all, id)
+#define HOT_PASS , hot
+#define HOT_PARAM , int4* hot_all
+#else
+#define HOT_ARG
+#define HOT_PASS
+#define HOT_PARAM
+#endif
+__global__ void start_k(const Job* jobs, int njobs, Lane* lanes HOT_PARAM) {
     u32 j = blockIdx.x * blockDim.x + threadIdx.x;
     if (j >= (u32)njobs) return;
     Lane* L = lanes + jobs[j].lane;
     lane_start(L, jobs[j].root, jobs[j].keys, jobs[j].nkeys, jobs[j].count);
     L->state = 1;
+#ifdef RG_HOT
+    hot_store(hot_of(hot_all, jobs[j].lane), L->F[0], L->P[0], L->fp, L->phase, L->ret, L->nodes);
+#endif
 }
 // Built with -DRG_SMALL or -DRG_TINY the program can run only that player, whose options the compiler then knows.
 #if defined(RG_SMALL)
@@ -79,13 +92,13 @@ typedef FixedCfg<8, 0, 10, 0, 0, 0> StepCfg;
 #else
 typedef Cfg StepCfg;
 #endif
-__global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g, u32* ctr, u32* list, Done* done, int budget, int allow) {
+__global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g, u32* ctr, u32* list, Done* done, int budget, int allow HOT_PARAM) {
     u32 id = blockIdx.x * blockDim.x + threadIdx.x;
     if (id >= count) return;
     Lane* L = lanes + id;
     if (L->state != 1) return;
     short* w = tables + (size_t)id * g.words;
-    if (lane_step(L, g, (Slot*)w, w, budget, allow)) {
+    if (lane_step(L, g, (Slot*)w, w, budget, allow HOT_ARG)) {
         L->state = 0;
         Done d;
         d.r = L->res; d.lane = (int)id; d.overflow = L->overflow; d.max_fp = L->max_fp; d.max_arena = L->max_arena;
@@ -93,9 +106,15 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g, u32* ct
     } else if (L->rq) list[atomicAdd(&ctr[C_REQ], 1u)] = id;
 }
 // Nodes of the searches still going, so that a timing can count them.
-__global__ void open_k(const Lane* lanes, u32 count, unsigned long long* sum) {
+__global__ void open_k(const Lane* lanes, u32 count, unsigned long long* sum HOT_PARAM) {
     u32 id = blockIdx.x * blockDim.x + threadIdx.x;
-    if (id < count && lanes[id].state == 1) atomicAdd(sum, (unsigned long long)lanes[id].nodes);
+    if (id < count && lanes[id].state == 1) {
+#ifdef RG_HOT
+        atomicAdd(sum, (unsigned long long)(u32)hot_of(hot_all, id).at[(HOT - 1) * 32].w);
+#else
+        atomicAdd(sum, (unsigned long long)lanes[id].nodes);
+#endif
+    }
 }
 __global__ void prepare_k(u32* ctr) {
     if (blockIdx.x * blockDim.x + threadIdx.x) return;
@@ -227,6 +246,9 @@ struct Clock {
 // The device side: lanes that take jobs as they become free.
 struct Device {
     Lane* lanes; short* tables; short* acc; u32 *ctr, *list; Done* done; Job* jobs;
+#ifdef RG_HOT
+    int4* hot;
+#endif
     Cfg g;
 #ifdef GPU_EMU
     rn::Net net;
@@ -266,13 +288,22 @@ struct Device {
         list = (u32*)gpu_alloc((size_t)count * 4);
         done = (Done*)gpu_alloc((size_t)count * sizeof(Done));
         jobs = (Job*)gpu_alloc((size_t)count * sizeof(Job));
+#ifdef RG_HOT
+        hot = (int4*)gpu_alloc((size_t)(count + 31) / 32 * 32 * HOT * 16);
+#endif
     }
-    static size_t bytes_a_lane(const Cfg& g) { return sizeof(Lane) + g.words * 2 + ACC_BYTES + 4 + sizeof(Done) + sizeof(Job); }
+    static size_t bytes_a_lane(const Cfg& g) {
+        size_t n = sizeof(Lane) + g.words * 2 + ACC_BYTES + 4 + sizeof(Done) + sizeof(Job);
+#ifdef RG_HOT
+        n += HOT * 16;
+#endif
+        return n;
+    }
     unsigned long long open_nodes() {
         unsigned long long sum = 0;
         void* d = gpu_alloc(8);
         gpu_up(d, &sum, 8);
-        LAUNCH(open_k, count, lanes, (u32)count, (unsigned long long*)d);
+        LAUNCH(open_k, count, lanes, (u32)count, (unsigned long long*)d HOT_PASS);
         gpu_sync();
         gpu_down(&sum, d, 8);
         return sum;
@@ -282,13 +313,13 @@ struct Device {
         if (!next.empty()) {
             gpu_up(jobs, next.data(), next.size() * sizeof(Job));
             LAUNCH(tables_k, next.size() * 32, jobs, (int)next.size(), tables, g, keep);
-            LAUNCH(start_k, next.size(), jobs, (int)next.size(), lanes);
+            LAUNCH(start_k, next.size(), jobs, (int)next.size(), lanes HOT_PASS);
         }
         const StepCfg fixed = step_cfg();
         for (int r = 0; r < rounds; r++) {
             Clock c(profile);
             LAUNCH_BY(STEP_BLOCK, step_k, count, lanes, (u32)count, tables, fixed, ctr, list, done, budget,
-                      (turn % every_gen ? 0 : ALLOW_GEN) | (turn % every_list ? 0 : ALLOW_LISTS) | (turn % every_root ? 0 : ALLOW_ROOT));
+                      (turn % every_gen ? 0 : ALLOW_GEN) | (turn % every_list ? 0 : ALLOW_LISTS) | (turn % every_root ? 0 : ALLOW_ROOT) HOT_PASS);
             turn++;
             c.lap(t_step);
             LAUNCH(prepare_k, 1, ctr);
