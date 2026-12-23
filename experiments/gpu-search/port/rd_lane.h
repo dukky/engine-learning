@@ -430,8 +430,11 @@ struct Ref { BPos root; Result want; };
 
 // Runs a search on, for at most `budget` passes over the steps. Returns 1 when it is finished (L->res), 0 otherwise;
 // L->rq is 1 when the evaluation of L->P[L->rq_ply] is wanted (into slot rq_ply % RG_SLOTS).
+// allow: the heavy or rare steps this launch may take. A lane that needs another one waits, so that a card can
+// let such lanes gather and do the step for many of them at once. It never changes a result.
+enum { ALLOW_GEN = 1, ALLOW_LISTS = 2, ALLOW_ROOT = 4, ALLOW_ALL = 7 };
 template <class G>
-INL int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget) {
+INL int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = ALLOW_ALL) {
     int fp = L->fp, phase = L->phase, ret = L->ret;
     u32 nodes = L->nodes;
     Frame f = L->F[fp];
@@ -464,7 +467,7 @@ INL int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget) {
     while (budget-- > 0 && !finished && !waiting) {
         RG_GROUP
         RG_MEET(phase)
-        if (phase == PH_ROOTORDER) do {  // the root's evaluation has arrived
+        if ((allow & ALLOW_ROOT) && phase == PH_ROOTORDER) do {  // the root's evaluation has arrived
             if (!f.check) {
                 if (!f.passed) f.raw = (short)RG_EVAL_OF(0);
                 L->se[0] = refine(f.tt, corr_apply(g, w, L->C[0], cur.stm, scale_eval(f.raw, cur.hm)), 0);
@@ -776,7 +779,7 @@ INL int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget) {
         RG_GROUP_END
         RG_GROUP
         RG_MEET(phase)
-        if (phase == PH_GEN || phase == PH_FIFTY || phase == PH_STALE) do {
+        if ((allow & ALLOW_GEN) && (phase == PH_GEN || phase == PH_FIFTY || phase == PH_STALE)) do {
             const int ply = f.ply;
             const bool list = phase == PH_GEN;  // else only: is there any legal move?
             const bool caps = list && (f.pick == PK_QCAPS || f.pick == PK_PROBCUT);
@@ -869,7 +872,7 @@ INL int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget) {
         RG_MEET(phase)
         if (phase == PH_NEXT && f.pending && !f.tt_pending && !f.ng) phase = PH_SCORE;
         RG_MEET(phase)
-        if (phase == PH_SCORE) do {  // the quiets: all pointless, or scored
+        if ((allow & ALLOW_LISTS) && phase == PH_SCORE) do {  // the quiets: all pointless, or scored
             const int ply = f.ply;
             u32* list = L->Q + f.base;
             const int us = cur.stm;
@@ -1000,7 +1003,7 @@ INL int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget) {
             phase = PH_GO;
         } while (0);
         RG_MEET(phase)
-        if (phase == PH_FUTILE) do {  // a quiet move too far below alpha: only a check can still matter
+        if ((allow & ALLOW_LISTS) && phase == PH_FUTILE) do {  // a quiet move too far below alpha: only a check can still matter
             const u32 mv = f.cur;
             phase = PH_NEXT;
                 CheckInfo ci = check_info(cur);
@@ -1202,7 +1205,7 @@ INL int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget) {
             } else { RG_WANT_EVAL(ply, PH_EVALWAIT, PH_EVALWAIT) }
         } while (0);
         RG_MEET(phase)
-        if (phase == PH_KNIGHTS) do {
+        if ((allow & ALLOW_ROOT) && phase == PH_KNIGHTS) do {
             const int ply = f.ply;
             ret = two_knights(cur, f.ply, buf);
             phase = PH_RETURN;
