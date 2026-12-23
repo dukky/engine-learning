@@ -756,6 +756,7 @@ mod tests {
             e.set_hash(16);
             let (Some(most), cap) = e.limits(shared) else { panic!() };
             assert!(most * 1024 <= (16 << 20) || shared && most == 3 * par::CHUNK, "{most}");
+            assert!(cap * 300 <= 2 << 20, "the evaluations get an eighth: {cap}");
             // (64 parts, each rounded up)
             let cap = if shared { cap + 64 } else { cap };
             let (mut pos, mut hist) = (Position::from_fen_plain(BENCH_FENS[2]).unwrap(), vec![]);
