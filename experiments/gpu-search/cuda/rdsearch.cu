@@ -457,7 +457,8 @@ struct Player {
             if (k == "tt") g.tt_bits = v; else if (k == "cont") g.cont_bits = v; else if (k == "corr") g.corr_bits = v;
             else if (k == "counter") g.counter = v; else if (k == "capture") g.capture = v; else if (k == "threat") g.threat = v;
             else if (k == "singular") g.singular = v; else if (k == "probcut") g.probcut = v; else if (k == "keep") keep = v;
-            else if (k == "nodes") nodes = v; else return false;
+            else if (k == "nodes") nodes = v;
+            else if (k == "lazy") g.lazy = v; else if (k == "qcap") g.qcap = v; else if (k == "see") g.see = v; else return false;
         }
         return true;
     }
@@ -506,6 +507,8 @@ int main(int argc, char** argv) {
 #endif
     auto cycles = build_cycles(g.cycles.mul_a, g.cycles.mul_b);
     g.cycles.slot = (const Cycle*)upload(cycles.data(), cycles.size() * sizeof(Cycle));
+    auto filter = cycle_filter(cycles);
+    g.cycles.filter = (const u32*)upload(filter.data(), filter.size() * 4);
     std::vector<u8> lmr(4096);
     make_reductions(lmr.data());
 

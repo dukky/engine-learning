@@ -461,8 +461,15 @@ INL bool insufficient(const BPos& p) {
 // Upcoming repetition: the reversible moves by the change they make to the key, in a two-choice hash table.
 struct Cycle { u64 delta; u32 move, pad; };  // move: piece<<12 | low square<<6 | high square; 0 empty
 constexpr int CYCLE_BITS = 13;
-struct CycleTable { const Cycle* slot; u64 mul_a, mul_b; };
+struct CycleTable { const Cycle* slot; u64 mul_a, mul_b; const u32* filter; };  // filter: a bit for each delta's top 16
+#ifdef __CUDA_ARCH__
+#define RG_SHARED(p) __ldg(p)  // shared by all lanes, read only: through the processor's cache
+#else
+#define RG_SHARED(p) (*(p))
+#endif
 INL u32 cycle_lookup(const CycleTable& t, u64 delta) {
+    const u32 top = (u32)(delta >> 48);
+    if (!((RG_SHARED(t.filter + (top >> 5)) >> (top & 31)) & 1)) return 0;
     const Cycle a = t.slot[(delta * t.mul_a) >> (64 - CYCLE_BITS)];
     if (a.delta == delta && a.move) return a.move;
     const Cycle b = t.slot[(delta * t.mul_b) >> (64 - CYCLE_BITS)];
@@ -481,6 +488,11 @@ INL bool cycle_playable(const BPos& p, u32 m, u32 except) {
     return !(except && mfrom(except) == from && mto(except) == to);
 }
 
+static inline std::vector<u32> cycle_filter(const std::vector<Cycle>& table) {
+    std::vector<u32> bits(2048, 0);
+    for (const Cycle& c : table) if (c.move) bits[c.delta >> 53] |= 1u << ((c.delta >> 48) & 31);
+    return bits;
+}
 // The host builds the table (any placement gives the same answers).
 static inline std::vector<Cycle> build_cycles(u64& mul_a, u64& mul_b) {
     std::vector<Cycle> items;
