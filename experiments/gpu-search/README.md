@@ -582,3 +582,49 @@ halving at every fourth search) stays in place and costs no extra memory.
 - One version (0e4878d) was wrong in 2 of 475 searches while passing the 1,000-node set: the root's moves were
   ordered before the root's evaluation had arrived. The long-playout set was added because of it.
 
+### Strength: what the tables and the kept state are worth
+
+Matches on the card between two players of the same search, colour pairs from balanced openings, 1,000 nodes a
+move (`cuda/m.sh`). "Full" is a 1 MB table (not Rustduck's 16 MB, for lack of memory) with every history in full
+size and state kept between moves; "small" is 2,048 table entries, no continuation history, 1,024 correction
+entries (143 KB of tables a game).
+
+| player | against | Elo (95%) | pairs |
+|---|---|---|---|
+| small, state kept | full | -2 (-11 to +7) | 1,800 |
+| small, only the table kept | full | -70 (-80 to -59) | 1,500 |
+| small, only histories and corrections kept | full | -55 (-65 to -45) | 1,500 |
+| small, nothing kept | full | -126 (-139 to -113) | 1,024 |
+| tiny (1,024 entries, plain quiet history, corrections; 51 KB), kept | full | -9 (-19 to +2) | 1,500 |
+| the same without corrections (32 KB), kept | full | -30 (-40 to -20) | 1,500 |
+| small, 2,000 nodes | small, 1,000 nodes | +258 (+248 to +268) | 2,500 |
+
+So the small tables lose nothing measurable, provided the state is kept, and 10% more speed is worth about 35
+Elo at this node count (from the last row).
+
+Blunders per 100 moves, 100 games each, judged by the card's full search at 50,000 nodes: small 2.46, full 2.17.
+With about 300 blunders in each sample the gap is within noise.
+
+### Speed
+
+1,000 nodes a move, small tables, state kept, 150 W, 8 to 12 s from openings. The steps, in M nodes/s:
+
+| version | lanes | M nodes/s |
+|---|---|---|
+| first tuned net kernel, switch over steps | 28,000 | 7.3 |
+| heavy steps held back so a warp does them together | 24,000 | 7.6 |
+| open frame in registers | 24,000 | 8.2 to 8.4 |
+| frame 176 to 112 bytes, lists packed, root order sorted in registers | 24,000 | 8.35 |
+| all steps in one fixed order, options known to the compiler | 24,000 | 9.75 |
+| the same | 32,000 | 9.97 |
+| the same, tiny tables | 48,000 | 10.3 |
+
+Against about 11 M nodes/s for the desktop's 12 threads (a figure from elsewhere, not measured here) that is
+0.9. What did not help: register caps of 48 to 96 (2.9 to 6.8 M), real function calls (7.0), a kernel per group
+of steps (0 to -10%, measured on branch gpu-search-speed), skipping the net where the parent's value is far
+outside the window, capped captures, a cheaper exchange test, no singular extensions or ProbCut (all within 1%).
+
+**Compile with care:** one form of the ordered pass took the compiler over 9 GB and ran the desktop out of
+memory, which cost OpenBench games on time there. `cuda/rds.sh` caps builds at 6 GB and 240 s; the groups in
+`lane_step` keep the compiler at about 0.2 GB.
+
