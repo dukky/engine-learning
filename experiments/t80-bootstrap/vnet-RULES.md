@@ -55,3 +55,15 @@ Why: the last value net (own-B, +23) and policy net (policy-18, +13 on the clock
 
 Each is played against the head of that time: 1,000 games at 16,000 simulations, then, if the score is at least +10 Elo, 1,200 games at 10+0.1 on new
 openings; adopted if the lower bound is above 0.500.
+
+## More unfiltered positions (prepared 23 December, rule written before any training on them)
+
+The second stage has 210.5 M positions of every kind, from about 40 hourly files of April to December 2024 (not July alone, as own-arms.sh said), and its second
+pass already raises the held-out loss. 41 further files (43.6 GB, drawn by lot with a fixed seed from April, May, June, August to December 2024; none used
+before, none of March or July; the held-out hour is 26 July 09:17) should add about 200 M. They are streamed, not stored: about 9 GB packed, 7 GB as records.
+
+**own-B-data**: own-B-long with one pass over old and new positions together in the second stage. Goes to games only if its held-out loss on val200k.f is
+at least 1.5% below the better of own-B and own-B-long; then as question 27: 1,000 games at 16,000 simulations, +10 Elo or more, then 1,200 at 10+0.1.
+Nothing is trained before the trainer report the coordinator asked for (about 13:00 UTC).
+
+The policy run (policy-18-long) is on hold until train2.py has been made faster; its rule stands.

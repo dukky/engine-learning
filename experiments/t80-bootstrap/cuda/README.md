@@ -16,7 +16,7 @@ Rules: `../vnet-RULES.md`. Data (CPU, 6 minutes on one core of the desktop, 6.7 
     convert own32 PACK0,PACK OWN/own32.bin 1 1        # SEED THREADS [copies of positions in check]
     convert val32 VAL200K.f 384 OWN/val32.bin         # the held-out hour: for `--val` only
 
-`own32.bin`: all 210,544,930 packed T80 positions (July 2024) in one shuffled file of Rustduck's 32-byte records. Nothing is filtered:
+`own32.bin`: all 210,544,930 packed T80 positions (about 40 hours of April to December 2024) in one shuffled file of Rustduck's 32-byte records. Nothing is filtered:
 in check 6.2%, a winning capture 24.7%, seven men or fewer 13.5%, draws 55.7%. The last four bytes, which the trainer ignores, keep the draw
 probability, those flags, the plies left and the 50-move count; Rustduck's `pack` refuses such records, so do not pack them.
 
