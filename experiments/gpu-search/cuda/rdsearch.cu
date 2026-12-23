@@ -44,23 +44,29 @@ constexpr size_t ACC_BYTES = NF_STRIDE * 16 + sizeof(nf::Head);
 #endif
 enum { C_REQ, C_SERVE, C_DONE, C_SPLIT, C_COUNT };  // counters
 
-struct Job { BPos root; u64 keys[RG_GAME]; int nkeys, lane; };
+struct Job { BPos root; u64 keys[RG_GAME]; int nkeys, lane, count, pad; };  // count: searches of this player in the game, with this one
 struct Done { Result r; int lane; u32 overflow; int max_fp, max_arena; };
 
-// Clears the tables of the lanes that start a search: a warp a job, 16 bytes a thread at a time.
-__global__ void clear_k(const Job* jobs, int njobs, short* tables, Cfg g) {
+// Prepares the tables of the lanes that start a search: a warp a job, 16 bytes a thread at a time.
+__global__ void tables_k(const Job* jobs, int njobs, short* tables, Cfg g, int keep) {
     u32 t = blockIdx.x * blockDim.x + threadIdx.x, j = t / 32;
     if (j >= (u32)njobs) return;
     int4* p = (int4*)(tables + (size_t)jobs[j].lane * g.words);
-    int4 zero;
-    zero.x = zero.y = zero.z = zero.w = 0;
-    for (u32 i = t % 32; i < g.words / 8; i += 32) p[i] = zero;
+    const int count = jobs[j].count;
+    for (u32 i = t % 32; i < g.words / 8; i += 32) {
+        int what = tables_job(g, i * 8, count, keep);
+        if (what == T_KEEP) continue;
+        int4 v;
+        v.x = v.y = v.z = v.w = 0;
+        if (what == T_HALVE) { v = p[i]; v.x = halve2(v.x); v.y = halve2(v.y); v.z = halve2(v.z); v.w = halve2(v.w); }
+        p[i] = v;
+    }
 }
 __global__ void start_k(const Job* jobs, int njobs, Lane* lanes) {
     u32 j = blockIdx.x * blockDim.x + threadIdx.x;
     if (j >= (u32)njobs) return;
     Lane* L = lanes + jobs[j].lane;
-    lane_start(L, jobs[j].root, jobs[j].keys, jobs[j].nkeys);
+    lane_start(L, jobs[j].root, jobs[j].keys, jobs[j].nkeys, jobs[j].count);
     L->state = 1;
 }
 __global__ void step_k(Lane* lanes, u32 count, short* tables, Cfg g, u32* ctr, u32* list, Done* done, int budget) {
@@ -215,8 +221,7 @@ struct Device {
     nf::Head* heads;
     typedef nf::Net NetT;
 #endif
-    int count, budget = 12, rounds = 16;
-    u32 taken = 0;            // finished searches already read
+    int count, budget = 12, rounds = 16, keep = 0;
     bool profile = false;
     double t_step = 0, t_prep = 0, t_net = 0;
     unsigned long long served = 0, launched = 0;
@@ -240,7 +245,7 @@ struct Device {
     void run(const std::vector<Job>& next, std::vector<Done>& out) {
         if (!next.empty()) {
             gpu_up(jobs, next.data(), next.size() * sizeof(Job));
-            LAUNCH(clear_k, next.size() * 32, jobs, (int)next.size(), tables, g);
+            LAUNCH(tables_k, next.size() * 32, jobs, (int)next.size(), tables, g, keep);
             LAUNCH(start_k, next.size(), jobs, (int)next.size(), lanes);
         }
         for (int r = 0; r < rounds; r++) {
@@ -271,6 +276,33 @@ struct Device {
 
 #include "rdgames.h"
 
+// A player: the search's tables and features, its nodes a move and what it keeps between moves.
+struct Player {
+    Cfg g = {};
+    int keep = 0;
+    u32 nodes = 0;
+    std::string text;
+    Player() { g.tt_bits = 9; g.cont_bits = 0; g.corr_bits = 10; g.counter = g.capture = g.threat = g.singular = g.probcut = 1; }
+    bool set(const std::string& spec) {
+        text += (text.empty() ? "" : " ") + spec;
+        size_t at = 0;
+        while (at < spec.size()) {
+            size_t end = std::min(spec.find(' ', at), spec.size()), eq = spec.find('=', at);
+            std::string k = spec.substr(at, end - at);
+            at = end + 1;
+            if (k == "full") { g.tt_bits = 18; g.cont_bits = -1; g.corr_bits = 14; continue; }
+            if (eq == std::string::npos || eq > end) return false;
+            int v = std::stoi(k.substr(k.find('=') + 1));
+            k = k.substr(0, k.find('='));
+            if (k == "tt") g.tt_bits = v; else if (k == "cont") g.cont_bits = v; else if (k == "corr") g.corr_bits = v;
+            else if (k == "counter") g.counter = v; else if (k == "capture") g.capture = v; else if (k == "threat") g.threat = v;
+            else if (k == "singular") g.singular = v; else if (k == "probcut") g.probcut = v; else if (k == "keep") keep = v;
+            else if (k == "nodes") nodes = v; else return false;
+        }
+        return true;
+    }
+};
+
 int main(int argc, char** argv) {
     int lanes = 1024, depth = 40, budget = 12, rounds = 16;
     u32 nodes = 1000;
@@ -278,21 +310,24 @@ int main(int argc, char** argv) {
     std::string net_path, ref_path, starts_path, games_path;
     int games = 0;
     bool profile = false;
-    Cfg g = {};
-    g.tt_bits = 9; g.cont_bits = 0; g.corr_bits = 10; g.counter = g.capture = g.threat = g.singular = g.probcut = 1;
+    Player a_side, b_side;  // --a "tt=9 keep=7 ...", --b for a match
+    Cfg& g = a_side.g;
+    bool match = false;
+    std::string judge_path;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         size_t eq = a.find('=');
         if (eq != std::string::npos) {
-            int v = std::stoi(a.substr(eq + 1));
-            a = a.substr(0, eq);
-            if (a == "tt") g.tt_bits = v; else if (a == "cont") g.cont_bits = v; else if (a == "corr") g.corr_bits = v;
-            else if (a == "counter") g.counter = v; else if (a == "capture") g.capture = v; else if (a == "threat") g.threat = v;
-            else if (a == "singular") g.singular = v; else if (a == "probcut") g.probcut = v; else return 2;
+            if (!a_side.set(a)) return 2;
             continue;
         }
         if (i + 1 >= argc) return 2;
         std::string v = argv[++i];
+        if (a == "--a" || a == "--b") {
+            match |= a == "--b";
+            if (!(a == "--a" ? a_side : b_side).set(v)) { fprintf(stderr, "bad player: %s\n", v.c_str()); return 2; }
+            continue;
+        }
         if (a == "--net") net_path = v; else if (a == "--ref") ref_path = v; else if (a == "--starts") starts_path = v;
         else if (a == "--dump") games_path = v; else if (a == "--games") games = std::stoi(v);
         else if (a == "--lanes") lanes = std::stoi(v); else if (a == "--nodes") nodes = std::stoul(v);
@@ -330,9 +365,22 @@ int main(int argc, char** argv) {
     }
     g.node_limit = nodes; g.max_depth = depth;
     g.lmr = (const u8*)upload(lmr.data(), 4096);
+    if (a_side.nodes) g.node_limit = nodes = a_side.nodes;
     cfg_layout(g);
     printf("bytes a lane: %zu (search %zu, tables %u, accumulators %zu)\n", Device::bytes_a_lane(g), sizeof(Lane), g.words * 2, ACC_BYTES);
     Device dev(g, net, lanes);
+    dev.keep = a_side.keep;
+    if (match) {
+        Cfg& h = b_side.g;
+        h.cycles = g.cycles; h.lmr = g.lmr; h.max_depth = depth; h.node_limit = b_side.nodes ? b_side.nodes : nodes;
+        cfg_layout(h);
+        printf("bytes a lane, B: %zu\n", Device::bytes_a_lane(h));
+        Device other(h, net, lanes);
+        other.keep = b_side.keep;
+        dev.budget = other.budget = budget; dev.rounds = other.rounds = rounds;
+        printf("A: %s nodes=%u | B: %s nodes=%u\n", a_side.text.c_str(), g.node_limit, b_side.text.c_str(), h.node_limit);
+        return play_match(dev, other, starts_path, games);
+    }
     dev.budget = budget; dev.rounds = rounds; dev.profile = profile;
     if (refs.empty()) {
         int rc = play_games(dev, starts_path, games_path, games, seconds, nodes);
@@ -349,6 +397,7 @@ int main(int argc, char** argv) {
         if (next >= refs.size()) return;
         Job j = {};
         j.root = refs[next].root;
+        j.count = 1;
         j.lane = lane;
         owner[lane] = (int)next++;
         jobs.push_back(j);

@@ -968,16 +968,32 @@ struct Search {
 
     // `go nodes N depth D` on a cold engine after the moves `played` from the position `fen`.
     Result go(const char* fen, u64 limit, int max_depth, const std::vector<Move>& played = {},
-              const std::vector<u64>& before = {}) {
+              const std::vector<u64>& before = {}, int count = 1, int keep = 0) {
         u64 key = api.p_set(api.ctx, fen);
         sync();
         std::vector<u64> history = before;  // keys of the game's earlier positions, oldest first
         history.push_back(key);
         for (Move m : played) history.push_back(key = make(m, key));
-        tt.clear();
-        tt.age = 1;  // prepare_for_search on a cleared table
-        memset(t, 0, sizeof(Tables));
-        std::fill(small_cont.begin(), small_cont.end(), 0);
+        // the count-th search of a game, keeping some state (1 table, 2 histories, 4 corrections); 1 starts cold
+        if (count == 1 || !(keep & 1)) tt.clear();
+        tt.age = count & 15;
+        if (count == 1 || !(keep & 2)) {
+            memset(t->history, 0, sizeof t->history);
+            memset(t->counter, 0, sizeof t->counter);
+            memset(t->cont, 0, sizeof t->cont);
+            memset(t->capture, 0, sizeof t->capture);
+            std::fill(small_cont.begin(), small_cont.end(), 0);
+        } else if (count % 4 == 0) {
+            auto halve = [](int16_t* v, size_t bytes) { for (size_t i = 0; i < bytes / 2; ++i) v[i] /= 2; };
+            halve(&t->history[0][0][0][0][0], sizeof t->history);
+            halve(&t->cont[0][0][0], sizeof t->cont);
+            halve(&t->capture[0][0][0][0], sizeof t->capture);
+            halve(small_cont.data(), small_cont.size() * 2);
+        }
+        if (count == 1 || !(keep & 4)) {
+            memset(t->corr, 0, sizeof t->corr);
+            memset(t->corr_cont, 0, sizeof t->corr_cont);
+        }
         memset(killers, 0, sizeof killers);
         memset(se_ext, 0, sizeof se_ext);
         memset(excluded, 0, sizeof excluded);

@@ -42,6 +42,19 @@ INL void cfg_layout(Cfg& g) {
     g.words = (at + 31) & ~31u;
 }
 
+// What becomes of 16 bytes of a lane's tables (at word `at`) before the game's count-th search: kept, cleared or,
+// for the histories at every fourth search, halved, as Rustduck does. keep: 1 the table, 2 histories, 4 corrections.
+enum { T_KEEP, T_CLEAR, T_HALVE };
+INL int tables_job(const Cfg& g, u32 at, int count, int keep) {
+    int part = at < g.o_hist ? 1 : at < g.o_corr ? 2 : 4;
+    if (count == 1 || !(keep & part)) return T_CLEAR;
+    return part == 2 && count % 4 == 0 && !(at >= g.o_counter && at < g.o_cont) ? T_HALVE : T_KEEP;
+}
+INL int halve2(int v) {  // two 16-bit numbers, each towards zero
+    int lo = (short)v / 2, hi = (short)(v >> 16) / 2;
+    return (int)((u32)(u16)lo | ((u32)(u16)hi << 16));
+}
+
 struct Ent { int sc; u16 mv, tried; };
 enum Mode : u8 { M_ROOT, M_NEG, M_QS };
 enum Pick : u8 { PK_QCAPS, PK_QEVADE, PK_PROBCUT, PK_MAIN };
@@ -84,7 +97,7 @@ struct alignas(16) Lane {
     u32 best_move, overflow;
     int state, item, rq, rq_ply;  // rq: 1 while waiting for the evaluation of P[rq_ply]
     Result res;
-    int max_fp, max_arena;
+    int max_fp, max_arena, age;
 };
 
 INL int iabs(int v) { return v < 0 ? -v : v; }
@@ -110,8 +123,7 @@ INL u64 tt_probe(const Cfg& g, const Slot* tt, u64 key) {
     }
     return 0;
 }
-INL void tt_store(const Cfg& g, Slot* tt, u64 key, int depth, int score, bool has_eval, int raw, int bound, u32 best, bool pv) {
-    const int age = 1;
+INL void tt_store(const Cfg& g, Slot* tt, int age, u64 key, int depth, int score, bool has_eval, int raw, int bound, u32 best, bool pv) {
     Slot* b = tt + ((key & ((1ull << g.tt_bits) - 1)) << 2);
     int victim = 0, value = 2147483647;
     u64 old = 0;
@@ -271,8 +283,10 @@ INL void call_qs(Lane* L, int& fp, Frame& f, int resume, int alpha, int beta, in
 }
 
 // ---- start of a search ----
-// keys: the game's positions before the root, oldest first. The lane's tables must be clear.
-INL void lane_start(Lane* L, const BPos& root, const u64* keys, int nkeys) {
+// keys: the game's positions before the root, oldest first. The lane's tables must be prepared (tables_job).
+// count: how many searches the tables have seen, this one included (1 for a new game); it sets the table's age.
+INL void lane_start(Lane* L, const BPos& root, const u64* keys, int nkeys, int count = 1) {
+    L->age = count & 15;
     L->P[0] = root;
     int from = nkeys > RG_GAME ? nkeys - RG_GAME : 0;
     L->ngame = nkeys - from;
@@ -577,7 +591,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
                 if (!mv) {
                     if (f.pick == PK_PROBCUT) { f.pick = PK_MAIN; phase = PH_GEN; break; }
                     ret = f.best == -INF ? f.alpha : f.best;
-                    tt_store(g, tt, cur.key, 0, to_tt(ret, ply), !f.check, f.raw, ret <= f.alpha0 ? UPPER : EXACT,
+                    tt_store(g, tt, L->age, cur.key, 0, to_tt(ret, ply), !f.check, f.raw, ret <= f.alpha0 ? UPPER : EXACT,
                              f.best_move ? f.best_move : f.tt_move, false);
                     phase = PH_RETURN;
                     break;
@@ -599,7 +613,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
                 if (L->excl[ply]) { ret = best == -INF ? f.alpha : best; break; }
                 int bound = best <= f.alpha0 ? UPPER : EXACT;
                 if (!f.check) corr_update(g, w, f, cur, f.depth, best, f.best_move, bound);
-                tt_store(g, tt, cur.key, f.depth, to_tt(best, ply), !f.check, f.raw, bound, bound == UPPER ? 0 : f.best_move, f.tt_pv);
+                tt_store(g, tt, L->age, cur.key, f.depth, to_tt(best, ply), !f.check, f.raw, bound, bound == UPPER ? 0 : f.best_move, f.tt_pv);
                 ret = best;
                 break;
             }
@@ -752,7 +766,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
             ret = f.alpha;
             if (!L->excl[ply]) {
                 if (!f.check) corr_update(g, w, f, cur, depth, f.best, f.best_move, LOWER);
-                tt_store(g, tt, cur.key, depth, to_tt(ret, ply), !f.check, f.raw, LOWER, f.best_move, f.tt_pv);
+                tt_store(g, tt, L->age, cur.key, depth, to_tt(ret, ply), !f.check, f.raw, LOWER, f.best_move, f.tt_pv);
             }
             phase = PH_RETURN;
             break;
@@ -784,7 +798,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
             case R_PCN:
                 phase = PH_NEXT;
                 if (score >= beta + 223) {
-                    tt_store(g, tt, cur.key, depth - 3, to_tt(score, ply), true, f.raw, LOWER, mv, f.tt_pv);
+                    tt_store(g, tt, L->age, cur.key, depth - 3, to_tt(score, ply), true, f.raw, LOWER, mv, f.tt_pv);
                     ret = score;
                     phase = PH_RETURN;
                 }
@@ -824,7 +838,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
             case R_QS:
                 phase = PH_NEXT;
                 if (score >= beta) {
-                    tt_store(g, tt, cur.key, 0, to_tt(score, ply), !f.check, f.raw, LOWER, mv, false);
+                    tt_store(g, tt, L->age, cur.key, 0, to_tt(score, ply), !f.check, f.raw, LOWER, mv, false);
                     ret = score;
                     phase = PH_RETURN;
                     break;
@@ -937,7 +951,7 @@ INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
             break;
         case PH_ROOTEND: {
             int s = f.best, bound = s <= f.alpha0 ? UPPER : s >= f.beta ? LOWER : EXACT;
-            tt_store(g, tt, cur.key, f.depth, to_tt(s, 0), false, 0, bound, bound == UPPER ? 0 : f.best_move, true);
+            tt_store(g, tt, L->age, cur.key, f.depth, to_tt(s, 0), false, 0, bound, bound == UPPER ? 0 : f.best_move, true);
             phase = PH_ROOT;
             if (L->D >= 4 && s <= L->wa) { L->wa = imax(L->wa - 60, -INF); break; }
             if (L->D >= 4 && s >= L->wb) { L->wb = imin(L->wb + 60, INF); break; }

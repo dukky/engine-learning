@@ -43,7 +43,15 @@ static std::string fen_text(const Pos& p) {
 }
 // Replays the games a lane program wrote: every move searched again by the recursive port, with the game's
 // earlier positions, must give the recorded move, score, depth and nodes.
-static int replay(rd::Search& port, const char* games, const char* starts_path, u32 nodes) {
+// keep as in the lane program; -1: replay with Rustduck itself, its state kept from move to move as it does.
+static int replay(rd::Search& port, const char* games, const char* starts_path, u32 nodes, int keep) {
+    std::unique_ptr<RustduckApi> api;
+    std::unique_ptr<FullRustduck> full;
+    if (keep < 0) {
+        std::string bridge = std::string(__FILE__).substr(0, std::string(__FILE__).rfind('/')) + "/../bin/librustduck_bridge.dylib";
+        api = std::make_unique<RustduckApi>(bridge.c_str());
+        full = std::make_unique<FullRustduck>(*api, 16);
+    }
     auto starts = read_starts(starts_path);
     FILE* f = fopen(games, "rb");
     u32 head[2];
@@ -51,12 +59,24 @@ static int replay(rd::Search& port, const char* games, const char* starts_path, 
     for (; f && fread(head, sizeof head, 1, f) == 1; game++) {
         Pos p = starts[game % starts.size()];
         std::vector<u64> keys;
+        if (full) full->reset(p);
         for (u32 ply = 0; ply < head[1]; ply++, searches++) {
             SearchResult r;
             if (fread(&r, sizeof r, 1, f) != 1) return 1;
             std::string fen = fen_text(p);
             u64 key = port.api.p_set(port.api.ctx, fen.c_str());
-            auto w = port.go(fen.c_str(), nodes, 40, {}, keys);
+            if (full) {
+                SearchResult w = full->go(nodes, 40);
+                bool ok = w.move == r.move && w.score == r.score && w.nodes == r.nodes && w.depth == r.depth;
+                if (!ok && bad++ < 5) printf("DIFF game %d ply %u %s: rustduck %04x %d %u %d, there %04x %d %u %d\n", game, ply, fen.c_str(),
+                                             w.move, w.score, w.nodes, w.depth, r.move, r.score, r.nodes, r.depth);
+                full->play((u16)r.move);
+                Pos next;
+                make_move(p, (u16)r.move, next);
+                p = next;
+                continue;
+            }
+            auto w = port.go(fen.c_str(), nodes, 40, {}, keys, (int)ply + 1, keep);
             keys.push_back(key);
             bool ok = (int)(r.move & 63) == rd::mfrom(w.move) && (int)((r.move >> 6) & 63) == rd::mto(w.move) &&
                       ((r.move >> 12) >= 8 ? (int)((r.move >> 12) & 3) + 1 : -1) == rd::promo_kind(w.move) && r.score == w.score &&
@@ -74,7 +94,7 @@ static int replay(rd::Search& port, const char* games, const char* starts_path, 
 int main(int argc, char** argv) {
     FILE* dump = nullptr;
     const char *games = nullptr, *starts = nullptr;
-    int n = 200, only = -1, depth = 40, plies = 0;
+    int keep = 0, n = 200, only = -1, depth = 40, plies = 0;
     u32 nodes = 1000;
     rd::Options o;
     for (int i = 2; i < argc; i++) {
@@ -86,7 +106,7 @@ int main(int argc, char** argv) {
         int v = std::stoi(eq != std::string::npos ? a.substr(eq + 1) : std::string(argv[i + 1]));
         if (eq == std::string::npos) i++;
         else a = a.substr(0, eq);
-        if (a == "--n") n = v; else if (a == "--nodes") nodes = v; else if (a == "--depth") depth = v; else if (a == "--plies") plies = v;
+        if (a == "--n") n = v; else if (a == "keep") keep = v; else if (a == "--nodes") nodes = v; else if (a == "--depth") depth = v; else if (a == "--plies") plies = v;
         else if (a == "--only") only = v; else if (a == "--seed") rng_s ^= (u64)v * 0x9E3779B97F4A7C15ull;
         else if (a == "tt") o.tt_bits = v; else if (a == "cont") o.cont_bits = v; else if (a == "corr") o.corr_bits = v;
         else if (a == "counter") o.counter = v; else if (a == "capture") o.capture = v; else if (a == "threat") o.threat = v;
@@ -96,7 +116,7 @@ int main(int argc, char** argv) {
     std::string bridge = std::string(__FILE__).substr(0, std::string(__FILE__).rfind('/')) + "/../bin/librustduck_bridge.dylib";
     rd::Prim prim(bridge.c_str()), side(bridge.c_str());
     auto port = std::make_unique<rd::Search>(prim, o);
-    if (games) return replay(*port, games, starts, nodes);
+    if (games) return replay(*port, games, starts, nodes, keep);
     rn::HostNet host(argv[1]);
     rg::Cfg g = {};
     g.node_limit = nodes; g.max_depth = depth;
