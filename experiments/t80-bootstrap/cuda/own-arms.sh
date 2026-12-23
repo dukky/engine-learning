@@ -1,5 +1,5 @@
 #!/bin/bash
-# GPU arms for the MCTS engine's own value net: own-arms.sh NAME   (A | A-direct | B | C). Nothing starts without a name.
+# GPU arms for the MCTS engine's own value net: own-arms.sh NAME   (A | A-direct | B | B-long | C). Nothing starts without a name.
 # Rules, fixed before the runs: ../vnet-RULES.md. Rerun the same command to resume: finished stages are skipped, an
 # interrupted one goes on from its last epoch (C starts again, it is short).
 #
@@ -8,6 +8,8 @@
 #             (3 passes, 0.63 G), then on the 8-bit grid the engine stores (0.1 G).
 #   A-direct  the same without the first stage: does the big quiet set help at all?
 #   B         A at 512 a side.
+#   B-long    B with four times the first stage (8.0 G samples) and ONE pass of own32.bin instead of three: in A and in B the
+#             held-out loss was lowest after the first pass and rose with the second and third.
 #   C         DROPPED at step 1 (too slow in the search), kept for the record: v1's threat inputs seen from both sides, 512 a side, 32 outputs (train2.py, PyTorch), 100k steps x 4096.
 #
 # Environment: TRAINER (nnue-trainer-cuda of Rustduck with kb16m-s4 and H1 = 32; TRAINER_SHA its sha256), RFP (folder of the
@@ -21,7 +23,7 @@ if [ "$name" = C ]; then
   touch "$OUT/own-C.done"; exit 0
 fi
 : "${TRAINER:?}" "${TRAINER_SHA:?}" "${RFP:?}" "${OWN:?}"
-case "$name" in A|A-direct) H=1024;; B) H=512;; *) echo "unknown arm $name"; exit 1;; esac
+case "$name" in A|A-direct) H=1024;; B|B-long) H=512;; *) echo "unknown arm $name"; exit 1;; esac
 echo "$TRAINER_SHA  $TRAINER" | sha256sum -c --quiet
 free() { df -Pk "$1" | awk 'NR == 2 { print int($4 / 1048576) }'; }
 [ "$(free "$OUT")" -ge "${MIN_FREE_GB:-22}" ] || { echo "disk below the floor"; exit 1; }
@@ -44,7 +46,10 @@ stage() { # name of the stage, name of the net it starts from ("" = scratch), tr
   touch "$net.done"; rm -f "${net%.bin}".e[0-9]*.bin "${net%.bin}.ckpt"
 }
 M=${MILLION:-1000000}
-if [ "$name" = A-direct ]; then
+if [ "$name" = B-long ]; then
+  stage quiet "" "${quiet[@]}" --epochs 8 --epoch-size $((1000 * M)) --stream-stride 4 --loader-threads 0 --lr 1e-3 --lr-end 1e-5
+  stage tune quiet --data "$OWN/own32.bin" --epochs 1 --epoch-size "$n" --lr 2e-4 --lr-end 1e-6
+elif [ "$name" = A-direct ]; then
   stage tune "" --data "$OWN/own32.bin" --epochs 3 --epoch-size "$n" --lr 1e-3 --lr-end 1e-6
 else
   stage quiet "" "${quiet[@]}" --epochs 4 --epoch-size $((500 * M)) --stream-stride 4 --loader-threads 0 --lr 1e-3 --lr-end 1e-5

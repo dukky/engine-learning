@@ -41,3 +41,17 @@ A and B differ only in width. A-direct also starts at learning rate 1e-3 instead
 A, A-direct and B each replace v1 in the head (question 8b with the newer NNUE), weight 0.35, 1,000 games at 16,000 simulations. The best
 goes on if it scores at least +10 Elo (A is about 5% slower, worth 6 to 10); then 1,200 games at 10+0.1 on fresh openings, adopted if the 95%
 interval is above 0. If none reaches +10, stop and change the data or the labels, not the width.
+
+## Day run of 23 December: two longer runs, rules written before the start
+
+Why: the last value net (own-B, +23) and policy net (policy-18, +13 on the clock) both paid, and both were short runs (18 and 51 minutes of GPU).
+
+- **own-B-long**: own-B's shape, 8.0 G samples instead of 2.0 G in the first stage, one pass of own32.bin instead of three. The held-out loss of A
+  and B was lowest after the first pass (B 0.03012, then 0.03025, 0.03031), and the first stage was still improving. Expected: loss 0.0295 to
+  0.0298, +10 to +20 Elo. Goes to games only at a loss of 0.0300 or less (own-B 0.03032), engine = trainer. Then question 27.
+- **policy-18-long**: policy-18 with 360,000 steps instead of 90,000 (7 passes of the 210 M positions instead of 1.75). Expected: policy loss about 2.22
+  to 2.23, +8 to +15 Elo on the clock. Risk: it learns its data by heart; the held-out loss shows it. Goes to games only at 2.236 or less (policy-18
+  2.2492), inputs and outputs as in the trainer. Then question 28.
+
+Each is played against the head of that time: 1,000 games at 16,000 simulations, then, if the score is at least +10 Elo, 1,200 games at 10+0.1 on new
+openings; adopted if the lower bound is above 0.500.
