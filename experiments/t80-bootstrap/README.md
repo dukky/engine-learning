@@ -58,7 +58,9 @@ Parked, one line each on how to resume (branches of this repository):
 - **GPU search** (`mcts-gpu`, branch to be pushed): with today's nets about 1.3x the simulations on Metal against a batching cost of about the same size; the CPU half is the
   limit. Resume only with a policy net 10x larger or more (4096/1024 ran at 153k positions/s).
 - **Multi-threaded search** (`MCTS_THREADS`, `par.rs`): merged 22 Dec after an independent review with a race detector. A shared tree with virtual loss; one
-  thread by default and unchanged. An option the shared tree cannot do is refused with a message. Next: its rating (question 15).
+  thread by default and unchanged. An option the shared tree cannot do is refused with a message. Rated in question 15. Known and small, only with UCI
+  `Hash` set (our matches do not set it): with 4 threads the pruning of a full tree takes 5-8% of the time and often frees nothing because one thread alone ran out of nodes
+  (share the free nodes); its time estimate should not be halved below what was measured.
 - **Policy net 2048 wide**: loss 2.350 against 2.379 in short runs, 15-21% slower search. Resume after policy-18, on the same inputs.
 - **Value net trained on quiet positions** (`nets-cuda`): prepared, not run; may be replaced by the main-net plan.
 - **int8 policy head** (`mcts-simd-head`): no gain that a match could show. Resume only if the policy head grows.
