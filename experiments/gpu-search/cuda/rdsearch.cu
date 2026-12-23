@@ -1,0 +1,428 @@
+// Rustduck's whole search (port/rd_lane.h) with its shipped net on an NVIDIA card, one search a lane.
+//   nvcc: cuda/build.sh cuda rds      CPU stand-in without a card: cuda/build.sh emu rds
+//   rdsearch --net FILE --ref FILE [--lanes K]              compare with the CPU's results (lanecheck --dump)
+//   rdsearch --net FILE --starts FILE --nodes L --lanes K --seconds S [tt=9 cont=0 ...]   games, a lane each
+#define GPU_CUDA 1
+#ifdef GPU_EMU
+#include "shim.h"
+#else
+#include <cuda_runtime.h>
+#define LAUNCH(kernel, threads, ...) kernel<<<((threads) + 255) / 256, 256>>>(__VA_ARGS__)
+#endif
+#ifndef STEP_BLOCK
+#define STEP_BLOCK 64
+#endif
+#ifdef GPU_EMU
+#define LAUNCH_BY(block, kernel, threads, ...) LAUNCH(kernel, threads, __VA_ARGS__)
+#else
+#define LAUNCH_BY(block, kernel, threads, ...) kernel<<<((threads) + (block) - 1) / (block), (block)>>>(__VA_ARGS__)
+#endif
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+#include "../chess.h"
+#include "../search.h"
+#include "../selfplay.h"
+#include "../port/rd_board.h"
+#include "../port/rd_lane.h"
+#include "../port/rd_net.h"
+#include "gpu_mem.h"
+#ifndef GPU_EMU
+#include "net_fast.h"
+#endif
+
+using namespace rg;
+constexpr int NW = rn::H, SLOT_WORDS = 2 * NW, ACC_WORDS = RG_SLOTS * SLOT_WORDS;
+#ifdef GPU_EMU
+constexpr size_t ACC_BYTES = ACC_WORDS * 2;
+#else
+constexpr size_t ACC_BYTES = NF_STRIDE * 16 + sizeof(nf::Head);
+#endif
+enum { C_REQ, C_SERVE, C_DONE, C_SPLIT, C_COUNT };  // counters
+
+struct Job { BPos root; u64 keys[RG_GAME]; int nkeys, lane, count, pad; };  // count: searches of this player in the game, with this one
+struct Done { Result r; int lane; u32 overflow; int max_fp, max_arena; };
+
+// Prepares the tables of the lanes that start a search: a warp a job, 16 bytes a thread at a time.
+__global__ void tables_k(const Job* jobs, int njobs, short* tables, Cfg g, int keep) {
+    u32 t = blockIdx.x * blockDim.x + threadIdx.x, j = t / 32;
+    if (j >= (u32)njobs) return;
+    int4* p = (int4*)(tables + (size_t)jobs[j].lane * g.words);
+    const int count = jobs[j].count;
+    for (u32 i = t % 32; i < g.words / 8; i += 32) {
+        int what = tables_job(g, i * 8, count, keep);
+        if (what == T_KEEP) continue;
+        int4 v;
+        v.x = v.y = v.z = v.w = 0;
+        if (what == T_HALVE) { v = p[i]; v.x = halve2(v.x); v.y = halve2(v.y); v.z = halve2(v.z); v.w = halve2(v.w); }
+        p[i] = v;
+    }
+}
+__global__ void start_k(const Job* jobs, int njobs, Lane* lanes) {
+    u32 j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j >= (u32)njobs) return;
+    Lane* L = lanes + jobs[j].lane;
+    lane_start(L, jobs[j].root, jobs[j].keys, jobs[j].nkeys, jobs[j].count);
+    L->state = 1;
+}
+__global__ void step_k(Lane* lanes, u32 count, short* tables, Cfg g, u32* ctr, u32* list, Done* done, int budget) {
+    u32 id = blockIdx.x * blockDim.x + threadIdx.x;
+    if (id >= count) return;
+    Lane* L = lanes + id;
+    if (L->state != 1) return;
+    short* w = tables + (size_t)id * g.words;
+    if (lane_step(L, g, (Slot*)w, w, budget)) {
+        L->state = 0;
+        Done d;
+        d.r = L->res; d.lane = (int)id; d.overflow = L->overflow; d.max_fp = L->max_fp; d.max_arena = L->max_arena;
+        done[atomicAdd(&ctr[C_DONE], 1u)] = d;
+    } else if (L->rq) list[atomicAdd(&ctr[C_REQ], 1u)] = id;
+}
+__global__ void prepare_k(u32* ctr) {
+    if (blockIdx.x * blockDim.x + threadIdx.x) return;
+    ctr[C_SERVE] = ctr[C_REQ];
+    ctr[C_SPLIT] += ctr[C_REQ];
+    ctr[C_REQ] = 0;
+}
+
+#ifndef GPU_EMU
+__global__ void net_k(Lane* lanes, const u32* ctr, nf::Net net, int4* acc, nf::Head* heads, const u32* list) {
+    __shared__ u32 share[NF_WARPS][768];
+    u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
+    if (i >= ctr[C_SERVE]) return;
+    const u32 id = list[i];
+    Lane* L = lanes + id;
+    const int ply = L->rq_ply, slot = ply & (RG_SLOTS - 1);
+    const BPos* p = &L->P[ply];
+    const int4 a = *(const int4*)&p->q0, b = *(const int4*)&p->q2;
+    nf::Planes planes;
+    planes.q0 = (u64)(u32)a.y << 32 | (u32)a.x; planes.q1 = (u64)(u32)a.w << 32 | (u32)a.z;
+    planes.q2 = (u64)(u32)b.y << 32 | (u32)b.x; planes.blk = (u64)(u32)b.w << 32 | (u32)b.z;
+    int v = nf::evaluate(net, planes, p->stm, ply, acc + (size_t)id * NF_STRIDE, heads + id, share[threadIdx.x / 32], lane);
+    if (lane) return;
+    L->aval[slot] = v;
+    L->akey[slot] = p->key;
+    L->rq = 0;
+}
+#else  // the plain net of the CPU stand-in
+__device__ inline u32 net_context(const BPos& p, int persp) {
+    u64 opp = side_of(p, persp ^ 1);
+    u32 faced = 3 * POPC((knights(p) | bishops(p)) & opp) + 5 * POPC(rooks(p) & opp) + 9 * POPC(queens(p) & opp);
+    return rn::context(persp, king_of(p, persp), faced);
+}
+// The rows of the pieces of `p` that `without` does not have.
+__device__ inline int net_rows(const BPos& p, const BPos* without, u32 ctx, int persp, u32* out) {
+    u64 b = occ_of(p);
+    if (without) b &= (p.q0 ^ without->q0) | (p.q1 ^ without->q1) | (p.q2 ^ without->q2) | (p.blk ^ without->blk);
+    int n = 0;
+    for (; b; b &= b - 1) {
+        int s = CTZ(b);
+        out[n++] = rn::feature(ctx, persp, colour_at(p, s), kind_at(p, s), s);
+    }
+    return n;
+}
+// Two launches a round: update_k writes the wanted accumulator from the nearest ancestor the lane still has (or
+// from the bias), eval_k reads it. The launch boundary orders the writes before the reads.
+__global__ void update_k(Lane* lanes, const u32* ctr, rn::Net net, short* acc, const u32* list) {
+    u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
+    if (i >= ctr[C_SERVE]) return;
+    Lane* L = lanes + list[i];
+    const int ply = L->rq_ply;
+    short* base = acc + (size_t)list[i] * ACC_WORDS;
+    short* here = base + (ply & (RG_SLOTS - 1)) * SLOT_WORDS;
+    const BPos pos = L->P[ply];
+    int from = ply - 1, last = imax(ply - RG_SLOTS + 1, 0);
+    while (from >= last && L->akey[from & (RG_SLOTS - 1)] != L->P[from].key) from--;
+    BPos before = pos;
+    if (from >= last) before = L->P[from];
+    for (int persp = 0; persp < 2; persp++) {
+        u32 ctx = net_context(pos, persp), add[34], sub[34];
+        int na, ns = 0;
+        const short* src = (const short*)net.ft_b;
+        if (from >= last && net_context(before, persp) == ctx) {
+            src = base + (from & (RG_SLOTS - 1)) * SLOT_WORDS + persp * NW;
+            na = net_rows(pos, &before, ctx, persp, add);
+            ns = net_rows(before, &pos, ctx, persp, sub);
+        } else na = net_rows(pos, nullptr, ctx, persp, add);
+        for (int c = lane; c < rn::ACC_CHUNKS; c += 32) rn::acc_chunk(net, here + persp * NW, src, add, na, sub, ns, c);
+    }
+}
+__device__ inline void warp_reduce(long long& lin, int32_t* z1, u32 lane) {  // sums end up in lane 31
+#ifdef GPU_EMU
+    static long long total = 0;
+    static int32_t sums[rn::H1];
+    total += lin;
+    for (int k = 0; k < rn::H1; k++) sums[k] += z1[k];
+    if (lane != 31) return;
+    lin = total;
+    total = 0;
+    for (int k = 0; k < rn::H1; k++) z1[k] = sums[k], sums[k] = 0;
+#else
+    for (int off = 16; off; off >>= 1) {
+        lin += __shfl_xor_sync(0xffffffffu, lin, off);
+        for (int k = 0; k < rn::H1; k++) z1[k] += __shfl_xor_sync(0xffffffffu, z1[k], off);
+    }
+#endif
+}
+__global__ void eval_k(Lane* lanes, const u32* ctr, rn::Net net, short* acc, const u32* list) {
+    u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
+    if (i >= ctr[C_SERVE]) return;
+    Lane* L = lanes + list[i];
+    const int ply = L->rq_ply, slot = ply & (RG_SLOTS - 1);
+    const BPos pos = L->P[ply];
+    const short* here = acc + (size_t)list[i] * ACC_WORDS + slot * SLOT_WORDS;
+    int count = POPC(occ_of(pos)), bucket = imin(count < 2 ? 0 : (count - 2) * rn::OUT / 32, rn::OUT - 1);
+    long long lin = 0;
+    int32_t z1[rn::H1];
+    for (int k = 0; k < rn::H1; k++) z1[k] = 0;
+    for (int c = lane; c < rn::EVAL_CHUNKS; c += 32) {
+        int p = c / (NW / 16), j = c % (NW / 16);
+        int64_t part = 0;
+        rn::eval_chunk(net, here + (pos.stm ^ p) * NW, bucket, p, j, &part, z1);
+        lin += part;
+    }
+    warp_reduce(lin, z1, lane);
+    if (lane != 31) return;
+    L->aval[slot] = rn::finish(net, bucket, lin, z1);
+    L->akey[slot] = pos.key;
+    L->rq = 0;
+}
+#endif
+
+static double seconds_since(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+}
+
+// With --profile 1 the kernels are timed one by one (the waits themselves cost speed).
+struct Clock {
+    bool on;
+    std::chrono::steady_clock::time_point t;
+    explicit Clock(bool on) : on(on) { if (on) { gpu_sync(); t = std::chrono::steady_clock::now(); } }
+    void lap(double& sum) {
+        if (!on) return;
+        gpu_sync();
+        sum += seconds_since(t);
+        t = std::chrono::steady_clock::now();
+    }
+};
+// The device side: lanes that take jobs as they become free.
+struct Device {
+    Lane* lanes; short* tables; short* acc; u32 *ctr, *list; Done* done; Job* jobs;
+    Cfg g;
+#ifdef GPU_EMU
+    rn::Net net;
+    typedef rn::Net NetT;
+#else
+    nf::Net net;
+    nf::Head* heads;
+    typedef nf::Net NetT;
+#endif
+    int count, budget = 12, rounds = 16, keep = 0;
+    bool profile = false;
+    double t_step = 0, t_prep = 0, t_net = 0;
+    unsigned long long served = 0, launched = 0;
+    Device(const Cfg& cfg, const NetT& net, int count) : g(cfg), net(net), count(count) {
+        lanes = (Lane*)gpu_alloc((size_t)count * sizeof(Lane));
+        tables = (short*)gpu_alloc((size_t)count * g.words * 2);
+#ifdef GPU_EMU
+        acc = (short*)gpu_alloc((size_t)count * ACC_BYTES);
+#else
+        acc = (short*)gpu_alloc((size_t)count * NF_STRIDE * 16);
+        heads = (nf::Head*)gpu_alloc((size_t)count * sizeof(nf::Head));
+        cudaMemset(heads, 0xff, (size_t)count * sizeof(nf::Head));  // no accumulator yet
+#endif
+        ctr = (u32*)gpu_alloc(C_COUNT * 4);
+        list = (u32*)gpu_alloc((size_t)count * 4);
+        done = (Done*)gpu_alloc((size_t)count * sizeof(Done));
+        jobs = (Job*)gpu_alloc((size_t)count * sizeof(Job));
+    }
+    static size_t bytes_a_lane(const Cfg& g) { return sizeof(Lane) + g.words * 2 + ACC_BYTES + 4 + sizeof(Done) + sizeof(Job); }
+    // Starts the jobs, runs some rounds and returns the searches finished since the last call.
+    void run(const std::vector<Job>& next, std::vector<Done>& out) {
+        if (!next.empty()) {
+            gpu_up(jobs, next.data(), next.size() * sizeof(Job));
+            LAUNCH(tables_k, next.size() * 32, jobs, (int)next.size(), tables, g, keep);
+            LAUNCH(start_k, next.size(), jobs, (int)next.size(), lanes);
+        }
+        for (int r = 0; r < rounds; r++) {
+            Clock c(profile);
+            LAUNCH_BY(STEP_BLOCK, step_k, count, lanes, (u32)count, tables, g, ctr, list, done, budget);
+            c.lap(t_step);
+            LAUNCH(prepare_k, 1, ctr);
+#ifdef GPU_EMU
+            LAUNCH(update_k, count * 32, lanes, ctr, net, acc, list);
+            LAUNCH(eval_k, count * 32, lanes, ctr, net, acc, list);
+#else
+            c.lap(t_prep);
+            net_k<<<(count + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(lanes, ctr, net, (int4*)acc, heads, list);
+#endif
+            c.lap(t_net);
+        }
+        gpu_sync();
+        u32 c[C_COUNT];
+        gpu_down(c, ctr, sizeof c);
+        served += c[C_SPLIT];
+        launched += rounds;
+        out.resize(c[C_DONE]);
+        if (c[C_DONE]) gpu_down(out.data(), done, c[C_DONE] * sizeof(Done));
+        u32 zero[C_COUNT] = {0, 0, 0, 0};
+        gpu_up(ctr, zero, sizeof zero);
+    }
+};
+
+#include "rdgames.h"
+
+// A player: the search's tables and features, its nodes a move and what it keeps between moves.
+struct Player {
+    Cfg g = {};
+    int keep = 0;
+    u32 nodes = 0;
+    std::string text;
+    Player() { g.tt_bits = 9; g.cont_bits = 0; g.corr_bits = 10; g.counter = g.capture = g.threat = g.singular = g.probcut = 1; }
+    bool set(const std::string& spec) {
+        text += (text.empty() ? "" : " ") + spec;
+        size_t at = 0;
+        while (at < spec.size()) {
+            size_t end = std::min(spec.find(' ', at), spec.size()), eq = spec.find('=', at);
+            std::string k = spec.substr(at, end - at);
+            at = end + 1;
+            if (k == "full") { g.tt_bits = 18; g.cont_bits = -1; g.corr_bits = 14; continue; }
+            if (eq == std::string::npos || eq > end) return false;
+            int v = std::stoi(k.substr(k.find('=') + 1));
+            k = k.substr(0, k.find('='));
+            if (k == "tt") g.tt_bits = v; else if (k == "cont") g.cont_bits = v; else if (k == "corr") g.corr_bits = v;
+            else if (k == "counter") g.counter = v; else if (k == "capture") g.capture = v; else if (k == "threat") g.threat = v;
+            else if (k == "singular") g.singular = v; else if (k == "probcut") g.probcut = v; else if (k == "keep") keep = v;
+            else if (k == "nodes") nodes = v; else return false;
+        }
+        return true;
+    }
+};
+
+int main(int argc, char** argv) {
+    int lanes = 1024, depth = 40, budget = 12, rounds = 16;
+    u32 nodes = 1000;
+    double seconds = 0;
+    std::string net_path, ref_path, starts_path, games_path;
+    int games = 0;
+    bool profile = false;
+    Player a_side, b_side;  // --a "tt=9 keep=7 ...", --b for a match
+    Cfg& g = a_side.g;
+    bool match = false;
+    std::string judge_path;
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        size_t eq = a.find('=');
+        if (eq != std::string::npos) {
+            if (!a_side.set(a)) return 2;
+            continue;
+        }
+        if (i + 1 >= argc) return 2;
+        std::string v = argv[++i];
+        if (a == "--a" || a == "--b") {
+            match |= a == "--b";
+            if (!(a == "--a" ? a_side : b_side).set(v)) { fprintf(stderr, "bad player: %s\n", v.c_str()); return 2; }
+            continue;
+        }
+        if (a == "--net") net_path = v; else if (a == "--ref") ref_path = v; else if (a == "--starts") starts_path = v;
+        else if (a == "--dump") games_path = v; else if (a == "--games") games = std::stoi(v);
+        else if (a == "--lanes") lanes = std::stoi(v); else if (a == "--nodes") nodes = std::stoul(v);
+        else if (a == "--budget") budget = std::stoi(v); else if (a == "--rounds") rounds = std::stoi(v);
+        else if (a == "--profile") profile = std::stoi(v);
+        else if (a == "--seconds") seconds = std::stod(v); else if (a == "--depth") depth = std::stoi(v);
+        else return 2;
+    }
+    rn::HostNet host(net_path.c_str());
+    auto upload = [](const void* data, size_t bytes) { void* d = gpu_alloc(bytes); gpu_up(d, data, bytes); return d; };
+#ifdef GPU_EMU
+    rn::Net net = host.net;
+#else
+    nf::Net net = nf::make_net(host.net, upload);
+#endif
+    auto cycles = build_cycles(g.cycles.mul_a, g.cycles.mul_b);
+    g.cycles.slot = (const Cycle*)upload(cycles.data(), cycles.size() * sizeof(Cycle));
+    std::vector<u8> lmr(4096);
+    make_reductions(lmr.data());
+
+    std::vector<Ref> refs;
+    if (!ref_path.empty()) {
+        FILE* f = fopen(ref_path.c_str(), "rb");
+        RefHead h;
+        std::vector<u8> theirs(4096);
+        if (!f || fread(&h, sizeof h, 1, f) != 1 || fread(theirs.data(), 1, 4096, f) != 4096) { fprintf(stderr, "no reference file\n"); return 1; }
+        if (theirs != lmr) { fprintf(stderr, "the reduction table differs from the reference's\n"); return 1; }
+        refs.resize(h.n);
+        if (fread(refs.data(), sizeof(Ref), h.n, f) != (size_t)h.n) return 1;
+        fclose(f);
+        nodes = h.nodes; depth = h.depth;
+        g.tt_bits = h.tt; g.cont_bits = h.cont; g.corr_bits = h.corr; g.counter = h.counter; g.capture = h.capture;
+        g.threat = h.threat; g.singular = h.singular; g.probcut = h.probcut;
+        lanes = std::min(lanes, h.n);
+    }
+    g.node_limit = nodes; g.max_depth = depth;
+    g.lmr = (const u8*)upload(lmr.data(), 4096);
+    if (a_side.nodes) g.node_limit = nodes = a_side.nodes;
+    cfg_layout(g);
+    printf("bytes a lane: %zu (search %zu, tables %u, accumulators %zu)\n", Device::bytes_a_lane(g), sizeof(Lane), g.words * 2, ACC_BYTES);
+    Device dev(g, net, lanes);
+    dev.keep = a_side.keep;
+    if (match) {
+        Cfg& h = b_side.g;
+        h.cycles = g.cycles; h.lmr = g.lmr; h.max_depth = depth; h.node_limit = b_side.nodes ? b_side.nodes : nodes;
+        cfg_layout(h);
+        printf("bytes a lane, B: %zu\n", Device::bytes_a_lane(h));
+        Device other(h, net, lanes);
+        other.keep = b_side.keep;
+        dev.budget = other.budget = budget; dev.rounds = other.rounds = rounds;
+        printf("A: %s nodes=%u | B: %s nodes=%u\n", a_side.text.c_str(), g.node_limit, b_side.text.c_str(), h.node_limit);
+        return play_match(dev, other, starts_path, games);
+    }
+    dev.budget = budget; dev.rounds = rounds; dev.profile = profile;
+    if (refs.empty()) {
+        int rc = play_games(dev, starts_path, games_path, games, seconds, nodes);
+        if (profile) printf("kernel seconds: step %.2f, prepare %.2f, net %.2f\n", dev.t_step, dev.t_prep, dev.t_net);
+        return rc;
+    }
+
+    std::vector<Job> jobs;
+    std::vector<int> owner(lanes, -1);
+    size_t next = 0;
+    int same = 0, shown = 0, over = 0;
+    size_t finished = 0;
+    auto give = [&](int lane) {
+        if (next >= refs.size()) return;
+        Job j = {};
+        j.root = refs[next].root;
+        j.count = 1;
+        j.lane = lane;
+        owner[lane] = (int)next++;
+        jobs.push_back(j);
+    };
+    for (int l = 0; l < lanes; l++) give(l);
+    auto begin = std::chrono::steady_clock::now();
+    unsigned long long total = 0;
+    std::vector<Done> done;
+    while (finished < refs.size()) {
+        dev.run(jobs, done);
+        jobs.clear();
+        for (const Done& d : done) {
+            const Result& w = refs[owner[d.lane]].want;
+            bool ok = d.r.move == w.move && d.r.score == w.score && d.r.nodes == w.nodes && d.r.depth == w.depth;
+            same += ok;
+            over += d.overflow == 1 || d.overflow == 2;
+            if (!ok && shown++ < 5)
+                printf("DIFF %d: cpu %04x score %d depth %d nodes %u, here %04x score %d depth %d nodes %u overflow %u\n", owner[d.lane],
+                       w.move, w.score, w.depth, w.nodes, d.r.move, d.r.score, d.r.depth, d.r.nodes, d.overflow);
+            total += d.r.nodes;
+            finished++;
+            give(d.lane);
+        }
+    }
+    double took = seconds_since(begin);
+    printf("IDENTICAL %d of %zu searches (move, score, depth, nodes); %llu nodes in %.2fs, %d overflows\n", same, refs.size(), total, took, over);
+    return same != (int)refs.size();
+}

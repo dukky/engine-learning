@@ -5,6 +5,12 @@ set -e
 cd "$(dirname "$0")/.."; mkdir -p bin
 w=${2:-256}; real=""; [ "$w" != 0 ] && real=-DREAL_NET
 extra=""; [ "$w" = rd ] && { w=1536; real=-DREAL_NET; extra="-DRD_NET"; }
+if [ "$w" = rds ]; then  # Rustduck's whole search
+  case $1 in
+    cuda) exec ${NVCC:-nvcc} -std=c++17 -O3 -DNETW=0 --fmad=false cuda/rdsearch.cu -o bin/rdsearch ;;
+    emu) exec ${CXX:-c++} -std=c++17 -O3 -DNETW=0 -DGPU_EMU -ffp-contract=off -x c++ cuda/rdsearch.cu -o bin/rdsearch_emu ;;
+  esac
+fi
 case $1 in
   cuda) ${NVCC:-nvcc} -std=c++17 -O3 -DNETW=$w $real $extra $DEFS --fmad=false cuda/search.cu -o bin/search_cuda$2$TAG ;;
   emu) ${CXX:-c++} -std=c++17 -O3 -DNETW=$w $real $extra -DGPU_EMU -ffp-contract=off -x c++ cuda/search.cu -o bin/search_emu$2 ;;

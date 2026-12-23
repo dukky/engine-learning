@@ -21,7 +21,7 @@ namespace nf {
 #define NF_MAIN 4   // accumulators a side by ply (power of two)
 #endif
 #ifndef NF_EXTRA
-#define NF_EXTRA 2  // and for positions that needed many rows, oldest replaced
+#define NF_EXTRA 4  // and for positions that needed many rows, oldest replaced
 #endif
 #define NF_SLOTS (NF_MAIN + NF_EXTRA)  // at most 16
 #ifndef NF_FAR
@@ -29,13 +29,6 @@ namespace nf {
 #endif
 #ifndef NF_WARPS
 #define NF_WARPS 4  // warps a block
-#endif
-#ifdef NF_W8
-#define NF_W1 2  // int4s a pair in w1
-typedef int8_t w1_t;
-#else
-#define NF_W1 4
-typedef int16_t w1_t;
 #endif
 #define NF_SIDE 192                         // int4s in one side's accumulator
 #define NF_STRIDE (NF_SLOTS * 2 * NF_SIDE)  // int4s a lane
@@ -50,7 +43,7 @@ struct Net {
     const int4* ft;    // [BLOCKS * 768][3][32]: 16 neurons a thread
     const int4* bias;  // [3][2][32]: 8 neurons a thread, then their partners
     const int4* out_w; // [OUT][2][3][2][32]
-    const int4* w1;    // [OUT][2][768 pairs][4]: 32 16-bit weights a pair
+    const int4* w1;    // [OUT][2][768 pairs][2]: 32 weights a pair
     const float* tail;
     int shift;
     int out_b[rn::OUT];
@@ -83,7 +76,7 @@ static Net make_net(const rn::Net& s, UP up) {
                         for (int h = 0; h < 2; h++) out.push_back(src[neuron(r, t, w + 4 * half, h)]);
     };
     std::vector<int16_t> bias, out_w;
-    std::vector<w1_t> w1;
+    std::vector<int8_t> w1;
     wide(s.ft_b, bias);
     for (int i = 0; i < rn::OUT * 2; i++) {
         long sum = 0;  // a thread's share of the linear output must fit 32 bits: 255 * 255 * weights
@@ -97,7 +90,7 @@ static Net make_net(const rn::Net& s, UP up) {
     n.ft = (const int4*)up(ft.data(), ft.size());
     n.bias = (const int4*)up(bias.data(), bias.size() * 2);
     n.out_w = (const int4*)up(out_w.data(), out_w.size() * 2);
-    n.w1 = (const int4*)up(w1.data(), w1.size() * sizeof(w1_t));
+    n.w1 = (const int4*)up(w1.data(), w1.size() * sizeof(int8_t));
     n.tail = (const float*)up(s.tail, (size_t)rn::OUT * rn::TAIL * 4);
     return n;
 }
@@ -221,11 +214,10 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
                 if (x) share[at++] = ((r * 32 + lane) * 8 + t) << 8 | x;
             }
         __syncwarp();
-        const int4* w1 = net.w1 + (bucket * 2 + p) * 768 * NF_W1;
+        const int4* w1 = net.w1 + (bucket * 2 + p) * 768 * 2;
         for (u32 i = lane; i < total; i += 32) {
             const u32 e = share[i];
             const int x = e & 255;
-#ifdef NF_W8
             const int4* w = w1 + (e >> 8) * 2;
             for (int g = 0; g < 2; g++) {
                 const int4 y = __ldg(w + g);
@@ -236,16 +228,6 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
                     to[2] += x * (int)(signed char)(word[j] >> 16); to[3] += x * (word[j] >> 24);
                 }
             }
-#else
-            const int4* w = w1 + (e >> 8) * 4;
-            for (int g = 0; g < 4; g++) {
-                const int4 y = __ldg(w + g);
-                z[8 * g] += x * (short)y.x; z[8 * g + 1] += x * (short)(y.x >> 16);
-                z[8 * g + 2] += x * (short)y.y; z[8 * g + 3] += x * (short)(y.y >> 16);
-                z[8 * g + 4] += x * (short)y.z; z[8 * g + 5] += x * (short)(y.z >> 16);
-                z[8 * g + 6] += x * (short)y.w; z[8 * g + 7] += x * (short)(y.w >> 16);
-            }
-#endif
         }
         __syncwarp();
     }
