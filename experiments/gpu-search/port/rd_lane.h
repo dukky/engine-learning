@@ -1,0 +1,962 @@
+// Rustduck's whole one-thread search (as port/rd_search.h, engine e9f66702) as a state machine: no recursion,
+// all state of a search in one `Lane`, and a stop at every net evaluation, so that a card can run thousands
+// side by side and serve their evaluations together. Same move, score, depth and node count as rd_search.h
+// with the same table sizes (port/lanecheck.cpp). Include ../chess.h and rd_board.h first.
+#pragma once
+
+namespace rg {
+constexpr int MATE = 30000, INF = 1000000, NO_EVAL = -2147483647 - 1, MAXP = 128;
+constexpr int HISTORY_MAX = 16384, CORR_BOUND = MATE - 2 * MAXP - 1;
+#ifndef RG_PLY
+#define RG_PLY 64        // deepest ply; a search that would go deeper stops and says so
+#endif
+#ifndef RG_FRAMES
+#define RG_FRAMES 72     // nested searches: one a ply, one more for a singular verification
+#endif
+#ifndef RG_ARENA
+#define RG_ARENA 2560    // moves of all open nodes
+#endif
+#ifndef RG_SLOTS
+#define RG_SLOTS 8       // accumulators kept a lane (power of two): the last plies of the line
+#endif
+#define RG_GAME 104      // keys of the game before the root
+
+struct Cfg {
+    u32 node_limit;
+    int max_depth;
+    int tt_bits, cont_bits, corr_bits;  // as rd::Options: buckets of four; cont -1 full, 0 none; corr 0 none
+    int counter, capture, threat, singular, probcut;
+    // offsets into a lane's table block, in 16-bit words
+    u32 o_hist, o_counter, o_cont, o_cap, o_corr, o_ccorr, words;
+    CycleTable cycles;
+    const u8* lmr;  // [64][64]
+};
+INL void cfg_layout(Cfg& g) {
+    u32 at = (4u << g.tt_bits) * 8;  // the table first: 16 bytes an entry
+    g.o_hist = at; at += g.threat ? 4 * 8192 : 8192;
+    g.o_counter = at; at += g.counter ? 8192 : 0;
+    g.o_cont = at; at += g.cont_bits < 0 ? 768 * 384 : g.cont_bits ? 1u << g.cont_bits : 0;
+    g.o_cap = at; at += g.capture ? 2 * 6 * 64 * 6 : 0;
+    g.o_corr = at; at += g.corr_bits ? 8u << g.corr_bits : 0;
+    g.o_ccorr = at; at += g.corr_bits ? 2 * 768 : 0;
+    g.words = (at + 31) & ~31u;
+}
+
+struct Ent { int sc; u16 mv, tried; };
+enum Mode : u8 { M_ROOT, M_NEG, M_QS };
+enum Pick : u8 { PK_QCAPS, PK_QEVADE, PK_PROBCUT, PK_MAIN };
+enum Resume : u8 { R_NULL, R_PCQ, R_PCN, R_SE, R_FIRST, R_RED, R_ZW, R_FULL, R_QS, RR_FIRST, RR_RED, RR_ZW, RR_FULL };
+enum Phase { PH_ENTER, PH_BODY, PH_EVALWAIT, PH_EVALED, PH_PROBCUT, PH_GEN, PH_NEXT, PH_MOVE, PH_REDUCE, PH_AFTER, PH_RETURN,
+             PH_RET, PH_ROOT, PH_ROOTEVAL, PH_ROOTNEXT, PH_ROOTAFTER, PH_ROOTEND, PH_COUNT };
+enum StageG : u8 { SG_TT, SG_GOOD, SG_PRIORITY, SG_QUIET, SG_BAD };
+
+struct alignas(16) Frame {
+    int alpha, beta, alpha0, best;
+    int raw, corr_eval, se, nfloor, qfloor, futility, score;
+    u64 tt;  // the probed entry, 0 when there is none
+    u64 thr_pawn, thr_minor, thr_rook, thr_all;
+    u16 corr[4];
+    short ccont, depth, base, n;
+    u16 prev, best_move, tt_move, counter, k0, k1, cur;
+    short null_save;
+    // the picker: unscored quiets, then priority quiets from the front and the others from the back, in
+    // [base, base+nu); good captures from the front and bad ones from the back in [base+nu, base+n)
+    u8 nu, pending, np, nq, ng, nb, tt_pending, idx, ntq, ntc;
+    u8 ply, mode, pick, resume, stage, check, cut, allow_null, improving, tt_pv, futile, quiet, exempt, gives;
+    signed char known, ext;
+};
+
+struct Result { u32 move; int score; u32 nodes; int depth; };
+struct alignas(16) Lane {
+    BPos P[RG_PLY + 2];
+    Frame F[RG_FRAMES];
+    Ent A[RG_ARENA];
+    u64 akey[RG_SLOTS];  // the position each accumulator (and its evaluation) belongs to
+    int aval[RG_SLOTS];
+    int se[RG_PLY + 2];
+    u16 kill[RG_PLY + 2][2], excl[RG_PLY + 2];
+    u8 ext[RG_PLY + 2];
+    u64 game[RG_GAME];
+    int ngame;
+    int fp, phase, ret, null_idx;
+    u32 nodes;
+    int D, wa, wb, best_score, completed;
+    u32 best_move, overflow;
+    int state, item, rq, rq_ply;  // rq: 1 while waiting for the evaluation of P[rq_ply]
+    Result res;
+    int max_fp, max_arena;
+};
+
+INL int iabs(int v) { return v < 0 ? -v : v; }
+INL int imax(int a, int b) { return a > b ? a : b; }
+INL int imin(int a, int b) { return a < b ? a : b; }
+INL int iclamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+// ---- table entries: move 0-15, score 17-32, eval 33-48, depth+1 49-56, bound 57-58, age 59-62, pv 63 ----
+enum { EXACT = 0, LOWER = 1, UPPER = 2 };
+INL int e_depth(u64 d) { return (int)((d >> 49) & 0xff) - 1; }
+INL int e_score(u64 d) { return (short)(d >> 17); }
+INL int e_eval(u64 d) { return (short)(d >> 33); }
+INL int e_bound(u64 d) { int b = (int)((d >> 57) & 3); return b == 3 ? 0 : b; }
+INL bool e_fits(u64 d, int clock) { int s = iabs(e_score(d)); return s < MATE - 1000 || MATE - s <= 100 - clock; }
+INL int to_tt(int s, int ply) { return s >= MATE - 1000 ? s + ply : s <= -MATE + 1000 ? s - ply : s; }
+INL int from_tt(int s, int ply) { return s >= MATE - 1000 ? s - ply : s <= -MATE + 1000 ? s + ply : s; }
+struct alignas(16) Slot { u64 key, data; };
+INL u64 tt_probe(const Cfg& g, const Slot* tt, u64 key) {
+    const Slot* b = tt + ((key & ((1ull << g.tt_bits) - 1)) << 2);
+    for (int i = 0; i < 4; ++i) {
+        Slot s = b[i];
+        if ((s.key ^ s.data) == key && e_depth(s.data) >= 0) return s.data;
+    }
+    return 0;
+}
+INL void tt_store(const Cfg& g, Slot* tt, u64 key, int depth, int score, bool has_eval, int raw, int bound, u32 best, bool pv) {
+    const int age = 1;
+    Slot* b = tt + ((key & ((1ull << g.tt_bits) - 1)) << 2);
+    int victim = 0, value = 2147483647;
+    u64 old = 0;
+    bool same = false;
+    for (int i = 0; i < 4; ++i) {
+        Slot s = b[i];
+        int di = e_depth(s.data);
+        if (di < 0) {
+            if (value > NO_EVAL) { victim = i; old = s.data; value = NO_EVAL; }
+            continue;
+        }
+        if ((s.key ^ s.data) == key) { victim = i; old = s.data; same = true; break; }
+        int v = di - 10 * ((age - (int)((s.data >> 59) & 15)) & 15);
+        if (v < value) { victim = i; old = s.data; value = v; }
+    }
+    int cd = iclamp(depth, 0, 254);
+    if (same && bound != EXACT && (int)((old >> 59) & 15) == age && cd + 4 <= e_depth(old)) return;
+    if (same && !best) best = (u32)(old & 0xffff);
+    pv = pv || (same && (old >> 63));
+    int sc = iclamp(score, -32767, 32767), se = has_eval ? iclamp(raw, -32768, 32767) : -32768;
+    u64 d = (u64)best | ((u64)(u16)sc << 17) | ((u64)(u16)se << 33) | ((u64)(cd + 1) << 49) | ((u64)bound << 57) |
+            ((u64)age << 59) | ((u64)pv << 63);
+    Slot s;
+    s.key = key ^ d;
+    s.data = d;
+    b[victim] = s;
+}
+
+// ---- histories ----
+INL void gravity(short& h, int delta) {
+    int v = h;
+    h = (short)(v + delta - v * iabs(delta) / HISTORY_MAX);
+}
+INL u32 hist_at(const Cfg& g, int side, u64 threats, u32 m) {
+    u32 i = ((u32)side << 12) | (mfrom(m) << 6) | mto(m);
+    if (g.threat) i |= ((u32)((threats >> mfrom(m)) & 1) << 14) | ((u32)((threats >> mto(m)) & 1) << 13);
+    return g.o_hist + i;
+}
+INL int cont_row(const BPos& p, u32 prev) {
+    if (!prev) return -1;
+    int k = kind_at(p, mto(prev));
+    return k < 0 ? -1 : (colour_at(p, mto(prev)) * 6 + k) * 64 + mto(prev);
+}
+INL u32 cont_at(const Cfg& g, int row, int kind, int to) {
+    u32 x = (u32)(row * 384 + kind * 64 + to);
+    return g.o_cont + (g.cont_bits < 0 ? x : (x * 0x9E3779B1u) >> (32 - g.cont_bits));
+}
+INL u32 cap_at(const Cfg& g, const BPos& p, u32 m) {
+    int victim = mkind(m) == 5 ? 0 : imax(kind_at(p, mto(m)), 0);
+    return g.o_cap + (u32)(((p.stm * 6 + imax(kind_at(p, mfrom(m)), 0)) * 64 + mto(m)) * 6 + victim);
+}
+INL u64 corr_hash(u64 b, u64 mul) { return (b ^ (b >> 29)) * mul; }
+INL void corr_index(const Cfg& g, const BPos& p, u32 prev, Frame& f) {
+    u64 w = side_of(p, 0), b = p.blk;
+    u64 wp = corr_hash(pawns(p) & w, 0x04ABCDAB2DBC1C77ull), bp = corr_hash(pawns(p) & b, 0x1854234621EBEA3Bull);
+    u64 wmin = corr_hash(knights(p) & w, 0x21709310D5842321ull) ^ corr_hash(bishops(p) & w, 0xEB4995A65D3437A3ull);
+    u64 bmin = corr_hash(knights(p) & b, 0x64374F030C657BB7ull) ^ corr_hash(bishops(p) & b, 0x8D6E3FF40D57462Full);
+    u64 wmaj = corr_hash(rooks(p) & w, 0xE9686BEFA32F445Full) ^ corr_hash(queens(p) & w, 0x753B4FAC0276969Bull);
+    u64 bmaj = corr_hash(rooks(p) & b, 0x99A4FA061C160B2Bull) ^ corr_hash(queens(p) & b, 0x07F4651D4E08B4EFull);
+    u64 wk = corr_hash(kings(p) & w, 0x83EEEB6E10D13959ull), bk = corr_hash(kings(p) & b, 0xE2D49E4A4CAE7BE7ull);
+    int s = 64 - g.corr_bits;
+    f.corr[0] = f.corr[1] = f.corr[2] = f.corr[3] = 0;
+    if (g.corr_bits) {
+        f.corr[0] = (u16)((wp ^ bp) >> s);
+        f.corr[1] = (u16)((wmin ^ wmaj ^ wk) >> s);
+        f.corr[2] = (u16)((bmin ^ bmaj ^ bk) >> s);
+        f.corr[3] = (u16)((wmin ^ bmin ^ wk ^ bk) >> s);
+    }
+    f.ccont = (short)cont_row(p, prev);
+}
+INL u32 corr_at(const Cfg& g, int stm, int k, int slot) { return g.o_corr + ((u32)(stm * 4 + k) << g.corr_bits) + (u32)slot; }
+INL int corr_apply(const Cfg& g, const short* w, const Frame& f, int stm, int raw) {
+    if (!g.corr_bits) return iclamp(raw, -CORR_BOUND, CORR_BOUND);
+    int sum = 59 * w[corr_at(g, stm, 0, f.corr[0])] + 50 * w[corr_at(g, stm, 1, f.corr[1])] +
+              50 * w[corr_at(g, stm, 2, f.corr[2])] + 47 * w[corr_at(g, stm, 3, f.corr[3])];
+    if (f.ccont >= 0) sum += 42 * w[g.o_ccorr + stm * 768 + f.ccont];
+    return iclamp(raw + (sum >> 10), -CORR_BOUND, CORR_BOUND);
+}
+INL bool is_capture(const BPos& p, u32 m) { return mkind(m) == 5 || ((occ_of(p) >> mto(m)) & 1); }
+INL void corr_update(const Cfg& g, short* w, const Frame& f, const BPos& p, int depth, int best, u32 best_move, int bound) {
+    if (!g.corr_bits || iabs(best) >= 25000 - MAXP) return;
+    if (best_move && (promo_kind(best_move) >= 0 || is_capture(p, best_move))) return;
+    if (bound == LOWER && best <= f.corr_eval) return;
+    if (bound == UPPER && best >= f.corr_eval) return;
+    int bonus = iclamp((best - f.corr_eval) * depth / 5, -(1107 / 4), 1107 / 4);
+    for (int k = 0; k < 5; k++) {
+        if (k == 4 && f.ccont < 0) break;
+        u32 at = k == 4 ? g.o_ccorr + p.stm * 768 + f.ccont : corr_at(g, p.stm, k, f.corr[k]);
+        int v = w[at];
+        w[at] = (short)iclamp(v + bonus - v * iabs(bonus) / 1107, -1107, 1107);
+    }
+}
+INL int scale_eval(int raw, int hm) { return raw * (180 - imin(hm, 100)) / 180; }
+INL int refine(u64 e, int se, int ply) {
+    if (!e) return se;
+    int s = from_tt(e_score(e), ply), b = e_bound(e);
+    if (iabs(s) >= MATE - 1000) return se;
+    return b == LOWER ? imax(se, s) : b == UPPER ? imin(se, s) : s;
+}
+
+// ---- draws ----
+INL u64 past_key(const Lane* L, int i) { return i < L->ngame ? L->game[i] : L->P[i - L->ngame].key; }
+INL bool repeats(const Lane* L, const BPos& p, int ply) {
+    int last = L->ngame + ply, clock = p.hm;
+    if (last < 2 || clock < 4) return false;
+    for (int i = last - 2;; i -= 2, clock -= 2) {
+        if (past_key(L, i) == p.key) return true;
+        if (i < 2 || clock < 2) return false;
+    }
+}
+INL bool upcoming(const Cfg& g, const Lane* L, const BPos& p, int ply) {
+    int last = L->ngame + ply, limit = imin(imin(p.hm, last - L->null_idx), last);
+    for (int i = 3; i <= limit; i += 2) {
+        u32 m = cycle_lookup(g.cycles, p.key ^ past_key(L, last - i));
+        if (m && cycle_playable(p, m, L->excl[ply])) return true;
+    }
+    return false;
+}
+// Two knights against a bare king: mated, mate in one, or a draw. `buf` holds the moves.
+INL int two_knights(const BPos& p, int ply, u16* buf) {
+    if (POPC(knights(p)) != 2) return 0;
+    int n = gen(p, false, 0, buf);
+    if (!n) return in_check(p) ? -MATE + ply : 0;
+    if (!(knights(p) & side_of(p, p.stm))) return 0;
+    for (int i = 0; i < n; i++) {
+        BPos d;
+        make(p, buf[i], d);
+        if (in_check(d) && !gen(d, false, 0, buf + 128)) return MATE - ply - 1;
+    }
+    return 0;
+}
+
+// ---- move lists ----
+// The first of the highest scores is taken and the last entry fills the gap (dir: which way the list grows).
+INL u32 take_best(Ent* a, int dir, int n) {
+    int best = 0, bs = a[0].sc;
+    for (int i = 1; i < n; i++) {
+        int s = a[dir * i].sc;
+        if (s > bs) { bs = s; best = i; }
+    }
+    u32 m = a[dir * best].mv;
+    if (best != n - 1) { a[dir * best].sc = a[dir * (n - 1)].sc; a[dir * best].mv = a[dir * (n - 1)].mv; }
+    return m;
+}
+INL int lmp_limit(int d) { return d == 1 ? 6 : d == 2 ? 9 : d == 3 ? 13 : 2147483647; }
+
+INL void call_neg(Lane* L, int& fp, Frame& f, int resume, int depth, int alpha, int beta, int ply, u32 prev, bool allow, int known, bool cut) {
+    f.resume = (u8)resume;
+    Frame& c = L->F[++fp];
+    c.mode = M_NEG; c.depth = (short)depth; c.alpha = alpha; c.beta = beta; c.ply = (u8)ply; c.prev = (u16)prev;
+    c.allow_null = allow; c.known = (signed char)known; c.cut = cut;
+}
+INL void call_qs(Lane* L, int& fp, Frame& f, int resume, int alpha, int beta, int ply, u32 prev) {
+    f.resume = (u8)resume;
+    Frame& c = L->F[++fp];
+    c.mode = M_QS; c.alpha = alpha; c.beta = beta; c.ply = (u8)ply; c.prev = (u16)prev; c.known = -1;
+}
+
+// ---- start of a search ----
+// keys: the game's positions before the root, oldest first. The lane's tables must be clear.
+INL void lane_start(Lane* L, const BPos& root, const u64* keys, int nkeys) {
+    L->P[0] = root;
+    int from = nkeys > RG_GAME ? nkeys - RG_GAME : 0;
+    L->ngame = nkeys - from;
+    for (int i = from; i < nkeys; i++) L->game[i - from] = keys[i];
+    for (int i = 0; i < RG_PLY + 2; i++) { L->se[i] = NO_EVAL; L->kill[i][0] = L->kill[i][1] = L->excl[i] = 0; L->ext[i] = 0; }
+    for (int i = 0; i < RG_SLOTS; i++) L->akey[i] = 0;
+    L->fp = 0; L->ret = 0; L->null_idx = 0; L->nodes = 0; L->D = 0; L->best_score = -INF; L->completed = 0;
+    L->best_move = 0; L->overflow = 0; L->rq = 0; L->max_fp = L->max_arena = 0;
+    Frame& f = L->F[0];
+    f.mode = M_ROOT; f.ply = 0; f.base = 0; f.n = 0;
+    u16 buf[256];
+    int n = gen(root, false, 0, buf);
+    for (int i = 0; i < n; i++) L->A[i].mv = buf[i];
+    f.n = (short)n;
+    L->phase = PH_ROOT;
+}
+
+// Runs a search on, for at most `budget` transitions. Returns 1 when it is finished (L->res), 0 otherwise;
+// L->rq is 1 when the evaluation of L->P[L->rq_ply] is wanted (into slot rq_ply % RG_SLOTS).
+INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {
+    int fp = L->fp, phase = L->phase, ret = L->ret;
+    u32 nodes = L->nodes;
+    BPos cur = L->P[L->F[fp].ply];
+    u16 buf[256];
+    bool finished = false;
+#define RG_WANT_EVAL(at, next, then)                                                       \
+    if (L->akey[(at) & (RG_SLOTS - 1)] == L->P[at].key) phase = then;                      \
+    else { L->rq = 1; L->rq_ply = (at); phase = next; budget = 0; }
+#define RG_EVAL_OF(at) L->aval[(at) & (RG_SLOTS - 1)]
+    while (budget-- > 0) {
+        Frame& f = L->F[fp];
+        const int ply = f.ply;
+        switch (phase) {
+        case PH_ENTER: {
+            nodes++;
+            if (nodes >= g.node_limit) { finished = true; budget = 0; break; }
+            if (ply >= RG_PLY || fp >= RG_FRAMES - 1) { L->overflow = 1; finished = true; budget = 0; break; }
+            if (fp > L->max_fp) L->max_fp = fp;
+            f.nfloor = f.qfloor = -INF;
+            f.base = (short)(L->F[fp - 1].base + L->F[fp - 1].n);
+            f.n = 0;
+            phase = PH_RETURN;
+            if (cur.hm >= 100) ret = in_check(cur) && !gen(cur, false, 0, buf) ? -MATE + ply : 0;
+            else if (repeats(L, cur, ply)) ret = 0;
+            else if (insufficient(cur)) ret = two_knights(cur, ply, buf);
+            else if (f.alpha < 0 && upcoming(g, L, cur, ply)) {
+                ret = 0;
+                if (f.beta > 0) {
+                    f.alpha = 0;
+                    if (f.mode == M_NEG) f.nfloor = 0;
+                    else f.qfloor = 0;
+                    phase = PH_BODY;
+                }
+            } else phase = PH_BODY;
+            break;
+        }
+        case PH_BODY: {  // to the static evaluation; also a node handed on to quiescence
+            int depth = f.depth, alpha = f.alpha, beta = f.beta;
+            bool check = f.known >= 0 ? f.known != 0 : in_check(cur);
+            u32 ex = L->excl[ply];
+            f.known = check;
+            f.check = check;
+            if (f.mode == M_NEG) {
+                L->ext[ply + 1] = L->ext[ply];
+                depth += check;
+                alpha = imax(alpha, -MATE + ply);
+                beta = imin(beta, MATE - ply - 1);
+                f.alpha = alpha; f.beta = beta;
+                if (alpha >= beta) { ret = alpha; phase = PH_RETURN; break; }
+                if (depth <= 0) {
+                    if (!ex) f.mode = M_QS;
+                    else depth = 1;
+                }
+                f.depth = (short)depth;
+            }
+            f.alpha0 = alpha;
+#ifdef RG_TRACE  // the same lines as rd::Search::trace
+            if (f.mode == M_NEG) fprintf(stderr, "n %d %d %d %d %llu %llu\n", ply, depth, alpha, beta, (unsigned long long)cur.key, (unsigned long long)nodes);
+            else fprintf(stderr, "q %d %d %d %llu %llu\n", ply, alpha, beta, (unsigned long long)cur.key, (unsigned long long)nodes);
+#endif
+            u64 e = tt_probe(g, tt, cur.key);
+            f.tt = e;
+            f.tt_move = (u16)e;
+            bool pv = beta - alpha > 1, cut = false;
+            f.tt_pv = pv || (e >> 63);
+            if (e) {
+                bool usable = f.mode == M_QS || (!ex && !pv && e_depth(e) >= (!f.tt_move && depth >= 4 ? depth - 1 : depth));
+                int s = from_tt(e_score(e), ply), b = e_bound(e);
+                if (usable && (b == EXACT || (b == LOWER && s >= beta) || (b == UPPER && s <= alpha)) && e_fits(e, cur.hm)) {
+                    ret = f.mode == M_QS ? imax(s, f.qfloor) : s;
+                    cut = true;
+                }
+            }
+            if (cut) { phase = PH_RETURN; break; }
+            f.best = f.qfloor;
+            f.best_move = 0;
+            f.improving = 0;
+            if (check) {
+                if (f.mode == M_NEG) {
+                    L->se[ply] = NO_EVAL;
+                    if (!f.tt_move && depth >= 4) f.depth = (short)(depth - 1);
+                    f.pick = PK_MAIN;
+                } else f.pick = PK_QEVADE;
+                phase = PH_GEN;
+                break;
+            }
+            corr_index(g, cur, f.prev, f);
+            if (e && e_eval(e) != -32768) { f.raw = e_eval(e); phase = PH_EVALED; }
+            else { RG_WANT_EVAL(ply, PH_EVALWAIT, PH_EVALWAIT) }
+            break;
+        }
+        case PH_EVALWAIT:
+            f.raw = RG_EVAL_OF(ply);
+            phase = PH_EVALED;
+            // fall through
+        case PH_EVALED: {
+            int alpha = f.alpha, beta = f.beta, depth = f.depth;
+            f.corr_eval = corr_apply(g, w, f, cur.stm, scale_eval(f.raw, cur.hm));
+            int se = f.se = refine(f.tt, f.corr_eval, ply);
+            if (f.mode == M_QS) {
+                if (se >= beta) {
+                    u64 own = side_of(cur, cur.stm);
+                    bool stale = !(own & ~(pawns(cur) | kings(cur))) && !gen(cur, false, 0, buf);
+                    ret = stale ? 0 : se;
+                    phase = PH_RETURN;
+                    break;
+                }
+                f.best = imax(f.best, se);
+                if (se > alpha) f.alpha = se;
+                f.pick = PK_QCAPS;
+                phase = PH_GEN;
+                break;
+            }
+            bool zw = beta - alpha <= 1, ex = L->excl[ply] != 0;
+            L->se[ply] = se;
+            f.improving = ply >= 2 && L->se[ply - 2] != NO_EVAL && se > L->se[ply - 2];
+            if (!ex && zw && depth <= 2 && se + (depth == 1 ? 117 : 226) <= alpha) {
+                f.mode = M_QS;  // the net's value is still in its slot or in the table
+                phase = PH_BODY;
+                break;
+            }
+            if (!ex && zw && depth <= 7 && iabs(beta) < MATE - 1000) {
+                int margin = depth == 1 ? 43 : depth == 2 ? 82 : 257 + (depth - 3) * 91;
+                if (f.improving) margin -= margin / 4;
+                if (se - margin >= beta) { ret = se; phase = PH_RETURN; break; }
+            }
+            if (!f.tt_move && depth >= 4) f.depth = (short)--depth;
+            if (f.allow_null && !ex && depth >= 3 && zw && se >= beta + 7 &&
+                (side_of(cur, cur.stm) & ~(pawns(cur) | kings(cur)))) {
+                BPos d;
+                make_null(cur, d);
+                L->P[ply + 1] = d;
+                f.null_save = (short)L->null_idx;
+                L->null_idx = L->ngame + ply + 1;
+                call_neg(L, fp, f, R_NULL, depth - 1 - (4 + depth / 4), -beta, -beta + 1, ply + 1, 0, false, -1, !f.cut);
+                cur = d;
+                phase = PH_ENTER;
+                break;
+            }
+            phase = PH_PROBCUT;
+            break;
+        }
+        case PH_PROBCUT: {
+            int beta = f.beta, depth = f.depth;
+            f.pick = PK_MAIN;
+            if (g.probcut && !L->excl[ply] && beta - f.alpha <= 1 && depth >= 5 && iabs(beta) < MATE - MAXP * 2 &&
+                !(f.tt && e_depth(f.tt) >= depth - 3 && from_tt(e_score(f.tt), ply) < beta + 223))
+                f.pick = PK_PROBCUT;
+            phase = PH_GEN;
+        }
+            // fall through
+        case PH_GEN: {
+            bool caps = f.pick == PK_QCAPS || f.pick == PK_PROBCUT;
+            const int us = cur.stm;
+            u64 known = 0, lost_minor = 0, lost_rook = 0, lost_queen = 0;
+            u64 them = side_of(cur, us ^ 1);
+            if (caps) {
+                u64 guarded = pawn_att(pawns(cur) & them, us ^ 1) & them;
+                lost_minor = guarded & pawns(cur);
+                lost_rook = guarded & (pawns(cur) | knights(cur) | bishops(cur));
+                lost_queen = lost_rook | (guarded & rooks(cur));
+            } else {
+                Maps m = threat_maps(cur, us ^ 1);
+                f.thr_pawn = m.pawn; f.thr_minor = m.minor; f.thr_rook = m.rook; f.thr_all = m.all;
+                if (f.pick == PK_MAIN) known = m.all;
+            }
+            int n = gen(cur, caps, known, buf);
+            if (!n) {
+                if (f.pick == PK_PROBCUT) { f.pick = PK_MAIN; break; }  // again, for all moves
+                phase = PH_RETURN;
+                if (f.check) ret = -MATE + ply;
+                else if (f.pick == PK_MAIN) ret = 0;
+                else {
+                    u64 own = side_of(cur, us);
+                    ret = !(own & ~(pawns(cur) | kings(cur))) && !gen(cur, false, 0, buf) ? 0 : f.best;
+                }
+                break;
+            }
+            int base = f.base;
+            f.n = (short)n;
+            if (base + n > RG_ARENA) { L->overflow = 2; finished = true; budget = 0; break; }
+            if (base + n > L->max_arena) L->max_arena = base + n;
+            Ent* a = L->A + base;
+            u64 tac_to = them;
+            int nu = 0;
+            bool found = false;
+            for (int i = 0; i < n; i++) {  // quiets to the front of the block, in order; tacticals stay in buf
+                u32 m = buf[i];
+                if (m == f.tt_move) { found = true; buf[i] = 0; continue; }
+                int kind = mkind(m);
+                if (!(((tac_to >> mto(m)) & 1) || kind == 4 || kind == 5)) { a[nu++].mv = (u16)m; buf[i] = 0; }
+            }
+            Ent *good = a + nu, *bad = a + n - 1;
+            int ng = 0, nb = 0;
+            for (int i = 0; i < n; i++) {
+                u32 m = buf[i];
+                if (!m) continue;
+                int mover = kind_at(cur, mfrom(m)), to = mto(m);
+                if (caps) {
+                    u64 lost = mover == KNIGHT || mover == BISHOP ? lost_minor : mover == ROOK ? lost_rook : mover == QUEEN ? lost_queen : 0;
+                    if ((lost >> to) & 1) continue;
+                }
+                int s = see(cur, m);
+                if (caps && s < 0) continue;
+                int vk = mkind(m) == 5 ? PAWN : kind_at(cur, to);
+                int victim = vk >= 0 ? piece_value(vk) : 0, attacker = piece_value(mover);
+                int score = s >= 0 ? (victim * 16 + s) * 1024 - imin(attacker, 1023) : s * 16 + victim - attacker;
+                if (!caps && g.capture) score += w[cap_at(g, cur, m)] / 8;
+                if (s >= 0) { good[ng].sc = score; good[ng++].mv = (u16)m; }
+                else { bad[-nb].sc = score; bad[-nb++].mv = (u16)m; }
+            }
+            f.nu = f.pending = (u8)nu; f.ng = (u8)ng; f.nb = (u8)nb; f.np = f.nq = 0;
+            f.tt_pending = found;
+            f.idx = f.ntq = f.ntc = 0;
+            f.counter = f.k0 = f.k1 = 0;
+            if (f.pick == PK_MAIN) {
+                f.counter = f.prev && g.counter ? (u16)w[g.o_counter + (us << 12 | mfrom(f.prev) << 6 | mto(f.prev))] : 0;
+                f.k0 = L->kill[ply][0]; f.k1 = L->kill[ply][1];
+                f.best = -INF;
+                f.best_move = 0;
+                f.futility = f.check ? 2147483647 : f.se + 78 * f.depth / 2;
+                f.futile = !f.check && f.beta - f.alpha <= 1 && f.depth <= 8 && f.futility <= f.alpha;
+            }
+            phase = PH_NEXT;
+            break;
+        }
+        case PH_NEXT: {
+            Ent* a = L->A + f.base;
+            const int nu = f.nu, us = cur.stm;
+            const bool main = f.pick == PK_MAIN;
+            u64 threats = g.threat ? f.thr_all : 0;
+            if (main && f.futile && f.idx > 0 && !f.ng && f.pending) {
+                CheckInfo ci = check_info(cur);
+                u32 ex = L->excl[ply];
+                bool special = false;
+                for (int i = 0; i < f.pending && !special; i++) {
+                    u32 m = a[i].mv;
+                    special = m == f.k0 || m == f.k1 || m == f.counter || m == ex || gives_check(cur, ci, m);
+                }
+                if (!special) {
+                    f.pending = 0;
+                    if (f.best <= -(MATE - 1000) || f.idx < lmp_limit(f.depth)) f.best = imax(f.best, f.futility);
+                }
+            }
+            u32 mv = 0;
+            int stage = SG_TT;
+            if (f.tt_pending) { f.tt_pending = 0; mv = f.tt_move; }
+            else if (f.ng) { mv = take_best(a + nu, 1, f.ng); f.ng--; stage = SG_GOOD; }
+            else {
+                if (f.pending) {  // score the quiets
+                    int count = f.pending, np = 0, nq = 0;
+                    int row = main && g.cont_bits ? cont_row(cur, f.prev) : -1;
+                    u64 own = side_of(cur, us);
+                    u64 threatened = own & (((knights(cur) | bishops(cur)) & f.thr_pawn) | (rooks(cur) & f.thr_minor) | (queens(cur) & f.thr_rook));
+                    for (int i = 0; i < count; i++) buf[i] = a[i].mv;
+                    for (int i = 0; i < count; i++) {
+                        u32 m = buf[i];
+                        int from = mfrom(m), to = mto(m), kind = kind_at(cur, from), special = mkind(m);
+                        int h = w[hist_at(g, us, threats, m)], ch = row < 0 ? 0 : w[cont_at(g, row, kind, to)];
+                        bool k0 = m == f.k0, k1 = m == f.k1, ctr = m == f.counter, refutation = k0 || k1 || ctr;
+                        int score = h + ch - 100 + (k0 ? 30000 : ctr ? 20000 : k1 ? 10000 : 0);
+                        if (special == 6) score += 10;
+                        else if (special >= 1 && special <= 4) score += piece_value(special);
+                        u64 lesser = kind == KNIGHT || kind == BISHOP ? f.thr_pawn : kind == ROOK ? f.thr_minor : kind == QUEEN ? f.thr_rook : 0;
+                        int esc = ((threatened >> from) & ~(lesser >> to) & 1) ? 8085 : 0;
+                        if (refutation || h > 0 || ch > 0) { a[np].sc = score + esc; a[np++].mv = (u16)m; }
+                        else { int at = nu - 1 - nq++; a[at].sc = imax(score, h) + esc; a[at].mv = (u16)m; }
+                    }
+                    f.pending = 0; f.np = (u8)np; f.nq = (u8)nq;
+                }
+                if (f.np) { mv = take_best(a, 1, f.np); f.np--; stage = SG_PRIORITY; }
+                else if (f.nq) { mv = take_best(a + nu - 1, -1, f.nq); f.nq--; stage = SG_QUIET; }
+                else if (f.nb) { mv = take_best(a + f.n - 1, -1, f.nb); f.nb--; stage = SG_BAD; }
+            }
+            f.cur = (u16)mv;
+            f.stage = (u8)stage;
+            if (!main) {
+                if (!mv) {
+                    if (f.pick == PK_PROBCUT) { f.pick = PK_MAIN; phase = PH_GEN; break; }
+                    ret = f.best == -INF ? f.alpha : f.best;
+                    tt_store(g, tt, cur.key, 0, to_tt(ret, ply), !f.check, f.raw, ret <= f.alpha0 ? UPPER : EXACT,
+                             f.best_move ? f.best_move : f.tt_move, false);
+                    phase = PH_RETURN;
+                    break;
+                }
+                if (f.pick == PK_PROBCUT ? !see_ge(cur, mv, f.beta + 223 - f.se)
+                                         : f.pick == PK_QCAPS && stage == SG_TT && !see_ge(cur, mv, 0)) break;
+                BPos d;
+                make(cur, mv, d);
+                L->P[ply + 1] = d;
+                cur = d;
+                if (f.pick == PK_PROBCUT) call_qs(L, fp, f, R_PCQ, -(f.beta + 223), -(f.beta + 223) + 1, ply + 1, mv);
+                else call_qs(L, fp, f, R_QS, -f.beta, -f.alpha, ply + 1, mv);
+                phase = PH_ENTER;
+                break;
+            }
+            if (!mv) {  // all moves done
+                int best = f.best;
+                phase = PH_RETURN;
+                if (L->excl[ply]) { ret = best == -INF ? f.alpha : best; break; }
+                int bound = best <= f.alpha0 ? UPPER : EXACT;
+                if (!f.check) corr_update(g, w, f, cur, f.depth, best, f.best_move, bound);
+                tt_store(g, tt, cur.key, f.depth, to_tt(best, ply), !f.check, f.raw, bound, bound == UPPER ? 0 : f.best_move, f.tt_pv);
+                ret = best;
+                break;
+            }
+            u32 ex = L->excl[ply];
+            if (mv == ex) break;
+            f.ext = 0;
+            phase = PH_MOVE;
+            u64 e = f.tt;
+            if (g.singular && stage == SG_TT && !ex && (int)L->ext[ply] * 8 < 4 * ply && f.depth >= 7 && e_bound(e) != UPPER &&
+                e_depth(e) >= f.depth - 3) {
+                int s = from_tt(e_score(e), ply);
+                if (iabs(s) < MATE - MAXP) {
+                    int sb = s - 32 * f.depth / 16;
+                    L->excl[ply] = (u16)mv;
+                    call_neg(L, fp, f, R_SE, (f.depth - 1) / 2 - f.check, sb - 1, sb, ply, f.prev, false, f.check, f.cut);
+                    phase = PH_ENTER;
+                }
+            }
+            break;
+        }
+        case PH_MOVE: {
+            const u32 mv = f.cur;
+            const int stage = f.stage, depth = f.depth, us = cur.stm, idx = f.idx;
+            Ent* a = L->A + f.base;
+            L->ext[ply + 1] = (u8)imin(255, L->ext[ply] + (f.ext > 0));
+            bool quiet = stage == SG_TT ? !(mkind(mv) == 4 || is_capture(cur, mv)) : stage == SG_PRIORITY || stage == SG_QUIET;
+            bool exempt = quiet && (mv == f.k0 || mv == f.k1 || mv == f.counter);
+            bool prunable = !f.check && f.beta - f.alpha <= 1;
+            f.quiet = quiet; f.exempt = exempt;
+            phase = PH_NEXT;  // when the move is left out
+            if (quiet && !exempt && prunable) {
+                if (depth <= 3 && f.best > -(MATE - 1000) && idx >= lmp_limit(depth)) { f.nq = 0; break; }
+                if (depth <= 8 && idx > 0 && f.futility <= f.alpha) {
+                    CheckInfo ci = check_info(cur);
+                    if (!gives_check(cur, ci, mv)) {
+                        f.best = imax(f.best, f.futility);
+                        if (f.futile) {  // of the quiets left, only refutations and checks can still matter
+                            f.futile = 0;
+                            for (int list = 0; list < 2; list++) {
+                                Ent* q = list ? a + f.nu - 1 : a;
+                                int dir = list ? -1 : 1, n = list ? f.nq : f.np, kept = 0;
+                                u64 keep[4] = {0, 0, 0, 0};
+                                bool tie = false;
+                                for (int i = 0; i < n; i++) {
+                                    u32 m = q[dir * i].mv;
+                                    if (!(m == f.k0 || m == f.k1 || m == f.counter || gives_check(cur, ci, m))) continue;
+                                    int s = q[dir * i].sc;
+                                    for (int j = 0; j < i && !tie; j++) tie = ((keep[j >> 6] >> (j & 63)) & 1) && q[dir * j].sc == s;
+                                    keep[i >> 6] |= 1ull << (i & 63);
+                                }
+                                if (tie) continue;  // the list stays as it was
+                                for (int i = 0; i < n; i++)
+                                    if ((keep[i >> 6] >> (i & 63)) & 1) { q[dir * kept].sc = q[dir * i].sc; q[dir * kept].mv = q[dir * i].mv; kept++; }
+                                if (list) f.nq = (u8)kept;
+                                else f.np = (u8)kept;
+                            }
+                        }
+                        break;
+                    }
+                }
+                if (idx > 0 && depth <= 8 && f.best > -(MATE - 1000)) {
+                    bool safe = !(f.thr_all & (BIT(mfrom(mv)) | BIT(mto(mv))));
+                    if (!safe && !see_ge(cur, mv, -(19 * depth * depth))) break;
+                }
+            }
+            if (stage == SG_BAD && prunable && depth <= 6 && idx > 0 && f.best > -(MATE - 1000)) {
+                int victim = kind_at(cur, mto(mv));
+                bool trade = depth == 1 && kind_at(cur, mfrom(mv)) == ROOK && (victim == KNIGHT || victim == BISHOP);
+                if (!trade && !see_ge(cur, mv, -96 * depth - (g.capture ? w[cap_at(g, cur, mv)] : 0) / 64)) break;
+            }
+            BPos d;
+            make(cur, mv, d);
+            L->P[ply + 1] = d;
+            bool gives = in_check(d);
+            f.gives = gives;
+            if (idx == 0) {
+                call_neg(L, fp, f, R_FIRST, depth - 1 + f.ext, -f.beta, -f.alpha, ply + 1, mv, true, gives, f.beta - f.alpha0 <= 1 && !f.cut);
+                cur = d;
+                phase = PH_ENTER;
+                break;
+            }
+            if (quiet && !f.check && depth >= 3 && idx >= 3 && !gives) {
+                RG_WANT_EVAL(ply + 1, PH_REDUCE, PH_REDUCE)
+            } else phase = PH_REDUCE;
+            (void)us;
+            break;
+        }
+        case PH_REDUCE: {
+            const u32 mv = f.cur;
+            const int depth = f.depth, idx = f.idx, us = cur.stm;
+            const bool gives = f.gives, pv = f.beta - f.alpha0 > 1;
+            int red = 0;
+            if (f.quiet && !f.check && depth >= 3 && idx >= 3) {
+                int r = g.lmr[imin(depth, 63) * 64 + imin(idx, 63)] * 1024;
+                if (depth >= 5 && idx >= 7) r += 1143;
+                if (gives) r -= 963;
+                bool good = f.exempt;
+                if (!good) {
+                    good = w[hist_at(g, us, g.threat ? f.thr_all : 0, mv)] > 0;
+                    if (!good && g.cont_bits) {
+                        int row = cont_row(cur, f.prev);
+                        good = row >= 0 && w[cont_at(g, row, kind_at(cur, mfrom(mv)), mto(mv))] > 0;
+                    }
+                }
+                if (good) r -= 1205;
+                if (f.cut) r += 2048;
+                if (f.tt_pv && !pv) r -= 1024;
+                if (!f.improving) r += 295;
+                if (!gives && -RG_EVAL_OF(ply + 1) > f.alpha - 13) r -= 1056;
+                r += 512;
+                r = r >= 0 ? r / 1024 : -((-r + 1023) / 1024);
+                red = iclamp(r, 0, imax(depth - 2, 0));
+            }
+            call_neg(L, fp, f, red ? R_RED : R_ZW, imax(depth - 1 - red, 0), -f.alpha - 1, -f.alpha, ply + 1, mv, true, gives, red || !f.cut);
+            cur = L->P[ply + 1];
+            phase = PH_ENTER;
+            break;
+        }
+        case PH_AFTER: {  // a move of the main list has its score
+            const u32 mv = f.cur;
+            const int score = f.score, us = cur.stm, depth = f.depth;
+            const bool quiet = f.quiet;
+            Ent* a = L->A + f.base;
+            if (score > f.best) { f.best = score; f.best_move = (u16)mv; }
+            if (score > f.alpha) f.alpha = score;
+            if (f.alpha < f.beta) {
+                if (quiet) a[f.ntq++].tried = (u16)mv;
+                else if (is_capture(cur, mv)) a[f.n - 1 - f.ntc++].tried = (u16)mv;
+                f.idx++;
+                phase = PH_NEXT;
+                break;
+            }
+            int bonus = imin(160 * depth, 1132);
+            if (g.capture) {
+                if (!quiet && is_capture(cur, mv)) gravity(w[cap_at(g, cur, mv)], bonus);
+                for (int i = 0; i < f.ntc; i++) gravity(w[cap_at(g, cur, a[f.n - 1 - i].tried)], -bonus);
+            }
+            if (quiet) {
+                if (f.prev && g.counter) w[g.o_counter + (us << 12 | mfrom(f.prev) << 6 | mto(f.prev))] = (short)mv;
+                if (L->kill[ply][0] != mv) { L->kill[ply][1] = L->kill[ply][0]; L->kill[ply][0] = (u16)mv; }
+                u64 threats = g.threat ? f.thr_all : 0;
+                int row = g.cont_bits ? cont_row(cur, f.prev) : -1;
+                for (int i = -1; i < f.ntq; i++) {
+                    u32 m = i < 0 ? mv : a[i].tried;
+                    int d = i < 0 ? bonus : -bonus;
+                    gravity(w[hist_at(g, us, threats, m)], d);
+                    if (row >= 0) gravity(w[cont_at(g, row, kind_at(cur, mfrom(m)), mto(m))], d);
+                }
+            }
+            ret = f.alpha;
+            if (!L->excl[ply]) {
+                if (!f.check) corr_update(g, w, f, cur, depth, f.best, f.best_move, LOWER);
+                tt_store(g, tt, cur.key, depth, to_tt(ret, ply), !f.check, f.raw, LOWER, f.best_move, f.tt_pv);
+            }
+            phase = PH_RETURN;
+            break;
+        }
+        case PH_RETURN:
+            ret = imax(ret, f.nfloor);
+            fp--;
+            cur = L->P[L->F[fp].ply];
+            phase = PH_RET;
+            break;
+        case PH_RET: {
+            int score = -ret;
+            const u32 mv = f.cur;
+            const int alpha = f.alpha, beta = f.beta, depth = f.depth;
+            switch (f.resume) {
+            case R_NULL:
+                L->null_idx = f.null_save;
+                if (score >= beta) { ret = score >= MATE - MAXP ? beta : score; phase = PH_RETURN; }
+                else phase = PH_PROBCUT;
+                break;
+            case R_PCQ:
+                phase = PH_NEXT;
+                if (score >= beta + 223) {
+                    call_neg(L, fp, f, R_PCN, depth - 4, -(beta + 223), -(beta + 223) + 1, ply + 1, mv, true, -1, !f.cut);
+                    cur = L->P[ply + 1];
+                    phase = PH_ENTER;
+                }
+                break;
+            case R_PCN:
+                phase = PH_NEXT;
+                if (score >= beta + 223) {
+                    tt_store(g, tt, cur.key, depth - 3, to_tt(score, ply), true, f.raw, LOWER, mv, f.tt_pv);
+                    ret = score;
+                    phase = PH_RETURN;
+                }
+                break;
+            case R_SE: {
+                int s_tt = from_tt(e_score(f.tt), ply), sb = s_tt - 32 * depth / 16;
+                L->excl[ply] = 0;
+                phase = PH_MOVE;
+                if (ret < sb) f.ext = 1;
+                else if (sb >= beta && beta - alpha <= 1) { ret = sb; phase = PH_RETURN; }
+                else if (s_tt >= beta) f.ext = -1;
+                break;
+            }
+            case R_RED:
+                if (score > alpha) {
+                    call_neg(L, fp, f, R_ZW, depth - 1, -alpha - 1, -alpha, ply + 1, mv, true, f.gives, !f.cut);
+                    cur = L->P[ply + 1];
+                    phase = PH_ENTER;
+                    break;
+                }
+                f.score = score;
+                phase = PH_AFTER;
+                break;
+            case R_ZW:
+                if (score > alpha && score < beta) {
+                    call_neg(L, fp, f, R_FULL, depth - 1, -beta, -alpha, ply + 1, mv, true, f.gives, false);
+                    cur = L->P[ply + 1];
+                    phase = PH_ENTER;
+                    break;
+                }
+                // fall through
+            case R_FIRST:
+            case R_FULL:
+                f.score = score;
+                phase = PH_AFTER;
+                break;
+            case R_QS:
+                phase = PH_NEXT;
+                if (score >= beta) {
+                    tt_store(g, tt, cur.key, 0, to_tt(score, ply), !f.check, f.raw, LOWER, mv, false);
+                    ret = score;
+                    phase = PH_RETURN;
+                    break;
+                }
+                f.best = imax(f.best, score);
+                if (score > alpha) { f.alpha = score; f.best_move = (u16)mv; }
+                break;
+            case RR_RED:
+                if (score > alpha) {
+                    call_neg(L, fp, f, RR_ZW, depth - 1, -alpha - 1, -alpha, 1, mv, true, -1, true);
+                    cur = L->P[1];
+                    phase = PH_ENTER;
+                    break;
+                }
+                f.score = score;
+                phase = PH_ROOTAFTER;
+                break;
+            case RR_ZW:
+                if (score > alpha && score < beta) {
+                    call_neg(L, fp, f, RR_FULL, depth - 1, -beta, -alpha, 1, mv, true, -1, false);
+                    cur = L->P[1];
+                    phase = PH_ENTER;
+                    break;
+                }
+                // fall through
+            default:
+                f.score = score;
+                phase = PH_ROOTAFTER;
+            }
+            break;
+        }
+        case PH_ROOT: {  // the next iteration, or the same one with a wider window; L->D is the last depth done
+            if (!f.n) {
+                L->completed = 0;
+                L->best_score = 0;
+                L->res.score = in_check(cur) ? -MATE : 0;
+                L->overflow = 4;  // no legal move: the score above stands
+                finished = true; budget = 0;
+                break;
+            }
+            if (L->D == L->completed) {
+                if (L->D >= g.max_depth) { finished = true; budget = 0; break; }
+                L->D++;
+                L->wa = -INF; L->wb = INF;
+                if (L->D >= 4 && L->best_score > -INF) { L->wa = L->best_score - 30; L->wb = L->best_score + 30; }
+            }
+            f.alpha = f.alpha0 = L->wa; f.beta = L->wb; f.depth = (short)L->D;
+            f.tt = tt_probe(g, tt, cur.key);
+            f.tt_move = (u16)f.tt;
+            phase = PH_ROOTEVAL;
+            if (in_check(cur)) { L->se[0] = NO_EVAL; f.check = 1; break; }
+            f.check = 0;
+            corr_index(g, cur, 0, f);
+            if (f.tt && e_eval(f.tt) != -32768) { f.raw = e_eval(f.tt); f.known = 1; }
+            else { f.known = 0; RG_WANT_EVAL(0, PH_ROOTEVAL, PH_ROOTEVAL) }
+            break;
+        }
+        case PH_ROOTEVAL: {
+            if (!f.check) {
+                if (!f.known) f.raw = RG_EVAL_OF(0);
+                L->se[0] = refine(f.tt, corr_apply(g, w, f, cur.stm, scale_eval(f.raw, cur.hm)), 0);
+            }
+            Maps mp = threat_maps(cur, cur.stm ^ 1);
+            u64 own = side_of(cur, cur.stm);
+            u64 threatened = own & (((knights(cur) | bishops(cur)) & mp.pawn) | (rooks(cur) & mp.minor) | (queens(cur) & mp.rook));
+            for (int i = 0; i < f.n; i++) {
+                u32 m = L->A[i].mv;
+                int s, pk = promo_kind(m), from = mfrom(m);
+                if (f.tt_move && m == f.tt_move) s = 2000000;
+                else if (is_capture(cur, m)) s = 1000000 + see(cur, m) * 12;
+                else {
+                    s = (pk >= 0 ? piece_value(pk) : 0) - 100 + (mkind(m) == 6 ? 10 : 0) + w[hist_at(g, cur.stm, g.threat ? mp.all : 0, m)];
+                    int k = kind_at(cur, from);
+                    u64 lesser = k == KNIGHT || k == BISHOP ? mp.pawn : k == ROOK ? mp.minor : k == QUEEN ? mp.rook : 0;
+                    if (((threatened & lesser) >> from) & 1 && !((lesser >> mto(m)) & 1)) s += 8085;
+                }
+                int j = i;  // a stable sort, highest first
+                for (; j > 0 && L->A[j - 1].sc < s; j--) { L->A[j].sc = L->A[j - 1].sc; L->A[j].mv = L->A[j - 1].mv; }
+                L->A[j].sc = s;
+                L->A[j].mv = (u16)m;
+            }
+            if (!L->best_move) L->best_move = L->A[0].mv;
+            f.idx = 0;
+            f.best = -INF;
+            f.best_move = 0;
+            phase = PH_ROOTNEXT;
+            break;
+        }
+        case PH_ROOTNEXT: {
+            const u32 mv = L->A[f.idx].mv;
+            const int depth = f.depth, alpha = f.alpha;
+            f.cur = (u16)mv;
+            BPos d;
+            make(cur, mv, d);
+            L->P[1] = d;
+            cur = d;
+            if (!f.idx) call_neg(L, fp, f, RR_FIRST, depth - 1, -f.beta, -alpha, 1, mv, true, -1, false);
+            else {
+                int red = f.idx >= 4 && depth >= 5;
+                call_neg(L, fp, f, red ? RR_RED : RR_ZW, depth - 1 - red, -alpha - 1, -alpha, 1, mv, true, -1, true);
+            }
+            phase = PH_ENTER;
+            break;
+        }
+        case PH_ROOTAFTER:
+            if (f.score > f.best) { f.best = f.score; f.best_move = f.cur; }
+            if (f.score > f.alpha) f.alpha = f.score;
+            f.idx++;
+            phase = f.alpha >= f.beta || f.idx >= f.n ? PH_ROOTEND : PH_ROOTNEXT;
+            break;
+        case PH_ROOTEND: {
+            int s = f.best, bound = s <= f.alpha0 ? UPPER : s >= f.beta ? LOWER : EXACT;
+            tt_store(g, tt, cur.key, f.depth, to_tt(s, 0), false, 0, bound, bound == UPPER ? 0 : f.best_move, true);
+            phase = PH_ROOT;
+            if (L->D >= 4 && s <= L->wa) { L->wa = imax(L->wa - 60, -INF); break; }
+            if (L->D >= 4 && s >= L->wb) { L->wb = imin(L->wb + 60, INF); break; }
+            L->best_score = s;
+            if (f.best_move) {
+                L->best_move = f.best_move;
+                for (int i = 0; i < f.n; i++)
+                    if (L->A[i].mv == f.best_move) { L->A[i].mv = L->A[0].mv; L->A[0].mv = f.best_move; break; }
+            }
+            L->completed = L->D;
+            break;
+        }
+        }
+    }
+#undef RG_WANT_EVAL
+#undef RG_EVAL_OF
+    L->fp = fp; L->phase = phase; L->ret = ret; L->nodes = nodes;
+    if (finished) {
+        L->res.move = L->best_move;
+        if (L->overflow != 4) L->res.score = L->completed > 0 ? L->best_score : 0;
+        L->res.nodes = nodes;
+        L->res.depth = L->completed;
+    }
+    return finished;
+}
+}  // namespace rg
