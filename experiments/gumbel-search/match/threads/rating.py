@@ -24,7 +24,7 @@ for o in sys.argv[2:]:
     if k in refused and v != off.get(k, "0"):
         sys.exit(f"{o}: the shared tree cannot do this, the engine would search with one thread")
 configs = [{"name": f"t{t}-mcts-{a['name']}", "opp": "anchor", "anchor": a["name"], "env": " ".join([env, f"MCTS_THREADS={t}"] + sys.argv[2:]),
-            "net": NETS + "p1b.mcn", "a_nnue": "cc39ca13c7a08c4fe1b486d5b1133f32e879887c", "shards": 2, "skip": 1600, "concurrency": 1}
+            "net": NETS + "policy-18.mcn", "a_nnue": "cc39ca13c7a08c4fe1b486d5b1133f32e879887c", "shards": 2, "skip": 1600, "concurrency": 1}
            for t in map(int, sys.argv[1].split(",")) for a in anchors]
 json.dump({"tc": "10+0.1", "openings": "openings-b.txt", "pairs_per_shard": 25, "configs": configs}, sys.stdout, indent=1)
 print()

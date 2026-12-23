@@ -5,7 +5,7 @@ result): `PLAN.md`. Data licence: `CREDITS.md` (Lc0 test80, ODbL 1.0 / DbCL 1.0)
 
 ## State (22 Dec 2026, 07:00 UTC)
 
-**Best engine: policy net p1b + value net own-B** (since 23 Dec; the ratings below are with v1; p1b is p1 trained longer: +23 Elo [+11, +35] over p1 at equal simulations, same
+**Best engine: policy net policy-18 + value net own-B** (since 23 Dec; the ratings below are with p1b + v1; p1b is p1 trained longer: +23 Elo [+11, +35] over p1 at equal simulations, same
 cost; question 3). The numbers below were measured with p1. Read them with their caveats:
 
 - **Rating of today's head: 3233 [3205, 3261]** at 10+0.1, one thread (question 13, 22 Dec, 700 games, same anchors and openings as below; change +24 [-14, +62]).
@@ -31,10 +31,11 @@ cost; question 3). The numbers below were measured with p1. Read them with their
 Adopted since that rating, each at 10+0.1 on fresh openings: Rustduck's newer NNUE cc39ca13 (+15 [+6, +25], question 5) and the NNUE judging
 the position after the best capture line (`MCTS_NRESOLVE=1`, +17 [+7, +27], question 8). After the rating of question 13: exploration that follows the spread of a node's values
 (`MCTS_VSPREAD=1.0 MCTS_VREF=0.25`, +18 [+9, +26], question 18; played with one thread; the shared tree of several threads follows it, not yet rated).
-Then our own value net B in place of v1 (`nets/own-B.bin`, +23 [+14, +31], question 21). Together the newer NNUE is worth +8 [-2, +17] (question 12), so do not
+Then our own value net B in place of v1 (`nets/own-B.bin`, +23 [+14, +31], question 21), and policy net
+policy-18 in place of p1b (`nets/policy-18.mcn`, +13 [+3, +24], question 22, played with v1 on both sides). Together the newer NNUE is worth +8 [-2, +17] (question 12), so do not
 add the two figures; the rating of question 13 gives the total.
 
-Run it with `MCTS_NET=nets/p1b.mcn MCTS_VNET=nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 mcts_uci`, built with
+Run it with `MCTS_NET=nets/policy-18.mcn MCTS_VNET=nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 mcts_uci`, built with
 `chesscore-nnue/net/nnue.bin` from Rustduck cc39ca13 (md5 3eb4bf08f6136d78f61c6a3077b9324e; the scale belongs to that net).
 
 ## In progress and parked (22 Dec 2026, 12:20 UTC)
