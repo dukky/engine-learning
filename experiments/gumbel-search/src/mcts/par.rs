@@ -115,7 +115,8 @@ struct Cold {
     moves: Vec<Move>,
 }
 
-const CHUNK: usize = 1 << 13;
+/// Nodes come in blocks of this many, each used by one thread.
+pub const CHUNK: usize = 1 << 13;
 const MAX_CHUNKS: usize = 1 << 14;
 /// Edge blocks are cut from slabs of this size.
 const SLAB: usize = 4 << 20;

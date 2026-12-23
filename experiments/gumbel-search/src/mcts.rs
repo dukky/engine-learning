@@ -621,6 +621,21 @@ impl Tree {
             copies as f64 / all.max(1) as f64, edges as f64 / self.nodes.len().max(1) as f64, sum as f64 / self.nodes.len().max(1) as f64, maxd, self.free_sims, self.mates)
     }
 
+    /// Nodes in memory.
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    /// Search only as long as the tree stays within `nodes` (each simulation
+    /// adds one at most); at least one simulation.
+    pub fn limit(&mut self, nodes: usize) {
+        self.cfg.simulations = self.cfg.simulations.min(nodes.saturating_sub(self.nodes.len()).max(1) as u32);
+    }
+
     /// Simulations run so far in this search.
     pub fn sims_done(&self) -> usize {
         self.next_sim
