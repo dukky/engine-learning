@@ -18,6 +18,7 @@
 #include "../chess.h"
 #include "../search.h"
 #include "../positions.h"
+#include "../selfplay.h"
 
 struct StepParams { u32 lanes, slice, total, node_limit, max_depth, reset, feat; };
 
@@ -83,28 +84,93 @@ static void gpu_sync() {
 }
 #endif
 
+// The device buffers and the search of one batch of positions.
+struct Batch {
+    LaneMem* lanes;
+    Pos* items;
+    GameKeys* games;
+    SearchResult* out;
+    u32* ctr;
+    short* w;
+    short* acc;
+    u32* list;
+    TTEntry* tt;
+    KeepState* keep;
+    int max_lanes, rounds;
+    u32 nodes, features;
+
+    Batch(int capacity, int want_lanes, int rounds, u32 nodes, u32 features, const std::vector<short>& weights)
+        : max_lanes(std::min(want_lanes, capacity)), rounds(rounds), nodes(nodes), features(features) {
+        bool kept = features & F_KEEP;
+        lanes = (LaneMem*)gpu_alloc((size_t)max_lanes * sizeof(LaneMem));
+        items = (Pos*)gpu_alloc((size_t)capacity * sizeof(Pos));
+        games = (GameKeys*)gpu_alloc((size_t)capacity * sizeof(GameKeys));
+        out = (SearchResult*)gpu_alloc((size_t)capacity * sizeof(SearchResult));
+        ctr = (u32*)gpu_alloc(4 * sizeof(u32));
+        w = (short*)gpu_alloc(weights.size() * 2);
+        acc = (short*)gpu_alloc((size_t)max_lanes * NET_ACC_STRIDE * 2);
+        list = (u32*)gpu_alloc((size_t)max_lanes * 4);
+        tt = (TTEntry*)gpu_alloc(kept ? (size_t)capacity * TT_SIZE * sizeof(TTEntry) : 16);
+        keep = (KeepState*)gpu_alloc(kept ? (size_t)capacity * sizeof(KeepState) : 16);
+        gpu_up(w, weights.data(), weights.size() * 2);
+    }
+
+    void run(const std::vector<Pos>& pos, const std::vector<GameKeys>& history, std::vector<SearchResult>& results) {
+        u32 n = (u32)pos.size(), done = 0;
+        int live = std::min(max_lanes, (int)n);
+        u32 zero[4] = {0, 0, 0, 0};
+        gpu_up(ctr, zero, sizeof zero);
+        gpu_up(items, pos.data(), n * sizeof(Pos));
+        gpu_up(games, history.data(), n * sizeof(GameKeys));
+        // without a net a lane never stops for a request, so it may run further in one launch
+        StepParams prm = {(u32)live, NETW ? 8u : 64u, n, nodes, 40, 1, features};
+        while (done < n) {
+            for (int r = 0; r < rounds; ++r, prm.reset = 0) {
+                LAUNCH(step_k, live, lanes, items, games, out, ctr, prm, w, acc, list, tt, keep);
+                LAUNCH(prepare_k, 1, ctr);
+#if NETW > 0
+                LAUNCH(eval_k, live, lanes, ctr, w, acc, list);
+#endif
+            }
+            gpu_sync();
+            gpu_down(&done, ctr + 1, 4);
+        }
+        results.resize(n);
+        gpu_down(results.data(), out, n * sizeof(SearchResult));
+    }
+};
+
+static double seconds_since(std::chrono::steady_clock::time_point t) {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+}
+
 int main(int argc, char** argv) {
-    int n = 512, nodes = 1000, lanes = 4096, rounds = 8;
+    int n = 512, nodes = 1000, lanes = 4096, rounds = 8, max_plies = 300;
     u32 features = 0;
-    bool show = false;
-    std::string net;
+    bool show = false, adjudicate = true;
+    double seconds = 0;
+    std::string net, starts_path, dump_path, check_path;
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "--show") show = true;
         else if (i + 1 >= argc) { fprintf(stderr, "missing value for %s\n", a.c_str()); return 2; }
         else if (a == "--net") net = argv[++i];
+        else if (a == "--starts") starts_path = argv[++i];  // play games from these positions
+        else if (a == "--dump") dump_path = argv[++i];
+        else if (a == "--check") check_path = argv[++i];    // compare the games with a CPU program's dump
         else {
             unsigned long long v = std::stoull(argv[++i]);
             if (a == "--n") n = (int)v;
             else if (a == "--nodes") nodes = (int)v;
             else if (a == "--lanes") lanes = (int)v;
             else if (a == "--rounds") rounds = (int)v;
+            else if (a == "--plies") max_plies = (int)v;
             else if (a == "--features") features = (u32)v;
+            else if (a == "--seconds") seconds = (double)v;    // keep n games going for this long
             else if (a == "--seed") rng_s ^= (u64)v * 0x9E3779B97F4A7C15ull;
             else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
         }
     }
-    lanes = std::min(lanes, n);
     std::vector<short> weights(8, 0);
 #if NETW > 0
     weights.assign(NET_WSIZE, 0);
@@ -115,57 +181,79 @@ int main(int argc, char** argv) {
     }
     fclose(f);
 #endif
-    auto pos = make_positions(n);
-    std::vector<GameKeys> history(n, GameKeys{});
-    auto* d_lanes = (LaneMem*)gpu_alloc((size_t)lanes * sizeof(LaneMem));
-    auto* d_items = (Pos*)gpu_alloc(n * sizeof(Pos));
-    auto* d_games = (GameKeys*)gpu_alloc(n * sizeof(GameKeys));
-    auto* d_out = (SearchResult*)gpu_alloc(n * sizeof(SearchResult));
-    auto* d_ctr = (u32*)gpu_alloc(4 * sizeof(u32));
-    auto* d_w = (short*)gpu_alloc(weights.size() * 2);
-    auto* d_acc = (short*)gpu_alloc((size_t)lanes * NET_ACC_STRIDE * 2);
-    auto* d_list = (u32*)gpu_alloc((size_t)lanes * 4);
-    // one kept table per position; these are unrelated positions, so each search starts fresh
-    auto* d_tt = (TTEntry*)gpu_alloc((features & F_KEEP) ? (size_t)n * TT_SIZE * sizeof(TTEntry) : 16);
-    auto* d_keep = (KeepState*)gpu_alloc((features & F_KEEP) ? (size_t)n * sizeof(KeepState) : 16);
-    for (int i = 0; i < n; ++i) history[i].slot = (u32)i | SLOT_FRESH;
-    gpu_up(d_items, pos.data(), n * sizeof(Pos));
-    gpu_up(d_games, history.data(), n * sizeof(GameKeys));
-    gpu_up(d_w, weights.data(), weights.size() * 2);
-    StepParams prm = {(u32)lanes, 8, (u32)n, (u32)nodes, 40, 1, features};
-    auto start = std::chrono::steady_clock::now();
-    u32 done = 0;
-    while (done < (u32)n) {
-        for (int r = 0; r < rounds; ++r, prm.reset = 0) {
-            LAUNCH(step_k, lanes, d_lanes, d_items, d_games, d_out, d_ctr, prm, d_w, d_acc, d_list, d_tt, d_keep);
-            LAUNCH(prepare_k, 1, d_ctr);
-#if NETW > 0
-            LAUNCH(eval_k, lanes, d_lanes, d_ctr, d_w, d_acc, d_list);
-#endif
-        }
-        gpu_sync();
-        gpu_down(&done, d_ctr + 1, 4);
+    std::vector<Pos> starts;
+    if (!starts_path.empty()) {
+        starts = read_starts(starts_path.c_str());
+        if (starts.empty()) { fprintf(stderr, "no positions in %s\n", starts_path.c_str()); return 1; }
+    } else starts = make_positions(n);
+    Batch batch(n, lanes, rounds, (u32)nodes, features, weights);
+    std::vector<SearchResult> results;
+    auto begin = std::chrono::steady_clock::now();
+    if (starts_path.empty()) {  // independent positions
+        std::vector<GameKeys> history(n, GameKeys{});
+        for (int i = 0; i < n; ++i) history[i].slot = (u32)i | SLOT_FRESH;
+        batch.run(starts, history, results);
+        double took = seconds_since(begin);
+        unsigned long long total = 0;
+        for (const auto& r : results) total += r.nodes;
+        printf("cuda w=%d lanes=%d: %llu nodes %.3fs %.3f Mnodes/s\n", NETW, batch.max_lanes, total, took,
+               total / took / 1e6);
+        if (show)
+            for (int i = 0; i < n; ++i) {
+                const auto& r = results[i];
+                u32 m = r.move;
+                char s[6] = {(char)('a' + (m & 7)), (char)('1' + ((m & 63) >> 3)), (char)('a' + ((m >> 6) & 7)),
+                             (char)('1' + (((m >> 6) & 63) >> 3)), 0, 0};
+                if ((m >> 12) >= 8) s[4] = "nbrq"[(m >> 12) & 3];
+                printf("  %d %s score %d nodes %u depth %d\n", i, m ? s : "0000", r.score, r.nodes, r.depth);
+            }
+        return 0;
     }
-    double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    std::vector<SearchResult> results(n);
-    gpu_down(results.data(), d_out, n * sizeof(SearchResult));
-    unsigned long long total = 0;
-    for (const auto& r : results) total += r.nodes;
-    printf("cuda%s w=%d lanes=%d: %llu nodes %.3fs %.3f Mnodes/s (lane %zu bytes)\n",
-#ifdef GPU_EMU
-           " (CPU emulation)",
-#else
-           "",
-#endif
-           NETW, lanes, total, seconds, total / seconds / 1e6, sizeof(LaneMem));
-    if (show)
-        for (int i = 0; i < n; ++i) {
-            const auto& r = results[i];
-            u32 m = r.move;
-            char s[6] = {(char)('a' + (m & 7)), (char)('1' + ((m & 63) >> 3)), (char)('a' + ((m >> 6) & 7)),
-                         (char)('1' + (((m >> 6) & 63) >> 3)), 0, 0};
-            if ((m >> 12) >= 8) s[4] = "nbrq"[(m >> 12) & 3];
-            printf("  %d %s score %d nodes %u depth %d\n", i, m ? s : "0000", r.score, r.nodes, r.depth);
+    // games: one ply of every unfinished game per batch; with --seconds a finished game's slot takes a new one
+    std::vector<Game> games;
+    size_t next = 0;
+    for (; next < (size_t)n; ++next) {
+        games.emplace_back(starts[next % starts.size()]);
+        games.back().adjudicate = adjudicate;
+    }
+    std::vector<size_t> active;
+    std::vector<Pos> positions;
+    std::vector<GameKeys> histories;
+    unsigned long long total = 0, plies = 0, finished = 0;
+    while (!seconds || seconds_since(begin) < seconds) {
+        active.clear();
+        positions.clear();
+        histories.clear();
+        for (size_t i = 0; i < games.size(); ++i) {
+            games[i].prepare(max_plies);
+            if (games[i].outcome != Playing && seconds) {
+                ++finished;
+                games[i] = Game(starts[next++ % starts.size()]);
+                games[i].adjudicate = adjudicate;
+                games[i].prepare(max_plies);
+            }
+            if (games[i].outcome != Playing) continue;
+            active.push_back(i);
+            positions.push_back(games[i].pos);
+            histories.push_back(games[i].past());
+            histories.back().slot = (u32)i | (games[i].trace.empty() ? SLOT_FRESH : 0);
         }
+        if (active.empty()) break;
+        batch.run(positions, histories, results);
+        for (size_t i = 0; i < active.size(); ++i) {
+            games[active[i]].play(results[i]);
+            total += results[i].nodes;
+        }
+        plies += active.size();
+    }
+    double took = seconds_since(begin);
+    printf("RESULT w=%d features=%u games=%d lanes=%d seconds=%.1f plies=%llu nodes=%llu mnps=%.3f plies_s=%.1f\n",
+           NETW, features, n, batch.max_lanes, took, plies, total, total / took / 1e6, plies / took);
+    if (!dump_path.empty()) write_games(dump_path.c_str(), games);
+    if (!check_path.empty()) {
+        size_t same = same_as_file(check_path.c_str(), games);
+        printf("IDENTICAL %zu of %zu games\n", same, games.size());
+        return same == games.size() ? 0 : 1;
+    }
     return 0;
 }

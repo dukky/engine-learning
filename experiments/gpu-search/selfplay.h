@@ -137,3 +137,45 @@ static std::vector<Game> make_games(const std::vector<Pos>& starts) {
     for (const auto& start : starts) games.emplace_back(start);
     return games;
 }
+
+// Start positions and finished games as files, so that another machine's program can play the same games.
+static inline std::vector<Pos> read_starts(const char* path) {
+    std::vector<Pos> starts;
+    FILE* f = fopen(path, "rb");
+    Pos p;
+    while (f && fread(&p, sizeof p, 1, f) == 1) starts.push_back(p);
+    if (f) fclose(f);
+    return starts;
+}
+static inline void write_starts(const char* path, const std::vector<Pos>& starts) {
+    FILE* f = fopen(path, "wb");
+    if (!f) return;
+    fwrite(starts.data(), sizeof(Pos), starts.size(), f);
+    fclose(f);
+}
+// per game: outcome, plies, then move, score, nodes, depth of every ply
+static inline void write_games(const char* path, const std::vector<Game>& games) {
+    FILE* f = fopen(path, "wb");
+    if (!f) return;
+    for (const auto& game : games) {
+        u32 head[2] = {(u32)game.outcome, (u32)game.trace.size()};
+        fwrite(head, sizeof head, 1, f);
+        fwrite(game.trace.data(), sizeof(SearchResult), game.trace.size(), f);
+    }
+    fclose(f);
+}
+// How many of `games` equal the same-numbered game in a file written by write_games.
+static inline size_t same_as_file(const char* path, const std::vector<Game>& games) {
+    FILE* f = fopen(path, "rb");
+    size_t same = 0;
+    for (const auto& game : games) {
+        u32 head[2];
+        if (!f || fread(head, sizeof head, 1, f) != 1) break;
+        std::vector<SearchResult> trace(head[1]);
+        if (fread(trace.data(), sizeof(SearchResult), head[1], f) != head[1]) break;
+        same += head[0] == (u32)game.outcome && head[1] == game.trace.size() &&
+                std::equal(trace.begin(), trace.end(), game.trace.begin(), same_search);
+    }
+    if (f) fclose(f);
+    return same;
+}

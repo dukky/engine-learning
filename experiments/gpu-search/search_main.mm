@@ -359,7 +359,7 @@ int main(int argc, char** argv) {
         try {
             int n = 512, tg = 32, lanes = 8192, maxd = 40, nodes = 1000, slice = 8;
             int max_plies = 250, hash_mb = 16;
-            std::string bridge_path, net_path, spec_a, spec_b;
+            std::string bridge_path, net_path, spec_a, spec_b, starts_path, save_starts, dump_path;
             std::vector<Pos> explicit_positions;
             double target = 18;
             bool split = false;
@@ -392,6 +392,9 @@ int main(int argc, char** argv) {
                     if (a == "--bridge") bridge_path = value;
                     else if (a == "--net") net_path = value;
                     else if (a == "--a") spec_a = value;
+                    else if (a == "--starts") starts_path = value;
+                    else if (a == "--save-starts") save_starts = value;
+                    else if (a == "--dump") dump_path = value;
                     else if (a == "--b") spec_b = value;
                     else if (a == "--features") features = parse_features(value);
                     else if (a == "--opp-features") opp_features = parse_features(value);
@@ -498,6 +501,10 @@ int main(int argc, char** argv) {
                     throw std::runtime_error("alpha-beta mate, stalemate or quiet evasion check failed");
                 puts("game rules and alpha-beta boundary fixtures passed");
                 if (rd_eval) check_rustduck_eval(*api);
+            } else if (!starts_path.empty()) {
+                pos = read_starts(starts_path.c_str());
+                if (pos.size() < (size_t)n) throw std::runtime_error("not enough positions in --starts");
+                pos.resize(n);
             } else if (!explicit_positions.empty()) pos = std::move(explicit_positions);
             else if (open_plies) {
                 // balanced openings: a few random plies, kept if Rustduck's net calls them near level
@@ -510,6 +517,7 @@ int main(int argc, char** argv) {
                 }
             }
             else pos = make_positions(n);
+            if (!save_starts.empty()) write_starts(save_starts.c_str(), pos);
             if (paired) {
                 std::vector<Pos> both;
                 for (const auto& p : pos) { both.push_back(p); both.push_back(p); }
@@ -535,6 +543,7 @@ int main(int argc, char** argv) {
                                            features, opp_features, adjudicate);
                     ok &= report_games(name.c_str(), games, now_s() - start);
                     if (paired) report_pairing(games, mode, opponent);
+                    if (!dump_path.empty()) write_games(dump_path.c_str(), games);
                     else if (judge_nodes) judge_games(games, *api, judge_nodes, judge_limit, threads);
                     if (mode == CpuMode::Plain && game_ref.empty()) game_ref = std::move(games);
                     continue;
