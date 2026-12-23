@@ -1,6 +1,6 @@
 // The state machine of rd_lane.h against the recursive port (rd_search.h, itself identical to Rustduck) with the
 // same table sizes: move, score, depth and nodes. usage: lanecheck NET [--n N] [--nodes L] [--depth D] [--plies P]
-// [--only I] tt=9 cont=12 corr=10 counter=1 ...
+// [--only I] [--dump FILE] [--games FILE --starts FILE] tt=9 cont=12 corr=10 counter=1 ...
 #include <cstring>
 #include <memory>
 #include <string>
@@ -10,6 +10,9 @@
 #include "rd_net.h"
 #include "rd_search.h"
 #include "../positions.h"
+#include "../rustduck_cpu.h"
+#include "../search.h"
+#include "../selfplay.h"
 
 static rg::BPos convert(const rd::State& st, u64 key, int castle, int ep) {
     rg::BPos p = {};
@@ -18,12 +21,67 @@ static rg::BPos convert(const rd::State& st, u64 key, int castle, int ep) {
     p.stm = (u8)st.stm; p.hm = (u8)st.halfmove; p.key = key; p.castle = (u8)castle; p.ep = (u8)ep;
     return p;
 }
+static std::string fen_text(const Pos& p) {
+        // the position as a FEN through the packed board
+        std::string fen;
+        for (int r = 7; r >= 0; r--) {
+            int gap = 0;
+            for (int f = 0; f < 8; f++) {
+                int k = piece_at(p, r * 8 + f);
+                if (k == NOPIECE) { gap++; continue; }
+                if (gap) fen += char('0' + gap), gap = 0;
+                fen += "PNBRQKpnbrqk"[k + ((p.col[1] >> (r * 8 + f)) & 1) * 6];
+            }
+            if (gap) fen += char('0' + gap);
+            if (r) fen += '/';
+        }
+        fen += p.stm ? " b " : " w ";
+        std::string c;
+        for (int b = 0; b < 4; b++) if (p.castle >> b & 1) c += "KQkq"[b];
+        fen += (c.empty() ? "-" : c) + " " + (p.ep < 64 ? std::string{char('a' + p.ep % 8), char('1' + p.ep / 8)} : "-") + " " + std::to_string(p.hm) + " 1";
+        return fen;
+}
+// Replays the games a lane program wrote: every move searched again by the recursive port, with the game's
+// earlier positions, must give the recorded move, score, depth and nodes.
+static int replay(rd::Search& port, const char* games, const char* starts_path, u32 nodes) {
+    auto starts = read_starts(starts_path);
+    FILE* f = fopen(games, "rb");
+    u32 head[2];
+    int game = 0, searches = 0, bad = 0;
+    for (; f && fread(head, sizeof head, 1, f) == 1; game++) {
+        Pos p = starts[game % starts.size()];
+        std::vector<u64> keys;
+        for (u32 ply = 0; ply < head[1]; ply++, searches++) {
+            SearchResult r;
+            if (fread(&r, sizeof r, 1, f) != 1) return 1;
+            std::string fen = fen_text(p);
+            u64 key = port.api.p_set(port.api.ctx, fen.c_str());
+            auto w = port.go(fen.c_str(), nodes, 40, {}, keys);
+            keys.push_back(key);
+            bool ok = (int)(r.move & 63) == rd::mfrom(w.move) && (int)((r.move >> 6) & 63) == rd::mto(w.move) &&
+                      ((r.move >> 12) >= 8 ? (int)((r.move >> 12) & 3) + 1 : -1) == rd::promo_kind(w.move) && r.score == w.score &&
+                      r.nodes == w.nodes && r.depth == w.depth;
+            if (!ok && bad++ < 5) printf("DIFF game %d ply %u %s\n", game, ply, fen.c_str());
+            Pos next;
+            make_move(p, (u16)r.move, next);
+            p = next;
+        }
+    }
+    printf("replayed %d games: %d of %d searches identical\n", game, searches - bad, searches);
+    return bad != 0 || !searches;
+}
+// With --dump the recursive port's results go to FILE (Ref records) for the card program to compare with.
 int main(int argc, char** argv) {
+    FILE* dump = nullptr;
+    const char *games = nullptr, *starts = nullptr;
     int n = 200, only = -1, depth = 40, plies = 0;
     u32 nodes = 1000;
     rd::Options o;
     for (int i = 2; i < argc; i++) {
         std::string a = argv[i];
+        if (a == "--games") { games = argv[++i]; continue; }
+        if (a == "--starts") { starts = argv[++i]; continue; }
+        if (a == "--dump") { dump = fopen(argv[++i], "wb"); continue; }
         size_t eq = a.find('=');
         int v = std::stoi(eq != std::string::npos ? a.substr(eq + 1) : std::string(argv[i + 1]));
         if (eq == std::string::npos) i++;
@@ -38,6 +96,7 @@ int main(int argc, char** argv) {
     std::string bridge = std::string(__FILE__).substr(0, std::string(__FILE__).rfind('/')) + "/../bin/librustduck_bridge.dylib";
     rd::Prim prim(bridge.c_str()), side(bridge.c_str());
     auto port = std::make_unique<rd::Search>(prim, o);
+    if (games) return replay(*port, games, starts, nodes);
     rn::HostNet host(argv[1]);
     rg::Cfg g = {};
     g.node_limit = nodes; g.max_depth = depth;
@@ -57,23 +116,7 @@ int main(int argc, char** argv) {
     printf("lane %zu bytes, tables %u bytes\n", sizeof(rg::Lane), g.words * 2);
     for (int i = only >= 0 ? only : 0; i < (int)positions.size(); i++) {
         const Pos& p = positions[i];
-        // the position as a FEN through the packed board
-        std::string fen;
-        for (int r = 7; r >= 0; r--) {
-            int gap = 0;
-            for (int f = 0; f < 8; f++) {
-                int k = piece_at(p, r * 8 + f);
-                if (k == NOPIECE) { gap++; continue; }
-                if (gap) fen += char('0' + gap), gap = 0;
-                fen += "PNBRQKpnbrqk"[k + ((p.col[1] >> (r * 8 + f)) & 1) * 6];
-            }
-            if (gap) fen += char('0' + gap);
-            if (r) fen += '/';
-        }
-        fen += p.stm ? " b " : " w ";
-        std::string c;
-        for (int b = 0; b < 4; b++) if (p.castle >> b & 1) c += "KQkq"[b];
-        fen += (c.empty() ? "-" : c) + " " + (p.ep < 64 ? std::string{char('a' + p.ep % 8), char('1' + p.ep / 8)} : "-") + " " + std::to_string(p.hm) + " 1";
+        std::string fen = fen_text(p);
         if (getenv("TRACE")) port->trace = true;
         auto want = port->go(fen.c_str(), nodes, depth);
         u64 key = side.p_set(side.ctx, fen.c_str());
@@ -83,6 +126,19 @@ int main(int argc, char** argv) {
         if (rg::full_hash(root) != key) root.ep = 64;  // Rustduck drops a square no pawn can take on
         if (rg::full_hash(root) != key) { printf("key differs: %s\n", fen.c_str()); return 1; }
         if (port->trace) fprintf(stderr, "LANE\n");
+        if (dump) {
+            rg::Ref r = {};
+            r.root = root;
+            r.want = {want.move, want.score, (u32)want.nodes, want.depth};
+            if (i == 0) {
+                rg::RefHead h = {nodes, depth, o.tt_bits, o.cont_bits, o.corr_bits, o.counter, o.capture, o.threat, o.singular, o.probcut, n, 0};
+                fwrite(&h, sizeof h, 1, dump);
+                fwrite(lmr.data(), 1, 4096, dump);
+            }
+            fwrite(&r, sizeof r, 1, dump);
+            same++;
+            continue;
+        }
         memset(block.data(), 0, block.size() * 16);
         rg::lane_start(L.get(), root, nullptr, 0);
         while (!rg::lane_step(L.get(), g, block.data(), (short*)block.data(), 1 << 20))
@@ -104,6 +160,7 @@ int main(int argc, char** argv) {
             printf("DIFF %d %s\n  port %04x score %d depth %d nodes %llu\n  lane %04x score %d depth %d nodes %u overflow %u\n", i, fen.c_str(),
                    want.move, want.score, want.depth, (unsigned long long)want.nodes, got.move, got.score, got.depth, got.nodes, L->overflow);
     }
+    if (dump) fclose(dump);
     int ran = only >= 0 ? 1 : n;
     printf("identical %d of %d; %llu nodes, %.2f evaluations a node; deepest frame %d, largest arena %d, overflows %d\n", same, ran,
            total, (double)evals / total, max_fp, max_arena, over);

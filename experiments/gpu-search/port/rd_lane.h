@@ -290,6 +290,10 @@ INL void lane_start(Lane* L, const BPos& root, const u64* keys, int nkeys) {
     L->phase = PH_ROOT;
 }
 
+// A search and its known result, in the files that carry the CPU's answers to the card.
+struct RefHead { u32 nodes; int depth, tt, cont, corr, counter, capture, threat, singular, probcut, n, pad; };
+struct Ref { BPos root; Result want; };
+
 // Runs a search on, for at most `budget` transitions. Returns 1 when it is finished (L->res), 0 otherwise;
 // L->rq is 1 when the evaluation of L->P[L->rq_ply] is wanted (into slot rq_ply % RG_SLOTS).
 INL int lane_step(Lane* L, const Cfg& g, Slot* tt, short* w, int budget) {

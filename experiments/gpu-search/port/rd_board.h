@@ -2,6 +2,8 @@
 // generated moves, as its own code, in a form without tables. Compiled for the card and for the CPU, where
 // port/primcheck.cpp compares every function with Rustduck's. Include ../chess.h first (bit helpers, attacks).
 #pragma once
+#include <utility>
+#include <vector>
 
 namespace rg {
 constexpr int VAL[7] = {100, 320, 330, 500, 900, 20000, 0};
@@ -472,9 +474,6 @@ INL bool cycle_playable(const BPos& p, u32 m, u32 except) {
     return !(except && mfrom(except) == from && mto(except) == to);
 }
 
-#if !defined(__CUDA_ARCH__)
-#include <utility>
-#include <vector>
 // The host builds the table (any placement gives the same answers).
 static inline std::vector<Cycle> build_cycles(u64& mul_a, u64& mul_b) {
     std::vector<Cycle> items;
@@ -510,5 +509,4 @@ static inline std::vector<Cycle> build_cycles(u64& mul_a, u64& mul_b) {
         if (ok) return table;
     }
 }
-#endif
 }  // namespace rg
