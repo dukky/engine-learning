@@ -1,0 +1,31 @@
+START Thu Dec 24 22:02:55 UTC 2026
+IDENTICAL 48 of 48 searches (move, score, depth, nodes); 48000 nodes in 0.16s, 0 overflows
+lanes 32 nodes 1000 budget 1: RESULT lanes=32 nodes=1000 seconds=8.0 plies=1477 mnps=0.187 plies_s=186.7 games_done=1 evals_node=0
+lanes 128 nodes 1000 budget 1: RESULT lanes=128 nodes=1000 seconds=8.0 plies=5302 mnps=0.670 plies_s=670.4 games_done=1 evals_node
+lanes 512 nodes 1000 budget 1: RESULT lanes=512 nodes=1000 seconds=8.0 plies=15531 mnps=1.972 plies_s=1972.4 games_done=1 evals_no
+lanes 1024 nodes 1000 budget 1: RESULT lanes=1024 nodes=1000 seconds=8.0 plies=28281 mnps=3.600 plies_s=3599.7 games_done=2 evals_
+lanes 2048 nodes 1000 budget 1: RESULT lanes=2048 nodes=1000 seconds=8.0 plies=49506 mnps=6.315 plies_s=6315.1 games_done=3 evals_
+lanes 4096 nodes 1000 budget 1: RESULT lanes=4096 nodes=1000 seconds=8.0 plies=77311 mnps=9.917 plies_s=9917.0 games_done=6 evals_
+lanes 8192 nodes 1000 budget 1: RESULT lanes=8192 nodes=1000 seconds=8.0 plies=96310 mnps=12.512 plies_s=12511.8 games_done=8 eval
+lanes 16384 nodes 1000 budget 1: RESULT lanes=16384 nodes=1000 seconds=8.0 plies=113924 mnps=15.208 plies_s=15208.3 games_done=14 
+lanes 30000 nodes 1000 budget 1: RESULT lanes=30000 nodes=1000 seconds=8.0 plies=119538 mnps=16.583 plies_s=16583.2 games_done=26 
+lanes 32 nodes 1000 budget 1: RESULT lanes=32 nodes=1000 seconds=8.0 plies=1414 mnps=0.179 plies_s=179.2 games_done=1 evals_node=0
+lanes 128 nodes 1000 budget 1: RESULT lanes=128 nodes=1000 seconds=8.0 plies=5492 mnps=0.696 plies_s=695.5 games_done=2 evals_node
+lanes 512 nodes 1000 budget 1: RESULT lanes=512 nodes=1000 seconds=8.0 plies=16865 mnps=2.141 plies_s=2140.5 games_done=1 evals_no
+lanes 1024 nodes 1000 budget 1: RESULT lanes=1024 nodes=1000 seconds=8.0 plies=30478 mnps=3.873 plies_s=3873.0 games_done=4 evals_
+lanes 2048 nodes 1000 budget 1: RESULT lanes=2048 nodes=1000 seconds=8.0 plies=50302 mnps=6.414 plies_s=6413.9 games_done=4 evals_
+lanes 4096 nodes 1000 budget 1: RESULT lanes=4096 nodes=1000 seconds=8.0 plies=77861 mnps=9.987 plies_s=9987.2 games_done=6 evals_
+lanes 8192 nodes 1000 budget 1: RESULT lanes=8192 nodes=1000 seconds=8.0 plies=96697 mnps=12.565 plies_s=12565.3 games_done=8 eval
+lanes 16384 nodes 1000 budget 1: RESULT lanes=16384 nodes=1000 seconds=8.0 plies=114042 mnps=15.252 plies_s=15252.4 games_done=14 
+lanes 30000 nodes 1000 budget 1: RESULT lanes=30000 nodes=1000 seconds=8.0 plies=119538 mnps=16.613 plies_s=16613.1 games_done=26 
+lanes 32 nodes 1000 budget 4: RESULT lanes=32 nodes=1000 seconds=8.0 plies=1562 mnps=0.197 plies_s=197.0 games_done=2 evals_node=0
+lanes 32 nodes 1000 budget 1: RESULT lanes=32 nodes=1000 seconds=8.0 plies=779 mnps=0.099 plies_s=99.3 games_done=0 evals_node=0.3
+lanes 1024 nodes 1000 budget 4: RESULT lanes=1024 nodes=1000 seconds=8.0 plies=33746 mnps=4.284 plies_s=4284.4 games_done=7 evals_
+lanes 1024 nodes 1000 budget 1: RESULT lanes=1024 nodes=1000 seconds=8.0 plies=17374 mnps=2.235 plies_s=2235.4 games_done=1 evals_
+lanes 8192 nodes 1000 budget 4: RESULT lanes=8192 nodes=1000 seconds=8.0 plies=94534 mnps=12.348 plies_s=12347.6 games_done=8 eval
+lanes 8192 nodes 1000 budget 1: RESULT lanes=8192 nodes=1000 seconds=8.0 plies=70019 mnps=9.228 plies_s=9227.9 games_done=7 evals_
+lanes 1024 nodes 300 budget 1: RESULT lanes=1024 nodes=300 seconds=8.0 plies=99825 mnps=3.757 plies_s=12524.1 games_done=641 evals
+lanes 4096 nodes 300 budget 1: RESULT lanes=4096 nodes=300 seconds=8.0 plies=274024 mnps=10.340 plies_s=34466.7 games_done=1261 ev
+lanes 16384 nodes 300 budget 1: RESULT lanes=16384 nodes=300 seconds=8.0 plies=409569 mnps=15.637 plies_s=52123.8 games_done=258 e
+lanes 30000 nodes 300 budget 1: RESULT lanes=30000 nodes=300 seconds=8.0 plies=447393 mnps=17.292 plies_s=57639.0 games_done=144 e
+CARD1 DONE Thu Dec 24 22:06:50 UTC 2026

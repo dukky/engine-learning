@@ -45,7 +45,7 @@ is missing.
 
 **Why.** Rustduck's tree is narrow: depth 14 takes about 110,000 nodes, so there is work for only tens of lanes unless most of it
 is guesswork. What counts then is the longest chain of steps that must follow each other, and a step takes about 134 us
-(extrapolated from runs with 4,096 and more lanes, **never measured with few**), in which a CPU thread searches 370 nodes. With steps of 30 us one
+(first extrapolated from runs with 4,096 and more lanes, then measured, see below), in which a CPU thread searches 370 nodes. With steps of 30 us one
 position reached depth 19 instead of 14 in 5 s, still far behind. The rule set by the coordinator (under 0.1x at 10 s: close it) applies.
 
 Simplified in the lanes' favour: no lost updates between lanes, results arrive at the next step, handing out work is free.
@@ -104,3 +104,25 @@ fit (`joint=1`), as in `adapt.cpp`; in (c) both learn the same error. Also 300 p
 (e), fixed at 20:55 UTC before it starts: ten times the labels, made by the 1080 Ti: 3,000 labels of 300 nodes a move, the last 9,000 kept, otherwise
 as (d). 200 pairs, read at the end. `gmatch.cpp` plays all games side by side, `label_server.h` (with `-DLABEL_SERVER` in
 `../gpu-search/cuda/rdsearch.cu`) answers it from the card. The labels' searches use the card's small tables, empty for each label.
+
+### The step's time, measured on the 1080 Ti
+
+`results/card-timing-2026-12-24.txt`, 1,000 nodes a move, one step a launch, 8 s each, two rounds, games just out of their openings:
+
+| lanes | 32 | 128 | 512 | 1,024 | 2,048 | 4,096 | 8,192 | 16,384 | 30,000 |
+|---|---|---|---|---|---|---|---|---|---|
+| assumed, us a node and lane | 193 | 199 | 224 | 257 | 324 | 456 | 722 | 1,253 | 2,135 |
+| measured, first round | 171 | 191 | 260 | 284 | 324 | 413 | 655 | 1,077 | 1,809 |
+
+So few lanes do not make a step much shorter, as the simulator assumed. With steps of 40 us instead of 134 the best design reaches 0.12x [0.07, 0.20]
+at 10 s in the simulator (3 positions).
+
+### Games with the fit so far (20,000 nodes a move, against the plain net)
+
+| | pairs | Elo (95%) | |
+|---|---:|---|---|
+| (b) fit on 60 other games | 300 | -2.3 [-19.5, +14.8] | planned length |
+| (c) fit on this game, 300 labels a move | 227 | -19 [-38, -1] | stopped early on request |
+| (d) the same without what the correction history adds | 207 | -13 [-32, +7] | stopped early on request |
+
+The two stopped while behind, so they say "no gain", not how much is lost.
