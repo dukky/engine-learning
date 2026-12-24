@@ -2,7 +2,8 @@
 # For each run: the speed-up in time to depth (the last depth finished, CPU at NPS nodes/s), and how often the move chosen
 # at the end equals the deep reference's, beside the CPU's own at the same time.
 import json,math,sys,random
-NPS=2.75e6
+import os
+NPS=float(os.environ.get("NPS","2.75e6"))
 a=sys.argv[1:]; k=a.index('--')
 ref={}
 for f in a[:k]:

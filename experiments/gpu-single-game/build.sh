@@ -3,3 +3,4 @@
 set -e
 cd "$(dirname "$0")"; mkdir -p bin
 clang++ -std=c++17 -O3 -mcpu=native -ffp-contract=off sim.cpp -o bin/sim
+clang++ -std=c++17 -O3 -ffast-math -mcpu=native -ffp-contract=off adapt.cpp -o bin/adapt

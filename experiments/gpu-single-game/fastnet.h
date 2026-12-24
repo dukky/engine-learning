@@ -6,6 +6,7 @@ struct Acc { u64 q0, q1, q2, blk; u32 ctx; bool ok; alignas(16) int16_t v[rn::H]
 struct FastNet {
     const rn::Net& net;
     std::vector<int8_t> by_input;  // [bucket][input][neuron]
+    float* feat = nullptr;  // when set: the 1,536 inputs of the head go here as well
     u64 rows = 0, evals = 0, rebuilt = 0;
     explicit FastNet(const rn::Net& n) : net(n), by_input((size_t)rn::OUT * rn::H * rn::H1) {
         for (int b = 0; b < rn::OUT; b++) for (int k = 0; k < rn::H1; k++) for (int i = 0; i < rn::H; i++)
@@ -103,6 +104,7 @@ struct FastNet {
                         vst1q_s16(x + j, vcombine_s16(vrshrn_n_s32(pl, 9), vrshrn_n_s32(ph, 9)));
                     }
                 }
+            if (feat) for (int j = 0; j < rn::HALF; j++) feat[s * rn::HALF + j] = x[j] / 127.0f;
             const int8_t* wt = by_input.data() + ((size_t)bucket * rn::H + s * rn::HALF) * rn::H1;
             for (int j = 0; j < rn::HALF; j += 4) {
                 if (!*(const u64*)(x + j)) continue;

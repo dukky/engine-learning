@@ -31,6 +31,7 @@ constexpr int HISTORY_MAX = 16384, CORR_BOUND = MATE - 2 * MAXP - 1;
 #define RG_OPT 15  // TIMING: each bit a change of 24 December
 #endif
 struct EvalPair;
+struct Slot;
 struct CfgBase {
     u32 node_limit;
     int max_depth;
@@ -42,7 +43,10 @@ struct CfgBase {
     // the tree: nodes of at least this depth give moves away (0 none), an expected cut node after `cutk` moves,
     // an expected all node at once with `eager`; roots looking ahead
     EvalPair* evals;  // shared by all lanes
-    int split, cutk, eager, mark;
+    int split, cutk, open, eager, spec_null, late, mark;
+    const Slot* aid;         // a second table, filled by a helper
+    const int* free_lanes;  // no new children when fewer than `reserve` are left
+    int reserve;
     const int* done_depth;  // of all lanes; a lane goes on `stagger` deeper than that
     u32* marks;
 };
@@ -103,7 +107,7 @@ enum Resume : u8 { R_NULL, R_PCQ, R_PCN, R_SE, R_FIRST, R_RED, R_ZW, R_FULL, R_Q
 enum Phase { PH_ENTER, PH_BODY, PH_EVALWAIT, PH_EVALED, PH_PROBCUT, PH_NEXT, PH_MOVE, PH_REDUCE, PH_AFTER, PH_RETURN,
              PH_RET, PH_ROOT, PH_ROOTNEXT, PH_ROOTAFTER, PH_ROOTEND,
              PH_GO,
-             PH_GEN, PH_SCORE, PH_FUTILE, PH_FIFTY, PH_KNIGHTS, PH_STALE, PH_ROOTORDER, PH_JOIN, PH_COUNT };
+             PH_GEN, PH_SCORE, PH_FUTILE, PH_FIFTY, PH_KNIGHTS, PH_STALE, PH_ROOTORDER, PH_JOIN, PH_LATE, PH_COUNT };
 enum StageG : u8 { SG_TT, SG_GOOD, SG_PRIORITY, SG_QUIET, SG_BAD };
 
 struct alignas(16) Frame {
@@ -125,6 +129,7 @@ struct alignas(16) Frame {
     // test: PH_GO first asks whether the move wins `thr`; passed: the futility test has let the move through
     int thr;
     signed char known, ext;
+    u8 out;          // children of this node in other lanes
     u8 ndef, again;  // moves put off because another lane is on them; this one was
 };
 
@@ -136,22 +141,20 @@ INL int futility_of(const Frame& f) { return f.check ? 2147483647 : f.se + 78 * 
 
 struct alignas(16) Quad { u32 a, b, c, d; };
 // ---- one tree over many lanes: see tree.h ----
-constexpr int KIDS = 48;
-enum KidState : u8 { K_FREE, K_WANTED, K_OUT, K_DONE };
+constexpr int KIDS = 64;
+enum KidState : u8 { K_FREE, K_WANTED, K_ASKED, K_OUT, K_DONE };
 struct Kid {  // a child search given to another lane
-    int ret, alpha, beta, lane;
+    int ret, alpha, beta, lane, serial, null_idx, late_r;
     u16 mv; short depth;
-    u8 state, resume, quiet, gives, cut, xs, spare[2];
+    u8 state, resume, quiet, gives, cut, xs, fp, late;
 };
 struct TreePart {
     Kid kid[KIDS];
-    int split_fp;    // the frame whose children are out, -1 none
-    int out, done;   // children not yet taken back, and those of them with a result
-    int parent, parent_epoch, parent_kid;  // whose child this lane is, -1 for a root
+    int out, done, news;  // children not yet taken back, those of them with a result, and whether one is new
+    int parent, parent_serial, parent_kid;  // whose child this lane is, -1 for a root
     int ndefer;
     u32 put_off[256];
-    int epoch;       // raised when this lane's children have become useless
-    int stagger, mark_n, passes;
+    int stagger, next, red, used, record, aided;
 };
 struct Result { u32 move; int score; u32 nodes; int depth; };
 struct alignas(16) Lane {
@@ -569,9 +572,9 @@ INL void lane_start(Lane* L, const BPos& root, const u64* keys, int nkeys, int c
     L->best_move = 0; L->overflow = 0; L->rq = 0; L->max_fp = L->max_arena = 0;
     L->ev_key[0] = L->ev_key[1] = 0; L->ev_at = 0;
     for (int i = 0; i < KIDS; i++) L->t.kid[i].state = K_FREE;
-    L->t.split_fp = -1; L->t.out = L->t.done = 0; L->t.parent = -1; L->t.epoch++; L->t.stagger = 0; L->t.ndefer = 0;
+    L->t.out = L->t.done = L->t.news = 0; L->t.parent = -1; L->t.stagger = 0; L->t.ndefer = 0; L->t.next = 0; L->t.record = 0;
     Frame& f = L->F[0];
-    f.xs = 0; f.ex = 0; f.ext = 0; f.ndef = 0; f.again = 0;
+    f.xs = 0; f.ex = 0; f.ext = 0; f.ndef = 0; f.again = 0; f.out = 0;
     f.mode = M_ROOT; f.ply = 0; f.base = f.tbase = 0; f.n = 0; f.nu = f.nt = 0;
     u16 buf[256];
     int n = gen(root, false, 0, buf);
@@ -764,6 +767,8 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
 #endif
     u16 buf[256];
     bool finished = false, waiting = false;
+    if (L->t.news && fp) tree_news(L, fp, f, cur, phase);
+    L->t.news = 0;
 #define RG_WANT_EVAL(at, key, next, then)                                                  \
     if (eval_find(L, g, w, key) != NO_EVAL) phase = then;                                     \
     else { L->rq = 1; L->rq_ply = (at); phase = next; waiting = true; }
@@ -797,7 +802,10 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
     for (int pass = 0; pass < budget; pass++) {
         if ((finished || waiting) && phase != PH_COUNT) { held = phase; phase = PH_COUNT; }
 #else
+    L->t.used = 0;
     while (budget-- > 0 && !finished && !waiting) {
+        if (phase == PH_JOIN && !L->t.done) break;
+        L->t.used++;
 #endif
         RG_MARK(0)
         RG_GROUP
@@ -887,6 +895,11 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             if (!f.tt_move && depth >= 4) f.depth = (short)--depth;
             if (f.allow_null && !ex && depth >= 3 && zw && se >= beta + 7 &&
                 (side_of(cur, cur.stm) & ~(pawns(cur) | kings(cur)))) {
+                if (g.spec_null && TREE_CAN) {  // beside the moves, not before them
+                    tree_put(L, fp, f, R_NULL, depth - 1 - (4 + depth / 4), -beta, -beta + 1, !f.cut);
+                    phase = PH_PROBCUT;
+                    break;
+                }
                 BPos d;
                 make_null(cur, d);
                 L->P[ply + 1] = d;
@@ -1263,7 +1276,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             f.idx++;
             phase = f.alpha >= f.beta || f.idx >= f.n ? PH_ROOTEND : PH_ROOTNEXT;
             if (f.alpha >= f.beta) tree_drop(L, fp);
-            else if (phase == PH_ROOTEND && L->t.split_fp == fp && L->t.out) phase = PH_JOIN;
+            else if (phase == PH_ROOTEND && f.out) phase = PH_JOIN;
         } while (0);
         RG_MEET(phase)
         RG_MARK(12)
@@ -1295,7 +1308,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             if (L->D == L->completed) {
                 if (L->D >= g.max_depth) { finished = true; break; }
                 L->D++;
-                if (g.done_depth) L->D = imax(L->D, *g.done_depth + 1 + L->t.stagger);
+                if (g.done_depth) L->D = imax(L->D, L->t.next ? L->t.next : *g.done_depth + 1 + L->t.stagger);
                 L->wa = -INF; L->wb = INF;
                 if (L->D >= 4 && L->best_score > -INF) { L->wa = L->best_score - 30; L->wb = L->best_score + 30; }
             }
@@ -1318,7 +1331,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
         RG_MARK(14)
         if (phase == PH_ROOTNEXT) do {
             if (f.idx >= f.n && !TREE_OUT) { phase = PH_ROOTEND; break; }
-            if (f.idx >= f.n || (TREE_OUT && tree_full(L))) { phase = PH_JOIN; break; }
+            if (f.idx >= f.n || tree_hold(g, L, f)) { phase = PH_JOIN; break; }
             f.cur = (u16)L->R[f.idx];
             f.test = 0;
             phase = PH_GO;
@@ -1328,7 +1341,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
         // the quiets are scored when the good captures are used up
         RG_MEET(phase)
         RG_MARK(15)
-        if (phase == PH_NEXT && TREE_OUT && tree_full(L)) phase = PH_JOIN;
+        if (phase == PH_NEXT && tree_hold(g, L, f)) phase = PH_JOIN;
         if (phase == PH_NEXT && f.pending && !f.tt_pending && !f.ng) phase = PH_SCORE;
         RG_MEET(phase)
         RG_MARK(16)
@@ -1477,7 +1490,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 phase = PH_GO;
                 break;
             }
-            if (!mv && L->t.split_fp == fp && L->t.out) { phase = PH_JOIN; break; }
+            if (!mv && f.out) { phase = PH_JOIN; break; }
             f.again = 0;
             if (!mv && f.ndef) {
                 const u32 x = L->t.put_off[--L->t.ndefer];
@@ -1524,14 +1537,14 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             f.test = 0;
             phase = PH_NEXT;  // when the move is left out
             if (quiet && !exempt && prunable) {
-                if (depth <= 3 && (f.best > -(MATE - 1000) || (L->t.split_fp == fp && L->t.out)) && idx >= lmp_limit(depth)) { f.nq = 0; break; }
+                if (depth <= 3 && (f.best > -(MATE - 1000) || f.out) && idx >= lmp_limit(depth)) { f.nq = 0; break; }
                 if (depth <= 8 && idx > 0 && !f.passed && futility_of(f) <= f.alpha) { phase = PH_FUTILE; break; }
-                if (idx > 0 && depth <= 8 && (f.best > -(MATE - 1000) || (L->t.split_fp == fp && L->t.out))) {
+                if (idx > 0 && depth <= 8 && (f.best > -(MATE - 1000) || f.out)) {
                     bool safe = !(f.thr_all & (BIT(mfrom(mv)) | BIT(mto(mv))));
                     if (!safe) { f.test = 1; f.thr = -(19 * depth * depth); }
                 }
             }
-            if (stage == SG_BAD && prunable && depth <= 6 && idx > 0 && (f.best > -(MATE - 1000) || (L->t.split_fp == fp && L->t.out))) {
+            if (stage == SG_BAD && prunable && depth <= 6 && idx > 0 && (f.best > -(MATE - 1000) || f.out)) {
                 int victim = kind_at(cur, mto(mv));
                 bool trade = depth == 1 && kind_at(cur, mfrom(mv)) == ROOK && (victim == KNIGHT || victim == BISHOP);
                 if (!trade) { f.test = 1; f.thr = -96 * depth - (g.capture ? w[cap_at(g, cur, mv)] : 0) / 64; }
@@ -1606,11 +1619,12 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 else call_neg(L, fp, f, red ? RR_RED : RR_ZW, depth - 1 - red, -alpha - 1, -alpha, 1, mv, true, gives, true);
             } else if (f.pick == PK_PROBCUT) call_qs(L, fp, f, R_PCQ, -(beta + 223), -(beta + 223) + 1, ply + 1, mv, gives);
             else if (f.pick != PK_MAIN) call_qs(L, fp, f, R_QS, -beta, -alpha, ply + 1, mv, gives);
-            else if (!idx && tree_eager(g, f) && TREE_CAN) { TREE_PUT(R_FIRST, depth - 1 + f.ext, -beta, -alpha, true) break; }
+            else if (!idx && tree_eager(g, f) && TREE_CAN) { TREE_PUT(R_FIRST, depth - 1 + f.ext, -beta, -alpha, !f.cut) break; }
             else if (!idx) call_neg(L, fp, f, R_FIRST, depth - 1 + f.ext, -beta, -alpha, ply + 1, mv, true, gives, beta - f.alpha0 <= 1 && !f.cut);
             else {
                 phase = PH_REDUCE;
-                if (f.quiet && !f.check && depth >= 3 && idx >= 3 && !gives) { RG_WANT_EVAL(ply + 1, d.key, PH_REDUCE, PH_REDUCE) }
+                if (g.late && TREE_CAN && tree_split_here(g, f)) {}
+                else if (f.quiet && !f.check && depth >= 3 && idx >= 3 && !gives) { RG_WANT_EVAL(ply + 1, d.key, PH_REDUCE, PH_REDUCE) }
                 break;
             }
             f.est = (short)iclamp(est, -32768, 32767);
@@ -1640,6 +1654,12 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 if (f.cut) r += 2048;
                 if (f.tt_pv && !pv) r -= 1024;
                 if (!f.improving) r += 295;
+                if (g.late && TREE_CAN && tree_split_here(g, f)) {  // the child has its evaluation first and decides
+                    Kid& k = tree_put(L, fp, f, R_RED, depth - 1, -f.alpha - 1, -f.alpha, !f.cut);
+                    k.late = 1; k.late_r = r;
+                    f.idx++; phase = PH_NEXT;
+                    break;
+                }
                 if (!gives && -eval_find(L, g, w, L->P[ply + 1].key) > f.alpha - 13) r -= 1056;
                 r += 512;
                 r = r >= 0 ? r / 1024 : -((-r + 1023) / 1024);
@@ -1654,6 +1674,21 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
         RG_GROUP
         RG_MEET(phase)
         RG_MARK(23)
+        if (phase == PH_LATE) do {  // a child lane works out its own reduction
+            if (!f.known) {
+                RG_WANT_EVAL(f.ply, cur.key, PH_LATE, PH_ENTER)
+                if (waiting) break;
+            }
+            int r = f.thr;
+            if (!f.known && -eval_find(L, g, w, cur.key) > -f.beta - 13) r -= 1056;
+            r += 512;
+            r = r >= 0 ? r / 1024 : -((-r + 1023) / 1024);
+            const int red = iclamp(r, 0, imax(f.depth - 1, 0));
+            f.depth = (short)imax(f.depth - red, 0);
+            L->t.red = red;
+            if (red) f.cut = 1;
+            phase = PH_ENTER;
+        } while (0);
         if (phase == PH_ENTER) do {
             const int ply = f.ply;
             nodes++;
@@ -1661,7 +1696,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             if (ply >= RG_PLY || fp >= RG_FRAMES - 1) { L->overflow = 1; ret = f.alpha; phase = PH_RETURN; f.floor0 = f.qfloor0 = 0; break; }
             if (fp > L->max_fp) L->max_fp = fp;
             f.floor0 = f.qfloor0 = 0;
-            f.n = 0; f.nu = f.nt = 0; f.ndef = 0; f.again = 0;
+            f.n = 0; f.nu = f.nt = 0; f.ndef = 0; f.again = 0; f.out = 0;
             phase = PH_RETURN;
             ret = 0;
             const int past = !(RG_OPT & 1) || cur.hm >= 100 ? 0 : past_scan(g, L, cur, ply, f.ex, f.alpha < 0);
@@ -1704,6 +1739,9 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             else fprintf(stderr, "q %d %d %d %llu %llu\n", ply, alpha, beta, (unsigned long long)cur.key, (unsigned long long)nodes);
 #endif
             u64 e = tt_probe(g, tt, cur.key);
+#ifdef TREE_RECORD
+            if (L->t.record && f.mode == M_NEG) TREE_RECORD(L, g, f, cur, fp, e);
+#endif
             f.tt = e;
             f.tt_move = (u16)e;
             bool pv = beta - alpha > 1, cut = false;
@@ -1715,6 +1753,11 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                     ret = f.mode == M_QS && f.qfloor0 ? imax(s, 0) : s;
                     cut = true;
                 }
+            }
+            if (!cut && g.aid && L->t.record && f.mode == M_NEG && !ex && !pv && depth >= 3) {  // the helper's table: for cutoffs only
+                const u64 a = tt_probe(g, g.aid, cur.key);
+                const int s = from_tt(e_score(a), ply), b = e_bound(a);
+                if (a && e_depth(a) >= depth && (b == EXACT || (b == LOWER && s >= beta) || (b == UPPER && s <= alpha)) && e_fits(a, cur.hm)) { ret = s; cut = true; L->t.aided++; }
             }
             if (cut) { phase = PH_RETURN; break; }
             f.best = f.qfloor0 ? 0 : -INF;
