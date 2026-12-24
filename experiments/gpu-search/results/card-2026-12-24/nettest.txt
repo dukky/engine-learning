@@ -1,0 +1,62 @@
+== 2026-12-24T13:59:40Z engine-learning a6388fd | NVIDIA GeForce GTX 1080 Ti, 582.28, 150.00 W, 5505 MHz, 1518 MiB, 11264 MiB
+bytes a lane: 241684 (search 41648, tables 159744, accumulators 37312)
+card memory: 10127 MB of 11263 free with the games in place
+card memory: 4323 MB of 11263 free with the games in place
+RESULT lanes=25152 nodes=5000 seconds=15.0 plies=25396 mnps=11.749 plies_s=2349.7 games_done=305 evals_node=0.51 fill=0.32 host=1% overflows=0 frames=28 arena=1092
+HOST threads=1 of the time: games 0.6% (0.6% in the shared loop, 3.34 us a move), orders to the card 1.5%, results 0.0%, waiting for the card 97.8%
+NETTEST 8041 requests of 25152 games; true net against the CPU: 2000 of 2000 scores equal; folded variants with other scores than the unfolded one: 0 of 15
+
+What the card delivers (GB/s, two rounds)
+  read, one after another, large               367     365
+  read, random rows, large                     368     366
+  read, random rows of the net's 75 MB         382     381
+  read, random rows of 1.5 MB                 1134    1111
+  copy, read + written                         349     349
+  cudaMemcpy on the card, read + written       356     356
+
+Bytes an evaluation moves, by count
+  real net, nothing folded   rows 7.93 x 1,536 = 12178 (2.44 of them for full refreshes); accumulators read 6144, written 6144; first layer's weights 123.4 x 64 = 7898; output weights 6144; descriptions 480 read, 80 written; all 39069; without the 835 KB of layer weights, which fit any cache here: 25026
+  nothing folded             rows 7.93 x 1,536 = 12178 (2.44 of them for full refreshes); accumulators read 6144, written 6144; first layer's weights 136.1 x 64 = 8713; output weights 6144; descriptions 480 read, 80 written; all 39883; without the 835 KB of layer weights, which fit any cache here: 25026
+
+variant                      rows in games in    M evals/s        +-%  ns each    speed   GB/s asked for, without layer weights
+real net, nothing folded     75.5 MB 927.2 MB        10.90       0.21     91.8    1.02x   273
+nothing folded               75.5 MB 927.2 MB        10.67       0.48     93.7    1.00x   267
+rows folded                   0.1 MB 927.2 MB        12.67       0.71     78.9    1.19x   317
+rows folded                   0.8 MB 927.2 MB        12.05       0.33     83.0    1.13x   302
+rows folded                   1.6 MB 927.2 MB        11.67       0.55     85.7    1.09x   292
+rows folded                   3.1 MB 927.2 MB        11.26       0.64     88.8    1.06x   282
+rows folded                   6.3 MB 927.2 MB        10.98       0.36     91.1    1.03x   275
+rows folded                  25.2 MB 927.2 MB        10.71       0.44     93.4    1.00x   268
+accumulators folded          75.5 MB   0.6 MB        12.12       0.49     82.5    1.14x   303
+accumulators folded          75.5 MB   2.4 MB        11.06       0.31     90.4    1.04x   277
+accumulators folded          75.5 MB   9.4 MB        10.79       0.46     92.7    1.01x   270
+accumulators folded          75.5 MB  37.7 MB        10.68       0.25     93.6    1.00x   267
+accumulators folded          75.5 MB 151.0 MB        10.66       0.32     93.8    1.00x   267
+both folded                   0.1 MB   0.6 MB        15.63       0.78     64.0    1.46x   391
+both folded                   0.8 MB   0.6 MB        14.58       0.44     68.6    1.37x   365
+both folded                   3.1 MB   2.4 MB        11.74       0.48     85.2    1.10x   294
+both folded                  25.2 MB  37.7 MB        10.71       0.49     93.4    1.00x   268
+
+READING (rule fixed before any run): unfolded the net asks for 267 GB/s, 75% of what random reads and copies reach on average (358); with both folded to the smallest size it is 1.46x as fast: held up by far memory in part; mostly something else.
+The bandwidth share counts every byte asked for, though caches answer some of them: it is an upper bound for the traffic to far memory.
+
+Clocks and power while each variant ran (numbers as in the table above, from 0; memory: share of the time in which the card's memory was read or written, as nvidia-smi gives it)
+  variant  0:  148 W, 1562 MHz, memory clock  5005 MHz, memory busy  77% (14 samples)
+  variant  1:  150 W, 1574 MHz, memory clock  5005 MHz, memory busy  77% (14 samples)
+  variant  2:  150 W, 1583 MHz, memory clock  5005 MHz, memory busy  48% (14 samples)
+  variant  3:  148 W, 1568 MHz, memory clock  5005 MHz, memory busy  55% (13 samples)
+  variant  4:  150 W, 1575 MHz, memory clock  5005 MHz, memory busy  64% (18 samples)
+  variant  5:  150 W, 1573 MHz, memory clock  5005 MHz, memory busy  69% (10 samples)
+  variant  6:  148 W, 1562 MHz, memory clock  5005 MHz, memory busy  73% (14 samples)
+  variant  7:  150 W, 1577 MHz, memory clock  5005 MHz, memory busy  77% (13 samples)
+  variant  8:  150 W, 1570 MHz, memory clock  5005 MHz, memory busy  57% (13 samples)
+  variant  9:  148 W, 1565 MHz, memory clock  5005 MHz, memory busy  71% (12 samples)
+  variant 10:  150 W, 1578 MHz, memory clock  5005 MHz, memory busy  76% (13 samples)
+  variant 11:  149 W, 1568 MHz, memory clock  5005 MHz, memory busy  77% (12 samples)
+  variant 12:  150 W, 1574 MHz, memory clock  5005 MHz, memory busy  77% (12 samples)
+  variant 13:  149 W, 1630 MHz, memory clock  5005 MHz, memory busy   4% (14 samples)
+  variant 14:  149 W, 1602 MHz, memory clock  5005 MHz, memory busy  15% (15 samples)
+  variant 15:  149 W, 1564 MHz, memory clock  5005 MHz, memory busy  60% (14 samples)
+  variant 16:  149 W, 1565 MHz, memory clock  5005 MHz, memory busy  77% (14 samples)
+Hardware counters: not read (nsys is not installed here); the shares above are nvidia-smi's, not a measurement of bytes
+== end 14:00:49

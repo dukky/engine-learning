@@ -873,6 +873,24 @@ On a rented RTX 5090 (`cuda/pack/run-host.sh`, 110,000 games, two rounds; run by
 are), M nodes/s: b465702 58.6 at 1,000 nodes and 66.1 at 5,000; 5fd0f66 63.7 and 82.2; b35dbad **111.0 and 95.6**, the same with
 1 to 8 host threads.
 
+### Is the net limited by memory traffic?
+
+In part. `cuda/pack-nettest` times the net kernel alone on one real batch (8,041 requests of 25,152 games) with rows and
+accumulators folded onto fewer addresses; every variant computes the same scores (`cuda/nettest.h`). GTX 1080 Ti, 150 W, four
+runs each, `results/card-2026-12-24/nettest.txt`:
+
+| places used by rows / accumulators | M evaluations/s | |
+|---|---|---|
+| 75 MB / 927 MB (as in the search) | 10.67 | |
+| rows in 0.1 MB | 12.67 | 1.19x |
+| accumulators in 0.6 MB | 12.12 | 1.14x |
+| both | 15.63 | 1.46x |
+
+Unfolded the kernel asks for 25 KB an evaluation beyond the layer weights, 267 GB/s, 75% of what plain random reads and
+copies reach in the same program (358 GB/s). The rule set beforehand called for 1.5x to say "limited by bandwidth", so the answer
+is: far memory costs about a third of the net's time, arithmetic and the caches the rest. Folding has to go below the 2.75 MB of
+level 2 cache to help at all. Hardware counters were not read, and the bytes are counted, not measured.
+
 ### What is left
 
 The net is about half of the time and near its floor in rows; a narrower net is the larger lever (see the

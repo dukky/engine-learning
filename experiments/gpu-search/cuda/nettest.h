@@ -8,6 +8,7 @@
 // copies that repeat every 64 rows and every 16 games: folding then changes where a value lies, never the value, and all
 // variants must return the same scores (checked). "real" is the kernel on the true net and the true accumulators.
 #pragma once
+#include <time.h>
 
 struct NtReq { nf::Planes p; u32 id; int stm, ply, pad; };
 constexpr u32 NT_ROWS = 64, NT_GAMES = 16;
@@ -66,18 +67,20 @@ __global__ void nt_copy_k(const int4* from, int4* to, u32 rows, u32 each) {  // 
     }
 }
 static double nt_epoch() { return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(); }
+// CLOCK_MONOTONIC, and with it steady_clock, can run fast under WSL (2% seen on 24 December); the raw clock was right.
+static double nt_now() { timespec t; clock_gettime(CLOCK_MONOTONIC_RAW, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 template <class F>  // launches f until SECONDS have passed, in groups of about 40 ms; seconds a launch
 static double nt_time(double seconds, F&& f) {
     gpu_sync();
     f(); gpu_sync();
-    auto t = std::chrono::steady_clock::now();
+    double t = nt_now();
     for (int k = 0; k < 4; k++) f();
     gpu_sync();
-    const int group = std::max(1, (int)(0.04 / std::max(seconds_since(t) / 4, 1e-6)));
+    const int group = std::max(1, (int)(0.04 / std::max((nt_now() - t) / 4, 1e-6)));
     long n = 0;
-    t = std::chrono::steady_clock::now();
-    do { for (int k = 0; k < group; k++) f(); gpu_sync(); n += group; } while (seconds_since(t) < seconds);
-    return seconds_since(t) / n;
+    t = nt_now();
+    do { for (int k = 0; k < group; k++) f(); gpu_sync(); n += group; } while ((nt_now() - t) < seconds);
+    return (nt_now() - t) / n;
 }
 
 static int net_test(Device& dev, const rn::HostNet& host, double seconds) {
