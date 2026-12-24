@@ -745,6 +745,16 @@ not.
 byte for byte: 400 games at 1,000 nodes and 40 at 5,000. The converter's `.rfp` equals the one `nnue-trainer pack` makes from that
 text, byte for byte (33,938 positions).
 
+**The first real file**, 24 December, GTX 1080 Ti at 150 W, commit 1aae5bc, seed 1224001, 1,000 nodes, 12,000 games at a time,
+the 2,048-entry tables: 111,177 games, 12.40 M searched moves, 9.08 M usable positions in 1,011 s and 41 Wh. While every
+lane was busy: 13.0 M nodes/s, 12,865 moves/s, 33.9 M usable positions an hour. Writing took 0.01% of the time. 4.22 bytes a
+move in the `.rdg`, 3.43 a position in the `.rfp`. One CPU thread converts 1.0 to 1.2 M positions a second.
+
+- 200 games from all over the file (21,042 searches), played again by the CPU port: every move, score and result the same.
+- All 9.08 M records, unpacked by the trainer, equal the games replayed on the other board; no illegal move, no wrong end.
+- Against 0.98 M positions of `rustduck datagen` (full tables, same engine, net and nodes): 119.2 plies a game against 120.0,
+  usable positions 81.7 against 82.4 a game, mean size of the score 622 against 626, draws 37.1% against 38.2% of positions.
+
 ## Speed work on the card (by a second agent, on branch gpu-search-speed)
 
 The net kernel and the transposed frame are part of the program above; `cuda/warpgen.cu` and the kernels per group are
@@ -813,6 +823,22 @@ So the frame, its position and four counters (192 bytes) are now kept transposed
 (`RG_HOT`): neighbouring threads read neighbouring bytes. 9.58 / 9.53 M nodes/s before, 9.93 / 9.91 after (25 s runs in turn, 149-150 W).
 With it two kernels give 10.0, no better than one. Identical: the CPU's results on all card reference sets but
 `rsfull` (not run), and 17,047 of 17,047 searches of 128 whole games.
+
+### Short runs against whole games
+
+Timed from the openings the search looked up to a tenth faster than over whole games. `--resume GAMES` starts every lane at a
+random ply of a finished game instead. The clock profile of the step (`-DRG_PROFILE`) puts the gap down to entering a node: 47,000
+cycles a pass in whole games against 5,900 from openings, for the walk back through earlier positions in the two repetition
+tests. Whole games, 30,000 lanes, 15 s, three rounds in turn, 95% intervals:
+
+| program | M nodes/s | change |
+|---|---|---|
+| gpu-search-fresh 573e223 | 13.27 | |
+| the same program a second time | 13.26 | -0.07% +-2.27 |
+| one walk for both tests, eight positions a load | | +3.26% +-1.64 |
+| corrections: all reads before the first write | | +0.01% |
+| parent's position loaded with its frame | | -0.89% |
+| one walk, and move generation before the steps that return | 14.01 | +5.64% +-1.48 |
 
 ### What is left
 
