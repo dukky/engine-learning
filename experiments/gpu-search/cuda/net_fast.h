@@ -55,7 +55,9 @@ struct Net {
     const u8* side;    // ng::Layout's three tables
     const u8* count;
     const u8* block;
-    int wide;          // rows of 16-bit weights: ft is then [rows][3][2][32], ordered as the bias
+    int wide;          // 1, rows of 16-bit weights: ft is then [rows][3][2][32], ordered as the bias. 2, the same weights in ten
+                       // bits (the trainer clips at 505): ft is [rows][4][32], the low bytes of weight + 512 as in the 8-bit
+                       // form, then the two bits above them, 48 a thread. A third less to fetch.
 #endif
 };
 
@@ -120,7 +122,23 @@ static Net make_net(ng::HostNet& s, UP up) {
                         for (int h = 0; h < 2; h++) *out++ = src[neuron(r, t, w + 4 * half, h)];
     };
     std::vector<int16_t> one(rn::H);
-    if (s.wide) {
+    if (s.wide && std::all_of(s.rows16.begin(), s.rows16.end(), [](int16_t w) { return w >= -512 && w <= 511; })) {
+        n.wide = 2;
+        std::vector<u32> out(rows * 512, 0);
+        for (size_t f = 0; f < rows; f++) {
+            const int16_t* row = &s.rows16[f * rn::H];
+            u32* to = &out[f * 512];
+            for (int r = 0; r < 3; r++)
+                for (int t = 0; t < 32; t++)
+                    for (int w = 0; w < 8; w++)
+                        for (int h = 0; h < 2; h++) {
+                            const u32 v = (u32)(row[neuron(r, t, w, h)] + 512), at = (u32)((w & 1) + 2 * h);  // the byte of word w / 2
+                            to[(r * 32 + t) * 4 + w / 2] |= (v & 255) << (8 * at);
+                            to[(96 + t) * 4 + r] |= (v >> 8) << (8 * at + 2 * (w / 2));
+                        }
+        }
+        n.ft = (const int4*)up(out.data(), out.size() * 4);
+    } else if (s.wide) {
         for (size_t f = 0; f < rows; f++) {
             memcpy(one.data(), &s.rows16[f * rn::H], rn::H * 2);
             wide(one.data(), &s.rows16[f * rn::H]);
@@ -224,7 +242,8 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
         u64 d = changed(pos, from), add = d & occ, sub = d & (from.q0 | from.q1 | from.q2);
         int offset = -((128 * POPC(add) + 127 * POPC(sub)) << net.shift);
 #ifdef NF_GENERAL
-        if (net.wide) offset = 0;
+        if (net.wide == 1) offset = 0;
+        if (net.wide == 2) offset = -(512 * POPC(add) + 511 * POPC(sub));
 #endif
         u32 v[3][8];
         for (int r = 0; r < 3; r++) for (int w = 0; w < 8; w++) v[r][w] = 0;
@@ -239,6 +258,22 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
             u32 kind = ((u32)(p.q0 >> sq) & 1) + 2 * ((u32)(p.q1 >> sq) & 1) + 4 * ((u32)(p.q2 >> sq) & 1) - 1;
             u32 f = base + (((u32)(p.blk >> sq) & 1) == (u32)q ? 0 : 384) + kind * 64 + (sq ^ flip);
 #ifdef NF_GENERAL
+            if (net.wide == 2) {
+                const int4* row = net.ft + f * 128 + lane;
+                const u32 flip_all = plus ? 0u : ~0u;  // taking w away is adding 1023 - (w + 512)
+                const int4 hi = __ldg(row + 96);
+                const u32 high[3] = {(u32)hi.x ^ flip_all, (u32)hi.y ^ flip_all, (u32)hi.z ^ flip_all};
+                for (int r = 0; r < 3; r++) {
+                    const int4 x = __ldg(row + r * 32);
+                    const u32 word[4] = {(u32)x.x ^ flip_all, (u32)x.y ^ flip_all, (u32)x.z ^ flip_all, (u32)x.w ^ flip_all};
+                    for (int j = 0; j < 4; j++) {
+                        const u32 two = (high[r] >> (2 * j)) & 0x03030303u;
+                        v[r][2 * j] += (word[j] & 0x00ff00ffu) + ((two & 0x00ff00ffu) << 8);
+                        v[r][2 * j + 1] += ((word[j] >> 8) & 0x00ff00ffu) + (two & 0xff00ff00u);
+                    }
+                }
+                continue;
+            }
             if (net.wide) {
                 const int4* row = net.ft + f * 192 + lane;
                 for (int r = 0; r < 3; r++)

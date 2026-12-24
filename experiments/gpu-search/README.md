@@ -720,6 +720,31 @@ Before that only the control was played, for timing: 24,000 games in 667 s and 1
 share a net, so their errors are not independent; fixed nodes say nothing about speed; nets of other widths cannot be
 played yet.
 
+## Training games on the card
+
+`rdsearch --datagen OUT.rdg --seed S --games N --nodes L --lanes K [--first G] [--seconds T] [--stop FILE]` (built with
+`-DRG_SMALL`) plays by the rules of Rustduck's `src/datagen.rs`: 8 or 9 random plies, a probe of 1,000 nodes that rejects
+openings beyond 400, the same game ends and adjudication. Game g depends only on (seed, g, nodes) and the player. Every
+lane plays its own game; the card searches, the host makes the move and deals the next game.
+
+| file | what it is |
+|---|---|
+| `port/datagen.h` | the rules without a search, and the file of whole games |
+| `cuda/rddatagen.h` | the card's loop: blocks to disk during the run, going on after a crash |
+| `port/dgconvert.cpp` | games to the trainer's `.rfp`, with datagen's filters; changing a filter needs no new games |
+| `port/datacheck.cpp` | plays the games of a file again with the CPU port |
+| `port/dgverify.cpp` | replays them on another board: moves, ends, results, and every record the trainer unpacks |
+
+**The file of games** (`.rdg`): a header (seed, nodes, opening plies, net checksum, table sizes, label scale), then blocks
+with a length and a CRC-32 of their own. A game takes 8 bytes, 2 a move, and 2 more for each searched move's score. A run that
+is cut short loses the games in play and at most 30 seconds of finished ones; started again with the same settings it leaves
+out what is in the file. Games are written as they finish, so their order depends on the number of lanes, their content does
+not.
+
+**Checks before the first run.** The rules with the CPU port and Rustduck's own table sizes give the text of `rustduck datagen`
+byte for byte: 400 games at 1,000 nodes and 40 at 5,000. The converter's `.rfp` equals the one `nnue-trainer pack` makes from that
+text, byte for byte (33,938 positions).
+
 ## Speed work on the card (by a second agent, on branch gpu-search-speed)
 
 The net kernel and the transposed frame are part of the program above; `cuda/warpgen.cu` and the kernels per group are
