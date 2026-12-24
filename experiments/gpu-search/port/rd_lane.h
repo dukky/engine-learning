@@ -4,6 +4,9 @@
 // with the same table sizes (port/lanecheck.cpp). Include ../chess.h and rd_board.h first.
 #pragma once
 
+#if defined(GPU_CUDA) && !defined(GPU_EMU)
+#define RG_HOT 1
+#endif
 namespace rg {
 constexpr int MATE = 30000, INF = 1000000, NO_EVAL = -2147483647 - 1, MAXP = 128;
 constexpr int HISTORY_MAX = 16384, CORR_BOUND = MATE - 2 * MAXP - 1;
@@ -28,11 +31,13 @@ struct CfgBase {
     u32 node_limit;
     int max_depth;
     // offsets into a lane's table block, in 16-bit words
-    u32 o_hist, o_counter, o_cont, o_cap, o_corr, o_ccorr, words;
+    u32 o_hist, o_counter, o_cont, o_cap, o_corr, o_ccorr, o_eval, words;
+    u32 eval_mask;  // entries of the evaluation cache - 1
     CycleTable cycles;
     const u8* lmr;  // [64][64]
 };
 struct Cfg : CfgBase {
+    int eval_bits;  // evaluation cache, 8 bytes an entry; changes no result (at least 1)
     int tt_bits, cont_bits, corr_bits;  // as rd::Options: buckets of four; cont -1 full, 0 none; corr 0 none
     int counter, capture, threat, singular, probcut;
     // Cuts of quality for speed; 0 is Rustduck's search. lazy: skip the net where the parent's evaluation plus the
@@ -58,6 +63,8 @@ INL void cfg_layout(Cfg& g) {
     g.o_cap = at; at += g.capture ? 2 * 6 * 64 * 6 : 0;
     g.o_corr = at; at += g.corr_bits ? 8u << g.corr_bits : 0;
     g.o_ccorr = at; at += g.corr_bits ? 2 * 768 : 0;
+    g.o_eval = at = (at + 31) & ~31u; at += 4u << g.eval_bits;
+    g.eval_mask = (1u << g.eval_bits) - 1;
     g.words = (at + 31) & ~31u;
 }
 
@@ -66,6 +73,7 @@ INL void cfg_layout(Cfg& g) {
 enum { T_KEEP, T_CLEAR, T_HALVE };
 template <class G>
 INL int tables_job(const G& g, u32 at, int count, int keep) {
+    if (at >= g.o_eval) return T_KEEP;  // true for any game
     int part = at < g.o_hist ? 1 : at < g.o_corr ? 2 : 4;
     if (count == 1 || !(keep & part)) return T_CLEAR;
     return part == 2 && count % 4 == 0 && !(at >= g.o_counter && at < g.o_cont) ? T_HALVE : T_KEEP;
@@ -122,8 +130,9 @@ struct alignas(16) Lane {
     alignas(16) Ent A[RG_TACTICS];
     u16 tried[RG_ARENA];           // moves searched: quiets from a node's base up, captures from its end down
     alignas(16) u32 R[256];        // the root's moves
-    u64 akey[RG_SLOTS];  // the position each accumulator (and its evaluation) belongs to
-    int aval[RG_SLOTS];
+#ifndef RG_HOT
+    u64 akey[RG_SLOTS];  // the position each accumulator belongs to (the plain net of the CPU stand-in)
+#endif
     int se[RG_PLY + 2];
     u16 kill[RG_PLY + 2][2];
     alignas(16) u64 K[RG_GAME + RG_PLY + 2];  // keys of the game before the root, then of the line
@@ -191,6 +200,13 @@ RG_BIG void tt_store(const G& g, Slot* tt, int age, u64 key, int depth, int scor
     s.data = d;
     b[victim] = s;
 }
+
+// ---- evaluations the lane has had: the key's upper 48 bits, the value below them ----
+// Most cutoffs by the evaluation alone leave nothing in the table, and a game's next search meets much of the last
+// one's tree again: about half of all evaluations repeat an earlier one of the same game.
+template <class G>
+INL u64* eval_slot(const G& g, short* w, u64 key) { return (u64*)(w + g.o_eval) + ((u32)key & g.eval_mask); }
+INL u64 eval_entry(u64 key, int value) { return (key & ~0xffffull) | (u16)(short)value; }
 
 // ---- histories ----
 INL void gravity(short& h, int delta) {
@@ -410,7 +426,9 @@ INL void lane_start(Lane* L, const BPos& root, const u64* keys, int nkeys, int c
     for (int i = from; i < nkeys; i++) L->K[i - from] = keys[i];
     L->K[L->ngame] = root.key;
     for (int i = 0; i < RG_PLY + 2; i++) { L->se[i] = NO_EVAL; L->kill[i][0] = L->kill[i][1] = 0; }
+#ifndef RG_HOT
     for (int i = 0; i < RG_SLOTS; i++) L->akey[i] = 0;
+#endif
     L->fp = 0; L->ret = 0; L->null_idx = 0; L->nodes = 0; L->D = 0; L->best_score = -INF; L->completed = 0;
     L->best_move = 0; L->overflow = 0; L->rq = 0; L->max_fp = L->max_arena = 0;
     Frame& f = L->F[0];
@@ -429,12 +447,11 @@ struct RefHead { u32 nodes; int depth, tt, cont, corr, counter, capture, threat,
 struct Ref { BPos root; Result want; };
 
 // Runs a search on, for at most `budget` passes over the steps. Returns 1 when it is finished (L->res), 0 otherwise;
-// L->rq is 1 when the evaluation of L->P[L->rq_ply] is wanted (into slot rq_ply % RG_SLOTS).
+// L->rq is 1 when the evaluation of L->P[L->rq_ply] is wanted (into the lane's evaluation cache).
 // allow: the heavy or rare steps this launch may take. A lane that needs another one waits, so that a card can
 // let such lanes gather and do the step for many of them at once. It never changes a result.
 enum { ALLOW_GEN = 1, ALLOW_LISTS = 2, ALLOW_ROOT = 4, ALLOW_ALL = 7 };
-#if defined(GPU_CUDA) && !defined(GPU_EMU)
-#define RG_HOT 1
+#ifdef RG_HOT
 // What every launch loads and stores: the open frame, its position and four numbers. On a card the 32 lanes of a
 // warp keep these transposed, 16 bytes a lane at a time, so that one load is 4 memory transactions instead of 32.
 constexpr int HOT = sizeof(Frame) / 16 + 3 + 1;
@@ -485,9 +502,9 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
     u16 buf[256];
     bool finished = false, waiting = false;
 #define RG_WANT_EVAL(at, next, then)                                                       \
-    if (L->akey[(at) & (RG_SLOTS - 1)] == L->P[at].key) phase = then;                      \
+    if (((*eval_slot(g, w, L->P[at].key) ^ L->P[at].key) >> 16) == 0) phase = then;        \
     else { L->rq = 1; L->rq_ply = (at); phase = next; waiting = true; }
-#define RG_EVAL_OF(at) L->aval[(at) & (RG_SLOTS - 1)]
+#define RG_EVAL_OF(at) (int)(short)*eval_slot(g, w, L->P[at].key)
 // Keeps the compiler from wiring steps directly to each other, which splits the warp and explodes the code.
 // The groups are loops that run once, which the compiler cannot know; without them it needs over 9 GB.
 #ifdef __CUDA_ARCH__

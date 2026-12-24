@@ -124,13 +124,13 @@ __global__ void prepare_k(u32* ctr) {
 }
 
 #ifndef GPU_EMU
-__global__ void net_k(Lane* lanes, const u32* ctr, nf::Net net, int4* acc, nf::Head* heads, const u32* list) {
+__global__ void net_k(Lane* lanes, const u32* ctr, nf::Net net, int4* acc, nf::Head* heads, const u32* list, u64* evals, u32 stride, u32 mask) {
     __shared__ u32 share[NF_WARPS][768];
     u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
     if (i >= ctr[C_SERVE]) return;
     const u32 id = list[i];
     Lane* L = lanes + id;
-    const int ply = L->rq_ply, slot = ply & (RG_SLOTS - 1);
+    const int ply = L->rq_ply;
     const BPos* p = &L->P[ply];
     const int4 a = *(const int4*)&p->q0, b = *(const int4*)&p->q2;
     nf::Planes planes;
@@ -138,8 +138,7 @@ __global__ void net_k(Lane* lanes, const u32* ctr, nf::Net net, int4* acc, nf::H
     planes.q2 = (u64)(u32)b.y << 32 | (u32)b.x; planes.blk = (u64)(u32)b.w << 32 | (u32)b.z;
     int v = nf::evaluate(net, planes, p->stm, ply, acc + (size_t)id * NF_STRIDE, heads + id, share[threadIdx.x / 32], lane);
     if (lane) return;
-    L->aval[slot] = v;
-    L->akey[slot] = p->key;
+    evals[(size_t)id * stride + ((u32)p->key & mask)] = eval_entry(p->key, v);
     L->rq = 0;
 }
 #else  // the plain net of the CPU stand-in
@@ -202,7 +201,7 @@ __device__ inline void warp_reduce(long long& lin, int32_t* z1, u32 lane) {  // 
     }
 #endif
 }
-__global__ void eval_k(Lane* lanes, const u32* ctr, rn::Net net, short* acc, const u32* list) {
+__global__ void eval_k(Lane* lanes, const u32* ctr, rn::Net net, short* acc, const u32* list, u64* evals, u32 stride, u32 mask) {
     u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
     if (i >= ctr[C_SERVE]) return;
     Lane* L = lanes + list[i];
@@ -221,7 +220,7 @@ __global__ void eval_k(Lane* lanes, const u32* ctr, rn::Net net, short* acc, con
     }
     warp_reduce(lin, z1, lane);
     if (lane != 31) return;
-    L->aval[slot] = rn::finish(net, bucket, lin, z1);
+    evals[(size_t)list[i] * stride + ((u32)pos.key & mask)] = eval_entry(pos.key, rn::finish(net, bucket, lin, z1));
     L->akey[slot] = pos.key;
     L->rq = 0;
 }
@@ -319,10 +318,10 @@ struct Device {
             LAUNCH(prepare_k, 1, ctr);
 #ifdef GPU_EMU
             LAUNCH(update_k, count * 32, lanes, ctr, net, acc, list);
-            LAUNCH(eval_k, count * 32, lanes, ctr, net, acc, list);
+            LAUNCH(eval_k, count * 32, lanes, ctr, net, acc, list, (u64*)(tables + g.o_eval), g.words / 4, g.eval_mask);
 #else
             c.lap(t_prep);
-            net_k<<<(count + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(lanes, ctr, net, (int4*)acc, heads, list);
+            net_k<<<(count + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(lanes, ctr, net, (int4*)acc, heads, list, (u64*)(tables + g.o_eval), g.words / 4, g.eval_mask);
 #endif
             c.lap(t_net);
         }
@@ -346,7 +345,7 @@ struct Player {
     int keep = 0;
     u32 nodes = 0;
     std::string text;
-    Player() { g.tt_bits = 9; g.cont_bits = 0; g.corr_bits = 10; g.counter = g.capture = g.threat = g.singular = g.probcut = 1; }
+    Player() { g.eval_bits = 11; g.tt_bits = 9; g.cont_bits = 0; g.corr_bits = 10; g.counter = g.capture = g.threat = g.singular = g.probcut = 1; }
     bool set(const std::string& spec) {
         text += (text.empty() ? "" : " ") + spec;
         size_t at = 0;
@@ -358,7 +357,7 @@ struct Player {
             if (eq == std::string::npos || eq > end) return false;
             int v = std::stoi(k.substr(k.find('=') + 1));
             k = k.substr(0, k.find('='));
-            if (k == "tt") g.tt_bits = v; else if (k == "cont") g.cont_bits = v; else if (k == "corr") g.corr_bits = v;
+            if (k == "tt") g.tt_bits = v; else if (k == "eval") g.eval_bits = v; else if (k == "cont") g.cont_bits = v; else if (k == "corr") g.corr_bits = v;
             else if (k == "counter") g.counter = v; else if (k == "capture") g.capture = v; else if (k == "threat") g.threat = v;
             else if (k == "singular") g.singular = v; else if (k == "probcut") g.probcut = v; else if (k == "keep") keep = v;
             else if (k == "nodes") nodes = v;

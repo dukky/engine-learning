@@ -122,6 +122,7 @@ int main(int argc, char** argv) {
     g.node_limit = nodes; g.max_depth = depth;
     g.tt_bits = o.tt_bits; g.cont_bits = o.cont_bits; g.corr_bits = o.corr_bits;
     g.counter = o.counter; g.capture = o.capture; g.threat = o.threat; g.singular = o.singular; g.probcut = o.probcut;
+    g.eval_bits = 11;
     rg::cfg_layout(g);
     auto cycles = rg::build_cycles(g.cycles.mul_a, g.cycles.mul_b);
     g.cycles.slot = cycles.data();
@@ -168,8 +169,7 @@ int main(int argc, char** argv) {
                 const rg::BPos& q = L->P[L->rq_ply];
                 uint64_t pieces[2][6];
                 for (int col = 0; col < 2; col++) for (int k = 0; k < 6; k++) pieces[col][k] = rg::of_kind(q, k) & rg::side_of(q, col);
-                L->akey[L->rq_ply & (RG_SLOTS - 1)] = q.key;
-                L->aval[L->rq_ply & (RG_SLOTS - 1)] = rn::evaluate(host.net, pieces, q.stm);
+                *rg::eval_slot(g, (short*)block.data(), q.key) = rg::eval_entry(q.key, rn::evaluate(host.net, pieces, q.stm));
                 L->rq = 0;
                 evals++;
             }
