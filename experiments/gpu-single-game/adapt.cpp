@@ -140,6 +140,7 @@ int main(int argc, char** argv) {
         memset((void*)evals.data(), 0, evals.size() * sizeof(EvalPair));
         for (Acc& a : acc) a.ok = false;
         std::unordered_set<u64> used;
+        const bool quiet = getenv("QUIET");
         auto make_set = [&](int n, Set& s, u32 label) {
             for (const Sample& q : pool) {
                 if (s.n >= n) break;
@@ -149,11 +150,12 @@ int main(int argc, char** argv) {
                 const int raw = net->eval(acc, nullptr, 4, turn, q.p);
                 net->feat = nullptr;
                 s.x[(size_t)s.n * F + F - 1] = 1;
+                one_score(&s.x[(size_t)s.n * F]);
                 CorrAt c;
                 corr_index(g, q.p, q.prev, c);
                 const int co = corr_apply(g, w.data() - g.o_hist, c, q.p.stm, raw);
                 const Result r = search(L, tt2.data(), w2.data(), q.p, {}, label, false);
-                if (!r.depth || iabs(r.score) > 1500 || iabs(raw) > 1500) { s.x.resize((size_t)s.n * F); continue; }
+                if (!r.depth || (quiet && s.n < n && is_capture(q.p, r.move)) || iabs(r.score) > 1500 || iabs(raw) > 1500) { s.x.resize((size_t)s.n * F); continue; }
                 s.raw.push_back((float)raw); s.corr.push_back((float)co); s.y.push_back((float)r.score);
                 s.n++;
             }

@@ -62,3 +62,30 @@ with a card ten times as fast against the CPU 1.28x [1.00, 1.65] on 6. In two po
 such a node met before at the same depth or one less, a quarter to two fifths below one never met: the next iteration is hard to foretell.
 Mixing both tables made the CPU reach its depths later in the few positions tried, perhaps because moves from the table switch off
 reductions; so depth is then no fair measure.
+
+## Fitting the net to the game while it is played
+
+**The idea.** Take positions from the search just made, label each with a small search of its own (work a card is good at), and fit a
+linear correction of the evaluation on the 1,536 inputs of the net's head. Use it from the next move on. Today's net (engine b8b47ba6,
+layout `a+skip`) already has one first-layer neuron that goes straight to the result, so the correction could be added to its weights.
+
+`adapt.cpp` measures the error, `amatch.cpp` plays games at equal nodes (the labels' nodes are not counted), `nettest.cpp` checks the
+net: its evaluations differ by 0.31 cp on average from the trainer's floating-point ones on 2,000 positions; they were not
+compared with the engine's own. The search around it is that of engine e9f66702. `positions.txt` holds the positions; the figures
+are for its first 12 lines (numbers 0 to 11), the fits "on other games" for the matches used lines 100 to 159.
+
+```sh
+./build.sh
+./bin/adapt NET:a+skip positions.txt 0 12 1 300000 1000 3000          # first last step, nodes of the search, of a label, labels
+./bin/adapt NET:a+skip positions.txt 0 12 1 1000000 1000 3000 1000 curve
+./bin/adapt NET:a+skip positions.txt 100 160 1 200000 300 1500 300 general.w   # a fit on many games, to a file
+./bin/amatch NET:a+skip BOOK.epd kind=1 weights=general.w pairs=300 nodes=20000 # kind=2: fitted during the game
+```
+
+`BOTH_SIDES=1` gives the first form of the fit, which must not be used: see below.
+
+**Error is not Elo.** In its first form the fit on other games lowered the error by 14% and **lost 161 Elo [-274, -74]** over 15 pairs
+of games (stopped there on purpose, not a planned length). Its weights show why: an offset of +68 cp for the side to move and
+weights of mostly the same sign for both sides, so that it no longer was one score seen from two sides. The labels invite
+this: a search nearly always finds the side to move something. `one_score` in `common_sim.h` now allows only what
+counts for one side and equally against the other. All error figures before this paragraph's change are inflated by it.

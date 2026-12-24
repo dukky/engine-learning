@@ -1,5 +1,15 @@
 // Positions, moves and the reduction table as text and numbers, for the programs of this folder.
 #pragma once
+#include <cstdlib>
+// What a correction may look at. The first fits gave the side to move a bonus whatever the position (an offset of 68 cp, and
+// weights of the same sign for both sides), which no longer is one score seen from two sides: the search loses 160 Elo with it.
+// So a side's inputs count for it and the other side's against it, without an offset.
+static inline void one_score(float* x) {
+    static const bool off = getenv("BOTH_SIDES") != nullptr;
+    if (off) return;
+    for (int j = 0; j < rn::HALF; j++) { x[j] -= x[j + rn::HALF]; x[j + rn::HALF] = 0; }
+    x[rn::H] = 0;
+}
 static BPos parse_fen(const std::string& fen) {
     BPos p = {};
     size_t i = 0;

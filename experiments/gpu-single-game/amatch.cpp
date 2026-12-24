@@ -59,6 +59,7 @@ struct Player {
         const int v = net->eval(acc, nullptr, 4, turn, q);
         net->feat = nullptr;
         x[F - 1] = 1;
+        one_score(x);
         float d = 0;
         for (int j = 0; j < F; j++) d += x[j] * fit[j];
         return v + (int)std::min(limit, std::max(-limit, d));
@@ -83,7 +84,7 @@ struct Player {
     }
 };
 int main(int argc, char** argv) {
-    int pairs = 100, nodes = 20000, kind = 1, samples = 300, label = 300, keep = 6000, seed = 1, tt = 15, skip = 0;
+    int quiet = 0, pairs = 100, nodes = 20000, kind = 1, samples = 300, label = 300, keep = 6000, seed = 1, tt = 15, skip = 0;
     float lambda = 100;
     std::string weights;
     for (int i = 3; i < argc; i++) {
@@ -93,7 +94,7 @@ int main(int argc, char** argv) {
         const double v = atof(text.c_str());
         a = a.substr(0, e);
         if (a == "weights") weights = text;
-        ARGS(pairs) ARGS(nodes) ARGS(kind) ARGS(samples) ARGS(label) ARGS(keep) ARGS(seed) ARGS(tt) ARGS(lambda) ARGS(limit) ARGS(skip)
+        ARGS(pairs) ARGS(quiet) ARGS(nodes) ARGS(kind) ARGS(samples) ARGS(label) ARGS(keep) ARGS(seed) ARGS(tt) ARGS(lambda) ARGS(limit) ARGS(skip)
         else return 2;
     }
     AnyNet host(argv[1]);
@@ -155,8 +156,9 @@ int main(int argc, char** argv) {
                         const int raw = net->eval(labeller.acc, nullptr, 4, labeller.turn, s);
                         net->feat = nullptr;
                         X[at + F - 1] = 1;
+                        one_score(&X[at]);
                         const Result t = labeller.search(L, s, {}, label, false, 1);
-                        if (!t.depth || iabs(t.score) > 1500 || iabs(raw) > 1500) { X.resize(at); continue; }
+                        if (!t.depth || (quiet && is_capture(s, t.move)) || iabs(t.score) > 1500 || iabs(raw) > 1500) { X.resize(at); continue; }
                         y.push_back(std::min(300.0f, std::max(-300.0f, (float)(t.score - raw))));
                         got++;
                     }
