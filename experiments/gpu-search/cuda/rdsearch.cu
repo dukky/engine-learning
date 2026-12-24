@@ -76,6 +76,27 @@ struct Nets { nf::Net n[MAX_NETS]; };
 #else
 constexpr u32 PLAYERS = 1;
 #endif
+// Words of a lane's tables: first the player's, or both players' one after the other, each with an evaluation cache at its
+// end. Built with -DRG_SHARE both players of a game use one cache after both blocks: they must have the same net, as in a tune.
+#if defined(RG_SHARE) && (!defined(RG_MATCH) || defined(RG_DUEL))
+#error "RG_SHARE is for RG_MATCH without RG_DUEL"
+#endif
+template <class G>
+__host__ __device__ inline u32 words_of_player(const G& g) {
+#ifdef RG_SHARE
+    return g.o_eval;
+#else
+    return g.words;
+#endif
+}
+template <class G>
+__host__ __device__ inline u32 words_of_lane(const G& g) {
+#ifdef RG_SHARE
+    return g.o_eval + g.words;
+#else
+    return PLAYERS * g.words;
+#endif
+}
 // who: which player searches, and above bit 0 its net (matches only)
 struct Job { BPos root; u64 keys[RG_GAME]; int nkeys, lane, count, who = 0; u32 spent = 0; };  // spent: nodes of the limit used up before the start  // count: searches of this player in the game, with this one
 struct Done { Result r; int lane; u32 overflow; int max_fp, max_arena; };
@@ -93,10 +114,15 @@ __global__ void tables_k(const Job* jobs, int njobs, short* tables, Cfg g, int k
     int4* p = (int4*)(tables + (size_t)jobs[j].lane * (duel_cfg[0].words + duel_cfg[1].words) + (jobs[j].who & 1 ? duel_cfg[0].words : 0));
     g = duel_cfg[jobs[j].who & 1];
 #else
-    int4* p = (int4*)(tables + ((size_t)jobs[j].lane * PLAYERS + (jobs[j].who & 1)) * g.words);
+    int4* p = (int4*)(tables + (size_t)jobs[j].lane * words_of_lane(g) + (jobs[j].who & 1) * words_of_player(g));
 #endif
     const int count = jobs[j].count;
-    for (u32 i = t % 32; i < g.words / 8; i += 32) {
+#ifdef RG_SHARE
+    const u32 end = g.o_eval / 8;  // the cache is both players', and evaluations stay true from game to game
+#else
+    const u32 end = g.words / 8;
+#endif
+    for (u32 i = t % 32; i < end; i += 32) {
         int what = tables_job(g, i * 8, count, keep);
 #if defined(RG_MATCH) && !defined(RG_DUEL)
         if (count == 1) what = T_CLEAR;  // the remembered evaluations too: they were another net's
@@ -152,9 +178,15 @@ __global__ void start_k(const Job* jobs, int njobs, Lane* lanes HOT_PARAM) {
 #if defined(RG_SMALL)
 #define RG_FIXED
 typedef FixedCfg<9, 0, 10, 1, 1, 1> StepCfg;
-#elif defined(RG_FIX_TT)  // the small player with other table sizes: -DRG_FIX_TT=11 -DRG_FIX_CORR=10
+#elif defined(RG_FIX_TT)  // the small player with other table sizes: -DRG_FIX_TT=11 -DRG_FIX_CORR=10, also _CONT and _TT8
 #define RG_FIXED
-typedef FixedCfg<RG_FIX_TT, 0, RG_FIX_CORR, 1, 1, 1> StepCfg;
+#ifndef RG_FIX_CONT
+#define RG_FIX_CONT 0
+#endif
+#ifndef RG_FIX_TT8
+#define RG_FIX_TT8 0
+#endif
+typedef FixedCfg<RG_FIX_TT, RG_FIX_CONT, RG_FIX_CORR, 1, 1, 1, RG_FIX_TT8> StepCfg;
 #elif defined(RG_FULL)  // 1 MB hash table and every history at full size
 #define RG_FIXED
 typedef FixedCfg<14, -1, 14, 1, 1, 1> StepCfg;
@@ -164,8 +196,10 @@ typedef FixedCfg<8, 0, 10, 0, 0, 0> StepCfg;
 #else
 typedef Cfg StepCfg;
 #endif
-#ifdef RG_DUEL
+#if defined(RG_DUEL)
 #define STEP_CFG unused
+#elif defined(RG_SHARE)
+#define STEP_CFG g_all
 #else
 #define STEP_CFG g
 #endif
@@ -186,7 +220,13 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
     const Cfg& g = duel_cfg[side];
     const u32 half = duel_cfg[0].words, both = half + duel_cfg[1].words;
 #else
+#ifdef RG_SHARE
+    StepCfg g = g_all;
+    g.o_eval += (1 - side) * g_all.o_eval;  // seen from this player's block
+    const u32 half = g_all.o_eval, both = words_of_lane(g_all);
+#else
     const u32 half = g.words, both = 2 * half;
+#endif
 #endif
     short* w = tables + (size_t)id * both + side * half;
 #else
@@ -275,7 +315,11 @@ __global__ void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, nf::Hea
     planes.q0 = (u64)(u32)a.y << 32 | (u32)a.x; planes.q1 = (u64)(u32)a.w << 32 | (u32)a.z;
     planes.q2 = (u64)(u32)b.y << 32 | (u32)b.x; planes.blk = (u64)(u32)b.w << 32 | (u32)b.z;
 #ifdef RG_MATCH
+#ifdef RG_SHARE
+    const u32 mine = who[id], block = id;
+#else
     const u32 mine = who[id], block = id * 2 + (mine & 1);
+#endif
     const nf::Net net = nets.n[mine >> 1 & (MAX_NETS - 1)];
 #else
     const u32 block = id;
@@ -485,8 +529,15 @@ struct Clock {
 #ifdef RG_DUEL
 #define EVALS_AT 0
 static Cfg other_cfg;  // player B's
+#elif defined(RG_SHARE)
+#define EVALS_AT 2 * (size_t)g.o_eval
 #else
 #define EVALS_AT g.o_eval
+#endif
+#ifdef RG_SHARE
+#define EVALS_STRIDE words_of_lane(g) / 8
+#else
+#define EVALS_STRIDE g.words / 8
 #endif
 // The device side: lanes that take jobs as they become free.
 struct Device {
@@ -599,7 +650,7 @@ struct Device {
 #ifdef RG_DUEL
         return (size_t)g.words + other_cfg.words;
 #else
-        return (size_t)PLAYERS * g.words;
+        return (size_t)words_of_lane(g);
 #endif
     }
     static size_t bytes_a_lane(const Cfg& g) {
@@ -663,7 +714,7 @@ struct Device {
             LAUNCH(eval_k, count * 32, lanes, ctr, net, acc, list, (EvalPair*)(tables + g.o_eval), g.words / 8, g.eval_mask);
 #else
             c.lap(t_prep);
-            net_k<<<(count + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(lanes, ctr, NET_PASS, (int4*)acc, heads, list, (EvalPair*)(tables + EVALS_AT), g.words / 8, g.eval_mask);
+            net_k<<<(count + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(lanes, ctr, NET_PASS, (int4*)acc, heads, list, (EvalPair*)(tables + EVALS_AT), EVALS_STRIDE, g.eval_mask);
 #endif
             c.lap(t_net);
         }
@@ -720,7 +771,7 @@ struct Device {
 // A player: the search's tables and features, its nodes a move and what it keeps between moves.
 struct Player {
     Cfg g = {};
-    int keep = 0, share = 0;
+    int keep = 0;
     u32 nodes = 0;
     std::string text;
     Player() { g.eval_bits = 11; g.tt_bits = 9; g.cont_bits = 0; g.corr_bits = 10; g.counter = g.capture = g.threat = g.singular = g.probcut = 1; }
@@ -738,7 +789,7 @@ struct Player {
             if (k == "tt") g.tt_bits = v; else if (k == "tt8") g.tt8 = v; else if (k == "eval") g.eval_bits = v; else if (k == "cont") g.cont_bits = v; else if (k == "corr") g.corr_bits = v;
             else if (k == "counter") g.counter = v; else if (k == "capture") g.capture = v; else if (k == "threat") g.threat = v;
             else if (k == "singular") g.singular = v; else if (k == "probcut") g.probcut = v; else if (k == "keep") keep = v;
-            else if (k == "nodes") nodes = v; else if (k == "share") share = v;
+            else if (k == "nodes") nodes = v;
             else if (k == "lazy") g.lazy = v; else if (k == "qcap") g.qcap = v; else if (k == "see") g.see = v; else return false;
         }
         return true;
@@ -874,11 +925,6 @@ int main(int argc, char** argv) {
         Cfg& h = other_cfg = match ? b_side.g : g;
         h.cycles = g.cycles; h.par = g.par; h.max_depth = depth; h.node_limit = b_side.nodes ? b_side.nodes : nodes;
         cfg_layout(h);
-        if (a_side.share) {  // one evaluation cache a game, in the second player's block: both players must have the same net
-            g.words = g.o_eval;
-            g.o_eval = g.words + h.o_eval;
-            g.eval_mask = h.eval_mask;
-        }
         const Cfg two[2] = {g, h};
         cudaMemcpyToSymbol(duel_cfg, two, sizeof two);
     }
