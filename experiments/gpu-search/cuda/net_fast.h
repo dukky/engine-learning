@@ -51,6 +51,11 @@ struct Net {
     int shift;
     int out_b[rn::OUT];
     double out_scale[rn::OUT];
+#ifdef NF_TEST  // cuda/nettest.h: where rows are read and accumulators written, to time the kernel's memory traffic
+    u32 row_mask;
+    long long acc_out, head_out;       // from the place read to the place written, in int4s and in Heads
+    unsigned long long* sums;          // rows added, rows of full refreshes, inputs not zero (only evaluate<true>)
+#endif
 #ifdef NF_GENERAL
     const u8* side;    // ng::Layout's three tables
     const u8* count;
@@ -205,6 +210,9 @@ __device__ inline u64 changed(const Planes& a, const Planes& b) {
 
 // All 32 threads of a warp call this together. Returns the engine's static eval in thread 0.
 // share: 768 words of shared memory for this warp.
+#ifdef NF_TEST
+template <bool COUNT = false>
+#endif
 __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int ply, int4* acc, Head* head,
                                u32* share, u32 lane) {
     const u64 occ = pos.q0 | pos.q1 | pos.q2;
@@ -285,6 +293,9 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
                 continue;
             }
 #endif
+#ifdef NF_TEST
+            f &= net.row_mask;
+#endif
             const int4* row = net.ft + f * 96 + lane;
             for (int r = 0; r < 3; r++) {
                 int4 x = __ldg(row + r * 32);
@@ -297,6 +308,9 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
         }
         const int keep = rows >= NF_FAR && NF_EXTRA ? NF_MAIN + (head->next[q] + 1) % (NF_EXTRA ? NF_EXTRA : 1) : ply & (NF_MAIN - 1);
         int4* dst = acc + (keep * 2 + q) * NF_SIDE;
+#ifdef NF_TEST
+        dst += net.acc_out;
+#endif
         const int p = q ^ stm;  // 0: the side to move
         const u32 off2 = (offset & 0xffff) * 0x10001u;
         u32 xs[6];
@@ -320,10 +334,15 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
                     found += x != 0;
                 }
         }
+#ifdef NF_TEST
+        Head* const to = head + net.head_out;
+#else
+        Head* const to = head;
+#endif
         if (lane == 0) {
-            head->at[q][keep] = pos;
-            head->ctx[q][keep] = ctx[q];
-            if (keep >= NF_MAIN) head->next[q] = keep - NF_MAIN;
+            to->at[q][keep] = pos;
+            to->ctx[q][keep] = ctx[q];
+            if (keep >= NF_MAIN) to->next[q] = keep - NF_MAIN;
         }
         // The non-zero pairs of the whole warp, in one list.
         u32 at = found;
@@ -333,6 +352,9 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
         }
         const u32 total = __shfl_sync(NF_ALL, at, 31);
         at -= found;
+#ifdef NF_TEST
+        if (COUNT && !lane) { atomicAdd(net.sums + (src == net.bias), (unsigned long long)rows); atomicAdd(net.sums + 2, (unsigned long long)total); }
+#endif
         for (int r = 0; r < 3; r++)
             for (int t = 0; t < 8; t++) {
                 u32 x = (xs[2 * r + (t >> 2)] >> (8 * (t & 3))) & 255;

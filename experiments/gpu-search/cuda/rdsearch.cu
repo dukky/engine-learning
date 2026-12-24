@@ -638,6 +638,9 @@ struct Device {
 
 #include "rdgames.h"
 #include "rddatagen.h"
+#ifdef NF_TEST
+#include "nettest.h"
+#endif
 
 // A player: the search's tables and features, its nodes a move and what it keeps between moves.
 struct Player {
@@ -670,7 +673,7 @@ struct Player {
 int main(int argc, char** argv) {
     int lanes = 1024, depth = 40, budget = 12, rounds = 16;
     u32 nodes = 1000;
-    double seconds = 0;
+    double seconds = 0, nettest = 0;
     DataRun data;
     std::string matches_path, stop_path, resume_path, net_path, net_b_path, ref_path, starts_path, games_path;
     int games = 0, threads = 1;
@@ -712,6 +715,7 @@ int main(int argc, char** argv) {
         else if (a == "--skip") skip = std::stoi(v);  // a match starts at this opening of the file
         else if (a == "--gen") every_gen = std::stoi(v); else if (a == "--list") every_list = std::stoi(v);
         else if (a == "--root") every_root = std::stoi(v);
+        else if (a == "--nettest") nettest = std::stod(v);  // seconds a timing
         else if (a == "--threads") threads = std::stoi(v); else if (a == "--gaps") gaps = std::stoi(v);
         else if (a == "--profile") profile = std::stoi(v);
         else if (a == "--seconds") seconds = std::stod(v); else if (a == "--depth") depth = std::stoi(v);
@@ -801,6 +805,14 @@ int main(int argc, char** argv) {
     };
     spare(lanes * Device::bytes_a_lane(g));
 #endif
+#ifdef NF_TEST
+    net.row_mask = ~0u; net.acc_out = net.head_out = 0; net.sums = nullptr;
+    if (!lanes) {  // --lanes 0: as many as leave room for the test's own copies, 65,536 at most
+        size_t open = 0, all = 0;
+        cudaMemGetInfo(&open, &all);
+        lanes = (int)std::min((size_t)65536, (size_t)(open * 0.75) / (Device::bytes_a_lane(g) + 2 * ACC_BYTES)) / 64 * 64;
+    }
+#endif
     Device dev(g, net, lanes);
 #ifndef GPU_EMU
     spare(0);
@@ -846,6 +858,9 @@ int main(int argc, char** argv) {
     if (!judge_path.empty()) return judge(dev, starts_path, judge_path, games);
     if (refs.empty()) {
         int rc = play_games(dev, starts_path, games_path, games, seconds, nodes, resume_path, threads);
+#ifdef NF_TEST
+        if (nettest) return net_test(dev, host, nettest);
+#endif
 #ifdef RG_PROFILE
         dev.print_cycles();
 #endif
