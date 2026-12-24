@@ -826,7 +826,7 @@ With it two kernels give 10.0, no better than one. Identical: the CPU's results 
 
 ### Short runs against whole games
 
-Timed from the openings the search looked up to a tenth faster than over whole games. `--resume GAMES` starts every lane at a
+Timed from the openings, the search looks faster than it is over whole games. `--resume GAMES` starts every lane at a
 random ply of a finished game instead. The clock profile of the step (`-DRG_PROFILE`) puts the gap down to entering a node: 47,000
 cycles a pass in whole games against 5,900 from openings, for the walk back through earlier positions in the two repetition
 tests. Whole games, 30,000 lanes, 15 s, three rounds in turn, 95% intervals:
@@ -834,7 +834,7 @@ tests. Whole games, 30,000 lanes, 15 s, three rounds in turn, 95% intervals:
 | program | M nodes/s | change |
 |---|---|---|
 | gpu-search-fresh 573e223 | 13.27 | |
-| the same program a second time | 13.26 | -0.07% +-2.27 |
+| the same program a second time | | -0.07% +-2.27 |
 | one walk for both tests, eight positions a load | | +3.26% +-1.64 |
 | corrections: all reads before the first write | | +0.01% |
 | parent's position loaded with its frame | | -0.89% |
