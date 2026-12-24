@@ -2,6 +2,7 @@
 // engine), and whole games go to disk in blocks while the run goes on. The records for the trainer are made from the
 // file afterwards (port/dgconvert.cpp).
 #pragma once
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <set>
@@ -14,10 +15,16 @@ struct DataRun {
     u32 first = 0, games = 0, nodes = 5000;
     int rand_plies = 8;
     double seconds = 0;   // hand out no new game after this long; the running ones are finished (0: no limit)
+    double halt = 0;      // end after this long without waiting for the running games, which are lost (0: never)
+    std::string windows;  // "1-5,5-15": these minutes are summed up at the end
     int threads = 1;
     bool drop = false;    // for timing: everything but the writing
 };
 
+// Would datagen.rs keep this position? Not in check, the best move quiet, no mate score (as port/dgconvert.cpp).
+static bool usable(const BPos& p, u32 m, int score) {
+    return m && std::abs(score) < dg::MATE_SCORE && mkind(m) != 5 && promo_kind(m) < 0 && !((occ_of(p) >> mto(m)) & 1) && !in_check(p);
+}
 static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
     dg::FileHead head = {{'R', 'D', 'G', 'A', 'M', 'E', 'S', '1'}, r.seed, dg::file_sum(r.net_path.c_str()), r.nodes, (u32)r.rand_plies, 2048,
                          (u32)g.tt_bits, (u32)g.cont_bits, (u32)g.corr_bits, {0, 0, 0, 0}};
@@ -45,10 +52,12 @@ static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
     u64 next = r.first;
     const u64 end = (u64)r.first + r.games;
     const auto begin = std::chrono::steady_clock::now();
-    unsigned long long nodes = 0, moves = 0, probes = 0, over = 0, finished = 0, kept_moves = 0;
-    double host = 0, writing = 0, told = 0, flushed = 0, full_until = 0;
+    unsigned long long nodes = 0, moves = 0, probes = 0, over = 0, finished = 0, kept_moves = 0, good = 0;
+    struct Sample { double t; unsigned long long nodes, moves, good, bytes; double host, writing; };
+    std::vector<Sample> samples = {{0, 0, 0, 0, 0, 0, 0}};
+    double host = 0, writing = 0, flushed = 0, full_until = 0;
     int playing = 0;
-    bool closing = false;
+    bool closing = false, halted = false;
     auto ask = [&](int lane, Job& j) {  // the game's next search; false when it is over
         dg::DataGame& s = seats[lane];
         u32 want;
@@ -74,7 +83,7 @@ static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
     dev.count = playing;
     const int seats_n = playing, passes = dev.budget;
     int queued = playing;
-    std::vector<char> was_probe, goes_on;
+    std::vector<char> was_probe, goes_on, is_good;
     auto report = [&](const char* what) {
         const double t = seconds_since(begin);
         fprintf(stderr, "%s%.0fs: %.3f M nodes/s, %.0f searched moves/s, %llu games done (%.0f/h), %d running, %.1f MB written, host %.1f%% of the time, writing %.2f%%\n",
@@ -86,10 +95,11 @@ static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
         const auto t0 = std::chrono::steady_clock::now();
         Job* jobs = dev.next_jobs();
         const int n = (int)done.size();
-        was_probe.assign(n, 0); goes_on.assign(n, 0);
+        was_probe.assign(n, 0); goes_on.assign(n, 0); is_good.assign(n, 0);
         crew.each(n, [&](int i) {  // the games share nothing: any thread may take any
             dg::DataGame& s = seats[done[i].lane];
             was_probe[i] = s.probing;
+            is_good[i] = !s.probing && usable(s.pos, done[i].r.move, done[i].r.score);
             s.answer(done[i].r.move, done[i].r.score);
             goes_on[i] = ask(done[i].lane, jobs[i]);
         });
@@ -98,6 +108,7 @@ static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
             const Done& d = done[i];
             nodes += d.r.nodes - (was_probe[i] && r.nodes > dg::PROBE_NODES ? r.nodes - dg::PROBE_NODES : 0);
             (was_probe[i] ? probes : moves)++;
+            good += is_good[i];
             over += d.overflow == 1 || d.overflow == 2;
             if (!goes_on[i]) {
                 const dg::DataGame& s = seats[d.lane];
@@ -118,7 +129,15 @@ static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
             writing += seconds_since(t1);
             flushed = now;
         }
-        if (now - told > 60) { told = now; report(""); }
+        if (now >= 60.0 * samples.size()) {
+            samples.push_back({now, nodes, moves, good, (unsigned long long)w.bytes, host, writing});
+            const Sample &a = samples[samples.size() - 2], &b = samples.back();
+            const double t = b.t - a.t;
+            fprintf(stderr, "minute %zu: %.2f M nodes/s, %.0f searched moves/s, %.2f M usable positions/h (%.1f%% kept); so far %llu games done, %d running, %.1f MB written, host %.1f%%, writing %.2f%%\n",
+                    samples.size() - 1, (b.nodes - a.nodes) / t / 1e6, (b.moves - a.moves) / t, (b.good - a.good) / t * 3600 / 1e6, 100.0 * (b.good - a.good) / std::max(b.moves - a.moves, 1ull),
+                    finished, playing, w.bytes / 1e6, 100 * host / now, 100 * writing / now);
+        }
+        if (r.halt && now > r.halt) { halted = true; break; }
         if (!closing && ((r.seconds && now > r.seconds) || (!r.stop_file.empty() && !access(r.stop_file.c_str(), F_OK)))) {
             closing = true;
             fprintf(stderr, "no new games from here; finishing %d\n", playing);
@@ -126,7 +145,24 @@ static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
         host += seconds_since(t0);
     }
     if (!r.drop && (!w.flush() || fclose(w.f))) { fprintf(stderr, "writing %s failed\n", r.out.c_str()); return 1; }
+    if (halted) fprintf(stderr, "ended after %.0f s as asked: %d games were still running and are not in the file\n", r.halt, playing);
     report("done, ");
+    for (size_t at = 0; at < r.windows.size();) {
+        size_t end = r.windows.find(',', at);
+        if (end == std::string::npos) end = r.windows.size();
+        size_t from = 0, to = 0;
+        if (sscanf(r.windows.substr(at, end - at).c_str(), "%zu-%zu", &from, &to) == 2 && from < to && to < samples.size()) {
+            const Sample &a = samples[from], &b = samples[to];
+            const double t = b.t - a.t;
+            printf("MINUTES %zu to %zu: %.2f M nodes/s, %.0f searched moves/s, %llu of %llu moves usable (%.2f%%), %.2f M usable positions an hour, host %.1f%%, writing %.3f%%\n", from, to, (b.nodes - a.nodes) / t / 1e6,
+                   (b.moves - a.moves) / t, b.good - a.good, b.moves - a.moves, 100.0 * (b.good - a.good) / std::max(b.moves - a.moves, 1ull), (b.good - a.good) / t * 3600 / 1e6, 100 * (b.host - a.host) / t, 100 * (b.writing - a.writing) / t);
+        } else printf("MINUTES %s: not reached\n", r.windows.substr(at, end - at).c_str());
+        at = end + 1;
+    }
+    {
+        const double t = seconds_since(begin);
+        printf("ALL %.0f s: %llu searched moves of finished and running games, %llu usable (%.2f%%), %.2f M usable positions an hour\n", t, moves, good, 100.0 * good / std::max(moves, 1ull), good / t * 3600 / 1e6);
+    }
     printf("DATAGEN seed %llu games %u..%llu nodes %u lanes %d: %llu games finished, %llu searched moves, %llu probes, %.1f moves a game, %llu bytes (%.2f a move), "
            "%llu overflows; every lane busy for the first %.0fs\n", (unsigned long long)r.seed, r.first, (unsigned long long)next, r.nodes, seats_n, finished, moves, probes,
            (double)kept_moves / std::max(finished, 1ull), w.bytes, (double)w.bytes / std::max(kept_moves, 1ull), over, full_until);

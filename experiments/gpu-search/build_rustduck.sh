@@ -22,6 +22,7 @@ mv "$scratch/bridge-Cargo.toml" "$scratch/Cargo.toml"
 printf '\nmod experiment_bridge;\n' >> "$scratch/src/main.rs"
 printf '\n[lib]\npath = "src/main.rs"\ncrate-type = ["cdylib"]\n' >> "$scratch/Cargo.toml"
 RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-A dead_code" cargo build --release --lib --offline -j 1 --manifest-path "$scratch/Cargo.toml"
-cp "$scratch/target/release/librustduck.dylib" "$dest/librustduck_bridge.dylib"
+lib="$scratch/target/release/librustduck.dylib"; [ -e "$lib" ] || lib="${lib%.dylib}.so"  # Linux; the programs do not mind the name
+cp "$lib" "$dest/librustduck_bridge.dylib"
 printf '%s\n' "$ref" > "$dest/rustduck_bridge.ref"
 printf 'Rustduck %s -> %s/librustduck_bridge.dylib\n' "$ref" "$dest"

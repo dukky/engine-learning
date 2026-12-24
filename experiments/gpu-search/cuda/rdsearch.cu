@@ -703,6 +703,7 @@ int main(int argc, char** argv) {
         else if (a == "--stop") stop_path = v;  // a file whose appearance ends the run
         else if (a == "--datagen") data.out = v;  // training games into this file, with --games, --seed, --first, --nodes
         else if (a == "--seed") data.seed = std::stoull(v); else if (a == "--first") data.first = std::stoul(v);
+        else if (a == "--halt") data.halt = std::stod(v); else if (a == "--windows") data.windows = v;
         else if (a == "--drop") data.drop = std::stoi(v);
         else if (a == "--resume") resume_path = v;  // timings: go on from random plies of these games
         else if (a == "--dump") games_path = v; else if (a == "--games") games = std::stoi(v);
