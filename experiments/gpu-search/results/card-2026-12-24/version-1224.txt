@@ -1,0 +1,12 @@
+# hs4 = engine-learning b35dbad, bsmall = 32702b9; 1080 Ti, 150 W limit; 2026-12-24T12:11:37Z
+rs1k, b35dbad: IDENTICAL 2048 of 2048 searches (move, score, depth, nodes); 2047891 nodes in 0.59s, 0 overflows
+rs5ks, b35dbad: IDENTICAL 512 of 512 searches (move, score, depth, nodes); 2529904 nodes in 1.49s, 0 overflows
+32702b9 nodes 1000 games 30000: 14.104 M nodes/s, 14104 moves/s, 2.13 s a move, card memory 7181 MB, 149 W, 1760 MHz, host 3%, evaluations a node 0.38, player keep=7, bytes a lane: 241684 (search 41648, tables 159744, accumulators 37312), overflows 0, run 1, 12:12:01Z
+b35dbad nodes 1000 games 30000: 14.526 M nodes/s, 14526 moves/s, 2.07 s a move, card memory 7189 MB, 149 W, 1747 MHz, host 3%, evaluations a node 0.38, player keep=7, bytes a lane: 241684 (search 41648, tables 159744, accumulators 37312), overflows 0, run 1, 12:12:22Z
+32702b9 nodes 5000 games 30000: 12.370 M nodes/s, 2474 moves/s, 12.13 s a move, card memory 7181 MB, 149 W, 1712 MHz, host 1%, evaluations a node 0.51, player keep=7, bytes a lane: 241684 (search 41648, tables 159744, accumulators 37312), overflows 0, run 1, 12:12:53Z
+b35dbad nodes 5000 games 30000: 12.450 M nodes/s, 2490 moves/s, 12.05 s a move, card memory 7330 MB, 149 W, 1703 MHz, host 1%, evaluations a node 0.51, player keep=7, bytes a lane: 241684 (search 41648, tables 159744, accumulators 37312), overflows 0, run 1, 12:13:24Z
+b35dbad nodes 1000 games 30000: 14.626 M nodes/s, 14626 moves/s, 2.05 s a move, card memory 7177 MB, 149 W, 1736 MHz, host 3%, evaluations a node 0.38, player keep=7, bytes a lane: 241684 (search 41648, tables 159744, accumulators 37312), overflows 0, run 1, 12:13:45Z
+32702b9 nodes 1000 games 30000: 14.069 M nodes/s, 14069 moves/s, 2.13 s a move, card memory 7211 MB, 149 W, 1744 MHz, host 3%, evaluations a node 0.38, player keep=7, bytes a lane: 241684 (search 41648, tables 159744, accumulators 37312), overflows 0, run 1, 12:14:06Z
+b35dbad nodes 5000 games 30000: 12.418 M nodes/s, 2484 moves/s, 12.08 s a move, card memory 7211 MB, 149 W, 1699 MHz, host 1%, evaluations a node 0.51, player keep=7, bytes a lane: 241684 (search 41648, tables 159744, accumulators 37312), overflows 0, run 1, 12:14:38Z
+32702b9 nodes 5000 games 30000: 12.262 M nodes/s, 2452 moves/s, 12.23 s a move, card memory 7190 MB, 149 W, 1696 MHz, host 1%, evaluations a node 0.51, player keep=7, bytes a lane: 241684 (search 41648, tables 159744, accumulators 37312), overflows 0, run 1, 12:15:08Z
+LASTDONE

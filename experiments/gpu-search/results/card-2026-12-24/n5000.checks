@@ -1,0 +1,30 @@
+done, 2126s: 8.395 M nodes/s, 1677 searched moves/s, 28037 games done (47477/h), 0 running, 15.0 MB written, host 0.3% of the time, writing 0.00%
+bytes a lane: 241684 (search 41648, tables 159744, accumulators 37312)
+DATAGEN seed 1224005 games 0..28037 nodes 5000 lanes 6000: 28037 games finished, 3564468 searched moves, 34341 probes, 127.1 moves a game, 14959872 bytes (4.20 a move), 0 overflows; every lane busy for the first 1700s
+2026-12-24T10:42:28Z end, code 0
+49c894258daa94a7183509ad17f003e1c43cb516e996a5affe38380d67c543a2  n5000.rdg
+147.23 W 1863.51 MHz, card memory  2188 MB, 1061 samples 2 s apart, energy Wh 86.4278
+28037 games, 3564468 searched moves, 2671332 positions kept (0.749 a move, 95.3 a game), white wins/draws/black wins 8201/11763/8073, 0 bad games
+ends: mate 0, stalemate 29, fifty 1027, repetition 2081, material 732, mate score 2049, win 14225, draw 7799, length 95
+8864444 bytes, 3.32 a position
+2.62 s user, 2.65 s
+28037 games, 3564468 searched moves, 2671332 positions kept (0.749 a move, 95.3 a game), white wins/draws/black wins 8201/11763/8073, 0 bad games
+ends: mate 0, stalemate 29, fifty 1027, repetition 2081, material 732, mate score 2049, win 14225, draw 7799, length 95
+8864444 bytes, 3.32 a position
+2.71 s user, 2.74 s
+n5000.bin: 2671332 positions
+28037 games replayed on the other board: 3564468 searched moves, 0 with an illegal move, 0 with a wrong end or result; 2671332 records, 0 different
+plies a game 134.8 (spread 59.5); kept 74.9% of the searched moves, 95.3 a game; games: White wins 29.3%, draws 42.0%, Black wins 28.8%
+2671332 positions: score mean 10.2, spread 774.5, mean size 523.7; White to move 50.0%; pieces 17.08
+  results by position: White wins 27.4%, draws 46.0%, Black wins 26.6%
+  size of the score:  to 20 7.9%  to 100 19.5%  to 300 24.0%  to 1000 29.3%  to 2000 17.6%  above 2000 1.7%
+  pieces on the board:  to 6 14.1%  to 12 24.5%  to 20 23.8%  to 28 21.8%  more 15.8%
+CPU, D2083, first 10 M:
+10000000 positions: score mean -0.5, spread 788.5, mean size 534.2; White to move 50.0%; pieces 17.34
+  results by position: White wins 28.3%, draws 43.4%, Black wins 28.4%
+  size of the score:  to 20 7.2%  to 100 18.8%  to 300 25.4%  to 1000 28.7%  to 2000 18.0%  above 2000 1.9%
+  pieces on the board:  to 6 12.5%  to 12 25.0%  to 20 24.0%  to 28 22.6%  more 15.9%
+train H=64 buckets=1 params=49345 epochs=2 x 1000000 batch=16384 lr 0.001->0.00001 wd=0 lambda=0.5 mirror=false threads=2 val=2671332
+start val loss 0.092874 (quantized 0.092863) mean|eval| 28.2cp
+epoch 1 lr 5.05e-4 train 0.085347 val 0.078520 (quantized 0.078473) mean|eval| 119.0cp 955797 pos/s -> /tmp/gs-test.e1.bin
+epoch 2 lr 1.00e-5 train 0.075629 val 0.074591 (quantized 0.074481) mean|eval| 143.2cp 1001917 pos/s -> /tmp/gs-test.e2.bin

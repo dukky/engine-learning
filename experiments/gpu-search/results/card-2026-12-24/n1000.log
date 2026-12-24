@@ -1,0 +1,22 @@
+2026-12-24T09:45:45Z start
+60s: 13.026 M nodes/s, 12750 searched moves/s, 1751 games done (105049/h), 12000 running, 0.4 MB written, host 1.4% of the time, writing 0.00%
+120s: 13.105 M nodes/s, 12890 searched moves/s, 9599 games done (287946/h), 12000 running, 3.4 MB written, host 1.4% of the time, writing 0.01%
+180s: 13.045 M nodes/s, 12858 searched moves/s, 16177 games done (323517/h), 12000 running, 6.2 MB written, host 1.5% of the time, writing 0.01%
+240s: 13.016 M nodes/s, 12841 searched moves/s, 23113 games done (346675/h), 12000 running, 9.5 MB written, host 1.5% of the time, writing 0.01%
+300s: 13.003 M nodes/s, 12835 searched moves/s, 29950 games done (359381/h), 12000 running, 12.7 MB written, host 1.6% of the time, writing 0.01%
+360s: 12.994 M nodes/s, 12832 searched moves/s, 36852 games done (368503/h), 12000 running, 16.0 MB written, host 1.6% of the time, writing 0.01%
+420s: 13.006 M nodes/s, 12847 searched moves/s, 43788 games done (375308/h), 12000 running, 19.3 MB written, host 1.5% of the time, writing 0.01%
+480s: 13.006 M nodes/s, 12850 searched moves/s, 50588 games done (379387/h), 12000 running, 22.6 MB written, host 1.5% of the time, writing 0.01%
+540s: 13.006 M nodes/s, 12853 searched moves/s, 57576 games done (383812/h), 12000 running, 25.8 MB written, host 1.5% of the time, writing 0.01%
+600s: 13.006 M nodes/s, 12854 searched moves/s, 64563 games done (387352/h), 12000 running, 29.1 MB written, host 1.5% of the time, writing 0.01%
+660s: 13.006 M nodes/s, 12855 searched moves/s, 71501 games done (389982/h), 12000 running, 32.4 MB written, host 1.5% of the time, writing 0.01%
+720s: 13.015 M nodes/s, 12865 searched moves/s, 78509 games done (392518/h), 12000 running, 35.6 MB written, host 1.5% of the time, writing 0.01%
+780s: 13.014 M nodes/s, 12865 searched moves/s, 85397 games done (394111/h), 12000 running, 38.9 MB written, host 1.5% of the time, writing 0.01%
+840s: 13.013 M nodes/s, 12865 searched moves/s, 92294 games done (395514/h), 12000 running, 42.1 MB written, host 1.5% of the time, writing 0.01%
+no new games from here; finishing 12000
+900s: 13.012 M nodes/s, 12865 searched moves/s, 99186 games done (396711/h), 11991 running, 45.4 MB written, host 1.5% of the time, writing 0.01%
+960s: 12.898 M nodes/s, 12760 searched moves/s, 108203 games done (405725/h), 2974 running, 49.9 MB written, host 1.5% of the time, writing 0.02%
+done, 1011s: 12.405 M nodes/s, 12274 searched moves/s, 111177 games done (396046/h), 0 running, 52.4 MB written, host 1.4% of the time, writing 0.01%
+bytes a lane: 241684 (search 41648, tables 159744, accumulators 37312)
+DATAGEN seed 1224001 games 0..111177 nodes 1000 lanes 12000: 111177 games finished, 12404110 searched moves, 136295 probes, 111.6 moves a game, 52399908 bytes (4.22 a move), 0 overflows; every lane busy for the first 900s
+2026-12-24T10:02:40Z end, code 0

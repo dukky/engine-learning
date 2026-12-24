@@ -1,0 +1,11 @@
+# engine-learning 0791c79, program duel (-DRG_DUEL), openings starts60k.bin (seed 122401)
+null: start 2026-12-24T11:14:14Z
+null: A: tt=9 cont=0 corr=10 keep=7 nodes=1000 nodes=1000 | B: tt=9 cont=0 corr=10 keep=7 nodes=1000 nodes=1000 | openings 59000 to 59499 of starts60k.bin 2.558 M nodes/s over the whole match, 1000 games at a time, every lane busy for the first 5s MATCH A scores 0.5000 over 500 pairs, Elo -0.00 (95% -0.00 to -0.00); depth 4.56 v 4.56, 131 plies a game, 0 overflows, 51s, pairs 0 0 500 0 0 
+1k: start 2026-12-24T11:15:06Z
+1k: A: tt=9 cont=0 corr=10 keep=7 nodes=1000 nodes=1000 | B: tt=14 cont=-1 corr=14 keep=7 nodes=1000 nodes=1000 | openings 0 to 19999 of starts60k.bin 7.013 M nodes/s over the whole match, 3900 games at a time, every lane busy for the first 646s MATCH A scores 0.5017 over 20000 pairs, Elo +1.19 (95% -1.44 to +3.82); depth 4.54 v 4.55, 126 plies a game, 0 overflows, 718s, pairs 2078 3529 8676 3612 2105 
+5k: start 2026-12-24T11:27:04Z
+# 5k started again: it had stood still for tests; nothing of it was counted
+# engine-learning b35dbad, program duel (-DRG_DUEL), openings starts60k.bin (seed 122401)
+5k: start 2026-12-24T11:36:56Z
+5k: A: tt=9 cont=0 corr=10 keep=7 nodes=5000 nodes=5000 | B: tt=14 cont=-1 corr=14 keep=7 nodes=5000 nodes=5000 | openings 20000 to 29999 of starts60k.bin 6.523 M nodes/s over the whole match, 3900 games at a time, every lane busy for the first 1706s MATCH A scores 0.4922 over 10000 pairs, Elo -5.40 (95% -8.74 to -2.07); depth 7.78 v 7.83, 136 plies a game, 0 overflows, 2078s, pairs 672 2341 4211 2178 598 
+10k: start 2026-12-24T12:11:35Z

@@ -606,7 +606,7 @@ entries (143 KB of tables a game).
 
 **A longer match, 24 December** (`-DRG_DUEL`: both players of a game share its lane, so none idles; openings never used before,
 number of pairs fixed beforehand; small against small gave 500 pairs of exactly 1 to 1): small against full at 1,000 nodes
-**+1.2 Elo (-1.4 to +3.8), 20,000 pairs**.
+**+1.2 Elo (-1.4 to +3.8), 20,000 pairs**; at 5,000 nodes **-5.4 (-8.7 to -2.1), 10,000 pairs**.
 
 So the small tables lose nothing measurable at 1,000 nodes and about 10 Elo at 5,000, provided the state is kept,
 and 10% more speed is worth about 35
@@ -862,6 +862,8 @@ runs each:
 |---|---|---|---|---|
 | 100 | 18.6 / 17.8% | 0.35 / 0.26% | 7.18 / 7.26 | 8.78 / 8.78 |
 | 1,000 | 2.2 / 4.0% | 0.11 / 0.08% | 9.01 / 8.80 | 9.19 / 9.19 |
+
+With 30,000 games, two runs each in turn: 14.09 to 14.58 M nodes/s at 1,000 nodes (+3.5%), 12.32 to 12.43 at 5,000 (+1.0%).
 
 `--threads N` spreads the work on the games over threads; after the fix it adds under 1% here. The games do not depend on N
 (150 games and 90 training games, with 1 and 3 threads and with the program before). The host now asks for the end of a chunk
