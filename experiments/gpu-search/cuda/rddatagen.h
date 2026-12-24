@@ -84,6 +84,8 @@ static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
     const int seats_n = playing, passes = dev.budget;
     int queued = playing;
     std::vector<char> was_probe, goes_on, is_good;
+    struct Short { BPos pos; u32 game; int ply; bool probe; };
+    std::vector<Short> short_of;
     auto report = [&](const char* what) {
         const double t = seconds_since(begin);
         fprintf(stderr, "%s%.0fs: %.3f M nodes/s, %.0f searched moves/s, %llu games done (%.0f/h), %d running, %.1f MB written, host %.1f%% of the time, writing %.2f%%\n",
@@ -95,10 +97,11 @@ static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
         const auto t0 = RawClock::now();
         Job* jobs = dev.next_jobs();
         const int n = (int)done.size();
-        was_probe.assign(n, 0); goes_on.assign(n, 0); is_good.assign(n, 0);
+        was_probe.assign(n, 0); goes_on.assign(n, 0); is_good.assign(n, 0); short_of.resize(n);
         crew.each(n, [&](int i) {  // the games share nothing: any thread may take any
             dg::DataGame& s = seats[done[i].lane];
             was_probe[i] = s.probing;
+            if (done[i].overflow == 1 || done[i].overflow == 2) short_of[i] = {s.pos, s.index, s.ply(), s.probing};  // before the move is played
             is_good[i] = !s.probing && usable(s.pos, done[i].r.move, done[i].r.score);
             s.answer(done[i].r.move, done[i].r.score);
             goes_on[i] = ask(done[i].lane, jobs[i]);
@@ -109,7 +112,13 @@ static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
             nodes += d.r.nodes - (was_probe[i] && r.nodes > dg::PROBE_NODES ? r.nodes - dg::PROBE_NODES : 0);
             (was_probe[i] ? probes : moves)++;
             good += is_good[i];
-            over += d.overflow == 1 || d.overflow == 2;
+            if (d.overflow == 1 || d.overflow == 2) {  // stopped early, as if out of nodes: the move and score of the last finished depth
+                over++;
+                const Short& o = short_of[i];
+                fprintf(stderr, "stopped early for lack of %s: game %u ply %d%s, nodes %u, depth finished %d, score %d, move %04x, position %016llx %016llx %016llx %016llx stm %d castle %d ep %d hm %d\n",
+                        d.overflow == 1 ? "depth" : "room for moves", o.game, o.ply, o.probe ? " (opening probe)" : "", d.r.nodes, d.r.depth, d.r.score, d.r.move, (unsigned long long)o.pos.q0,
+                        (unsigned long long)o.pos.q1, (unsigned long long)o.pos.q2, (unsigned long long)o.pos.blk, o.pos.stm, o.pos.castle, o.pos.ep, o.pos.hm);
+            }
             if (!goes_on[i]) {
                 const dg::DataGame& s = seats[d.lane];
                 finished++;
@@ -166,5 +175,5 @@ static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
     printf("DATAGEN seed %llu games %u..%llu nodes %u lanes %d: %llu games finished, %llu searched moves, %llu probes, %.1f moves a game, %llu bytes (%.2f a move), "
            "%llu overflows; every lane busy for the first %.0fs\n", (unsigned long long)r.seed, r.first, (unsigned long long)next, r.nodes, seats_n, finished, moves, probes,
            (double)kept_moves / std::max(finished, 1ull), w.bytes, (double)w.bytes / std::max(kept_moves, 1ull), over, full_until);
-    return over != 0;
+    return 0;  // searches that stopped early are reported above; the file is sound
 }

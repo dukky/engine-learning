@@ -607,6 +607,8 @@ entries (143 KB of tables a game).
 **A longer match, 24 December** (`-DRG_DUEL`: both players of a game share its lane, so none idles; openings never used before,
 number of pairs fixed beforehand; small against small gave 500 pairs of exactly 1 to 1): small against full at 1,000 nodes
 **+1.2 Elo (-1.4 to +3.8), 20,000 pairs**; at 5,000 nodes **-5.4 (-8.7 to -2.1), 10,000 pairs**.
+Against the full player with a 4 MB hash table: **-19.2 (-23.6 to -14.7)** at 10,000 nodes (5,000 pairs), **-36.4 (-43.1 to -29.8)**
+at 20,000 (2,000 pairs). So the loss grows with the node count.
 
 So the small tables lose nothing measurable at 1,000 nodes and about 10 Elo at 5,000, provided the state is kept,
 and 10% more speed is worth about 35
