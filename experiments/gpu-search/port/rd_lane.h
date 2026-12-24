@@ -319,17 +319,30 @@ INL u64 past_key(const Lane* L, int i) { return L->K[i]; }
 INL bool repeats(const Lane* L, const BPos& p, int ply) {
     int last = L->ngame + ply, clock = p.hm;
     if (last < 2 || clock < 4) return false;
-    for (int i = last - 2;; i -= 2, clock -= 2) {
-        if (past_key(L, i) == p.key) return true;
-        if (i < 2 || clock < 2) return false;
+    for (int i = last - 2;; i -= 8, clock -= 8) {  // four loads in flight, not one
+        const u64 k[4] = {past_key(L, i), past_key(L, imax(i - 2, 0)), past_key(L, imax(i - 4, 0)), past_key(L, imax(i - 6, 0))};
+        #pragma unroll
+        for (int j = 0; j < 4; j++) {
+            if (k[j] == p.key) return true;
+            if (i - 2 * j < 2 || clock - 2 * j < 2) return false;
+        }
     }
 }
 template <class G>
 INL bool upcoming(const G& g, const Lane* L, const BPos& p, int ply, u32 except) {
     int last = L->ngame + ply, limit = imin(imin(p.hm, last - L->null_idx), last);
-    for (int i = 3; i <= limit; i += 2) {
-        u32 m = cycle_lookup(g.cycles, p.key ^ past_key(L, last - i));
-        if (m && cycle_playable(p, m, except)) return true;
+    for (int i = 3; i <= limit; i += 8) {
+        const u64 k[4] = {past_key(L, last - i), past_key(L, imax(last - i - 2, 0)), past_key(L, imax(last - i - 4, 0)), past_key(L, imax(last - i - 6, 0))};
+        u32 may = 0;
+        #pragma unroll
+        for (int j = 0; j < 4; j++) may |= cycle_filtered(g.cycles, p.key ^ k[j]) << j;
+        #pragma unroll
+        for (int j = 0; j < 4; j++) {
+            if (i + 2 * j > limit) return false;
+            if (!((may >> j) & 1)) continue;
+            u32 m = cycle_lookup(g.cycles, p.key ^ k[j]);
+            if (m && cycle_playable(p, m, except)) return true;
+        }
     }
     return false;
 }
@@ -392,10 +405,11 @@ INL QuadOut quad_out(u32* q) { QuadOut o; o.q = q; o.n = 0; o.e.a = o.e.b = o.e.
 RG_BIG u32 take_quiet(u32* q, int n) {
     int best = 0, bs = -1;
     u32 mv = 0, last = 0;
-    for (int i = 0; i < n; i += 4) {
-        const Quad e = *(const Quad*)(q + i);
-        const u32 v[4] = {e.a, e.b, e.c, e.d};
-        for (int k = 0; k < 4; k++)
+    for (int i = 0; i < n; i += 16) {  // what lies behind the list is loaded but not looked at
+        const Quad e0 = *(const Quad*)(q + i), e1 = *(const Quad*)(q + i + 4), e2 = *(const Quad*)(q + i + 8), e3 = *(const Quad*)(q + i + 12);
+        const u32 v[16] = {e0.a, e0.b, e0.c, e0.d, e1.a, e1.b, e1.c, e1.d, e2.a, e2.b, e2.c, e2.d, e3.a, e3.b, e3.c, e3.d};
+        #pragma unroll
+        for (int k = 0; k < 16; k++)
             if (i + k < n) {
                 if ((int)(v[k] >> 15) > bs) { bs = (int)(v[k] >> 15); best = i + k; mv = v[k]; }
                 last = v[k];
@@ -407,9 +421,11 @@ RG_BIG u32 take_quiet(u32* q, int n) {
 RG_BIG u32 take_capture(Ent* a, int dir, int n) {
     Ent best = a[0], last = best;
     int at = 0;
-    for (int i = 1; i < n; i++) {
-        last = a[dir * i];
-        if (last.sc > best.sc) { best = last; at = i; }
+    for (int i = 1; i < n; i += 4) {
+        const Ent e[4] = {a[dir * i], a[dir * imin(i + 1, n - 1)], a[dir * imin(i + 2, n - 1)], a[dir * imin(i + 3, n - 1)]};
+        #pragma unroll
+        for (int k = 0; k < 4; k++)  // the last entry again never beats itself
+            if (i + k < n) { last = e[k]; if (last.sc > best.sc) { best = last; at = i + k; } }
     }
     if (at != n - 1) a[dir * at] = last;
     return best.mv;

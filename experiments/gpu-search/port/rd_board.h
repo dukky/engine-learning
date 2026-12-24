@@ -483,9 +483,11 @@ struct CycleTable { const Cycle* slot; u64 mul_a, mul_b; const u32* filter; };  
 #else
 #define RG_SHARED(p) (*(p))
 #endif
-INL u32 cycle_lookup(const CycleTable& t, u64 delta) {
+INL u32 cycle_filtered(const CycleTable& t, u64 delta) {  // 0: surely not in the table
     const u32 top = (u32)(delta >> 48);
-    if (!((RG_SHARED(t.filter + (top >> 5)) >> (top & 31)) & 1)) return 0;
+    return (RG_SHARED(t.filter + (top >> 5)) >> (top & 31)) & 1;
+}
+INL u32 cycle_lookup(const CycleTable& t, u64 delta) {
     const Cycle a = t.slot[(delta * t.mul_a) >> (64 - CYCLE_BITS)];
     if (a.delta == delta && a.move) return a.move;
     const Cycle b = t.slot[(delta * t.mul_b) >> (64 - CYCLE_BITS)];
