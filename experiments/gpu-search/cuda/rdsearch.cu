@@ -26,6 +26,9 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#ifdef RG_DUEL  // two players with one net but other tables or node limits, each game in one lane
+#define RG_MATCH
+#endif
 #ifdef RG_MATCH
 #include <fstream>
 #include <future>
@@ -74,11 +77,16 @@ struct Done { Result r; int lane; u32 overflow; int max_fp, max_arena; };
 __global__ void tables_k(const Job* jobs, int njobs, short* tables, Cfg g, int keep) {
     u32 t = blockIdx.x * blockDim.x + threadIdx.x, j = t / 32;
     if (j >= (u32)njobs) return;
+    #ifdef RG_DUEL
+    int4* p = (int4*)(tables + (size_t)jobs[j].lane * (duel_cfg[0].words + duel_cfg[1].words) + (jobs[j].who & 1 ? duel_cfg[0].words : 0));
+    g = duel_cfg[jobs[j].who & 1];
+#else
     int4* p = (int4*)(tables + ((size_t)jobs[j].lane * PLAYERS + (jobs[j].who & 1)) * g.words);
+#endif
     const int count = jobs[j].count;
     for (u32 i = t % 32; i < g.words / 8; i += 32) {
         int what = tables_job(g, i * 8, count, keep);
-#ifdef RG_MATCH
+#if defined(RG_MATCH) && !defined(RG_DUEL)
         if (count == 1) what = T_CLEAR;  // the remembered evaluations too: they were another net's
 #endif
         if (what == T_KEEP) continue;
@@ -118,7 +126,9 @@ __global__ void start_k(const Job* jobs, int njobs, Lane* lanes HOT_PARAM) {
     L->state = 1;
 #ifdef RG_MATCH
     who[jobs[j].lane] = (u32)jobs[j].who;
+#ifndef RG_DUEL
     for (int q = 0; q < 2; q++) for (int s = 0; s < NF_SLOTS; s++) heads[jobs[j].lane].ctx[q][s] = ~0u;  // the other net's accumulators
+#endif
 #endif
 #ifdef RG_HOT
     hot_store(hot_of(hot_all, jobs[j].lane), L->F[0], L->P[0], L->fp, L->phase, L->ret, L->nodes);
@@ -137,13 +147,21 @@ typedef FixedCfg<8, 0, 10, 0, 0, 0> StepCfg;
 #else
 typedef Cfg StepCfg;
 #endif
-__global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g, u32* ctr, u32* list, Done* done, int budget, int allow HOT_PARAM WHO_PARAM PROF_PARAM) {
+__global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g_, u32* ctr, u32* list, Done* done, int budget, int allow HOT_PARAM WHO_PARAM PROF_PARAM) {
     u32 id = blockIdx.x * blockDim.x + threadIdx.x;
     Lane* L = lanes + id;
 #ifdef RG_MATCH
     const u32 side = id < count ? who[id] & 1 : 0;
-    short* w = tables + ((size_t)id * 2 + side) * g.words;
+#ifdef RG_DUEL
+    const Cfg& g = duel_cfg[side];
+    const u32 half = duel_cfg[0].words, both = half + duel_cfg[1].words;
 #else
+    const StepCfg& g = g_;
+    const u32 half = g.words, both = 2 * half;
+#endif
+    short* w = tables + (size_t)id * both + side * half;
+#else
+    const StepCfg& g = g_;
     short* w = tables + (size_t)id * g.words;
 #endif
 #ifdef RG_HOT
@@ -154,7 +172,7 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g, u32* ct
 #endif
     if (id - at >= count) return;  // whole warps only
 #ifdef RG_MATCH
-    const Mate mate = {teams + threadIdx.x / 32, lanes + (id - at), tables + (size_t)(id - at) * 2 * g.words, 2 * g.words, at, g.words, side};
+    const Mate mate = {teams + threadIdx.x / 32, lanes + (id - at), tables + (size_t)(id - at) * both, both, at, half, side};
 #else
     const Mate mate = {teams + threadIdx.x / 32, lanes + (id - at), tables + (size_t)(id - at) * g.words, g.words, at};
 #endif
@@ -225,7 +243,13 @@ __global__ void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, nf::Hea
 #endif
     int v = nf::evaluate(net, planes, p->stm, ply, acc + (size_t)id * NF_STRIDE, heads + id, share[threadIdx.x / 32], lane);
     if (lane) return;
+#ifdef RG_DUEL  // here `evals` is where the lanes' tables begin
+    const Cfg& g = duel_cfg[mine & 1];
+    evals = (EvalPair*)((short*)evals + (size_t)id * (duel_cfg[0].words + duel_cfg[1].words) + (mine & 1 ? duel_cfg[0].words : 0) + g.o_eval);
+    eval_store(evals, g.eval_mask, p->key, v);
+#else
     eval_store(evals + (size_t)block * stride, mask, p->key, v);
+#endif
     L->rq = 0;
 }
 #else  // the plain net of the CPU stand-in
@@ -329,6 +353,12 @@ struct Clock {
         t = std::chrono::steady_clock::now();
     }
 };
+#ifdef RG_DUEL
+#define EVALS_AT 0
+static Cfg other_cfg;  // player B's
+#else
+#define EVALS_AT g.o_eval
+#endif
 // The device side: lanes that take jobs as they become free.
 struct Device {
     Lane* lanes; short* tables; short* acc; u32 *ctr, *list; Done* done;
@@ -387,7 +417,7 @@ struct Device {
     }
     Device(const Cfg& cfg, const NetT& net, int count) : g(cfg), net(net), count(count) {
         lanes = (Lane*)gpu_alloc((size_t)count * sizeof(Lane));
-        tables = (short*)gpu_alloc((size_t)count * PLAYERS * g.words * 2);
+        tables = (short*)gpu_alloc((size_t)count * words_a_lane(g) * 2);
 #ifdef GPU_EMU
         acc = (short*)gpu_alloc((size_t)count * ACC_BYTES);
 #else
@@ -427,8 +457,15 @@ struct Device {
         return p;
 #endif
     }
+    static size_t words_a_lane(const Cfg& g) {
+#ifdef RG_DUEL
+        return (size_t)g.words + other_cfg.words;
+#else
+        return (size_t)PLAYERS * g.words;
+#endif
+    }
     static size_t bytes_a_lane(const Cfg& g) {
-        size_t n = sizeof(Lane) + PLAYERS * g.words * 2 + ACC_BYTES + 4 + 2 * sizeof(Done) + (AHEAD + 1) * sizeof(Job);
+        size_t n = sizeof(Lane) + words_a_lane(g) * 2 + ACC_BYTES + 4 + 2 * sizeof(Done) + (AHEAD + 1) * sizeof(Job);
 #ifdef RG_HOT
         n += HOT * 16;
 #endif
@@ -481,7 +518,7 @@ struct Device {
             LAUNCH(eval_k, count * 32, lanes, ctr, net, acc, list, (EvalPair*)(tables + g.o_eval), g.words / 8, g.eval_mask);
 #else
             c.lap(t_prep);
-            net_k<<<(count + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(lanes, ctr, NET_PASS, (int4*)acc, heads, list, (EvalPair*)(tables + g.o_eval), g.words / 8, g.eval_mask);
+            net_k<<<(count + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(lanes, ctr, NET_PASS, (int4*)acc, heads, list, (EvalPair*)(tables + EVALS_AT), g.words / 8, g.eval_mask);
 #endif
             c.lap(t_net);
         }
@@ -659,6 +696,15 @@ int main(int argc, char** argv) {
     g.lmr = (const u8*)upload(lmr.data(), 4096);
     if (a_side.nodes) g.node_limit = nodes = a_side.nodes;
     cfg_layout(g);
+#ifdef RG_DUEL
+    {
+        Cfg& h = other_cfg = match ? b_side.g : g;
+        h.cycles = g.cycles; h.lmr = g.lmr; h.max_depth = depth; h.node_limit = b_side.nodes ? b_side.nodes : nodes;
+        cfg_layout(h);
+        const Cfg two[2] = {g, h};
+        cudaMemcpyToSymbol(duel_cfg, two, sizeof two);
+    }
+#endif
     printf("bytes a lane: %zu (search %zu, tables %u, accumulators %zu)\n", Device::bytes_a_lane(g), sizeof(Lane), g.words * 2, ACC_BYTES);
 #ifndef GPU_EMU
     // RG_KEEP_FREE_MB: end before (by reckoning) and after (by the driver's count) taking the card's memory if less stays free
@@ -678,7 +724,14 @@ int main(int argc, char** argv) {
     spare(0);
 #endif
     dev.keep = a_side.keep;
-#ifdef RG_MATCH
+#ifdef RG_DUEL
+    if (match) {
+        if (a_side.keep != b_side.keep) { fprintf(stderr, "both players must keep the same tables here\n"); return 2; }
+        dev.budget = budget; dev.rounds = rounds;
+        printf("A: %s nodes=%u | B: %s nodes=%u | openings %d to %d of %s\n", a_side.text.c_str(), g.node_limit, b_side.text.c_str(), other_cfg.node_limit, skip, skip + games - 1, starts_path.c_str());
+        return play_duel(dev, starts_path, games, skip);
+    }
+#elif defined(RG_MATCH)
     if (match) { fprintf(stderr, "this program plays --matches FILE; two different players need the other build\n"); return 2; }
     if (!matches.empty()) {
         dev.budget = budget; dev.rounds = rounds;
@@ -729,6 +782,9 @@ int main(int argc, char** argv) {
         j.root = refs[next].root;
         j.count = 1;
         j.lane = lane;
+#ifdef RG_DUEL
+        j.who = next & 1;  // both places for tables are tried
+#endif
         owner[lane] = (int)next++;
         jobs.push_back(j);
     };

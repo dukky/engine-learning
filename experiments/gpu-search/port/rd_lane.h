@@ -48,6 +48,9 @@ struct Cfg : CfgBase {
     // see: only ask whether an exchange loses, not its value, when sorting captures.
     int lazy, qcap, see;
 };
+#ifdef RG_DUEL
+__constant__ Cfg duel_cfg[2];  // the two players' settings, for lanes used by both
+#endif
 // The same with the choices known to the compiler: less code, and nothing to test at run time.
 template <int TT, int CONT, int CORR, int COUNTER, int CAPTURE, int THREAT>
 struct FixedCfg : CfgBase {
@@ -664,6 +667,11 @@ struct Mate {  // this thread's place in it
 #endif
 };
 #define RG_ALL 0xffffffffu
+#ifdef RG_DUEL  // the settings of the player whose item it is
+#define RG_CFG_OF(o) duel_cfg[(o).rest >> 18 & 1]
+#else
+#define RG_CFG_OF(o) g
+#endif
 #ifdef RG_MATCH
 #define RG_SIDE_BIT(w) ((w).side << 18)
 #define RG_TABLES_OF(w, own, o) ((w).tables + (size_t)(own) * (w).words + ((o).rest >> 18 & 1) * (w).half)
@@ -1018,6 +1026,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 const u32 m = t.item[i];
                 const int own = team_owner(mate, i);
                 const Own& o = t.o[own];
+                const auto& its = RG_CFG_OF(o);
                 BPos p;
                 p.q0 = o.q0; p.q1 = o.q1; p.q2 = o.q2; p.blk = o.blk; p.stm = (u8)(o.rest >> 16 & 1);
                 const bool caps = o.rest >> 17 & 1;
@@ -1025,12 +1034,12 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 int out = 0;  // score * 4 + 1 good, 2 bad, 0 left out
                 const u64 gone = !caps ? 0 : mover == KNIGHT || mover == BISHOP ? o.a : mover == ROOK ? o.b : mover == QUEEN ? o.c : 0;
                 if (!((gone >> to) & 1)) {
-                    const int v = g.see ? (see_ge(p, m, 0) ? 0 : -100) : see(p, m);
+                    const int v = its.see ? (see_ge(p, m, 0) ? 0 : -100) : see(p, m);
                     if (!caps || v >= 0) {
                         const int vk = mkind(m) == 5 ? PAWN : kind_at(p, to);
                         const int victim = vk >= 0 ? piece_value(vk) : 0, attacker = piece_value(mover);
                         int sc = v >= 0 ? (victim * 16 + v) * 1024 - imin(attacker, 1023) : v * 16 + victim - attacker;
-                        if (!caps && g.capture) sc += RG_TABLES_OF(mate, own, o)[cap_at(g, p, m)] / 8;
+                        if (!caps && its.capture) sc += RG_TABLES_OF(mate, own, o)[cap_at(its, p, m)] / 8;
                         out = sc * 4 + (v >= 0 ? 1 : 2);
                     }
                 }
@@ -1322,12 +1331,13 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 if (on) {
                     own = team_owner(mate, i);
                     const Own& o = t.o[own];
+                    const auto& its = RG_CFG_OF(o);
                     BPos p;
                     p.q0 = o.q0; p.q1 = o.q1; p.q2 = o.q2; p.blk = o.blk;
                     const u32 m = (mate.lanes + own)->Q[o.base + i - t.begin[own]];
                     const short* tab = RG_TABLES_OF(mate, own, o);
                     const int us = o.rest >> 16 & 1, from = mfrom(m), to = mto(m), kind = kind_at(p, from), special = mkind(m);
-                    const int h = tab[hist_at(g, us, o.d, m)], ch = !g.cont_bits || o.row < 0 ? 0 : tab[cont_at(g, o.row, kind, to)];
+                    const int h = tab[hist_at(its, us, o.d, m)], ch = !its.cont_bits || o.row < 0 ? 0 : tab[cont_at(its, o.row, kind, to)];
                     const bool k0 = m == (o.k01 & 0xffff), k1 = m == o.k01 >> 16, ctr = m == (o.rest & 0xffff);
                     int score = h + ch - 100 + (k0 ? 30000 : ctr ? 20000 : k1 ? 10000 : 0);
                     if (special == 6) score += 10;

@@ -14,10 +14,11 @@ begin=$SECONDS
 left() { echo $((TOTAL - (SECONDS - begin))); }
 free=$($SMI --query-gpu=memory.free --format=csv,noheader,nounits | head -1)
 echo "== $(date -u +%FT%TZ) $(cat VERSION) | $($SMI --query-gpu=name,driver_version,power.limit,memory.used,memory.total --format=csv,noheader)"
-for r in rs1k rs5k; do
+for r in rs1k rs5ks;  # rs5k itself is for a player with a continuation history, which this program cannot run
+do
   t=$SECONDS
   timeout -k 2 40 bin/new --net data/rustduck.nnue --ref data/$r.ref --lanes 2048 --budget 1 > ref.tmp 2>&1
-  echo "-- $r, new: $(grep -E 'IDENTICAL|DIFF|REFUSED|rror' ref.tmp | tail -2 | tr '\n' ' ')| $((SECONDS - t)) s"
+  echo "-- $r, new: $(tail -2 ref.tmp | cut -c1-200 | tr '\n' ' ')| $((SECONDS - t)) s"
 done
 games_of() {  # program size
   [ $2 != max ] && { echo $2; return; }

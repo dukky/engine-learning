@@ -212,8 +212,85 @@ static int play_match(Device& a, Device& b, const std::string& starts_path, int 
            seconds_since(begin), five[0], five[1], five[2], five[3], five[4]);
     return 0;
 }
+#ifdef RG_DUEL
+// The same match with every lane at work: the two players of a game share its lane, each with tables of its own.
+static int play_duel(Device& dev, const std::string& starts_path, int pairs, int skip) {
+    auto starts = read_starts(starts_path.c_str());
+    if ((int)starts.size() < pairs + skip || !pairs) { fprintf(stderr, "--games PAIRS and enough --starts are needed\n"); return 1; }
+    struct Seat { Game game; std::vector<u64> keys; int index; int moves[2]; };
+    std::vector<Seat> seats;
+    std::vector<double> score(pairs * 2, -1);
+    std::vector<Job> jobs;
+    int next = 0, playing = 0;
+    unsigned long long over = 0, plies = 0, depth[2] = {0, 0}, count[2] = {0, 0};
+    auto fresh = [&](int index) {  // even: A is White
+        Seat s{Game(starts[skip + index / 2]), {}, index, {0, 0}};
+        s.game.adjudicate = true;
+        return s;
+    };
+    auto submit = [&](int lane) {
+        for (;;) {
+            Seat& s = seats[lane];
+            s.game.prepare(300);
+            if (s.game.outcome == Playing) {
+                int player = s.game.pos.stm ^ (s.index & 1);
+                Job j;
+                j.root = packed(s.game.pos);
+                int have = (int)s.keys.size(), n = std::min(have, RG_GAME);
+                for (int i = 0; i < n; i++) j.keys[i] = s.keys[have - n + i];
+                j.nkeys = n; j.lane = lane; j.count = ++s.moves[player]; j.who = player;
+                jobs.push_back(j);
+                return;
+            }
+            Outcome o = s.game.outcome;
+            if (o != Illegal) score[s.index] = o == WhiteWin ? !(s.index & 1) : o == BlackWin ? s.index & 1 : 0.5;
+            if (next >= pairs * 2) { playing--; return; }
+            s = fresh(next++);
+        }
+    };
+    int seats_n = std::min(dev.count, pairs * 2);
+    for (int l = 0; l < seats_n; l++) seats.push_back(fresh(next++));
+    dev.count = playing = seats_n;
+    for (int l = 0; l < seats_n; l++) submit(l);
+    auto begin = std::chrono::steady_clock::now();
+    std::vector<Done> done;
+    const int passes = dev.budget;
+    double told = 0, busy = 0;
+    unsigned long long total = 0;
+    while (playing) {
+        // with few games left it is their own pace that counts, not the card's: more passes a launch
+        dev.budget = playing * 3 < seats_n ? std::max(passes, 4) : passes;
+        dev.run(jobs, done);
+        jobs.clear();
+        for (const Done& d : done) {
+            Seat& s = seats[d.lane];
+            const int side = s.game.pos.stm ^ (s.index & 1);
+            s.keys.push_back(packed(s.game.pos).key);
+            s.game.play({unpacked(s.game.pos, d.r.move), d.r.score, d.r.nodes, d.r.depth});
+            over += d.overflow == 1 || d.overflow == 2;
+            total += d.r.nodes; depth[side] += d.r.depth; count[side]++;
+            plies++;
+            submit(d.lane);
+        }
+        const double now = seconds_since(begin);
+        if (playing == seats_n) busy = now;
+        if (now - told > 60) { told = now; fprintf(stderr, "%.0fs: %.3f M nodes/s, %d of %d games handed out, %d running\n", now, total / now / 1e6, next, pairs * 2, playing); }
+    }
+    printf("%.3f M nodes/s over the whole match, %d games at a time, every lane busy for the first %.0fs\n", total / seconds_since(begin) / 1e6, seats_n, busy);
+    double sum = 0, squares = 0;
+    int n = 0, five[5] = {0, 0, 0, 0, 0};  // pairs by A's points: 0, 1/2, 1, 3/2, 2
+    for (int i = 0; i < pairs; i++)
+        if (score[2 * i] >= 0 && score[2 * i + 1] >= 0) { five[(int)(2 * (score[2 * i] + score[2 * i + 1]))]++; double s = (score[2 * i] + score[2 * i + 1]) / 2; sum += s; squares += s * s; n++; }
+    auto elo = [](double s) { s = std::min(std::max(s, 0.002), 0.998); return -400 * std::log10(1 / s - 1); };
+    double mean = sum / n, err = 1.96 * std::sqrt(std::max(squares / n - mean * mean, 0.0) / std::max(n - 1, 1));
+    printf("MATCH A scores %.4f over %d pairs, Elo %+.2f (95%% %+.2f to %+.2f); depth %.2f v %.2f, %.0f plies a game, %llu overflows, %.0fs, pairs %d %d %d %d %d\n", mean, n,
+           elo(mean), elo(mean - err), elo(mean + err), (double)depth[0] / count[0], (double)depth[1] / count[1], (double)plies / (2 * pairs), over,
+           seconds_since(begin), five[0], five[1], five[2], five[3], five[4]);
+    return 0;
+}
+#endif
 
-#ifdef RG_MATCH
+#if defined(RG_MATCH) && !defined(RG_DUEL)
 // Many matches net against net, one after another on the same lanes: when the last games of one are running, the
 // lanes that are free play the next. A game keeps its lane whoever is to move, so no lane waits for the other side,
 // and only the very end of the list runs with idle lanes. Every search is the one play_match would make: the two
