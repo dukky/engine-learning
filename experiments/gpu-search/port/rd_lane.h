@@ -27,6 +27,9 @@ constexpr int HISTORY_MAX = 16384, CORR_BOUND = MATE - 2 * MAXP - 1;
 #endif
 #define RG_GAME 104      // keys of the game before the root
 
+#ifndef RG_OPT
+#define RG_OPT 15  // TIMING: each bit a change of 24 December
+#endif
 struct CfgBase {
     u32 node_limit;
     int max_depth;
@@ -120,6 +123,7 @@ struct alignas(16) Threats { u64 pawn, minor, rook, pad; };             // squar
 // The best a quiet move can promise by the futility rule.
 INL int futility_of(const Frame& f) { return f.check ? 2147483647 : f.se + 78 * f.depth / 2; }
 
+struct alignas(16) Quad { u32 a, b, c, d; };
 struct Result { u32 move; int score; u32 nodes; int depth; };
 struct alignas(16) Lane {
     BPos P[RG_PLY + 2];
@@ -136,6 +140,7 @@ struct alignas(16) Lane {
     int se[RG_PLY + 2];
     u16 kill[RG_PLY + 2][2];
     alignas(16) u64 K[RG_GAME + RG_PLY + 2];  // keys of the game before the root, then of the line
+    alignas(16) u16 KT[(RG_GAME + RG_PLY + 9) & ~7];  // the top 16 bits of each, eight to a load
     int ngame;
     alignas(16) int fp, phase, ret;  // these four travel together
     u32 nodes;
@@ -299,6 +304,16 @@ INL void corr_update(const G& g, short* w, const CorrAt& c, const BPos& p, int d
     if (bound == LOWER && best <= c.eval) return;
     if (bound == UPPER && best >= c.eval) return;
     int bonus = iclamp((best - c.eval) * depth / 5, -(1107 / 4), 1107 / 4);
+    if (RG_OPT & 2) {  // five different tables: read all, then write all
+        const u32 at[5] = {corr_at(g, p.stm, 0, c.slot[0]), corr_at(g, p.stm, 1, c.slot[1]), corr_at(g, p.stm, 2, c.slot[2]),
+                           corr_at(g, p.stm, 3, c.slot[3]), g.o_ccorr + (u32)(p.stm * 768 + imax(c.cont, 0))};
+        const int v0 = w[at[0]], v1 = w[at[1]], v2 = w[at[2]], v3 = w[at[3]], v4 = w[at[4]];
+#define RG_MOVED(v) (short)iclamp((v) + bonus - (v) * iabs(bonus) / 1107, -1107, 1107)
+        w[at[0]] = RG_MOVED(v0); w[at[1]] = RG_MOVED(v1); w[at[2]] = RG_MOVED(v2); w[at[3]] = RG_MOVED(v3);
+        if (c.cont >= 0) w[at[4]] = RG_MOVED(v4);
+#undef RG_MOVED
+        return;
+    }
     for (int k = 0; k < 5; k++) {
         if (k == 4 && c.cont < 0) break;
         u32 at = k == 4 ? g.o_ccorr + p.stm * 768 + c.cont : corr_at(g, p.stm, k, c.slot[k]);
@@ -346,6 +361,37 @@ INL bool upcoming(const G& g, const Lane* L, const BPos& p, int ply, u32 except)
     }
     return false;
 }
+// Both at once, eight earlier positions to a load: 1 if the position is repeated, 2 if it can be (asked with `may`).
+// With a high move clock the two loops above are the longest chains of loads in a node, and a warp waits for the
+// longest of its 32. The top 16 bits of a key settle a repetition but for 1 in 65,536, and they are what the filter
+// of the cycle table wants.
+template <class G>
+INL int past_scan(const G& g, const Lane* L, const BPos& p, int ply, u32 except, bool may) {
+    const int last = L->ngame + ply, clock = p.hm, odd = last & 1;
+    const int far_even = clock < 4 ? 0 : imin((clock & ~1) + 2, last & ~1), far_odd = may ? imin(imin(clock, last - L->null_idx), last) : 0;
+    const int far = imax(far_even, far_odd);
+    if (far < 2) return 0;
+    const u32 top = (u32)(p.key >> 48) * 0x10001u;
+    int up = 0;
+    for (int c = (last - 2) >> 3; c >= (last - far) >> 3; c--) {
+        const Quad e = *(const Quad*)(L->KT + c * 8);
+        const u32 x[4] = {e.a ^ top, e.b ^ top, e.c ^ top, e.d ^ top};
+        u32 even = 0, other = 0;
+        for (int k = 0; k < 4; k++) {
+            const int de = last - (c * 8 + 2 * k + odd), dq = last - (c * 8 + 2 * k + 1 - odd);
+            if (de >= 2 && de <= far_even && !((x[k] >> (16 * odd)) & 0xffff)) even |= 1u << k;
+            const u32 t = (x[k] >> (16 - 16 * odd)) & 0xffff;
+            if (dq >= 3 && dq <= far_odd && ((RG_SHARED(g.cycles.filter + (t >> 5)) >> (t & 31)) & 1)) other |= 1u << k;
+        }
+        for (; even; even &= even - 1)
+            if (L->K[c * 8 + 2 * CTZ(even) + odd] == p.key) return 1;
+        for (; other && !up; other &= other - 1) {
+            const u32 m = cycle_lookup(g.cycles, p.key ^ L->K[c * 8 + 2 * CTZ(other) + 1 - odd]);
+            if (m && cycle_playable(p, m, except)) up = 2;
+        }
+    }
+    return up;
+}
 // Two knights against a bare king: mated, mate in one, or a draw. `buf` holds the moves.
 #ifdef __CUDACC__  // rare: kept out of line
 __host__ __device__ __noinline__
@@ -375,7 +421,6 @@ INL int room4(int n) { return (n + 3) & ~3; }
 #else
 #define RG_METHOD inline
 #endif
-struct alignas(16) Quad { u32 a, b, c, d; };
 struct QuadIn {  // reads a list in order, i = 0, 1, 2...
     Quad e;
     RG_METHOD u32 next(const u32* q, int i) {
@@ -466,8 +511,8 @@ INL void lane_start(Lane* L, const BPos& root, const u64* keys, int nkeys, int c
     L->P[0] = root;
     int from = nkeys > RG_GAME ? nkeys - RG_GAME : 0;
     L->ngame = nkeys - from;
-    for (int i = from; i < nkeys; i++) L->K[i - from] = keys[i];
-    L->K[L->ngame] = root.key;
+    for (int i = from; i < nkeys; i++) { L->K[i - from] = keys[i]; L->KT[i - from] = (u16)(keys[i] >> 48); }
+    L->K[L->ngame] = root.key; L->KT[L->ngame] = (u16)(root.key >> 48);
     for (int i = 0; i < RG_PLY + 2; i++) { L->se[i] = NO_EVAL; L->kill[i][0] = L->kill[i][1] = 0; }
 #if !defined(RG_HOT) || defined(GPU_EMU)
     for (int i = 0; i < RG_SLOTS; i++) L->akey[i] = 0;
@@ -779,7 +824,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 BPos d;
                 make_null(cur, d);
                 L->P[ply + 1] = d;
-                L->K[L->ngame + ply + 1] = d.key;
+                L->K[L->ngame + ply + 1] = d.key; L->KT[L->ngame + ply + 1] = (u16)(d.key >> 48);
                 f.null_save = (short)L->null_idx;
                 L->null_idx = L->ngame + ply + 1;
                 call_neg(L, fp, f, R_NULL, depth - 1 - (4 + depth / 4), -beta, -beta + 1, ply + 1, 0, false, 0, !f.cut);
@@ -804,217 +849,6 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
         RG_GROUP
         RG_MEET(phase)
         RG_MARK(5)
-        if (phase == PH_RETURN) do {
-            const int ply = f.ply;
-            if (f.floor0) ret = imax(ret, 0);
-            f = L->F[--fp];
-            cur = L->P[f.ply];
-            phase = PH_RET;
-        } while (0);
-        RG_MEET(phase)
-        RG_MARK(6)
-        if (phase == PH_RET) do {
-            const int ply = f.ply;
-            int score = -ret;
-            const u32 mv = f.cur;
-            const int alpha = f.alpha, beta = f.beta, depth = f.depth;
-            switch (f.resume) {
-            case R_NULL:
-                L->null_idx = f.null_save;
-                if (score >= beta) { ret = score >= MATE - MAXP ? beta : score; phase = PH_RETURN; }
-                else phase = PH_PROBCUT;
-                break;
-            case R_PCQ:
-                phase = PH_NEXT;
-                if (score >= beta + 223) {
-                    call_neg(L, fp, f, R_PCN, depth - 4, -(beta + 223), -(beta + 223) + 1, ply + 1, mv, true, f.gives, !f.cut);
-                    cur = L->P[ply + 1];
-                    phase = PH_ENTER;
-                }
-                break;
-            case R_PCN:
-                phase = PH_NEXT;
-                if (score >= beta + 223) {
-                    tt_store(g, tt, L->age, cur.key, depth - 3, to_tt(score, ply), true, f.raw, LOWER, mv, f.tt_pv);
-                    ret = score;
-                    phase = PH_RETURN;
-                }
-                break;
-            case R_SE: {
-                int s_tt = from_tt(e_score(f.tt), ply), sb = s_tt - 32 * depth / 16;
-                phase = PH_MOVE;
-                if (ret < sb) f.ext = 1;
-                else if (sb >= beta && beta - alpha <= 1) { ret = sb; phase = PH_RETURN; }
-                else if (s_tt >= beta) f.ext = -1;
-                break;
-            }
-            case R_RED:
-                if (score > alpha) {
-                    call_neg(L, fp, f, R_ZW, depth - 1, -alpha - 1, -alpha, ply + 1, mv, true, f.gives, !f.cut);
-                    cur = L->P[ply + 1];
-                    phase = PH_ENTER;
-                    break;
-                }
-                ret = score;
-                phase = PH_AFTER;
-                break;
-            case R_ZW:
-                if (score > alpha && score < beta) {
-                    call_neg(L, fp, f, R_FULL, depth - 1, -beta, -alpha, ply + 1, mv, true, f.gives, false);
-                    cur = L->P[ply + 1];
-                    phase = PH_ENTER;
-                    break;
-                }
-                // fall through
-            case R_FIRST:
-            case R_FULL:
-                ret = score;
-                phase = PH_AFTER;
-                break;
-            case R_QS:
-                phase = PH_NEXT;
-                if (score >= beta) {
-                    tt_store(g, tt, L->age, cur.key, 0, to_tt(score, ply), !f.check, f.raw, LOWER, mv, false);
-                    ret = score;
-                    phase = PH_RETURN;
-                    break;
-                }
-                f.best = imax(f.best, score);
-                if (score > alpha) { f.alpha = score; f.best_move = (u16)mv; }
-                break;
-            case RR_RED:
-                if (score > alpha) {
-                    call_neg(L, fp, f, RR_ZW, depth - 1, -alpha - 1, -alpha, 1, mv, true, f.gives, true);
-                    cur = L->P[1];
-                    phase = PH_ENTER;
-                    break;
-                }
-                ret = score;
-                phase = PH_ROOTAFTER;
-                break;
-            case RR_ZW:
-                if (score > alpha && score < beta) {
-                    call_neg(L, fp, f, RR_FULL, depth - 1, -beta, -alpha, 1, mv, true, f.gives, false);
-                    cur = L->P[1];
-                    phase = PH_ENTER;
-                    break;
-                }
-                // fall through
-            default:
-                ret = score;
-                phase = PH_ROOTAFTER;
-            }
-        } while (0);
-        RG_MEET(phase)
-        RG_MARK(7)
-        if (phase == PH_AFTER) do {  // a move of the main list has its score
-            const int ply = f.ply;
-            const u32 mv = f.cur;
-            const int score = ret, us = cur.stm, depth = f.depth;
-            const bool quiet = f.quiet;
-            u16* tried = L->tried + f.base;
-            if (score > f.best) { f.best = score; f.best_move = (u16)mv; }
-            if (score > f.alpha) f.alpha = score;
-            if (f.alpha < f.beta) {
-                if (quiet) tried[f.ntq++] = (u16)mv;
-                else if (is_capture(cur, mv)) tried[f.n - 1 - f.ntc++] = (u16)mv;
-                f.idx++;
-                phase = PH_NEXT;
-                break;
-            }
-            int bonus = imin(160 * depth, 1132);
-            if (g.capture) {
-                if (!quiet && is_capture(cur, mv)) gravity(w[cap_at(g, cur, mv)], bonus);
-                for (int i = 0; i < f.ntc; i++) gravity(w[cap_at(g, cur, tried[f.n - 1 - i])], -bonus);
-            }
-            if (quiet) {
-                if (f.prev && g.counter) w[g.o_counter + (us << 12 | mfrom(f.prev) << 6 | mto(f.prev))] = (short)mv;
-                if (L->kill[ply][0] != mv) { L->kill[ply][1] = L->kill[ply][0]; L->kill[ply][0] = (u16)mv; }
-                u64 threats = g.threat ? f.thr_all : 0;
-                int row = g.cont_bits ? cont_row(cur, f.prev) : -1;
-                for (int i = -1; i < f.ntq; i++) {
-                    u32 m = i < 0 ? mv : tried[i];
-                    int d = i < 0 ? bonus : -bonus;
-                    gravity(w[hist_at(g, us, threats, m)], d);
-                    if (row >= 0) gravity(w[cont_at(g, row, kind_at(cur, mfrom(m)), mto(m))], d);
-                }
-            }
-            ret = f.alpha;
-            if (!f.ex) {
-                if (!f.check) corr_update(g, w, L->C[fp], cur, depth, f.best, f.best_move, LOWER);
-                tt_store(g, tt, L->age, cur.key, depth, to_tt(ret, ply), !f.check, f.raw, LOWER, f.best_move, f.tt_pv);
-            }
-            phase = PH_RETURN;
-        } while (0);
-        RG_GROUP_END
-        RG_GROUP
-        RG_MEET(phase)
-        RG_MARK(8)
-        if (phase == PH_ROOTAFTER) do {
-            if (ret > f.best) { f.best = ret; f.best_move = f.cur; }
-            if (ret > f.alpha) f.alpha = ret;
-            f.idx++;
-            phase = f.alpha >= f.beta || f.idx >= f.n ? PH_ROOTEND : PH_ROOTNEXT;
-        } while (0);
-        RG_MEET(phase)
-        RG_MARK(9)
-        if (phase == PH_ROOTEND) do {
-            int s = f.best, bound = s <= f.alpha0 ? UPPER : s >= f.beta ? LOWER : EXACT;
-            tt_store(g, tt, L->age, cur.key, f.depth, to_tt(s, 0), false, 0, bound, bound == UPPER ? 0 : f.best_move, true);
-            phase = PH_ROOT;
-            if (L->D >= 4 && s <= L->wa) { L->wa = imax(L->wa - 60, -INF); break; }
-            if (L->D >= 4 && s >= L->wb) { L->wb = imin(L->wb + 60, INF); break; }
-            L->best_score = s;
-            if (f.best_move) {
-                L->best_move = f.best_move;
-                for (int i = 0; i < f.n; i++)
-                    if (L->R[i] == f.best_move) { L->R[i] = L->R[0]; L->R[0] = f.best_move; break; }
-            }
-            L->completed = L->D;
-        } while (0);
-        RG_MEET(phase)
-        RG_MARK(10)
-        if (phase == PH_ROOT) do {  // the next iteration, or the same one with a wider window; L->D is the last depth done
-            if (!f.n) {
-                L->completed = 0;
-                L->best_score = 0;
-                L->res.score = f.known ? -MATE : 0;
-                L->overflow = 4;  // no legal move: the score above stands
-                finished = true;
-                break;
-            }
-            if (L->D == L->completed) {
-                if (L->D >= g.max_depth) { finished = true; break; }
-                L->D++;
-                L->wa = -INF; L->wb = INF;
-                if (L->D >= 4 && L->best_score > -INF) { L->wa = L->best_score - 30; L->wb = L->best_score + 30; }
-            }
-            f.alpha = f.alpha0 = L->wa; f.beta = L->wb; f.depth = (short)L->D;
-            f.tt = tt_probe(g, tt, cur.key);
-            f.tt_move = (u16)f.tt;
-            phase = PH_ROOTORDER;
-            f.check = f.known;
-            if (f.check) { L->se[0] = NO_EVAL; break; }
-            {
-                CorrAt c;
-                corr_index(g, cur, 0, c);
-                c.eval = c.pad = 0;
-                L->C[0] = c;
-            }
-            if (f.tt && e_eval(f.tt) != -32768) { f.raw = (short)e_eval(f.tt); f.passed = 1; }
-            else { f.passed = 0; RG_WANT_EVAL(0, cur.key, PH_ROOTORDER, PH_ROOTORDER) }
-        } while (0);
-        RG_MEET(phase)
-        RG_MARK(11)
-        if (phase == PH_ROOTNEXT) do {
-            f.cur = (u16)L->R[f.idx];
-            f.test = 0;
-            phase = PH_GO;
-        } while (0);
-        RG_GROUP_END
-        RG_GROUP
-        RG_MEET(phase)
-        RG_MARK(12)
 #ifdef RG_HOT
         int captures = 0, listed = 0, segs = 0;
         u64 lost[3] = {0, 0, 0};
@@ -1130,7 +964,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
         } while (0);
 #ifdef RG_HOT
         RG_MEET(listed)
-        RG_MARK(13)
+        RG_MARK(6)
         if (const int total = team_open(mate, listed)) {  // the quiets written out
             Team& t = *mate.t;
             t.first[mate.lane] = segs; t.other[mate.lane] = f.base;
@@ -1146,7 +980,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             __syncwarp();
         }
         RG_MEET(captures)
-        RG_MARK(14)
+        RG_MARK(7)
         for (int at = 0; __ballot_sync(RG_ALL, at < captures);) {
             const int mine = imin(captures - at, 16);
             const int total = team_open(mate, mine);
@@ -1195,6 +1029,221 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             __syncwarp();
         }
 #endif
+        RG_GROUP_END
+        RG_GROUP
+        RG_MEET(phase)
+        RG_MARK(8)
+        if (phase == PH_RETURN) do {
+            const int ply = f.ply;
+            if (f.floor0) ret = imax(ret, 0);
+            const int back = ply - (f.ex == 0);  // the parent's ply: a singular verification stays at its own
+            --fp;
+            if (RG_OPT & 4) { const BPos q = L->P[back]; f = L->F[fp]; cur = q; }  // both on their way at once
+            else { f = L->F[fp]; cur = L->P[f.ply]; }
+            phase = PH_RET;
+        } while (0);
+        RG_MEET(phase)
+        RG_MARK(9)
+        if (phase == PH_RET) do {
+            const int ply = f.ply;
+            int score = -ret;
+            const u32 mv = f.cur;
+            const int alpha = f.alpha, beta = f.beta, depth = f.depth;
+            switch (f.resume) {
+            case R_NULL:
+                L->null_idx = f.null_save;
+                if (score >= beta) { ret = score >= MATE - MAXP ? beta : score; phase = PH_RETURN; }
+                else phase = PH_PROBCUT;
+                break;
+            case R_PCQ:
+                phase = PH_NEXT;
+                if (score >= beta + 223) {
+                    call_neg(L, fp, f, R_PCN, depth - 4, -(beta + 223), -(beta + 223) + 1, ply + 1, mv, true, f.gives, !f.cut);
+                    cur = L->P[ply + 1];
+                    phase = PH_ENTER;
+                }
+                break;
+            case R_PCN:
+                phase = PH_NEXT;
+                if (score >= beta + 223) {
+                    tt_store(g, tt, L->age, cur.key, depth - 3, to_tt(score, ply), true, f.raw, LOWER, mv, f.tt_pv);
+                    ret = score;
+                    phase = PH_RETURN;
+                }
+                break;
+            case R_SE: {
+                int s_tt = from_tt(e_score(f.tt), ply), sb = s_tt - 32 * depth / 16;
+                phase = PH_MOVE;
+                if (ret < sb) f.ext = 1;
+                else if (sb >= beta && beta - alpha <= 1) { ret = sb; phase = PH_RETURN; }
+                else if (s_tt >= beta) f.ext = -1;
+                break;
+            }
+            case R_RED:
+                if (score > alpha) {
+                    call_neg(L, fp, f, R_ZW, depth - 1, -alpha - 1, -alpha, ply + 1, mv, true, f.gives, !f.cut);
+                    cur = L->P[ply + 1];
+                    phase = PH_ENTER;
+                    break;
+                }
+                ret = score;
+                phase = PH_AFTER;
+                break;
+            case R_ZW:
+                if (score > alpha && score < beta) {
+                    call_neg(L, fp, f, R_FULL, depth - 1, -beta, -alpha, ply + 1, mv, true, f.gives, false);
+                    cur = L->P[ply + 1];
+                    phase = PH_ENTER;
+                    break;
+                }
+                // fall through
+            case R_FIRST:
+            case R_FULL:
+                ret = score;
+                phase = PH_AFTER;
+                break;
+            case R_QS:
+                phase = PH_NEXT;
+                if (score >= beta) {
+                    tt_store(g, tt, L->age, cur.key, 0, to_tt(score, ply), !f.check, f.raw, LOWER, mv, false);
+                    ret = score;
+                    phase = PH_RETURN;
+                    break;
+                }
+                f.best = imax(f.best, score);
+                if (score > alpha) { f.alpha = score; f.best_move = (u16)mv; }
+                break;
+            case RR_RED:
+                if (score > alpha) {
+                    call_neg(L, fp, f, RR_ZW, depth - 1, -alpha - 1, -alpha, 1, mv, true, f.gives, true);
+                    cur = L->P[1];
+                    phase = PH_ENTER;
+                    break;
+                }
+                ret = score;
+                phase = PH_ROOTAFTER;
+                break;
+            case RR_ZW:
+                if (score > alpha && score < beta) {
+                    call_neg(L, fp, f, RR_FULL, depth - 1, -beta, -alpha, 1, mv, true, f.gives, false);
+                    cur = L->P[1];
+                    phase = PH_ENTER;
+                    break;
+                }
+                // fall through
+            default:
+                ret = score;
+                phase = PH_ROOTAFTER;
+            }
+        } while (0);
+        RG_MEET(phase)
+        RG_MARK(10)
+        if (phase == PH_AFTER) do {  // a move of the main list has its score
+            const int ply = f.ply;
+            const u32 mv = f.cur;
+            const int score = ret, us = cur.stm, depth = f.depth;
+            const bool quiet = f.quiet;
+            u16* tried = L->tried + f.base;
+            if (score > f.best) { f.best = score; f.best_move = (u16)mv; }
+            if (score > f.alpha) f.alpha = score;
+            if (f.alpha < f.beta) {
+                if (quiet) tried[f.ntq++] = (u16)mv;
+                else if (is_capture(cur, mv)) tried[f.n - 1 - f.ntc++] = (u16)mv;
+                f.idx++;
+                phase = PH_NEXT;
+                break;
+            }
+            int bonus = imin(160 * depth, 1132);
+            if (g.capture) {
+                if (!quiet && is_capture(cur, mv)) gravity(w[cap_at(g, cur, mv)], bonus);
+                for (int i = 0; i < f.ntc; i++) gravity(w[cap_at(g, cur, tried[f.n - 1 - i])], -bonus);
+            }
+            if (quiet) {
+                if (f.prev && g.counter) w[g.o_counter + (us << 12 | mfrom(f.prev) << 6 | mto(f.prev))] = (short)mv;
+                if (L->kill[ply][0] != mv) { L->kill[ply][1] = L->kill[ply][0]; L->kill[ply][0] = (u16)mv; }
+                u64 threats = g.threat ? f.thr_all : 0;
+                int row = g.cont_bits ? cont_row(cur, f.prev) : -1;
+                for (int i = -1; i < f.ntq; i++) {
+                    u32 m = i < 0 ? mv : tried[i];
+                    int d = i < 0 ? bonus : -bonus;
+                    gravity(w[hist_at(g, us, threats, m)], d);
+                    if (row >= 0) gravity(w[cont_at(g, row, kind_at(cur, mfrom(m)), mto(m))], d);
+                }
+            }
+            ret = f.alpha;
+            if (!f.ex) {
+                if (!f.check) corr_update(g, w, L->C[fp], cur, depth, f.best, f.best_move, LOWER);
+                tt_store(g, tt, L->age, cur.key, depth, to_tt(ret, ply), !f.check, f.raw, LOWER, f.best_move, f.tt_pv);
+            }
+            phase = PH_RETURN;
+        } while (0);
+        RG_GROUP_END
+        RG_GROUP
+        RG_MEET(phase)
+        RG_MARK(11)
+        if (phase == PH_ROOTAFTER) do {
+            if (ret > f.best) { f.best = ret; f.best_move = f.cur; }
+            if (ret > f.alpha) f.alpha = ret;
+            f.idx++;
+            phase = f.alpha >= f.beta || f.idx >= f.n ? PH_ROOTEND : PH_ROOTNEXT;
+        } while (0);
+        RG_MEET(phase)
+        RG_MARK(12)
+        if (phase == PH_ROOTEND) do {
+            int s = f.best, bound = s <= f.alpha0 ? UPPER : s >= f.beta ? LOWER : EXACT;
+            tt_store(g, tt, L->age, cur.key, f.depth, to_tt(s, 0), false, 0, bound, bound == UPPER ? 0 : f.best_move, true);
+            phase = PH_ROOT;
+            if (L->D >= 4 && s <= L->wa) { L->wa = imax(L->wa - 60, -INF); break; }
+            if (L->D >= 4 && s >= L->wb) { L->wb = imin(L->wb + 60, INF); break; }
+            L->best_score = s;
+            if (f.best_move) {
+                L->best_move = f.best_move;
+                for (int i = 0; i < f.n; i++)
+                    if (L->R[i] == f.best_move) { L->R[i] = L->R[0]; L->R[0] = f.best_move; break; }
+            }
+            L->completed = L->D;
+        } while (0);
+        RG_MEET(phase)
+        RG_MARK(13)
+        if (phase == PH_ROOT) do {  // the next iteration, or the same one with a wider window; L->D is the last depth done
+            if (!f.n) {
+                L->completed = 0;
+                L->best_score = 0;
+                L->res.score = f.known ? -MATE : 0;
+                L->overflow = 4;  // no legal move: the score above stands
+                finished = true;
+                break;
+            }
+            if (L->D == L->completed) {
+                if (L->D >= g.max_depth) { finished = true; break; }
+                L->D++;
+                L->wa = -INF; L->wb = INF;
+                if (L->D >= 4 && L->best_score > -INF) { L->wa = L->best_score - 30; L->wb = L->best_score + 30; }
+            }
+            f.alpha = f.alpha0 = L->wa; f.beta = L->wb; f.depth = (short)L->D;
+            f.tt = tt_probe(g, tt, cur.key);
+            f.tt_move = (u16)f.tt;
+            phase = PH_ROOTORDER;
+            f.check = f.known;
+            if (f.check) { L->se[0] = NO_EVAL; break; }
+            {
+                CorrAt c;
+                corr_index(g, cur, 0, c);
+                c.eval = c.pad = 0;
+                L->C[0] = c;
+            }
+            if (f.tt && e_eval(f.tt) != -32768) { f.raw = (short)e_eval(f.tt); f.passed = 1; }
+            else { f.passed = 0; RG_WANT_EVAL(0, cur.key, PH_ROOTORDER, PH_ROOTORDER) }
+        } while (0);
+        RG_MEET(phase)
+        RG_MARK(14)
+        if (phase == PH_ROOTNEXT) do {
+            f.cur = (u16)L->R[f.idx];
+            f.test = 0;
+            phase = PH_GO;
+        } while (0);
+        RG_GROUP_END
+        RG_GROUP
         // the quiets are scored when the good captures are used up
         RG_MEET(phase)
         RG_MARK(15)
@@ -1447,7 +1496,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             BPos d;
             make(cur, mv, d);
             L->P[ply + 1] = d;
-                    L->K[L->ngame + ply + 1] = d.key;
+                    L->K[L->ngame + ply + 1] = d.key; L->KT[L->ngame + ply + 1] = (u16)(d.key >> 48);
             const bool gives = in_check(d);
             f.gives = gives;
             phase = PH_ENTER;
@@ -1519,10 +1568,11 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             f.n = 0; f.nu = f.nt = 0;
             phase = PH_RETURN;
             ret = 0;
+            const int past = !(RG_OPT & 1) || cur.hm >= 100 ? 0 : past_scan(g, L, cur, ply, f.ex, f.alpha < 0);
             if (cur.hm >= 100) phase = f.known ? PH_FIFTY : PH_RETURN;  // mate outranks the claim
-            else if (repeats(L, cur, ply)) {}
+            else if (RG_OPT & 1 ? past & 1 : repeats(L, cur, ply)) {}
             else if (insufficient(cur)) { if (POPC(knights(cur)) == 2) phase = PH_KNIGHTS; }
-            else if (f.alpha < 0 && upcoming(g, L, cur, ply, f.ex)) {
+            else if (RG_OPT & 1 ? past != 0 : f.alpha < 0 && upcoming(g, L, cur, ply, f.ex)) {
                 ret = 0;
                 if (f.beta > 0) {
                     f.alpha = 0;

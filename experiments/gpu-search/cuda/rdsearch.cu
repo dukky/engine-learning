@@ -281,8 +281,7 @@ struct Device {
 #ifdef RG_PROFILE
     unsigned long long* cycles;
     void print_cycles() {
-        static const char* name[RG_PROF] = {"load", "-", "rootorder", "evalwait", "evaled", "probcut", "return", "ret", "after", "rootafter", "rootend", "root", "rootnext",
-            "gen", "list quiets", "captures", "-", "score filter", "score", "next", "move", "futile", "go", "reduce", "enter", "body", "knights"};
+        static const char* name[RG_PROF] = {"load", "-", "rootorder", "evalwait", "evaled", "probcut", "gen", "list quiets", "captures", "return", "ret", "after", "rootafter", "rootend", "root", "rootnext", "-", "score filter", "score", "next", "move", "futile", "go", "reduce", "enter", "body", "knights"};
         unsigned long long c[RG_PROF + 1], sum = 0;
         gpu_down(c, cycles, sizeof c);
         for (int k = 0; k < RG_PROF; k++) sum += c[k];
@@ -422,7 +421,7 @@ int main(int argc, char** argv) {
     int lanes = 1024, depth = 40, budget = 12, rounds = 16;
     u32 nodes = 1000;
     double seconds = 0;
-    std::string net_path, net_b_path, ref_path, starts_path, games_path;
+    std::string resume_path, net_path, net_b_path, ref_path, starts_path, games_path;
     int games = 0;
     bool profile = false;
     int every_gen = 1, every_list = 1, every_root = 1, skip = 0;
@@ -449,6 +448,7 @@ int main(int argc, char** argv) {
         }
         if (a == "--judge") { judge_path = v; continue; }
         if (a == "--net") net_path = v; else if (a == "--net-b") net_b_path = v; else if (a == "--ref") ref_path = v; else if (a == "--starts") starts_path = v;
+        else if (a == "--resume") resume_path = v;  // timings: go on from random plies of these games
         else if (a == "--dump") games_path = v; else if (a == "--games") games = std::stoi(v);
         else if (a == "--lanes") lanes = std::stoi(v); else if (a == "--nodes") nodes = std::stoul(v);
         else if (a == "--budget") budget = std::stoi(v); else if (a == "--rounds") rounds = std::stoi(v);
@@ -525,7 +525,7 @@ int main(int argc, char** argv) {
     dev.every_gen = every_gen; dev.every_list = every_list; dev.every_root = every_root;
     if (!judge_path.empty()) return judge(dev, starts_path, judge_path, games);
     if (refs.empty()) {
-        int rc = play_games(dev, starts_path, games_path, games, seconds, nodes);
+        int rc = play_games(dev, starts_path, games_path, games, seconds, nodes, resume_path);
 #ifdef RG_PROFILE
         dev.print_cycles();
 #endif

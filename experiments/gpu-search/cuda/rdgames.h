@@ -43,7 +43,39 @@ struct LaneGame {
     LaneGame(const Pos& p, int index) : game(p), index(index) { game.adjudicate = true; }
 };
 
-static int play_games(Device& dev, const std::string& starts_path, const std::string& dump, int limit, double seconds, u32 nodes) {
+// Games to go on with, for timings of the mix that whole games have (short runs from openings are 7-9% faster): `count`
+// positions drawn evenly from all plies of the games in a dump, each with its history. The tables start empty.
+static std::vector<LaneGame> resumed(const std::string& path, const std::vector<Pos>& starts, int count) {
+    std::vector<LaneGame> out;
+    FILE* f = fopen(path.c_str(), "rb");
+    std::vector<std::vector<SearchResult>> traces;
+    std::vector<std::pair<int, int>> at;  // every ply of every game
+    u32 head[2];
+    while (f && fread(head, sizeof head, 1, f) == 1) {
+        std::vector<SearchResult> t(head[1]);
+        if (fread(t.data(), sizeof(SearchResult), t.size(), f) != t.size()) break;
+        for (int i = 0; i < (int)t.size(); i++) at.push_back({(int)traces.size(), i});
+        traces.push_back(t);
+    }
+    if (f) fclose(f);
+    if (at.empty()) { fprintf(stderr, "no games in %s\n", path.c_str()); exit(1); }
+    std::vector<std::vector<int>> wanted(at.size());
+    u64 seed = 1;
+    for (int l = 0; l < count; l++) wanted[mix64(seed++) % at.size()].push_back(l);
+    out.assign(count, LaneGame(starts[0], 0));
+    LaneGame s(starts[0], 0);
+    for (size_t i = 0; i < at.size(); i++) {
+        if (!at[i].second) s = LaneGame(starts[at[i].first % starts.size()], 0);
+        s.game.prepare(300);
+        for (int l : wanted[i]) out[l] = s;
+        s.keys.push_back(packed(s.game.pos).key);
+        s.game.play(traces[at[i].first][at[i].second]);
+    }
+    return out;
+}
+
+static int play_games(Device& dev, const std::string& starts_path, const std::string& dump, int limit, double seconds, u32 nodes,
+                      const std::string& resume = "") {
     auto starts = read_starts(starts_path.c_str());
     if (starts.empty()) { fprintf(stderr, "--ref or --starts is needed\n"); return 1; }
     std::vector<LaneGame> games;
@@ -77,7 +109,8 @@ static int play_games(Device& dev, const std::string& starts_path, const std::st
         }
     };
     if (limit) dev.count = std::min(dev.count, limit);
-    for (int l = 0; l < dev.count; l++, next++) games.emplace_back(starts[next % starts.size()], next);
+    if (!resume.empty()) games = resumed(resume, starts, dev.count);
+    else for (int l = 0; l < dev.count; l++, next++) games.emplace_back(starts[next % starts.size()], next);
     playing = dev.count;
     for (int l = 0; l < dev.count; l++) submit(l);
     std::vector<Done> done;
@@ -99,8 +132,8 @@ static int play_games(Device& dev, const std::string& starts_path, const std::st
         }
         host += seconds_since(t);
     }
+    total += dev.open_nodes();  // waits for all that is queued
     double took = seconds_since(begin);
-    total += dev.open_nodes();
     printf("RESULT lanes=%d nodes=%u seconds=%.1f plies=%llu mnps=%.3f plies_s=%.1f games_done=%zu evals_node=%.2f fill=%.2f host=%.0f%% "
            "overflows=%llu frames=%d arena=%d\n", dev.count, nodes, took, plies, total / took / 1e6, total / took / nodes, finished,
            (double)dev.served / std::max(total, 1ull), (double)dev.served / dev.launched / dev.count, 100 * host / took, over, max_fp, max_arena);
