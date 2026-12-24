@@ -867,7 +867,11 @@ With 30,000 games, two runs each in turn: 14.09 to 14.58 M nodes/s at 1,000 node
 
 `--threads N` spreads the work on the games over threads; after the fix it adds under 1% here. The games do not depend on N
 (150 games and 90 training games, with 1 and 3 threads and with the program before). The host now asks for the end of a chunk
-every 0.1 ms: under WSL the driver's own wait kept a whole core busy. `cuda/pack/` holds the comparison for a faster card.
+every 0.1 ms: under WSL the driver's own wait kept a whole core busy.
+
+On a rented RTX 5090 (`cuda/pack/run-host.sh`, 110,000 games, two rounds; run by the coordinating session, whose figures these
+are), M nodes/s: b465702 58.6 at 1,000 nodes and 66.1 at 5,000; 5fd0f66 63.7 and 82.2; b35dbad **111.0 and 95.6**, the same with
+1 to 8 host threads.
 
 ### What is left
 
