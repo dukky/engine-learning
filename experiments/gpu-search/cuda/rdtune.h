@@ -1,0 +1,218 @@
+// SPSA on the card, and matches between two sets of constants. Each game's two players read their own set (Params).
+//   --tune log=FILE,iterations=N,pairs=P[,skip=OPENING][,seed=S][,start.NAME=VALUE...]     a tune
+//   --tune log=FILE,fixed=SETS,pairs=P[,skip=OPENING]    a match: SETS has two lines of TUNED numbers, A's and B's
+//   either with dump=FILE,dumped=N: the first N games in full, for port/tunereplay.cpp
+//
+// The method is OpenBench's, so that both tunes can be compared value by value. Iteration k (from 1) of N: every constant is
+// moved by +c_k or -c_k, signs at random; the plus and the minus player meet in P opening pairs; then
+//     value += sign * r_end * c_end * ((A + N) / (A + k))^0.602 / (N / k)^0.101 * (plus wins - plus losses),
+// c_k = c_end * (N / k)^0.101, A = 0.1 N. Whole numbers are drawn at random from the two around the value, with the right mean.
+// Here thousands of games run at once, so an iteration is dealt out with the values known then, while about as many
+// iterations as fit on the lanes are still being played: its result is applied late, but once and in full size.
+#pragma once
+#include "../port/tune_sets.h"
+#include <random>
+
+struct TuneSeat { Game game; std::vector<u64> keys; int iter, index, moves[2]; };
+struct TuneIter { int left = 0, net = 0, slot[2] = {-1, -1}, k = 0; signed char sign[TUNED]; int values[2][TUNED]; std::vector<double> score; };
+
+static int play_tune(Device& dev, const std::vector<std::string>& words, const std::string& starts_path, u32 nodes, const std::string& stop_file) {
+    std::string log_path, fixed_path, dump_path;
+    int iterations = 0, pairs = 8, skip = 0, dumped = 0;
+    u64 seed = 1;
+    double value[TUNED];
+    for (int i = 0; i < TUNED; i++) value[i] = TUNE[i].start;
+    for (const std::string& w : words) {
+        const size_t e = w.find('=');
+        const std::string k = w.substr(0, e), v = e == std::string::npos ? "" : w.substr(e + 1);
+        if (k == "log") log_path = v; else if (k == "fixed") fixed_path = v; else if (k == "dump") dump_path = v;
+        else if (k == "iterations") iterations = std::stoi(v); else if (k == "pairs") pairs = std::stoi(v);
+        else if (k == "skip") skip = std::stoi(v); else if (k == "seed") seed = std::stoull(v); else if (k == "dumped") dumped = std::stoi(v);
+        else {
+            bool known = false;
+            for (int i = 0; i < TUNED; i++) if (k == std::string("start.") + TUNE[i].name) { value[i] = std::stod(v); known = true; }
+            if (!known) { fprintf(stderr, "unknown word: %s\n", w.c_str()); return 2; }
+        }
+    }
+    const bool fixed = !fixed_path.empty();
+    int sets[2][TUNED];
+    if (fixed) {
+        std::ifstream in(fixed_path);
+        for (auto& s : sets) for (int& x : s) if (!(in >> x)) { fprintf(stderr, "%s: two lines of %d numbers are needed\n", fixed_path.c_str(), TUNED); return 2; }
+        iterations = pairs;  // one pair an iteration, with the same two sets
+        pairs = 1;
+    }
+    auto starts = read_starts(starts_path.c_str());
+    if (log_path.empty() || iterations < 1 || (int)starts.size() < skip + iterations * pairs) { fprintf(stderr, "log, iterations and enough openings are needed\n"); return 2; }
+    // A tune goes on from its log: lines "I number k net values...". What was being played is played again.
+    int applied = 0;
+    if (!fixed) {
+        std::ifstream in(log_path);
+        for (std::string line; std::getline(in, line);) {
+            std::istringstream w(line);
+            std::string tag;
+            int number, k, net;
+            if (!(w >> tag >> number >> k >> net) || tag != "I") continue;
+            double v[TUNED];
+            bool whole = true;
+            for (double& x : v) whole &= (bool)(w >> x);
+            if (whole) { std::copy(v, v + TUNED, value); applied++; }
+        }
+        if (applied) fprintf(stderr, "going on after %d iterations\n", applied);
+    }
+    FILE* log = fopen(log_path.c_str(), "a");
+    FILE* dump = dump_path.empty() ? nullptr : fopen(dump_path.c_str(), "wb");
+    if (!log) { fprintf(stderr, "cannot write %s\n", log_path.c_str()); return 1; }
+    const double N = iterations, A = 0.1 * N;
+    fprintf(log, "# start %d of %d iterations, %d pairs each, %u nodes a move, %d games at once, openings from %d, seed %llu\n#", applied, iterations, pairs, nodes, dev.count, skip, (unsigned long long)seed);
+    for (int i = 0; i < TUNED; i++) fprintf(log, " %s=%g", TUNE[i].name, value[i]);
+    fprintf(log, "\n");
+    // places for sets on the card
+    const int in_play = dev.count / (2 * pairs) + 2, slots = fixed ? 2 : 2 * (in_play + 64);
+    if (slots > 32000) { fprintf(stderr, "too many sets\n"); return 2; }
+    Params* card = (Params*)gpu_alloc((size_t)slots * sizeof(Params));
+    Params* mine = (Params*)Device::pinned((size_t)slots * sizeof(Params));
+    std::vector<int> free_slots;
+    for (int i = slots; i--;) free_slots.push_back(i);
+    dev.g.par = card;
+    auto put = [&](int slot, const int* v) {  // in the kernels' own order: searches started from now on read it
+        set_params(mine[slot], v);
+        cudaMemcpyAsync(card + slot, mine + slot, sizeof(Params), cudaMemcpyHostToDevice);
+    };
+    std::vector<TuneIter> iters(iterations);
+    std::vector<TuneSeat> seats;
+    std::vector<Job> jobs;
+    int at = applied, next = 0, playing = 0, done_games = 0, written = 0;
+    unsigned long long total = 0, plies = 0, over = 0, depth = 0;
+    double all_scores = 0;
+    const auto begin = RawClock::now();
+    auto draw = [&](double x, std::mt19937_64& rng) { return (int)std::floor(x + std::uniform_real_distribution<double>(0, 1)(rng)); };
+    auto open = [&]() {  // the values of iteration `at`
+        TuneIter& it = iters[at];
+        if (it.slot[0] >= 0) return true;
+        if (!fixed && free_slots.size() < 2) return false;
+        it.k = at + 1; it.left = 2 * pairs; it.score.assign(2 * pairs, -1);
+        std::mt19937_64 rng(mix64(seed * 0x9E3779B97F4A7C15ull + (u64)it.k));
+        const double c = std::pow(N / it.k, 0.101);
+        for (int i = 0; i < TUNED; i++) {
+            it.sign[i] = rng() >> 40 & 1 ? 1 : -1;
+            for (int p = 0; p < 2; p++)
+                it.values[p][i] = fixed ? sets[p][i] : std::min(std::max(draw(value[i] + (p ? -1 : 1) * it.sign[i] * c * TUNE[i].c_end, rng), TUNE[i].low), TUNE[i].high);
+        }
+        for (int p = 0; p < 2; p++) {
+            if (fixed) { it.slot[p] = p; if (!at) put(p, it.values[p]); }
+            else { it.slot[p] = free_slots.back(); free_slots.pop_back(); put(it.slot[p], it.values[p]); }
+        }
+        return true;
+    };
+    auto deal = [&](int lane) {
+        while (at < iterations && next >= 2 * pairs) { at++; next = 0; }
+        if (at >= iterations || !open()) return false;
+        TuneSeat s{Game(starts[skip + at * pairs + next / 2]), {}, at, next, {0, 0}};
+        s.game.adjudicate = true;
+        next++;
+        if (lane < (int)seats.size()) seats[lane] = std::move(s); else seats.push_back(std::move(s));
+        return true;
+    };
+    auto drawn = [](const Game& g) {  // both sides have seen nothing for eight moves, from move 40 on
+        const auto& t = g.trace;
+        if (t.size() < 80) return false;
+        for (size_t j = 1; j <= 16; j++) if (std::abs(t[t.size() - j].score) > 20) return false;
+        return true;
+    };
+    auto over_now = [&](TuneSeat& s, Outcome o) {
+        TuneIter& it = iters[s.iter];
+        const double plus = o == WhiteWin ? !(s.index & 1) : o == BlackWin ? s.index & 1 : 0.5;  // even games: plus is White
+        it.score[s.index] = plus;
+        it.net += plus == 1 ? 1 : plus == 0 ? -1 : 0;
+        all_scores += plus;
+        done_games++;
+        if (dump && written < dumped) {
+            const u32 head[4] = {(u32)(skip + s.iter * pairs + s.index / 2), (u32)s.index & 1, (u32)s.game.trace.size(), nodes};
+            fwrite(&s.game.start, sizeof(Pos), 1, dump); fwrite(head, sizeof head, 1, dump); fwrite(it.values, sizeof it.values, 1, dump);
+            fwrite(s.game.trace.data(), sizeof(SearchResult), s.game.trace.size(), dump);
+            fflush(dump);
+            written++;
+        }
+        if (--it.left) return;
+        if (!fixed) {
+            for (int i = 0; i < TUNED; i++) {
+                const double step = TUNE[i].r_end * TUNE[i].c_end * std::pow((A + N) / (A + it.k), 0.602) / std::pow(N / it.k, 0.101);
+                value[i] = std::min(std::max(value[i] + it.sign[i] * step * it.net, (double)TUNE[i].low), (double)TUNE[i].high);
+            }
+            for (int p = 0; p < 2; p++) free_slots.push_back(it.slot[p]);
+        }
+        fprintf(log, "I %d %d %d", ++applied, it.k, it.net);
+        if (!fixed) for (double x : value) fprintf(log, " %.6f", x);
+        fprintf(log, " P");
+        for (int i = 0; i < pairs; i++) fprintf(log, " %d", (int)(2 * (it.score[2 * i] + it.score[2 * i + 1])));
+        fprintf(log, "\n"); fflush(log);
+    };
+    auto submit = [&](int lane) {
+        TuneSeat& s = seats[lane];
+        s.game.prepare(300);
+        if (s.game.outcome == Playing && drawn(s.game)) s.game.outcome = DeadMaterial;
+        if (s.game.outcome != Playing) {
+            if (s.game.outcome == Illegal) { fprintf(stderr, "an illegal move\n"); exit(1); }
+            over_now(s, s.game.outcome);
+            return false;
+        }
+        const int player = s.game.pos.stm ^ (s.index & 1);
+        Job j;
+        j.root = packed(s.game.pos);
+        const int have = (int)s.keys.size(), n = std::min(have, RG_GAME);
+        for (int i = 0; i < n; i++) j.keys[i] = s.keys[have - n + i];
+        j.nkeys = n; j.lane = lane; j.count = ++s.moves[player]; j.spent = 0;
+        j.who = player | iters[s.iter].slot[player] << 16;
+        jobs.push_back(j);
+        return true;
+    };
+    std::vector<int> idle;
+    for (int l = dev.count; l--;) idle.push_back(l);
+    const int full = dev.count, passes = dev.budget;
+    std::vector<Done> done;
+    double told = 0;
+    bool stopped = false;
+    for (;;) {
+        while (!idle.empty()) {
+            const int lane = idle.back();
+            if (lane > (int)seats.size() || !deal(lane)) break;
+            idle.pop_back();
+            submit(lane);
+            playing++;
+        }
+        if (!playing) break;
+        dev.budget = playing * 3 < full ? std::max(passes, 4) : passes;
+        dev.run(jobs, done);
+        jobs.clear();
+        for (const Done& d : done) {
+            TuneSeat& s = seats[d.lane];
+            s.keys.push_back(packed(s.game.pos).key);
+            s.game.play({unpacked(s.game.pos, d.r.move), d.r.score, d.r.nodes, d.r.depth});
+            over += d.overflow == 1 || d.overflow == 2;
+            total += d.r.nodes; depth += d.r.depth; plies++;
+            if (submit(d.lane)) continue;
+            playing--;
+            idle.push_back(d.lane);
+        }
+        const double now = seconds_since(begin);
+        if (now - told > 60) {
+            told = now;
+            fprintf(stderr, "%.0fs: %.3f M nodes/s, %d games running, %d done, iterations %d dealt, %d applied, mean depth %.2f, %.0f plies a game, overflows %llu\n", now, total / now / 1e6, playing, done_games,
+                    at + (next > 0), applied, (double)depth / std::max(plies, 1ull), done_games ? (double)plies / (done_games + playing * 0.5) : 0.0, over);
+            if (!stop_file.empty()) if (FILE* f = fopen(stop_file.c_str(), "r")) { fclose(f); stopped = true; break; }
+        }
+    }
+    const double took = seconds_since(begin);
+    if (dump) fclose(dump);
+    printf("%s: %d games in %.0fs, %.3f M nodes/s, mean depth %.2f, %llu overflows\n", stopped ? "STOPPED" : fixed ? "MATCH OVER" : "TUNE OVER", done_games, took, total / took / 1e6, (double)depth / std::max(plies, 1ull), over);
+    if (fixed) {
+        std::vector<double> score;
+        for (TuneIter& it : iters) if (it.score.size() == 2) { score.push_back(it.score[0]); score.push_back(it.score[1]); }
+        printf("MATCH %s\n", elo_line(score, (int)score.size() / 2).c_str());
+    } else {
+        for (int i = 0; i < TUNED; i++) printf("%-24s %6d -> %.3f\n", TUNE[i].name, TUNE[i].start, value[i]);
+    }
+    fclose(log);
+    return 0;
+}

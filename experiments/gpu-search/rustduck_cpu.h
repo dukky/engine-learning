@@ -56,6 +56,7 @@ public:
     void (*full_reset)(void*, const char*);
     void (*full_play)(void*, u16);
     SearchResult (*full_go)(void*, u32, int);
+    void (*full_option)(void*, const char*, int) = nullptr;  // missing in older libraries
 
     explicit RustduckApi(const char* path) : handle(dlopen(path, RTLD_NOW | RTLD_LOCAL)) {
         if (!handle) throw std::runtime_error(std::string("Rustduck bridge: ") + dlerror());
@@ -74,6 +75,7 @@ public:
             full_reset = symbol<decltype(full_reset)>("rd_full_reset");
             full_play = symbol<decltype(full_play)>("rd_full_play");
             full_go = symbol<decltype(full_go)>("rd_full_go");
+            full_option = reinterpret_cast<decltype(full_option)>(dlsym(handle, "rd_full_option"));
         } catch (...) {
             dlclose(handle);
             throw;
@@ -116,5 +118,6 @@ public:
     void reset(const Pos& p) { api.full_reset(ctx, fen_of(p).c_str()); }
     void reset(const std::string& fen) { api.full_reset(ctx, fen.c_str()); }
     void play(u16 move) { api.full_play(ctx, move); }
+    void option(const char* name, int value) { api.full_option(ctx, name, value); }
     SearchResult go(u32 nodes, int depth) { return api.full_go(ctx, nodes, depth); }
 };

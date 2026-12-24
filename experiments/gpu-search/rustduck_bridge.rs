@@ -247,3 +247,11 @@ pub unsafe extern "C" fn rd_full_go(ctx: *mut Full, nodes: u32, depth: i32) -> R
         depth,
     }
 }
+
+// An option as `setoption` sets it; the constants of a tune need the engine built with its `tune` feature, and count for
+// every engine of the process from then on (each engine's reduction table: until the next such call on that engine).
+#[no_mangle]
+pub unsafe extern "C" fn rd_full_option(ctx: *mut Full, name: *const c_char, value: i32) {
+    let name = CStr::from_ptr(name).to_str().expect("option name");
+    uci::handle_setoption(&format!("setoption name {name} value {value}"), &mut (*ctx).engine);
+}

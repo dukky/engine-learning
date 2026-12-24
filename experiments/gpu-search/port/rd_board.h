@@ -376,24 +376,24 @@ RG_BIG int see(const BPos& p, u32 m) {
     Swap s;
     swap_start(p, m, s);
     swap_attackers(p, s);
-    int gain[32], depth = 0, side = p.stm ^ 1;
-    gain[0] = s.first;
+    // What the side that just captured is sure of, kept as a window: no more than `best`, no less than `sure`, both from
+    // its view, which flips with every capture. Either side may stop; the size is exact, not only the sign.
+    int gain = s.first, best = gain, sure = -2147483647, side = p.stm ^ 1;
+    bool flipped = false;
     for (;;) {
-        depth++;
-        if (depth >= 32) { depth--; break; }
         s.attackers &= s.occ;
-        u64 mine = s.attackers & (side ? p.blk : ~p.blk);
-        if (!mine) { depth--; break; }
-        gain[depth] = s.value - gain[depth - 1];
-        if ((gain[depth] > -gain[depth - 1] ? gain[depth] : -gain[depth - 1]) < 0) break;
+        const u64 mine = s.attackers & (side ? p.blk : ~p.blk);
+        if (!mine) break;
+        gain = s.value - gain;
+        if (gain <= -best) break;  // wins no more than an earlier choice already gives
+        const int was = best;
+        best = gain < -sure ? gain : -sure;
+        sure = -was;
+        flipped = !flipped;
         swap_next(p, s, mine);
         side ^= 1;
     }
-    for (; depth > 0; depth--) {
-        int a = -gain[depth - 1], b = gain[depth];
-        gain[depth - 1] = -(a > b ? a : b);
-    }
-    return gain[0];
+    return flipped ? -best : best;
 }
 RG_BIG bool see_ge(const BPos& p, u32 m, int thr) {
     if (mkind(m) == 6) return 0 >= thr;
@@ -409,9 +409,7 @@ RG_BIG bool see_ge(const BPos& p, u32 m, int thr) {
         s.attackers &= s.occ;
         u64 mine = s.attackers & (side ? p.blk : ~p.blk);
         if (!mine) return !ge;
-        int previous = gain;
-        gain = s.value - previous;
-        if ((gain > -previous ? gain : -previous) < 0) return ge ? gain >= bound : gain <= bound;
+        gain = s.value - gain;
         if (ge) { if (gain < bound) return false; }
         else if (gain <= bound) return true;
         ge = !ge;

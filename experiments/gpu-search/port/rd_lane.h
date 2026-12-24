@@ -22,6 +22,11 @@ constexpr int HISTORY_MAX = 16384, CORR_BOUND = MATE - 2 * MAXP - 1;
 #ifndef RG_TACTICS
 #define RG_TACTICS 640   // captures of all open nodes
 #endif
+// Games a warp: 32 / RG_GAP, on every RG_GAP-th thread. The others only help with the lists. For few games with much memory each,
+// which otherwise fill too few warps to keep the card busy.
+#ifndef RG_GAP
+#define RG_GAP 1
+#endif
 #ifndef RG_SLOTS
 #define RG_SLOTS 8       // accumulators kept a lane (power of two): the last plies of the line
 #endif
@@ -30,6 +35,23 @@ constexpr int HISTORY_MAX = 16384, CORR_BOUND = MATE - 2 * MAXP - 1;
 #ifndef RG_OPT
 #define RG_OPT 15  // TIMING: each bit a change of 24 December
 #endif
+// The search's constants that the tune moves, with the engine's defaults (main b8b47ba6, and the two full-board terms of
+// 1a657d23, which are off). Built with -DRG_TUNE each game reads its own set; else the compiler knows them.
+enum { TP_ASP, TP_CUT, TP_PRIO, TP_NMP, TP_RFP2, TP_RFP3, TP_FUT, TP_SEEQ, TP_SEM, TP_TTPV, TP_FULL, TP_FULLPCT, TP_CHILD, TP_EXTRA, TP_DIV, TP_BASE, TP_COUNT };
+struct Params {
+    int v[TP_COUNT];
+    short lmr[4096];  // [depth][move], 1/1024 ply: from TP_DIV and TP_BASE (lmr_fill)
+};
+constexpr int TP_DEFAULT[TP_COUNT] = {21, 2240, 1040, 4608, 90, 249, 75, 17, 28, 1024, 0, 0, 1056, 1143, 1940, -260};
+#ifdef RG_TUNE
+#ifdef __CUDA_ARCH__
+#define PAR(k) __ldg(par->v + (k))
+#else
+#define PAR(k) par->v[k]
+#endif
+#else
+#define PAR(k) TP_DEFAULT[k]
+#endif
 struct CfgBase {
     u32 node_limit;
     int max_depth;
@@ -37,7 +59,7 @@ struct CfgBase {
     u32 o_hist, o_counter, o_cont, o_cap, o_corr, o_ccorr, o_eval, words;
     u32 eval_mask;  // sets of two entries in the evaluation cache - 1
     CycleTable cycles;
-    const u8* lmr;  // [64][64]
+    const Params* par;  // one set, or with RG_TUNE one a game's player
 };
 struct Cfg : CfgBase {
     int eval_bits;  // evaluation cache, 8 bytes an entry; changes no result (at least 1)
@@ -124,7 +146,10 @@ struct alignas(16) Frame {
 struct alignas(16) CorrAt { u16 slot[4]; int eval; short cont, pad; };  // correction entries, corrected evaluation
 struct alignas(16) Threats { u64 pawn, minor, rook, pad; };             // squares attacked by pieces up to this kind
 // The best a quiet move can promise by the futility rule.
-INL int futility_of(const Frame& f) { return f.check ? 2147483647 : f.se + 78 * f.depth / 2; }
+// How full the board is: pieces of both sides, minor 3, rook 5, queen 9, against 40, held to 22 either way.
+INL int fullness(const BPos& p) { const int c = 3 * POPC(knights(p) | bishops(p)) + 5 * POPC(rooks(p)) + 9 * POPC(queens(p)) - 40; return c < -22 ? -22 : c > 22 ? 22 : c; }
+INL int by_fullness(int margin, int pct, const BPos& p) { return pct ? margin + margin * pct * fullness(p) / (100 * 22) : margin; }
+INL int futility_of(const Frame& f, const BPos& p, const Params* par) { return f.check ? 2147483647 : f.se + by_fullness(PAR(TP_FUT) * f.depth / 2, PAR(TP_FULLPCT), p); }
 
 struct alignas(16) Quad { u32 a, b, c, d; };
 struct Result { u32 move; int score; u32 nodes; int depth; };
@@ -306,12 +331,12 @@ INL void corr_update(const G& g, short* w, const CorrAt& c, const BPos& p, int d
     if (best_move && (promo_kind(best_move) >= 0 || is_capture(p, best_move))) return;
     if (bound == LOWER && best <= c.eval) return;
     if (bound == UPPER && best >= c.eval) return;
-    int bonus = iclamp((best - c.eval) * depth / 5, -(1107 / 4), 1107 / 4);
+    int bonus = iclamp((best - c.eval) * depth / 5, -(1105 / 4), 1105 / 4);
     if (RG_OPT & 2) {  // five different tables: read all, then write all
         const u32 at[5] = {corr_at(g, p.stm, 0, c.slot[0]), corr_at(g, p.stm, 1, c.slot[1]), corr_at(g, p.stm, 2, c.slot[2]),
                            corr_at(g, p.stm, 3, c.slot[3]), g.o_ccorr + (u32)(p.stm * 768 + imax(c.cont, 0))};
         const int v0 = w[at[0]], v1 = w[at[1]], v2 = w[at[2]], v3 = w[at[3]], v4 = w[at[4]];
-#define RG_MOVED(v) (short)iclamp((v) + bonus - (v) * iabs(bonus) / 1107, -1107, 1107)
+#define RG_MOVED(v) (short)iclamp((v) + bonus - (v) * iabs(bonus) / 1105, -1105, 1105)
         w[at[0]] = RG_MOVED(v0); w[at[1]] = RG_MOVED(v1); w[at[2]] = RG_MOVED(v2); w[at[3]] = RG_MOVED(v3);
         if (c.cont >= 0) w[at[4]] = RG_MOVED(v4);
 #undef RG_MOVED
@@ -321,7 +346,7 @@ INL void corr_update(const G& g, short* w, const CorrAt& c, const BPos& p, int d
         if (k == 4 && c.cont < 0) break;
         u32 at = k == 4 ? g.o_ccorr + p.stm * 768 + c.cont : corr_at(g, p.stm, k, c.slot[k]);
         int v = w[at];
-        w[at] = (short)iclamp(v + bonus - v * iabs(bonus) / 1107, -1107, 1107);
+        w[at] = (short)iclamp(v + bonus - v * iabs(bonus) / 1105, -1105, 1105);
     }
 }
 INL int scale_eval(int raw, int hm) { return raw * (180 - imin(hm, 100)) / 180; }
@@ -545,7 +570,8 @@ INL void lane_start(Lane* L, const BPos& root, const u64* keys, int nkeys, int c
 
 // A search and its known result, in the files that carry the CPU's answers to the card.
 struct RefHead { u32 nodes; int depth, tt, cont, corr, counter, capture, threat, singular, probcut, n, pad; };
-struct Ref { BPos root; Result want; };
+struct TuneRefHead { char magic[8]; u32 nodes; int depth, sets, n; };  // then the sets (TP_COUNT ints each), then Refs
+struct Ref { BPos root; Result want; int set, pad[3]; };
 
 // Runs a search on, for at most `budget` passes over the steps. Returns 1 when it is finished (L->res), 0 or 2 otherwise;
 // 2, and L->rq is 1, when the evaluation of L->P[L->rq_ply] is wanted (into the lane's evaluation cache).
@@ -674,10 +700,10 @@ struct Mate {  // this thread's place in it
 #endif
 #ifdef RG_MATCH
 #define RG_SIDE_BIT(w) ((w).side << 18)
-#define RG_TABLES_OF(w, own, o) ((w).tables + (size_t)(own) * (w).words + ((o).rest >> 18 & 1) * (w).half)
+#define RG_TABLES_OF(w, own, o) ((w).tables + (size_t)((own) / RG_GAP) * (w).words + ((o).rest >> 18 & 1) * (w).half)
 #else
 #define RG_SIDE_BIT(w) 0
-#define RG_TABLES_OF(w, own, o) ((w).tables + (size_t)(own) * (w).words)
+#define RG_TABLES_OF(w, own, o) ((w).tables + (size_t)((own) / RG_GAP) * (w).words)
 #endif
 __device__ inline int team_open(const Mate& w, int mine) {  // lays the owners' items end to end; how many there are
     int end = mine;
@@ -706,11 +732,19 @@ INL
 #endif
 int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
 #ifdef RG_HOT
-             int allow, Hot hot, const Mate& mate, bool idle
+             int allow, Hot hot, const Mate& mate, bool idle, const Params* par
 #else
              int allow = ALLOW_ALL
 #endif
              ) {
+#ifndef RG_HOT
+    const Params* par = g.par;
+#endif
+#ifdef __CUDA_ARCH__
+#define RG_LMR(i) __ldg(par->lmr + (i))
+#else
+#define RG_LMR(i) par->lmr[i]
+#endif
 #ifdef RG_HOT
     int fp, phase, ret;
     u32 nodes;
@@ -842,8 +876,9 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 break;
             }
             if (!ex && zw && depth <= 7 && iabs(beta) < MATE - 1000) {
-                int margin = depth == 1 ? 43 : depth == 2 ? 82 : 257 + (depth - 3) * 91;
+                int margin = depth == 1 ? 43 : depth == 2 ? PAR(TP_RFP2) : PAR(TP_RFP3) + (depth - 3) * 91;
                 if (f.improving) margin -= margin / 4;
+                margin = by_fullness(margin, PAR(TP_FULLPCT), cur);
                 if (se - margin >= beta) { ret = se; phase = PH_RETURN; break; }
             }
             if (!f.tt_move && depth >= 4) f.depth = (short)--depth;
@@ -855,7 +890,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 L->K[L->ngame + ply + 1] = d.key; L->KT[L->ngame + ply + 1] = (u16)(d.key >> 48);
                 f.null_save = (short)L->null_idx;
                 L->null_idx = L->ngame + ply + 1;
-                call_neg(L, fp, f, R_NULL, depth - 1 - (4 + depth / 4), -beta, -beta + 1, ply + 1, 0, false, 0, !f.cut);
+                call_neg(L, fp, f, R_NULL, depth - 1 - (PAR(TP_NMP) + depth * 259) / 1024, -beta, -beta + 1, ply + 1, 0, false, 0, !f.cut);
                 cur = d;
                 phase = PH_ENTER;
                 break;
@@ -986,7 +1021,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 f.k0 = L->kill[ply][0]; f.k1 = L->kill[ply][1];
                 f.best = -INF;
                 f.best_move = 0;
-                f.futile = !f.check && f.beta - f.alpha <= 1 && f.depth <= 8 && futility_of(f) <= f.alpha;
+                f.futile = !f.check && f.beta - f.alpha <= 1 && f.depth <= 8 && futility_of(f, cur, par) <= f.alpha;
             }
             phase = PH_NEXT;
         } while (0);
@@ -1003,7 +1038,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 int a = 0, b = t.first[own];  // the last set that starts at or before k
                 while (b - a > 1) { const int mid = (a + b) >> 1; if (g0[mid].before <= k) a = mid; else b = mid; }
                 const u32 code = g0[a].code;
-                (mate.lanes + own)->Q[t.other[own] + k] = (code & 0x7fffffff) + nth_bit(g0[a].to, k - g0[a].before) * (code >> 31 ? 65 : 64);
+                (mate.lanes + own / RG_GAP)->Q[t.other[own] + k] = (code & 0x7fffffff) + nth_bit(g0[a].to, k - g0[a].before) * (code >> 31 ? 65 : 64);
             }
             __syncwarp();
         }
@@ -1101,7 +1136,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 }
                 break;
             case R_SE: {
-                int s_tt = from_tt(e_score(f.tt), ply), sb = s_tt - 32 * depth / 16;
+                int s_tt = from_tt(e_score(f.tt), ply), sb = s_tt - PAR(TP_SEM) * depth / 16;
                 phase = PH_MOVE;
                 if (ret < sb) f.ext = 1;
                 else if (sb >= beta && beta - alpha <= 1) { ret = sb; phase = PH_RETURN; }
@@ -1182,7 +1217,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 phase = PH_NEXT;
                 break;
             }
-            int bonus = imin(160 * depth, 1132);
+            int bonus = imin(154 * depth, 1132);
             if (g.capture) {
                 if (!quiet && is_capture(cur, mv)) gravity(w[cap_at(g, cur, mv)], bonus);
                 for (int i = 0; i < f.ntc; i++) gravity(w[cap_at(g, cur, tried[f.n - 1 - i])], -bonus);
@@ -1222,8 +1257,8 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             int s = f.best, bound = s <= f.alpha0 ? UPPER : s >= f.beta ? LOWER : EXACT;
             tt_store(g, tt, L->age, cur.key, f.depth, to_tt(s, 0), false, 0, bound, bound == UPPER ? 0 : f.best_move, true);
             phase = PH_ROOT;
-            if (L->D >= 4 && s <= L->wa) { L->wa = imax(L->wa - 60, -INF); break; }
-            if (L->D >= 4 && s >= L->wb) { L->wb = imin(L->wb + 60, INF); break; }
+            if (L->D >= 4 && s <= L->wa) { L->wa = imax(L->wa - 2 * PAR(TP_ASP), -INF); break; }
+            if (L->D >= 4 && s >= L->wb) { L->wb = imin(L->wb + 2 * PAR(TP_ASP), INF); break; }
             L->best_score = s;
             if (f.best_move) {
                 L->best_move = f.best_move;
@@ -1247,7 +1282,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 if (L->D >= g.max_depth) { finished = true; break; }
                 L->D++;
                 L->wa = -INF; L->wb = INF;
-                if (L->D >= 4 && L->best_score > -INF) { L->wa = L->best_score - 30; L->wb = L->best_score + 30; }
+                if (L->D >= 4 && L->best_score > -INF) { L->wa = L->best_score - PAR(TP_ASP); L->wb = L->best_score + PAR(TP_ASP); }
             }
             f.alpha = f.alpha0 = L->wa; f.beta = L->wb; f.depth = (short)L->D;
             f.tt = tt_probe(g, tt, cur.key);
@@ -1300,7 +1335,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 if (!special) {
                     f.pending = 0;
                     phase = PH_NEXT;
-                    if (f.best <= -(MATE - 1000) || f.idx < lmp_limit(f.depth)) f.best = imax(f.best, futility_of(f));
+                    if (f.best <= -(MATE - 1000) || f.idx < lmp_limit(f.depth)) f.best = imax(f.best, futility_of(f, cur, par));
                     break;
                 }
             }
@@ -1334,7 +1369,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                     const auto& its = RG_CFG_OF(o);
                     BPos p;
                     p.q0 = o.q0; p.q1 = o.q1; p.q2 = o.q2; p.blk = o.blk;
-                    const u32 m = (mate.lanes + own)->Q[o.base + i - t.begin[own]];
+                    const u32 m = (mate.lanes + own / RG_GAP)->Q[o.base + i - t.begin[own]];
                     const short* tab = RG_TABLES_OF(mate, own, o);
                     const int us = o.rest >> 16 & 1, from = mfrom(m), to = mto(m), kind = kind_at(p, from), special = mkind(m);
                     const int h = tab[hist_at(its, us, o.d, m)], ch = !its.cont_bits || o.row < 0 ? 0 : tab[cont_at(its, o.row, kind, to)];
@@ -1355,7 +1390,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                     owned = (hi == 32 ? RG_ALL : (1u << hi) - 1) & ~((1u << lo) - 1);
                     const u32 before = owned & ((1u << mate.lane) - 1);
                     at = good ? t.o[own].base + t.first[own] + __popc(before & goods) : t.o[own].second + t.other[own] + __popc(before & ~goods);
-                    (mate.lanes + own)->Q[at] = out;
+                    (mate.lanes + own / RG_GAP)->Q[at] = out;
                 }
                 __syncwarp();
                 if (on && !(owned >> mate.lane >> 1)) { t.first[own] += __popc(owned & goods); t.other[own] += __popc(owned & ~goods); }
@@ -1444,7 +1479,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 e_depth(e) >= f.depth - 3) {
                 int s = from_tt(e_score(e), ply);
                 if (iabs(s) < MATE - MAXP) {
-                    int sb = s - 32 * f.depth / 16;
+                    int sb = s - PAR(TP_SEM) * f.depth / 16;
                     call_neg(L, fp, f, R_SE, (f.depth - 1) / 2 - f.check, sb - 1, sb, ply, f.prev, false, f.check, f.cut);
                     phase = PH_ENTER;
                 }
@@ -1463,10 +1498,10 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             phase = PH_NEXT;  // when the move is left out
             if (quiet && !exempt && prunable) {
                 if (depth <= 3 && f.best > -(MATE - 1000) && idx >= lmp_limit(depth)) { f.nq = 0; break; }
-                if (depth <= 8 && idx > 0 && !f.passed && futility_of(f) <= f.alpha) { phase = PH_FUTILE; break; }
+                if (depth <= 8 && idx > 0 && !f.passed && futility_of(f, cur, par) <= f.alpha) { phase = PH_FUTILE; break; }
                 if (idx > 0 && depth <= 8 && f.best > -(MATE - 1000)) {
                     bool safe = !(f.thr_all & (BIT(mfrom(mv)) | BIT(mto(mv))));
-                    if (!safe) { f.test = 1; f.thr = -(19 * depth * depth); }
+                    if (!safe) { f.test = 1; f.thr = -(PAR(TP_SEEQ) * depth * depth); }
                 }
             }
             if (stage == SG_BAD && prunable && depth <= 6 && idx > 0 && f.best > -(MATE - 1000)) {
@@ -1483,7 +1518,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             phase = PH_NEXT;
                 CheckInfo ci = check_info(cur);
                 if (!gives_check(cur, ci, mv)) {
-                    f.best = imax(f.best, futility_of(f));
+                    f.best = imax(f.best, futility_of(f, cur, par));
                     if (f.futile) {  // of the quiets left, only refutations and checks can still matter
                         f.futile = 0;
                         for (int list = 0; list < 2; list++) {
@@ -1560,8 +1595,9 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             const bool gives = f.gives, pv = f.beta - f.alpha0 > 1;
             int red = 0;
             if (f.quiet && !f.check && depth >= 3 && idx >= 3) {
-                int r = g.lmr[imin(depth, 63) * 64 + imin(idx, 63)] * 1024;
-                if (depth >= 5 && idx >= 7) r += 1143;
+                int r = RG_LMR(imin(depth, 63) * 64 + imin(idx, 63));
+                if (PAR(TP_FULL)) r += PAR(TP_FULL) * fullness(cur) / 22;
+                if (depth >= 5 && idx >= 7) r += PAR(TP_EXTRA);
                 if (gives) r -= 963;
                 bool good = f.exempt;
                 if (!good) {
@@ -1571,11 +1607,11 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                         good = row >= 0 && w[cont_at(g, row, kind_at(cur, mfrom(mv)), mto(mv))] > 0;
                     }
                 }
-                if (good) r -= 1205;
-                if (f.cut) r += 2048;
-                if (f.tt_pv && !pv) r -= 1024;
-                if (!f.improving) r += 295;
-                if (!gives && -eval_find(g, w, L->P[ply + 1].key) > f.alpha - 13) r -= 1056;
+                if (good) r -= PAR(TP_PRIO);
+                if (f.cut) r += PAR(TP_CUT);
+                if (f.tt_pv && !pv) r -= PAR(TP_TTPV);
+                if (!f.improving) r += 304;
+                if (!gives && -eval_find(g, w, L->P[ply + 1].key) > f.alpha - 13) r -= PAR(TP_CHILD);
                 r += 512;
                 r = r >= 0 ? r / 1024 : -((-r + 1023) / 1024);
                 red = iclamp(r, 0, imax(depth - 2, 0));

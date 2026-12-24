@@ -35,6 +35,7 @@
 #ifdef RG_DUEL  // two players with one net but other tables or node limits, each game in one lane
 #define RG_MATCH
 #endif
+#include <sstream>
 #ifdef RG_MATCH
 #include <fstream>
 #include <future>
@@ -79,6 +80,11 @@ constexpr u32 PLAYERS = 1;
 struct Job { BPos root; u64 keys[RG_GAME]; int nkeys, lane, count, who = 0; u32 spent = 0; };  // spent: nodes of the limit used up before the start  // count: searches of this player in the game, with this one
 struct Done { Result r; int lane; u32 overflow; int max_fp, max_arena; };
 
+#ifndef RG_HOT
+#undef RG_GAP
+#define RG_GAP 1
+#endif
+constexpr u32 A_WARP = 32 / RG_GAP;  // games a warp
 // Prepares the tables of the lanes that start a search: a warp a job, 16 bytes a thread at a time.
 __global__ void tables_k(const Job* jobs, int njobs, short* tables, Cfg g, int keep) {
     u32 t = blockIdx.x * blockDim.x + threadIdx.x, j = t / 32;
@@ -103,7 +109,9 @@ __global__ void tables_k(const Job* jobs, int njobs, short* tables, Cfg g, int k
     }
 }
 #ifdef RG_HOT
-__device__ inline Hot hot_of(int4* all, u32 id) { return Hot{all + (size_t)(id / 32) * (HOT * 32) + id % 32}; }
+__host__ __device__ inline u32 thread_of(u32 lane) { return lane / A_WARP * 32 + lane % A_WARP * RG_GAP; }
+__device__ inline Hot hot_of(int4* all, u32 id) {  // id: a thread of the step kernel
+    return Hot{all + (size_t)(id / 32) * (HOT * 32) + id % 32}; }
 #define HOT_ARG , hot_of(hot_all, id)
 #define HOT_PASS , hot
 #define HOT_PARAM , int4* hot_all
@@ -132,12 +140,12 @@ __global__ void start_k(const Job* jobs, int njobs, Lane* lanes HOT_PARAM) {
     L->state = 1;
 #ifdef RG_MATCH
     who[jobs[j].lane] = (u32)jobs[j].who;
-#ifndef RG_DUEL
+#if !defined(RG_DUEL) && !defined(RG_TUNE)
     for (int q = 0; q < 2; q++) for (int s = 0; s < NF_SLOTS; s++) heads[jobs[j].lane].ctx[q][s] = ~0u;  // the other net's accumulators
 #endif
 #endif
 #ifdef RG_HOT
-    hot_store(hot_of(hot_all, jobs[j].lane), L->F[0], L->P[0], L->fp, L->phase, L->ret, L->nodes);
+    hot_store(hot_of(hot_all, thread_of(jobs[j].lane)), L->F[0], L->P[0], L->fp, L->phase, L->ret, L->nodes);
 #endif
 }
 // Built with -DRG_SMALL or -DRG_TINY the program can run only that player, whose options the compiler then knows.
@@ -162,7 +170,15 @@ typedef Cfg StepCfg;
 #define STEP_CFG g
 #endif
 __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, u32* ctr, u32* list, Done* done, int budget, int allow HOT_PARAM WHO_PARAM PROF_PARAM) {
+#ifdef RG_HOT
+    const u32 thread = blockIdx.x * blockDim.x + threadIdx.x, base = thread / 32 * A_WARP;
+    if (base >= count) return;  // whole warps only
+    // a thread between two games stands by the first of them, without one of its own
+    const u32 id = base + thread % 32 / RG_GAP;
+    const bool alone = thread % RG_GAP || id >= count;
+#else
     u32 id = blockIdx.x * blockDim.x + threadIdx.x;
+#endif
     Lane* L = lanes + id;
 #ifdef RG_MATCH
     const u32 side = id < count ? who[id] & 1 : 0;
@@ -178,17 +194,21 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
 #endif
 #ifdef RG_HOT
     __shared__ Team teams[STEP_BLOCK / 32];
-    const u32 at = id % 32;
+#if defined(RG_TUNE) && defined(RG_MATCH)
+    const Params* par = g.par + (id < count ? who[id] >> 16 : 0);
+#else
+    const Params* par = g.par;
+#endif
+    const u32 at = thread % 32;
 #ifdef RG_PROFILE
     const u32 t0 = (u32)clock();
 #endif
-    if (id - at >= count) return;  // whole warps only
 #ifdef RG_MATCH
-    const Mate mate = {teams + threadIdx.x / 32, lanes + (id - at), tables + (size_t)(id - at) * both, both, at, half, side};
+    const Mate mate = {teams + threadIdx.x / 32, lanes + base, tables + (size_t)base * both, both, at, half, side};
 #else
-    const Mate mate = {teams + threadIdx.x / 32, lanes + (id - at), tables + (size_t)(id - at) * g.words, g.words, at};
+    const Mate mate = {teams + threadIdx.x / 32, lanes + base, tables + (size_t)base * g.words, g.words, at};
 #endif
-    const int end = lane_step(L, g, (Slot*)w, w, budget, allow, hot_of(hot_all, id), mate, id >= count);
+    const int end = lane_step(L, g, (Slot*)w, w, budget, allow, hot_of(hot_all, thread), mate, alone, par);
 #ifdef RG_PROFILE
     if (at == 0) {
         const u32* mark = mate.t->mark;
@@ -213,7 +233,7 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
 // Lanes without a search have nothing to do: the step goes by the phase alone, and memory full of zeros would be a phase.
 __global__ void empty_k(Lane* lanes, u32 count, int4* hot_all) {
     const u32 id = blockIdx.x * blockDim.x + threadIdx.x;
-    if (id < count) hot_store(hot_of(hot_all, id), lanes[id].F[0], lanes[id].P[0], 0, PH_COUNT, 0, 0);
+    if (id < count) hot_store(hot_of(hot_all, thread_of(id)), lanes[id].F[0], lanes[id].P[0], 0, PH_COUNT, 0, 0);
 }
 #endif
 // Nodes of the searches still going, so that a timing can count them.
@@ -221,7 +241,7 @@ __global__ void open_k(const Lane* lanes, u32 count, unsigned long long* sum HOT
     u32 id = blockIdx.x * blockDim.x + threadIdx.x;
     if (id < count && lanes[id].state == 1) {
 #ifdef RG_HOT
-        atomicAdd(sum, (unsigned long long)(u32)hot_of(hot_all, id).at[(HOT - 1) * 32].w);
+        atomicAdd(sum, (unsigned long long)(u32)hot_of(hot_all, thread_of(id)).at[(HOT - 1) * 32].w);
 #else
         atomicAdd(sum, (unsigned long long)lanes[id].nodes);
 #endif
@@ -256,7 +276,7 @@ __global__ void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, nf::Hea
     planes.q2 = (u64)(u32)b.y << 32 | (u32)b.x; planes.blk = (u64)(u32)b.w << 32 | (u32)b.z;
 #ifdef RG_MATCH
     const u32 mine = who[id], block = id * 2 + (mine & 1);
-    const nf::Net net = nets.n[mine >> 1];
+    const nf::Net net = nets.n[mine >> 1 & (MAX_NETS - 1)];
 #else
     const u32 block = id;
 #endif
@@ -559,7 +579,7 @@ struct Device {
         for (u32 i = 0; i < MAX_NETS; i++) nets.n[i] = net;
 #endif
 #ifdef RG_HOT
-        hot = (int4*)gpu_alloc((size_t)(count + 31) / 32 * 32 * HOT * 16);
+        hot = (int4*)gpu_alloc((size_t)(count + A_WARP - 1) / A_WARP * 32 * HOT * 16);
         LAUNCH(empty_k, count, lanes, (u32)count, hot);
 #endif
 #ifdef RG_PROFILE
@@ -585,7 +605,7 @@ struct Device {
     static size_t bytes_a_lane(const Cfg& g) {
         size_t n = sizeof(Lane) + words_a_lane(g) * 2 + ACC_BYTES + 4 + 2 * sizeof(Done) + (AHEAD + 1) * sizeof(Job);
 #ifdef RG_HOT
-        n += HOT * 16;
+        n += HOT * 16 * RG_GAP;
 #endif
         return n;
     }
@@ -633,7 +653,7 @@ struct Device {
         const StepCfg fixed = step_cfg();
         for (int r = 0; r < rounds; r++) {
             Clock c(profile);
-            LAUNCH_BY(STEP_BLOCK, step_k, count, lanes, (u32)count, tables, fixed, ctr, list, done, budget,
+            LAUNCH_BY(STEP_BLOCK, step_k, (count + A_WARP - 1) / A_WARP * 32, lanes, (u32)count, tables, fixed, ctr, list, done, budget,
                       (turn % every_gen ? 0 : ALLOW_GEN) | (turn % every_list ? 0 : ALLOW_LISTS) | (turn % every_root ? 0 : ALLOW_ROOT) HOT_PASS WHO_PASS PROF_PASS);
             turn++;
             c.lap(t_step);
@@ -690,6 +710,9 @@ struct Device {
 
 #include "rdgames.h"
 #include "rddatagen.h"
+#if defined(RG_TUNE) && defined(RG_MATCH)
+#include "rdtune.h"
+#endif
 #ifdef NF_TEST
 #include "nettest.h"
 #endif
@@ -727,6 +750,7 @@ int main(int argc, char** argv) {
     u32 nodes = 1000;
     double seconds = 0, nettest = 0;
     DataRun data;
+    std::vector<std::string> tune;  // --tune KEY=VALUE,...: cuda/rdtune.h
     std::string matches_path, stop_path, resume_path, scores_path, net_path, net_b_path, ref_path, starts_path, games_path;
     int games = 0, threads = 1;
     u32 used = 0;  // --used N: reference searches with a limit N higher that start with N nodes used up; same results expected
@@ -763,6 +787,7 @@ int main(int argc, char** argv) {
         else if (a == "--drop") data.drop = std::stoi(v);
         else if (a == "--used") used = std::stoul(v);
         else if (a == "--scores") scores_path = v;
+        else if (a == "--tune") { std::istringstream w(v); for (std::string x; std::getline(w, x, ',');) tune.push_back(x); }
         else if (a == "--resume") resume_path = v;  // timings: go on from random plies of these games
         else if (a == "--dump") games_path = v; else if (a == "--games") games = std::stoi(v);
         else if (a == "--lanes") lanes = std::stoi(v); else if (a == "--nodes") nodes = std::stoul(v);
@@ -817,32 +842,36 @@ int main(int argc, char** argv) {
     g.cycles.slot = (const Cycle*)upload(cycles.data(), cycles.size() * sizeof(Cycle));
     auto filter = cycle_filter(cycles);
     g.cycles.filter = (const u32*)upload(filter.data(), filter.size() * 4);
-    std::vector<u8> lmr(4096);
-    make_reductions(lmr.data());
+    std::vector<Params> sets(1);
+    set_params(sets[0], TP_DEFAULT);
 
     std::vector<Ref> refs;
     if (!ref_path.empty()) {
         FILE* f = fopen(ref_path.c_str(), "rb");
-        RefHead h;
-        std::vector<u8> theirs(4096);
-        if (!f || fread(&h, sizeof h, 1, f) != 1 || fread(theirs.data(), 1, 4096, f) != 4096) { fprintf(stderr, "no reference file\n"); return 1; }
-        if (theirs != lmr) { fprintf(stderr, "the reduction table differs from the reference's\n"); return 1; }
+        TuneRefHead h;  // of port/enginerefs.cpp: searches by the engine itself, each with one of several sets of constants
+        if (!f || fread(&h, sizeof h, 1, f) != 1 || memcmp(h.magic, "RDREFS2", 8)) { fprintf(stderr, "no reference file of this version\n"); return 1; }
+        std::vector<int> values((size_t)h.sets * TP_COUNT);
+        if (fread(values.data(), sizeof(int), values.size(), f) != values.size()) return 1;
+        sets.resize(h.sets);
+        for (int k = 0; k < h.sets; k++) set_params(sets[k], &values[(size_t)k * TP_COUNT]);
+#ifndef RG_TUNE
+        if (h.sets != 1 || memcmp(values.data(), TP_DEFAULT, sizeof TP_DEFAULT)) { fprintf(stderr, "this program knows only the default constants\n"); return 1; }
+#endif
         refs.resize(h.n);
         if (fread(refs.data(), sizeof(Ref), h.n, f) != (size_t)h.n) return 1;
         fclose(f);
         nodes = h.nodes; depth = h.depth;
-        g.tt_bits = h.tt; g.cont_bits = h.cont; g.corr_bits = h.corr; g.counter = h.counter; g.capture = h.capture;
-        g.threat = h.threat; g.singular = h.singular; g.probcut = h.probcut;
+        g.tt_bits = 14; g.cont_bits = -1; g.corr_bits = 14; g.counter = g.capture = g.threat = g.singular = g.probcut = 1;  // the engine with Hash=1
         lanes = std::min(lanes, h.n);
     }
     g.node_limit = nodes + used; g.max_depth = depth;
-    g.lmr = (const u8*)upload(lmr.data(), 4096);
+    g.par = (const Params*)upload(sets.data(), sets.size() * sizeof(Params));
     if (a_side.nodes) g.node_limit = nodes = a_side.nodes;
     cfg_layout(g);
 #ifdef RG_DUEL
     {
         Cfg& h = other_cfg = match ? b_side.g : g;
-        h.cycles = g.cycles; h.lmr = g.lmr; h.max_depth = depth; h.node_limit = b_side.nodes ? b_side.nodes : nodes;
+        h.cycles = g.cycles; h.par = g.par; h.max_depth = depth; h.node_limit = b_side.nodes ? b_side.nodes : nodes;
         cfg_layout(h);
         const Cfg two[2] = {g, h};
         cudaMemcpyToSymbol(duel_cfg, two, sizeof two);
@@ -875,6 +904,12 @@ int main(int argc, char** argv) {
     spare(0);
 #endif
     dev.keep = a_side.keep;
+#if defined(RG_TUNE) && defined(RG_MATCH)
+    if (!tune.empty()) {
+        dev.budget = budget; dev.rounds = rounds;
+        return play_tune(dev, tune, starts_path, nodes, stop_path);
+    }
+#endif
 #ifdef RG_DUEL
     if (match) {
         if (a_side.keep != b_side.keep) { fprintf(stderr, "both players must keep the same tables here\n"); return 2; }
@@ -891,7 +926,7 @@ int main(int argc, char** argv) {
 #endif
     if (match) {
         Cfg& h = b_side.g;
-        h.cycles = g.cycles; h.lmr = g.lmr; h.max_depth = depth; h.node_limit = b_side.nodes ? b_side.nodes : nodes;
+        h.cycles = g.cycles; h.par = g.par; h.max_depth = depth; h.node_limit = b_side.nodes ? b_side.nodes : nodes;
         cfg_layout(h);
         printf("bytes a lane, B: %zu\n", Device::bytes_a_lane(h));
 #ifdef NF_GENERAL
@@ -940,6 +975,9 @@ int main(int argc, char** argv) {
         j.who = next & 1;  // both places for tables are tried
 #endif
         j.spent = used;
+#if defined(RG_TUNE) && defined(RG_MATCH)
+        j.who = refs[next].set << 16 | (int)(next & 1);
+#endif
         owner[lane] = (int)next++;
         jobs.push_back(j);
     };
