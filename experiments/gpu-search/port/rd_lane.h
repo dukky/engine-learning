@@ -32,7 +32,7 @@ struct CfgBase {
     int max_depth;
     // offsets into a lane's table block, in 16-bit words
     u32 o_hist, o_counter, o_cont, o_cap, o_corr, o_ccorr, o_eval, words;
-    u32 eval_mask;  // entries of the evaluation cache - 1
+    u32 eval_mask;  // sets of two entries in the evaluation cache - 1
     CycleTable cycles;
     const u8* lmr;  // [64][64]
 };
@@ -64,7 +64,7 @@ INL void cfg_layout(Cfg& g) {
     g.o_corr = at; at += g.corr_bits ? 8u << g.corr_bits : 0;
     g.o_ccorr = at; at += g.corr_bits ? 2 * 768 : 0;
     g.o_eval = at = (at + 31) & ~31u; at += 4u << g.eval_bits;
-    g.eval_mask = (1u << g.eval_bits) - 1;
+    g.eval_mask = (1u << g.eval_bits) / 2 - 1;
     g.words = (at + 31) & ~31u;
 }
 
@@ -162,13 +162,27 @@ INL bool e_fits(u64 d, int clock) { int s = iabs(e_score(d)); return s < MATE - 
 INL int to_tt(int s, int ply) { return s >= MATE - 1000 ? s + ply : s <= -MATE + 1000 ? s - ply : s; }
 INL int from_tt(int s, int ply) { return s >= MATE - 1000 ? s - ply : s <= -MATE + 1000 ? s + ply : s; }
 struct alignas(16) Slot { u64 key, data; };
+struct Bucket { Slot s[4]; };
+INL Bucket load_bucket(const Slot* b) {
+    Bucket e;
+#ifdef RG_HOT
+    #pragma unroll
+    for (int i = 0; i < 4; i++) {
+        const int4 x = *(const int4*)(b + i);
+        e.s[i].key = (u64)(u32)x.y << 32 | (u32)x.x;
+        e.s[i].data = (u64)(u32)x.w << 32 | (u32)x.z;
+    }
+#else
+    for (int i = 0; i < 4; i++) e.s[i] = b[i];
+#endif
+    return e;
+}
 template <class G>
 INL u64 tt_probe(const G& g, const Slot* tt, u64 key) {
     const Slot* b = tt + ((key & ((1ull << g.tt_bits) - 1)) << 2);
-    for (int i = 0; i < 4; ++i) {
-        Slot s = b[i];
-        if ((s.key ^ s.data) == key && e_depth(s.data) >= 0) return s.data;
-    }
+    const Bucket e = load_bucket(b);  // all of it first: a load at a time would wait four times
+    for (int i = 0; i < 4; ++i)
+        if ((e.s[i].key ^ e.s[i].data) == key && e_depth(e.s[i].data) >= 0) return e.s[i].data;
     return 0;
 }
 template <class G>
@@ -177,8 +191,9 @@ RG_BIG void tt_store(const G& g, Slot* tt, int age, u64 key, int depth, int scor
     int victim = 0, value = 2147483647;
     u64 old = 0;
     bool same = false;
+    const Bucket e = load_bucket(b);
     for (int i = 0; i < 4; ++i) {
-        Slot s = b[i];
+        const Slot s = e.s[i];
         int di = e_depth(s.data);
         if (di < 0) {
             if (value > NO_EVAL) { victim = i; old = s.data; value = NO_EVAL; }
@@ -204,9 +219,21 @@ RG_BIG void tt_store(const G& g, Slot* tt, int age, u64 key, int depth, int scor
 // ---- evaluations the lane has had: the key's upper 48 bits, the value below them ----
 // Most cutoffs by the evaluation alone leave nothing in the table, and a game's next search meets much of the last
 // one's tree again: about half of all evaluations repeat an earlier one of the same game.
+// Two entries a set, the newer first.
+struct alignas(16) EvalPair { u32 a, a_key, b, b_key; };
+INL void eval_store(EvalPair* sets, u32 mask, u64 key, int value) {
+    EvalPair* at = sets + ((u32)key & mask);
+    EvalPair e = *at;
+    e.b = e.a; e.b_key = e.a_key;
+    e.a = ((u32)key & 0xffff0000u) | (u16)(short)value; e.a_key = (u32)(key >> 32);
+    *at = e;
+}
 template <class G>
-INL u64* eval_slot(const G& g, short* w, u64 key) { return (u64*)(w + g.o_eval) + ((u32)key & g.eval_mask); }
-INL u64 eval_entry(u64 key, int value) { return (key & ~0xffffull) | (u16)(short)value; }
+INL int eval_find(const G& g, const short* w, u64 key) {  // NO_EVAL when it is not there
+    const EvalPair e = *((const EvalPair*)(w + g.o_eval) + ((u32)key & g.eval_mask));
+    const u32 lo = (u32)key, hi = (u32)(key >> 32);
+    return e.a_key == hi && !((e.a ^ lo) >> 16) ? (int)(short)e.a : e.b_key == hi && !((e.b ^ lo) >> 16) ? (int)(short)e.b : NO_EVAL;
+}
 
 // ---- histories ----
 INL void gravity(short& h, int delta) {
@@ -446,8 +473,8 @@ INL void lane_start(Lane* L, const BPos& root, const u64* keys, int nkeys, int c
 struct RefHead { u32 nodes; int depth, tt, cont, corr, counter, capture, threat, singular, probcut, n, pad; };
 struct Ref { BPos root; Result want; };
 
-// Runs a search on, for at most `budget` passes over the steps. Returns 1 when it is finished (L->res), 0 otherwise;
-// L->rq is 1 when the evaluation of L->P[L->rq_ply] is wanted (into the lane's evaluation cache).
+// Runs a search on, for at most `budget` passes over the steps. Returns 1 when it is finished (L->res), 0 or 2 otherwise;
+// 2, and L->rq is 1, when the evaluation of L->P[L->rq_ply] is wanted (into the lane's evaluation cache).
 // allow: the heavy or rare steps this launch may take. A lane that needs another one waits, so that a card can
 // let such lanes gather and do the step for many of them at once. It never changes a result.
 enum { ALLOW_GEN = 1, ALLOW_LISTS = 2, ALLOW_ROOT = 4, ALLOW_ALL = 7 };
@@ -476,15 +503,123 @@ __device__ inline void hot_store(const Hot& h, const Frame& f, const BPos& p, in
     h.at[(HOT - 1) * 32] = make_int4(fp, phase, ret, nodes);
 }
 #endif
+#ifdef RG_HOT
+// The threads of a warp help each other with the two longest loops, the captures' exchange values and the quiets'
+// scores: few of the 32 games have such work in a pass, and one of them has much. The games put what the work needs
+// here, in shared memory, and each round every thread takes the next item of the common list, whoever owns it.
+struct Own {
+    u64 q0, q1, q2, blk, a, b, c, d;  // scoring: threats by pawn, minor, rook, all; captures: squares lost to a minor, rook, queen
+    u32 k01, rest;                    // killers; counter move, side to move (bit 16), kind of list (bit 17)
+    int base, second, row;
+};
+#define RG_SEGS 12
+struct Seg { u64 to; u32 code; int before; };  // quiet moves to these squares: code + to * 64, or * 65 with bit 31 set
+struct Team {
+    int begin[32], end[32], first[32], other[32];
+    union {
+        struct { Own o[32]; u32 item[512]; };
+        Seg seg[32 * RG_SEGS];
+    };
+#ifdef RG_PROF
+    u32 mark[RG_PROF];
+#endif
+};
+// Takes the generated moves: captures and queen promotions to a list, quiets as sets, both without the table's move.
+struct TeamSink {
+    u16* tactic;
+    Seg* seg;
+    u32* q;        // the quiets' place, for what no longer fits the sets
+    u64 them;
+    u32 tt;
+    int n, nt, nu, ns, room;
+    bool found;
+    __device__ inline void take(u32 m) { if (m == tt) found = true; else tactic[nt++] = (u16)m; }
+    __device__ inline void quiet(u64 t, u32 code) {
+        const u32 mul = code >> 31 ? 65 : 64, add = code & 0x7fffffff;
+        const int to = mto(tt);
+        if (tt && ((t >> to) & 1) && add + to * mul == tt) { found = true; t ^= BIT(to); }
+        if (!t) return;
+        const int c = POPC(t);
+        if (ns < RG_SEGS) { Seg& s = seg[ns++]; s.to = t; s.code = code; s.before = nu; }
+        else {
+            int i = nu;
+            for (; t; t &= t - 1, i++) if (i < room) q[i] = add + CTZ(t) * mul;
+            late += c;
+        }
+        nu += c;
+    }
+    int late;
+    __device__ inline void from(int sq, u64 t) {
+        n += POPC(t);
+        for (u64 c = t & them; c; c &= c - 1) take(mv_make(sq, CTZ(c), 0));
+        quiet(t & ~them, 0x8000 | sq);
+    }
+    __device__ inline void shift(u64 t, int delta, int kind) {
+        n += POPC(t);
+        for (u64 c = kind ? t : t & them; c; c &= c - 1) { const int to = CTZ(c); take(mv_make(to - delta, to, kind)); }
+        if (!kind) quiet(t & ~them, (u32)(0x8000 - delta) | 1u << 31);
+    }
+    __device__ inline void promos(u64 t, int delta) {
+        for (; t; t &= t - 1) {
+            const int to = CTZ(t);
+            n += 4;
+            for (int k = 4; k >= 1; k--) one_(to - delta, to, k, k == 4 || ((them >> to) & 1));
+        }
+    }
+    __device__ inline void one_(int f, int to, int kind, bool tactical) {
+        if (tactical) take(mv_make(f, to, kind));
+        else quiet(BIT(to), 0x8000 | f | (kind << 12));
+    }
+    __device__ inline void one(int f, int to, int kind) { n++; one_(f, to, kind, kind == 5); }
+};
+__device__ inline int nth_bit(u64 x, int n) {  // the square of set bit n (from 0)
+    u32 w = (u32)x;
+    int at = 0, c = __popc(w);
+    if (n >= c) { n -= c; at = 32; w = (u32)(x >> 32); }
+    #pragma unroll
+    for (int s = 16; s; s >>= 1) {
+        c = __popc(w & ((1u << s) - 1));
+        if (n >= c) { n -= c; at += s; w >>= s; }
+    }
+    return at;
+}
+struct Mate {  // this thread's place in it
+    Team* t;
+    Lane* lanes;    // the warp's first
+    short* tables;
+    u32 words, lane;
+};
+#define RG_ALL 0xffffffffu
+__device__ inline int team_open(const Mate& w, int mine) {  // lays the owners' items end to end; how many there are
+    int end = mine;
+    #pragma unroll
+    for (int off = 1; off < 32; off <<= 1) {
+        const int y = __shfl_up_sync(RG_ALL, end, off);
+        if (w.lane >= (u32)off) end += y;
+    }
+    const int total = __shfl_sync(RG_ALL, end, 31);
+    if (total) { w.t->begin[w.lane] = end - mine; w.t->end[w.lane] = end; }
+    __syncwarp();
+    return total;
+}
+__device__ inline int team_owner(const Mate& w, int i) {  // the first whose items end after i
+    int o = 0;
+    #pragma unroll
+    for (int s = 16; s; s >>= 1) if (w.t->end[o + s - 1] <= i) o += s;
+    return o;
+}
+#endif
 template <class G>
 #ifdef RG_HOT
 __device__ inline
 #else
 INL
 #endif
-int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = ALLOW_ALL
+int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
 #ifdef RG_HOT
-             , Hot hot = Hot{nullptr}
+             int allow, Hot hot, const Mate& mate, bool idle
+#else
+             int allow = ALLOW_ALL
 #endif
              ) {
 #ifdef RG_HOT
@@ -493,6 +628,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
     Frame f;
     BPos cur;
     hot_load(hot, f, cur, fp, phase, ret, nodes);
+    idle |= phase == PH_COUNT;
 #else
     int fp = L->fp, phase = L->phase, ret = L->ret;
     u32 nodes = L->nodes;
@@ -501,10 +637,9 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
 #endif
     u16 buf[256];
     bool finished = false, waiting = false;
-#define RG_WANT_EVAL(at, next, then)                                                       \
-    if (((*eval_slot(g, w, L->P[at].key) ^ L->P[at].key) >> 16) == 0) phase = then;        \
+#define RG_WANT_EVAL(at, key, next, then)                                                  \
+    if (eval_find(g, w, key) != NO_EVAL) phase = then;                                     \
     else { L->rq = 1; L->rq_ply = (at); phase = next; waiting = true; }
-#define RG_EVAL_OF(at) (int)(short)*eval_slot(g, w, L->P[at].key)
 // Keeps the compiler from wiring steps directly to each other, which splits the warp and explodes the code.
 // The groups are loops that run once, which the compiler cannot know; without them it needs over 9 GB.
 #ifdef __CUDA_ARCH__
@@ -524,12 +659,26 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
 #endif
     // The steps stand in the order a search usually takes them, so that in one pass a lane runs through all that
     // follow each other, and the 32 lanes of a warp meet at each step. `waiting`: an evaluation was asked for.
+#ifdef RG_PROF
+#define RG_MARK(k) if (mate.lane == 0) mate.t->mark[k] = (u32)clock();
+#else
+#define RG_MARK(k)
+#endif
+#ifdef RG_HOT  // the warp makes its passes together: a game that has stopped takes part without a step of its own
+    int held = phase;
+    if (idle) phase = PH_COUNT;
+    for (int pass = 0; pass < budget; pass++) {
+        if ((finished || waiting) && phase != PH_COUNT) { held = phase; phase = PH_COUNT; }
+#else
     while (budget-- > 0 && !finished && !waiting) {
+#endif
+        RG_MARK(0)
         RG_GROUP
         RG_MEET(phase)
+        RG_MARK(1)
         if ((allow & ALLOW_ROOT) && phase == PH_ROOTORDER) do {  // the root's evaluation has arrived
             if (!f.check) {
-                if (!f.passed) f.raw = (short)RG_EVAL_OF(0);
+                if (!f.passed) f.raw = (short)eval_find(g, w, cur.key);
                 L->se[0] = refine(f.tt, corr_apply(g, w, L->C[0], cur.stm, scale_eval(f.raw, cur.hm)), 0);
             }
             Maps mp = threat_maps(cur, cur.stm ^ 1);
@@ -564,13 +713,15 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
             phase = PH_ROOTNEXT;
         } while (0);
         RG_MEET(phase)
+        RG_MARK(2)
         if (phase == PH_EVALWAIT) do {
             const int ply = f.ply;
-            f.raw = (short)RG_EVAL_OF(ply);
+            f.raw = (short)eval_find(g, w, cur.key);
             phase = PH_EVALED;
             // fall through
         } while (0);
         RG_MEET(phase)
+        RG_MARK(3)
         if (phase == PH_EVALED) do {
             const int ply = f.ply;
             int alpha = f.alpha, beta = f.beta, depth = f.depth;
@@ -623,6 +774,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
             phase = PH_PROBCUT;
         } while (0);
         RG_MEET(phase)
+        RG_MARK(4)
         if (phase == PH_PROBCUT) do {
             const int ply = f.ply;
             int beta = f.beta, depth = f.depth;
@@ -635,6 +787,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
         RG_GROUP_END
         RG_GROUP
         RG_MEET(phase)
+        RG_MARK(5)
         if (phase == PH_RETURN) do {
             const int ply = f.ply;
             if (f.floor0) ret = imax(ret, 0);
@@ -643,6 +796,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
             phase = PH_RET;
         } while (0);
         RG_MEET(phase)
+        RG_MARK(6)
         if (phase == PH_RET) do {
             const int ply = f.ply;
             int score = -ret;
@@ -736,6 +890,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
             }
         } while (0);
         RG_MEET(phase)
+        RG_MARK(7)
         if (phase == PH_AFTER) do {  // a move of the main list has its score
             const int ply = f.ply;
             const u32 mv = f.cur;
@@ -778,6 +933,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
         RG_GROUP_END
         RG_GROUP
         RG_MEET(phase)
+        RG_MARK(8)
         if (phase == PH_ROOTAFTER) do {
             if (ret > f.best) { f.best = ret; f.best_move = f.cur; }
             if (ret > f.alpha) f.alpha = ret;
@@ -785,6 +941,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
             phase = f.alpha >= f.beta || f.idx >= f.n ? PH_ROOTEND : PH_ROOTNEXT;
         } while (0);
         RG_MEET(phase)
+        RG_MARK(9)
         if (phase == PH_ROOTEND) do {
             int s = f.best, bound = s <= f.alpha0 ? UPPER : s >= f.beta ? LOWER : EXACT;
             tt_store(g, tt, L->age, cur.key, f.depth, to_tt(s, 0), false, 0, bound, bound == UPPER ? 0 : f.best_move, true);
@@ -800,6 +957,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
             L->completed = L->D;
         } while (0);
         RG_MEET(phase)
+        RG_MARK(10)
         if (phase == PH_ROOT) do {  // the next iteration, or the same one with a wider window; L->D is the last depth done
             if (!f.n) {
                 L->completed = 0;
@@ -828,9 +986,10 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
                 L->C[0] = c;
             }
             if (f.tt && e_eval(f.tt) != -32768) { f.raw = (short)e_eval(f.tt); f.passed = 1; }
-            else { f.passed = 0; RG_WANT_EVAL(0, PH_ROOTORDER, PH_ROOTORDER) }
+            else { f.passed = 0; RG_WANT_EVAL(0, cur.key, PH_ROOTORDER, PH_ROOTORDER) }
         } while (0);
         RG_MEET(phase)
+        RG_MARK(11)
         if (phase == PH_ROOTNEXT) do {
             f.cur = (u16)L->R[f.idx];
             f.test = 0;
@@ -839,6 +998,11 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
         RG_GROUP_END
         RG_GROUP
         RG_MEET(phase)
+        RG_MARK(12)
+#ifdef RG_HOT
+        int captures = 0, listed = 0, segs = 0;
+        u64 lost[3] = {0, 0, 0};
+#endif
         if ((allow & ALLOW_GEN) && (phase == PH_GEN || phase == PH_FIFTY || phase == PH_STALE)) do {
             const int ply = f.ply;
             const bool list = phase == PH_GEN;  // else only: is there any legal move?
@@ -859,7 +1023,15 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
                 L->T[fp] = t;
                 if (f.pick == PK_MAIN) known = m.all;
             }
+#ifdef RG_HOT
+            TeamSink sink;
+            sink.tactic = buf; sink.seg = mate.t->seg + mate.lane * RG_SEGS; sink.q = L->Q + f.base; sink.them = them; sink.tt = f.tt_move;
+            sink.n = sink.nt = sink.nu = sink.ns = sink.late = 0; sink.found = false; sink.room = list ? RG_ARENA - f.base : 0;
+            gen_to(cur, caps, known, sink);
+            const int n = sink.n;
+#else
             int n = gen(cur, caps, known, buf);
+#endif
             if (!list) {  // PH_FIFTY in check: mated or a draw; PH_STALE: `ret` stands unless it is stalemate
                 if (phase == PH_FIFTY) ret = n ? 0 : -MATE + ply;
                 else if (!n) ret = 0;
@@ -878,12 +1050,17 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
                 break;
             }
             const int base = f.base, tbase = f.tbase;
-            QuadOut quiet = quad_out(L->Q + base);
-            int tactical = 0;
-            bool found = false;
             f.n = (short)n;
             const bool full = base + room4(2 * n) > RG_ARENA || tbase + n > RG_TACTICS;
             if (full) { L->overflow = 2; finished = true; break; }
+#ifdef RG_HOT
+            const int tactical = sink.nt, nu = sink.nu;
+            const bool found = sink.found;
+            listed = nu - sink.late; segs = sink.ns;
+#else
+            QuadOut quiet = quad_out(L->Q + base);
+            int tactical = 0;
+            bool found = false;
             for (int i = 0; i < n; i++) {  // quiets to the list, in order; tacticals to the front of buf
                 u32 m = buf[i];
                 if (m == f.tt_move) { found = true; continue; }
@@ -893,6 +1070,12 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
             }
             quiet.finish();
             const int nu = quiet.n;
+#endif
+#ifdef RG_HOT
+            captures = tactical;
+            lost[0] = lost_minor; lost[1] = lost_rook; lost[2] = lost_queen;
+            const int ng = 0, nb = 0;
+#else
             Ent *good = L->A + tbase, *bad = good + tactical - 1;
             int ng = 0, nb = 0;
             for (int i = 0; i < tactical; i++) {
@@ -913,6 +1096,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
                 if (s >= 0) good[ng++] = e;
                 else bad[-nb++] = e;
             }
+#endif
             f.nt = (u8)tactical;
             if (base + room4(2 * n) > L->max_arena) L->max_arena = base + room4(2 * n);
             f.nu = f.pending = (u8)nu; f.ng = (u8)ng; f.nb = (u8)nb; f.np = f.nq = 0;
@@ -928,10 +1112,82 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
             }
             phase = PH_NEXT;
         } while (0);
+#ifdef RG_HOT
+        RG_MEET(listed)
+        RG_MARK(13)
+        if (const int total = team_open(mate, listed)) {  // the quiets written out
+            Team& t = *mate.t;
+            t.first[mate.lane] = segs; t.other[mate.lane] = f.base;
+            __syncwarp();
+            for (int i = mate.lane; i < total; i += 32) {
+                const int own = team_owner(mate, i), k = i - t.begin[own];
+                const Seg* g0 = t.seg + own * RG_SEGS;
+                int a = 0, b = t.first[own];  // the last set that starts at or before k
+                while (b - a > 1) { const int mid = (a + b) >> 1; if (g0[mid].before <= k) a = mid; else b = mid; }
+                const u32 code = g0[a].code;
+                (mate.lanes + own)->Q[t.other[own] + k] = (code & 0x7fffffff) + nth_bit(g0[a].to, k - g0[a].before) * (code >> 31 ? 65 : 64);
+            }
+            __syncwarp();
+        }
+        RG_MEET(captures)
+        RG_MARK(14)
+        for (int at = 0; __ballot_sync(RG_ALL, at < captures);) {
+            const int mine = imin(captures - at, 16);
+            const int total = team_open(mate, mine);
+            Team& t = *mate.t;
+            const int begin = t.begin[mate.lane];
+            if (mine > 0) {
+                Own& o = t.o[mate.lane];
+                o.q0 = cur.q0; o.q1 = cur.q1; o.q2 = cur.q2; o.blk = cur.blk;
+                o.a = lost[0]; o.b = lost[1]; o.c = lost[2];
+                o.rest = (u32)cur.stm << 16 | (u32)(f.pick == PK_QCAPS || f.pick == PK_PROBCUT) << 17;
+                for (int i = 0; i < mine; i++) t.item[begin + i] = buf[at + i];
+            }
+            __syncwarp();
+            for (int i = mate.lane; i < total; i += 32) {
+                const u32 m = t.item[i];
+                const int own = team_owner(mate, i);
+                const Own& o = t.o[own];
+                BPos p;
+                p.q0 = o.q0; p.q1 = o.q1; p.q2 = o.q2; p.blk = o.blk; p.stm = (u8)(o.rest >> 16 & 1);
+                const bool caps = o.rest >> 17 & 1;
+                const int mover = kind_at(p, mfrom(m)), to = mto(m);
+                int out = 0;  // score * 4 + 1 good, 2 bad, 0 left out
+                const u64 gone = !caps ? 0 : mover == KNIGHT || mover == BISHOP ? o.a : mover == ROOK ? o.b : mover == QUEEN ? o.c : 0;
+                if (!((gone >> to) & 1)) {
+                    const int v = g.see ? (see_ge(p, m, 0) ? 0 : -100) : see(p, m);
+                    if (!caps || v >= 0) {
+                        const int vk = mkind(m) == 5 ? PAWN : kind_at(p, to);
+                        const int victim = vk >= 0 ? piece_value(vk) : 0, attacker = piece_value(mover);
+                        int sc = v >= 0 ? (victim * 16 + v) * 1024 - imin(attacker, 1023) : v * 16 + victim - attacker;
+                        if (!caps && g.capture) sc += mate.tables[(size_t)own * mate.words + cap_at(g, p, m)] / 8;
+                        out = sc * 4 + (v >= 0 ? 1 : 2);
+                    }
+                }
+                t.item[i] = (u32)out;
+            }
+            __syncwarp();
+            for (int i = 0; i < mine; i++) {
+                const int v = (int)t.item[begin + i];
+                if (!(v & 3)) continue;
+                Ent e;
+                e.sc = v >> 2; e.mv = buf[at + i];
+                if (v & 1) L->A[f.tbase + f.ng++] = e;
+                else { f.nb++; L->A[f.tbase + f.nt - f.nb] = e; }
+            }
+            if (mine > 0) at += mine;
+            __syncwarp();
+        }
+#endif
         // the quiets are scored when the good captures are used up
         RG_MEET(phase)
+        RG_MARK(15)
         if (phase == PH_NEXT && f.pending && !f.tt_pending && !f.ng) phase = PH_SCORE;
         RG_MEET(phase)
+        RG_MARK(16)
+#ifdef RG_HOT
+        int quiets = 0;
+#endif
         if ((allow & ALLOW_LISTS) && phase == PH_SCORE) do {  // the quiets: all pointless, or scored
             const int ply = f.ply;
             u32* list = L->Q + f.base;
@@ -954,6 +1210,66 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
                     break;
                 }
             }
+#ifdef RG_HOT
+            const Threats t = L->T[fp];
+            Own& o = mate.t->o[mate.lane];
+            o.q0 = cur.q0; o.q1 = cur.q1; o.q2 = cur.q2; o.blk = cur.blk;
+            o.a = t.pawn; o.b = t.minor; o.c = t.rook; o.d = threats;
+            o.k01 = (u32)f.k0 | (u32)f.k1 << 16; o.rest = (u32)f.counter | (u32)us << 16;
+            o.base = f.base; o.second = f.base + room4(f.nu);
+            o.row = main && g.cont_bits ? cont_row(cur, f.prev) : -1;
+            quiets = f.pending;
+            f.pending = 0;
+            phase = PH_NEXT;
+        } while (0);
+        RG_MEET(quiets)
+        RG_MARK(17)
+        if (const int total = team_open(mate, quiets)) {
+            Team& t = *mate.t;
+            t.first[mate.lane] = t.other[mate.lane] = 0;
+            __syncwarp();
+            for (int r = 0; r < total; r += 32) {
+                const int i = r + (int)mate.lane;
+                const bool on = i < total;
+                bool good = false;
+                int own = 0;
+                u32 out = 0;
+                if (on) {
+                    own = team_owner(mate, i);
+                    const Own& o = t.o[own];
+                    BPos p;
+                    p.q0 = o.q0; p.q1 = o.q1; p.q2 = o.q2; p.blk = o.blk;
+                    const u32 m = (mate.lanes + own)->Q[o.base + i - t.begin[own]];
+                    const short* tab = mate.tables + (size_t)own * mate.words;
+                    const int us = o.rest >> 16 & 1, from = mfrom(m), to = mto(m), kind = kind_at(p, from), special = mkind(m);
+                    const int h = tab[hist_at(g, us, o.d, m)], ch = !g.cont_bits || o.row < 0 ? 0 : tab[cont_at(g, o.row, kind, to)];
+                    const bool k0 = m == (o.k01 & 0xffff), k1 = m == o.k01 >> 16, ctr = m == (o.rest & 0xffff);
+                    int score = h + ch - 100 + (k0 ? 30000 : ctr ? 20000 : k1 ? 10000 : 0);
+                    if (special == 6) score += 10;
+                    else if (special >= 1 && special <= 4) score += piece_value(special);
+                    const u64 lesser = kind == KNIGHT || kind == BISHOP ? o.a : kind == ROOK ? o.b : kind == QUEEN ? o.c : 0;
+                    const int esc = (lesser >> from) & ~(lesser >> to) & 1 ? 8085 : 0;
+                    good = k0 || k1 || ctr || h > 0 || ch > 0;
+                    out = pack_quiet((good ? score : imax(score, h)) + esc, m);
+                }
+                const u32 goods = __ballot_sync(RG_ALL, good);
+                u32 owned = 0;
+                int at = 0;
+                if (on) {  // both lists keep the order of generation
+                    const int lo = imax(t.begin[own], r) - r, hi = imin(t.end[own], r + 32) - r;
+                    owned = (hi == 32 ? RG_ALL : (1u << hi) - 1) & ~((1u << lo) - 1);
+                    const u32 before = owned & ((1u << mate.lane) - 1);
+                    at = good ? t.o[own].base + t.first[own] + __popc(before & goods) : t.o[own].second + t.other[own] + __popc(before & ~goods);
+                    (mate.lanes + own)->Q[at] = out;
+                }
+                __syncwarp();
+                if (on && !(owned >> mate.lane >> 1)) { t.first[own] += __popc(owned & goods); t.other[own] += __popc(owned & ~goods); }
+                __syncwarp();
+            }
+            if (quiets) { f.np = (u8)t.first[mate.lane]; f.nq = (u8)t.other[mate.lane]; }
+            __syncwarp();
+        }
+#else
             const int count = f.pending;
             QuadIn in;
             QuadOut first = quad_out(list), rest = quad_out(list + room4(f.nu));
@@ -979,9 +1295,11 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
             f.pending = 0; f.np = (u8)first.n; f.nq = (u8)rest.n;
             phase = PH_NEXT;
         } while (0);
+#endif
         RG_GROUP_END
         RG_GROUP
         RG_MEET(phase)
+        RG_MARK(18)
         if (phase == PH_NEXT) do {
             const int ply = f.ply;
             const bool main = f.pick == PK_MAIN;
@@ -1038,6 +1356,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
             }
         } while (0);
         RG_MEET(phase)
+        RG_MARK(19)
         if (phase == PH_MOVE) do {
             const u32 mv = f.cur;
             const int stage = f.stage, depth = f.depth, idx = f.idx;
@@ -1063,6 +1382,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
             phase = PH_GO;
         } while (0);
         RG_MEET(phase)
+        RG_MARK(20)
         if ((allow & ALLOW_LISTS) && phase == PH_FUTILE) do {  // a quiet move too far below alpha: only a check can still matter
             const u32 mv = f.cur;
             phase = PH_NEXT;
@@ -1103,6 +1423,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
         RG_GROUP_END
         RG_GROUP
         RG_MEET(phase)
+        RG_MARK(21)
         if (phase == PH_GO) do {  // plays f.cur
             const int ply = f.ply;
             const u32 mv = f.cur;
@@ -1129,13 +1450,14 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
             else if (!idx) call_neg(L, fp, f, R_FIRST, depth - 1 + f.ext, -beta, -alpha, ply + 1, mv, true, gives, beta - f.alpha0 <= 1 && !f.cut);
             else {
                 phase = PH_REDUCE;
-                if (f.quiet && !f.check && depth >= 3 && idx >= 3 && !gives) { RG_WANT_EVAL(ply + 1, PH_REDUCE, PH_REDUCE) }
+                if (f.quiet && !f.check && depth >= 3 && idx >= 3 && !gives) { RG_WANT_EVAL(ply + 1, d.key, PH_REDUCE, PH_REDUCE) }
                 break;
             }
             f.est = (short)iclamp(est, -32768, 32767);
             cur = d;
         } while (0);
         RG_MEET(phase)
+        RG_MARK(22)
         if (phase == PH_REDUCE && !waiting) do {
             const int ply = f.ply;
             const u32 mv = f.cur;
@@ -1158,7 +1480,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
                 if (f.cut) r += 2048;
                 if (f.tt_pv && !pv) r -= 1024;
                 if (!f.improving) r += 295;
-                if (!gives && -RG_EVAL_OF(ply + 1) > f.alpha - 13) r -= 1056;
+                if (!gives && -eval_find(g, w, L->P[ply + 1].key) > f.alpha - 13) r -= 1056;
                 r += 512;
                 r = r >= 0 ? r / 1024 : -((-r + 1023) / 1024);
                 red = iclamp(r, 0, imax(depth - 2, 0));
@@ -1170,6 +1492,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
         RG_GROUP_END
         RG_GROUP
         RG_MEET(phase)
+        RG_MARK(23)
         if (phase == PH_ENTER) do {
             const int ply = f.ply;
             nodes++;
@@ -1194,6 +1517,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
             } else phase = PH_BODY;
         } while (0);
         RG_MEET(phase)
+        RG_MARK(24)
         if (phase == PH_BODY) do {  // to the static evaluation; also a node handed on to quiescence
             const int ply = f.ply;
             int depth = f.depth, alpha = f.alpha, beta = f.beta;
@@ -1262,9 +1586,14 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
                 f.best = imax(f.best, f.est);
                 f.pick = PK_QCAPS;
                 phase = PH_GEN;
-            } else { RG_WANT_EVAL(ply, PH_EVALWAIT, PH_EVALWAIT) }
+            } else {
+                const int had = eval_find(g, w, cur.key);
+                if (had != NO_EVAL) { f.raw = (short)had; phase = PH_EVALED; }
+                else { L->rq = 1; L->rq_ply = ply; phase = PH_EVALWAIT; waiting = true; }
+            }
         } while (0);
         RG_MEET(phase)
+        RG_MARK(25)
         if ((allow & ALLOW_ROOT) && phase == PH_KNIGHTS) do {
             const int ply = f.ply;
             ret = two_knights(cur, f.ply, buf);
@@ -1272,13 +1601,17 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
         } while (0);
         RG_GROUP_END
     }
+    RG_MARK(RG_PROF - 1)
+#undef RG_MARK
 #undef RG_WANT_EVAL
-#undef RG_EVAL_OF
 #undef RG_MEET
 #undef RG_GROUP
 #undef RG_GROUP_END
 #ifdef RG_HOT
-    if (!finished) hot_store(hot, f, cur, fp, phase, ret, nodes);
+    if (idle) return 0;
+    if (phase == PH_COUNT) phase = held;
+    if (finished) hot.at[(HOT - 1) * 32] = make_int4(0, PH_COUNT, 0, 0);
+    else hot_store(hot, f, cur, fp, phase, ret, nodes);
 #else
     L->F[fp] = f;
     L->fp = fp; L->phase = phase; L->ret = ret; L->nodes = nodes;
@@ -1289,6 +1622,6 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget, int allow = A
         L->res.nodes = nodes;
         L->res.depth = L->completed;
     }
-    return finished;
+    return finished ? 1 : waiting ? 2 : 0;
 }
 }  // namespace rg

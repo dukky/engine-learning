@@ -12,6 +12,12 @@
 #define RG_BIG INL
 #endif
 
+#ifdef GPU_CUDA
+#define INM __host__ __device__ inline
+#else
+#define INM inline
+#endif
+
 namespace rg {
 constexpr int VAL[7] = {100, 320, 330, 500, 900, 20000, 0};
 INL int piece_value(int k) {
@@ -178,23 +184,28 @@ RG_BIG Maps threat_maps(const BPos& p, int by) {
 }
 
 // ---- legal moves, in Rustduck's order ----
-INL void put_from(u16* out, int& n, int from, u64 t) {
-    for (; t; t &= t - 1) out[n++] = mv_make(from, CTZ(t), 0);
-}
-INL void put_shift(u16* out, int& n, u64 t, int delta, int kind) {
-    for (; t; t &= t - 1) { int to = CTZ(t); out[n++] = mv_make(to - delta, to, kind); }
-}
-INL void put_promos(u16* out, int& n, u64 t, int delta) {
-    for (; t; t &= t - 1) {
-        int to = CTZ(t);
-        for (int k = 4; k >= 1; k--) out[n++] = mv_make(to - delta, to, k);
+// Generation hands its moves to a sink, as sets of target squares; this one lists them.
+struct ListSink {
+    u16* out;
+    int n;
+    INM void from(int sq, u64 t) { for (; t; t &= t - 1) out[n++] = mv_make(sq, CTZ(t), 0); }
+    INM void shift(u64 t, int delta, int kind) {
+        for (; t; t &= t - 1) { int to = CTZ(t); out[n++] = mv_make(to - delta, to, kind); }
     }
-}
+    INM void promos(u64 t, int delta) {
+        for (; t; t &= t - 1) {
+            int to = CTZ(t);
+            for (int k = 4; k >= 1; k--) out[n++] = mv_make(to - delta, to, k);
+        }
+    }
+    INM void one(int f, int to, int kind) { out[n++] = mv_make(f, to, kind); }
+};
 INL u64 up(u64 b, int us, int white, int black) { return us == 0 ? b << white : b >> black; }
 
 // enemy_att: every square the opponent attacks if known (used only when not in check), else 0.
-RG_BIG int gen(const BPos& p, bool caps, u64 enemy_att, u16* out) {
-    int n = 0, us = p.stm, e = us ^ 1;
+template <class S>
+INL void gen_to(const BPos& p, bool caps, u64 enemy_att, S& out) {
+    int us = p.stm, e = us ^ 1;
     u64 occ = occ_of(p), them = side_of(p, e), own = occ & ~them, empty = ~occ;
     int k = king_of(p, us);
     u64 king_bit = BIT(k);
@@ -229,17 +240,17 @@ RG_BIG int gen(const BPos& p, bool caps, u64 enemy_att, u16* out) {
         u64 free = pw & ~pinned, normal = free & ~promo_rank, promo = free & promo_rank;
         if (!caps) {
             u64 single = up(normal, us, 8, 8) & empty;
-            put_shift(out, n, single & evasion, fwd, 0);
-            put_shift(out, n, up(single & third, us, 8, 8) & empty & evasion, 2 * fwd, 0);
+            out.shift(single & evasion, fwd, 0);
+            out.shift(up(single & third, us, 8, 8) & empty & evasion, 2 * fwd, 0);
         }
-        put_shift(out, n, up(normal & ~FILE_A, us, 7, 9) & them & evasion, west, 0);
-        put_shift(out, n, up(normal & ~FILE_H, us, 9, 7) & them & evasion, east, 0);
+        out.shift(up(normal & ~FILE_A, us, 7, 9) & them & evasion, west, 0);
+        out.shift(up(normal & ~FILE_H, us, 9, 7) & them & evasion, east, 0);
         if (promo) {
             u64 push = up(promo, us, 8, 8) & empty & evasion;
-            if (caps) put_shift(out, n, push, fwd, 4);
-            else put_promos(out, n, push, fwd);
-            put_promos(out, n, up(promo & ~FILE_A, us, 7, 9) & them & evasion, west);
-            put_promos(out, n, up(promo & ~FILE_H, us, 9, 7) & them & evasion, east);
+            if (caps) out.shift(push, fwd, 4);
+            else out.promos(push, fwd);
+            out.promos(up(promo & ~FILE_A, us, 7, 9) & them & evasion, west);
+            out.promos(up(promo & ~FILE_H, us, 9, 7) & them & evasion, east);
         }
         for (u64 pp = pw & pinned; pp; pp &= pp - 1) {
             int sq = CTZ(pp);
@@ -248,17 +259,17 @@ RG_BIG int gen(const BPos& p, bool caps, u64 enemy_att, u16* out) {
             bool is_promo = bit & promo_rank;
             u64 w = up(bit & ~FILE_A, us, 7, 9) & them & allowed, ea = up(bit & ~FILE_H, us, 9, 7) & them & allowed;
             if (is_promo) {
-                if (caps) put_shift(out, n, one & allowed, fwd, 4);
-                else put_promos(out, n, one & allowed, fwd);
-                put_promos(out, n, w, west);
-                put_promos(out, n, ea, east);
+                if (caps) out.shift(one & allowed, fwd, 4);
+                else out.promos(one & allowed, fwd);
+                out.promos(w, west);
+                out.promos(ea, east);
             } else {
                 if (!caps) {
-                    put_shift(out, n, one & allowed, fwd, 0);
-                    put_shift(out, n, up(one & third, us, 8, 8) & empty & allowed, 2 * fwd, 0);
+                    out.shift(one & allowed, fwd, 0);
+                    out.shift(up(one & third, us, 8, 8) & empty & allowed, 2 * fwd, 0);
                 }
-                put_shift(out, n, w, west, 0);
-                put_shift(out, n, ea, east, 0);
+                out.shift(w, west, 0);
+                out.shift(ea, east, 0);
             }
         }
     }
@@ -266,12 +277,12 @@ RG_BIG int gen(const BPos& p, bool caps, u64 enemy_att, u16* out) {
         for (u64 from = pawn_att(BIT(p.ep), e) & pw; from; from &= from - 1) {
             int sq = CTZ(from), cap = us == 0 ? p.ep - 8 : p.ep + 8;
             u64 occ2 = (occ & ~BIT(sq) & ~BIT(cap)) | BIT(p.ep);
-            if (!attacked_by(p, k, e, them & ~BIT(cap), occ2)) out[n++] = mv_make(sq, p.ep, 5);
+            if (!attacked_by(p, k, e, them & ~BIT(cap), occ2)) out.one(sq, p.ep, 5);
         }
     if (checks < 2) {
         for (u64 b = knights(p) & own & ~pinned; b; b &= b - 1) {
             int sq = CTZ(b);
-            put_from(out, n, sq, knight_att(BIT(sq)) & target & evasion);
+            out.from(sq, knight_att(BIT(sq)) & target & evasion);
         }
         u64 dg = diag_sliders(p) & own, ort = ortho_sliders(p) & own;
         for (u64 b = dg | ort; b; b &= b - 1) {
@@ -280,7 +291,7 @@ RG_BIG int gen(const BPos& p, bool caps, u64 enemy_att, u16* out) {
             if (dg & BIT(sq)) att |= bishop_att(sq, occ);
             if (ort & BIT(sq)) att |= rook_att(sq, occ);
             RG_ALLOWED(allowed, sq)
-            put_from(out, n, sq, att & target & allowed);
+            out.from(sq, att & target & allowed);
         }
     }
 #undef RG_ALLOWED
@@ -289,7 +300,7 @@ RG_BIG int gen(const BPos& p, bool caps, u64 enemy_att, u16* out) {
     else
         for (u64 t = safe; t; t &= t - 1)
             if (attacked_by(p, CTZ(t), e, them, lifted)) safe &= ~(t & (0 - t));
-    put_from(out, n, k, safe);
+    out.from(k, safe);
     if (!caps && !checks) {
         int base = us == 0 ? 0 : 56, kr = us == 0 ? 1 : 4;
         if ((p.castle & (kr * 3)) && k == base + 4) {
@@ -300,11 +311,16 @@ RG_BIG int gen(const BPos& p, bool caps, u64 enemy_att, u16* out) {
                 if (!(p.castle & right) || !(rk & BIT(corner)) || (occ & gap)) continue;
                 bool bad = enemy_att ? ((enemy_att >> a) | (enemy_att >> b)) & 1
                                      : attacked_by(p, a, e, them, lifted) || attacked_by(p, b, e, them, lifted);
-                if (!bad) out[n++] = mv_make(k, b, 6);
+                if (!bad) out.one(k, b, 6);
             }
         }
     }
-    return n;
+}
+RG_BIG int gen(const BPos& p, bool caps, u64 enemy_att, u16* out) {
+    ListSink s;
+    s.out = out; s.n = 0;
+    gen_to(p, caps, enemy_att, s);
+    return s.n;
 }
 
 // ---- exchange evaluation ----

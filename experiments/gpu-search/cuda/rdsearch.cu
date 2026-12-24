@@ -27,6 +27,14 @@
 #include "../chess.h"
 #include "../search.h"
 #include "../selfplay.h"
+#ifdef RG_PROFILE  // clock cycles of a warp in each part of the step
+#define RG_PROF 27
+#define PROF_PARAM , unsigned long long* cycles
+#define PROF_PASS , cycles
+#else
+#define PROF_PARAM
+#define PROF_PASS
+#endif
 #include "../port/rd_board.h"
 #include "../port/rd_lane.h"
 #include "../port/rd_net.h"
@@ -92,18 +100,38 @@ typedef FixedCfg<8, 0, 10, 0, 0, 0> StepCfg;
 #else
 typedef Cfg StepCfg;
 #endif
-__global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g, u32* ctr, u32* list, Done* done, int budget, int allow HOT_PARAM) {
+__global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g, u32* ctr, u32* list, Done* done, int budget, int allow HOT_PARAM PROF_PARAM) {
     u32 id = blockIdx.x * blockDim.x + threadIdx.x;
-    if (id >= count) return;
     Lane* L = lanes + id;
-    if (L->state != 1) return;
     short* w = tables + (size_t)id * g.words;
-    if (lane_step(L, g, (Slot*)w, w, budget, allow HOT_ARG)) {
+#ifdef RG_HOT
+    __shared__ Team teams[STEP_BLOCK / 32];
+    const u32 at = id % 32;
+#ifdef RG_PROFILE
+    const u32 t0 = (u32)clock();
+#endif
+    if (id - at >= count) return;  // whole warps only
+    const Mate mate = {teams + threadIdx.x / 32, lanes + (id - at), tables + (size_t)(id - at) * g.words, g.words, at};
+    const int end = lane_step(L, g, (Slot*)w, w, budget, allow, hot_of(hot_all, id), mate, id >= count);
+#ifdef RG_PROFILE
+    if (at == 0) {
+        const u32* mark = mate.t->mark;
+        atomicAdd(cycles, (unsigned long long)(mark[0] - t0));
+        for (int k = 1; k < RG_PROF; k++) atomicAdd(cycles + k, (unsigned long long)(mark[k] - mark[k - 1]));
+        atomicAdd(cycles + RG_PROF, 1ull);
+    }
+#endif
+#else
+    if (id >= count) return;
+    if (L->state != 1) return;
+    const int end = lane_step(L, g, (Slot*)w, w, budget, allow);
+#endif
+    if (end == 1) {
         L->state = 0;
         Done d;
         d.r = L->res; d.lane = (int)id; d.overflow = L->overflow; d.max_fp = L->max_fp; d.max_arena = L->max_arena;
         done[atomicAdd(&ctr[C_DONE], 1u)] = d;
-    } else if (L->rq) list[atomicAdd(&ctr[C_REQ], 1u)] = id;
+    } else if (end == 2) list[atomicAdd(&ctr[C_REQ], 1u)] = id;
 }
 // Nodes of the searches still going, so that a timing can count them.
 __global__ void open_k(const Lane* lanes, u32 count, unsigned long long* sum HOT_PARAM) {
@@ -124,7 +152,7 @@ __global__ void prepare_k(u32* ctr) {
 }
 
 #ifndef GPU_EMU
-__global__ void net_k(Lane* lanes, const u32* ctr, nf::Net net, int4* acc, nf::Head* heads, const u32* list, u64* evals, u32 stride, u32 mask) {
+__global__ void net_k(Lane* lanes, const u32* ctr, nf::Net net, int4* acc, nf::Head* heads, const u32* list, EvalPair* evals, u32 stride, u32 mask) {
     __shared__ u32 share[NF_WARPS][768];
     u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
     if (i >= ctr[C_SERVE]) return;
@@ -138,7 +166,7 @@ __global__ void net_k(Lane* lanes, const u32* ctr, nf::Net net, int4* acc, nf::H
     planes.q2 = (u64)(u32)b.y << 32 | (u32)b.x; planes.blk = (u64)(u32)b.w << 32 | (u32)b.z;
     int v = nf::evaluate(net, planes, p->stm, ply, acc + (size_t)id * NF_STRIDE, heads + id, share[threadIdx.x / 32], lane);
     if (lane) return;
-    evals[(size_t)id * stride + ((u32)p->key & mask)] = eval_entry(p->key, v);
+    eval_store(evals + (size_t)id * stride, mask, p->key, v);
     L->rq = 0;
 }
 #else  // the plain net of the CPU stand-in
@@ -201,7 +229,7 @@ __device__ inline void warp_reduce(long long& lin, int32_t* z1, u32 lane) {  // 
     }
 #endif
 }
-__global__ void eval_k(Lane* lanes, const u32* ctr, rn::Net net, short* acc, const u32* list, u64* evals, u32 stride, u32 mask) {
+__global__ void eval_k(Lane* lanes, const u32* ctr, rn::Net net, short* acc, const u32* list, EvalPair* evals, u32 stride, u32 mask) {
     u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
     if (i >= ctr[C_SERVE]) return;
     Lane* L = lanes + list[i];
@@ -220,7 +248,7 @@ __global__ void eval_k(Lane* lanes, const u32* ctr, rn::Net net, short* acc, con
     }
     warp_reduce(lin, z1, lane);
     if (lane != 31) return;
-    evals[(size_t)list[i] * stride + ((u32)pos.key & mask)] = eval_entry(pos.key, rn::finish(net, bucket, lin, z1));
+    eval_store(evals + (size_t)list[i] * stride, mask, pos.key, rn::finish(net, bucket, lin, z1));
     L->akey[slot] = pos.key;
     L->rq = 0;
 }
@@ -247,6 +275,18 @@ struct Device {
     Lane* lanes; short* tables; short* acc; u32 *ctr, *list; Done* done; Job* jobs;
 #ifdef RG_HOT
     int4* hot;
+#endif
+#ifdef RG_PROFILE
+    unsigned long long* cycles;
+    void print_cycles() {
+        static const char* name[RG_PROF] = {"load", "-", "rootorder", "evalwait", "evaled", "probcut", "return", "ret", "after", "rootafter", "rootend", "root", "rootnext",
+            "gen", "list quiets", "captures", "-", "score filter", "score", "next", "move", "futile", "go", "reduce", "enter", "body", "knights"};
+        unsigned long long c[RG_PROF + 1], sum = 0;
+        gpu_down(c, cycles, sizeof c);
+        for (int k = 0; k < RG_PROF; k++) sum += c[k];
+        printf("cycles a warp and launch: %.0f\n", (double)sum / c[RG_PROF]);
+        for (int k = 0; k < RG_PROF; k++) printf("  %-12s %8.0f %5.1f%%\n", name[k], (double)c[k] / c[RG_PROF], 100.0 * c[k] / sum);
+    }
 #endif
     Cfg g;
 #ifdef GPU_EMU
@@ -290,6 +330,9 @@ struct Device {
 #ifdef RG_HOT
         hot = (int4*)gpu_alloc((size_t)(count + 31) / 32 * 32 * HOT * 16);
 #endif
+#ifdef RG_PROFILE
+        cycles = (unsigned long long*)gpu_alloc((RG_PROF + 1) * 8);
+#endif
     }
     static size_t bytes_a_lane(const Cfg& g) { return sizeof(Lane) + g.words * 2 + ACC_BYTES + 4 + sizeof(Done) + sizeof(Job); }
     unsigned long long open_nodes() {
@@ -312,16 +355,16 @@ struct Device {
         for (int r = 0; r < rounds; r++) {
             Clock c(profile);
             LAUNCH_BY(STEP_BLOCK, step_k, count, lanes, (u32)count, tables, fixed, ctr, list, done, budget,
-                      (turn % every_gen ? 0 : ALLOW_GEN) | (turn % every_list ? 0 : ALLOW_LISTS) | (turn % every_root ? 0 : ALLOW_ROOT) HOT_PASS);
+                      (turn % every_gen ? 0 : ALLOW_GEN) | (turn % every_list ? 0 : ALLOW_LISTS) | (turn % every_root ? 0 : ALLOW_ROOT) HOT_PASS PROF_PASS);
             turn++;
             c.lap(t_step);
             LAUNCH(prepare_k, 1, ctr);
 #ifdef GPU_EMU
             LAUNCH(update_k, count * 32, lanes, ctr, net, acc, list);
-            LAUNCH(eval_k, count * 32, lanes, ctr, net, acc, list, (u64*)(tables + g.o_eval), g.words / 4, g.eval_mask);
+            LAUNCH(eval_k, count * 32, lanes, ctr, net, acc, list, (EvalPair*)(tables + g.o_eval), g.words / 8, g.eval_mask);
 #else
             c.lap(t_prep);
-            net_k<<<(count + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(lanes, ctr, net, (int4*)acc, heads, list, (u64*)(tables + g.o_eval), g.words / 4, g.eval_mask);
+            net_k<<<(count + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(lanes, ctr, net, (int4*)acc, heads, list, (EvalPair*)(tables + g.o_eval), g.words / 8, g.eval_mask);
 #endif
             c.lap(t_net);
         }
@@ -457,6 +500,9 @@ int main(int argc, char** argv) {
     if (!judge_path.empty()) return judge(dev, starts_path, judge_path, games);
     if (refs.empty()) {
         int rc = play_games(dev, starts_path, games_path, games, seconds, nodes);
+#ifdef RG_PROFILE
+        dev.print_cycles();
+#endif
         if (profile) printf("kernel seconds: step %.2f, prepare %.2f, net %.2f\n", dev.t_step, dev.t_prep, dev.t_net);
         return rc;
     }

@@ -164,12 +164,12 @@ int main(int argc, char** argv) {
         }
         memset(block.data(), 0, block.size() * 16);
         rg::lane_start(L.get(), root, nullptr, 0);
-        while (!rg::lane_step(L.get(), g, block.data(), (short*)block.data(), 1 << 20))
+        while (rg::lane_step(L.get(), g, block.data(), (short*)block.data(), 1 << 20) != 1)
             if (L->rq) {
                 const rg::BPos& q = L->P[L->rq_ply];
                 uint64_t pieces[2][6];
                 for (int col = 0; col < 2; col++) for (int k = 0; k < 6; k++) pieces[col][k] = rg::of_kind(q, k) & rg::side_of(q, col);
-                *rg::eval_slot(g, (short*)block.data(), q.key) = rg::eval_entry(q.key, rn::evaluate(host.net, pieces, q.stm));
+                rg::eval_store((rg::EvalPair*)((short*)block.data() + g.o_eval), g.eval_mask, q.key, rn::evaluate(host.net, pieces, q.stm));
                 L->rq = 0;
                 evals++;
             }
