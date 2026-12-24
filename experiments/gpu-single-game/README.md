@@ -100,3 +100,7 @@ label search's best move is no capture): (b) the fit on 60 other games, (c) the 
 
 (d), added at 20:18 UTC after 12 pairs of (c) at about -110: the same as (c), but what the correction history already adds is taken off before the
 fit (`joint=1`), as in `adapt.cpp`; in (c) both learn the same error. Also 300 pairs. (c) goes on to its end.
+
+(e), fixed at 20:55 UTC before it starts: ten times the labels, made by the 1080 Ti: 3,000 labels of 300 nodes a move, the last 9,000 kept, otherwise
+as (d). 200 pairs, read at the end. `gmatch.cpp` plays all games side by side, `label_server.h` (with `-DLABEL_SERVER` in
+`../gpu-search/cuda/rdsearch.cu`) answers it from the card. The labels' searches use the card's small tables, empty for each label.

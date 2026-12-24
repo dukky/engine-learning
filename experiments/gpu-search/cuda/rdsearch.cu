@@ -693,6 +693,9 @@ struct Device {
 #ifdef NF_TEST
 #include "nettest.h"
 #endif
+#ifdef LABEL_SERVER
+#include "../../gpu-single-game/label_server.h"
+#endif
 
 // A player: the search's tables and features, its nodes a move and what it keeps between moves.
 struct Player {
@@ -875,6 +878,10 @@ int main(int argc, char** argv) {
     spare(0);
 #endif
     dev.keep = a_side.keep;
+#ifdef LABEL_SERVER
+    dev.budget = budget; dev.rounds = rounds; dev.keep = 0;
+    return label_server(dev, lanes);
+#endif
 #ifdef RG_DUEL
     if (match) {
         if (a_side.keep != b_side.keep) { fprintf(stderr, "both players must keep the same tables here\n"); return 2; }
