@@ -433,7 +433,6 @@ struct Device {
     u32* snap;
     u32 seen = 0, split_seen = 0, queued = 0, waited = 0;  // results and requests read; chunks launched, chunks waited for
 #ifndef GPU_EMU
-    cudaStream_t copies;
     cudaEvent_t ready[AHEAD];
     cudaEvent_t mark[AHEAD + 2][2];  // with --gaps 1: when the card began and ended each chunk
 #endif
@@ -491,14 +490,15 @@ struct Device {
 #endif
         ctr = (u32*)gpu_alloc(C_COUNT * 4);
         list = (u32*)gpu_alloc((size_t)count * 4);
-        done = (Done*)gpu_alloc((size_t)count * 2 * sizeof(Done));
+        // In the host's memory, where the card writes each result itself: a copy out, in whatever stream, waited for the
+        // chunk after, and the card then stood still for as long as the host worked.
+        done = (Done*)pinned((size_t)count * 2 * sizeof(Done));
         for (int k = 0; k <= AHEAD; k++) {
             jobs[k] = (Job*)gpu_alloc((size_t)count * sizeof(Job));
             host_jobs[k] = (Job*)pinned((size_t)count * sizeof(Job));
         }
         snap = (u32*)pinned(AHEAD * C_COUNT * 4);
 #ifndef GPU_EMU
-        cudaStreamCreate(&copies);
         for (auto& e : ready) cudaEventCreateWithFlags(&e, cudaEventBlockingSync | cudaEventDisableTiming);
         for (auto& e : mark) for (auto& x : e) cudaEventCreate(&x);
 #endif
@@ -547,9 +547,7 @@ struct Device {
         u32 c[C_COUNT];
         gpu_down(c, ctr, sizeof c);
         for (u32 i = seen; i != c[C_DONE]; i++) {  // finished, but not returned by run() yet
-            Done one;
-            gpu_down(&one, done + i % (2 * (u32)count), sizeof one);
-            sum += one.r.nodes;
+            sum += done[i % (2 * (u32)count)].r.nodes;
         }
         return sum;
     }
@@ -609,7 +607,10 @@ struct Device {
         lap(t_launch);
         if (queued - waited < (u32)AHEAD) return;
 #ifndef GPU_EMU
-        const cudaError_t e = cudaEventSynchronize(ready[waited % AHEAD]);
+        // Asked now and then instead of waited for: under WSL the driver's wait keeps a whole CPU core busy, blocking or not.
+        // The next chunk is queued already, so a late look costs the card nothing.
+        cudaError_t e;
+        while ((e = cudaEventQuery(ready[waited % AHEAD])) == cudaErrorNotReady) std::this_thread::sleep_for(std::chrono::microseconds(100));
         if (e != cudaSuccess) { fprintf(stderr, "CUDA: %s\n", cudaGetErrorString(e)); exit(1); }
         if (gaps && waited) {
             cudaEvent_t *was = mark[(waited - 1) % (AHEAD + 2)], *is = mark[waited % (AHEAD + 2)];
@@ -628,14 +629,7 @@ struct Device {
         launched += rounds;
         while (seen != finished) {
             const u32 ring = 2 * (u32)count, at = seen % ring, n = std::min(finished - seen, ring - at);
-            const size_t old = out.size();
-            out.resize(old + n);
-#ifdef GPU_EMU
-            gpu_down(out.data() + old, done + at, n * sizeof(Done));
-#else
-            cudaMemcpyAsync(out.data() + old, done + at, n * sizeof(Done), cudaMemcpyDeviceToHost, copies);
-            cudaStreamSynchronize(copies);
-#endif
+            out.insert(out.end(), done + at, done + at + n);
             seen += n;
         }
         lap(t_fetch);
