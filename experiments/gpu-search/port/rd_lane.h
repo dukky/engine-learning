@@ -54,6 +54,7 @@ constexpr int TP_DEFAULT[TP_COUNT] = {21, 2240, 1040, 4608, 90, 249, 75, 17, 28,
 #endif
 struct CfgBase {
     u32 node_limit;
+    u32 soft_limit;  // no new depth is begun after this many nodes; 0 none
     int max_depth;
     // offsets into a lane's table block, in 16-bit words
     u32 o_hist, o_counter, o_cont, o_cap, o_corr, o_ccorr, o_eval, words;
@@ -1328,7 +1329,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 break;
             }
             if (L->D == L->completed) {
-                if (L->D >= g.max_depth) { finished = true; break; }
+                if (L->D >= g.max_depth || (g.soft_limit && nodes >= g.soft_limit)) { finished = true; break; }
                 L->D++;
                 L->wa = -INF; L->wb = INF;
                 if (L->D >= 4 && L->best_score > -INF) { L->wa = L->best_score - PAR(TP_ASP); L->wb = L->best_score + PAR(TP_ASP); }
