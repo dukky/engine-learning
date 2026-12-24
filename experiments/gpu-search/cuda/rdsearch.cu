@@ -147,7 +147,12 @@ typedef FixedCfg<8, 0, 10, 0, 0, 0> StepCfg;
 #else
 typedef Cfg StepCfg;
 #endif
-__global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g_, u32* ctr, u32* list, Done* done, int budget, int allow HOT_PARAM WHO_PARAM PROF_PARAM) {
+#ifdef RG_DUEL
+#define STEP_CFG unused
+#else
+#define STEP_CFG g
+#endif
+__global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, u32* ctr, u32* list, Done* done, int budget, int allow HOT_PARAM WHO_PARAM PROF_PARAM) {
     u32 id = blockIdx.x * blockDim.x + threadIdx.x;
     Lane* L = lanes + id;
 #ifdef RG_MATCH
@@ -156,12 +161,10 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g_, u32* c
     const Cfg& g = duel_cfg[side];
     const u32 half = duel_cfg[0].words, both = half + duel_cfg[1].words;
 #else
-    const StepCfg& g = g_;
     const u32 half = g.words, both = 2 * half;
 #endif
     short* w = tables + (size_t)id * both + side * half;
 #else
-    const StepCfg& g = g_;
     short* w = tables + (size_t)id * g.words;
 #endif
 #ifdef RG_HOT
@@ -197,6 +200,13 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g_, u32* c
         done[atomicAdd(&ctr[C_DONE], 1u) % (2 * count)] = d;
     } else if (end == 2) list[atomicAdd(&ctr[C_REQ], 1u)] = id;
 }
+#ifdef RG_HOT
+// Lanes without a search have nothing to do: the step goes by the phase alone, and memory full of zeros would be a phase.
+__global__ void empty_k(Lane* lanes, u32 count, int4* hot_all) {
+    const u32 id = blockIdx.x * blockDim.x + threadIdx.x;
+    if (id < count) hot_store(hot_of(hot_all, id), lanes[id].F[0], lanes[id].P[0], 0, PH_COUNT, 0, 0);
+}
+#endif
 // Nodes of the searches still going, so that a timing can count them.
 __global__ void open_k(const Lane* lanes, u32 count, unsigned long long* sum HOT_PARAM) {
     u32 id = blockIdx.x * blockDim.x + threadIdx.x;
@@ -443,6 +453,7 @@ struct Device {
 #endif
 #ifdef RG_HOT
         hot = (int4*)gpu_alloc((size_t)(count + 31) / 32 * 32 * HOT * 16);
+        LAUNCH(empty_k, count, lanes, (u32)count, hot);
 #endif
 #ifdef RG_PROFILE
         cycles = (unsigned long long*)gpu_alloc((RG_PROF + 1) * 8);
