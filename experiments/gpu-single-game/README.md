@@ -126,3 +126,30 @@ at 10 s in the simulator (3 positions).
 | (d) the same without what the correction history adds | 207 | -13 [-32, +7] | stopped early on request |
 
 The two stopped while behind, so they say "no gain", not how much is lost.
+
+### Ten times the labels, made by the 1080 Ti: no gain
+
+(e), at its planned length: 3,000 labels of 300 nodes a move, the last 9,000 kept, 200 pairs: **-3.5 Elo [-24.2, +17.2]**. The card made 75.5 million
+labels in 2,012 s of waiting (11 M nodes/s with all games together), no search ran out of room, and in a check afterwards 5,000 of 5,000
+labels were the CPU's own. With 200 pairs a gain of 20 Elo or more is unlikely, a small one is not excluded. The labels cost the corrected side
+nothing here, so an equal-time match could only be worse. Old hash entries kept evaluations made with older weights; that was never tested apart.
+
+**So the card adds nothing we could measure:** more labels lower the error further (quiet positions, against the correction history alone,
+6 positions: 300 labels -3%, 3,000 -8%, 10,000 -11%; `results/label-curve-quiet.txt`), but the games do not follow.
+
+## All ideas in one table
+
+| idea | result | how it is known | effort left | needs |
+|---|---|---|---|---|
+| pure alpha-beta on the card | 0.07x [0.04, 0.13] of one CPU thread at 10 s | simulated, step time measured | weeks | closed |
+| the card fills the CPU's hash table | 1.03x [0.72, 1.46]; 1.28x [1.00, 1.65] if the card were ten times as fast | simulated, 3 and 6 positions | days | a far faster card and more positions |
+| a correction fitted to this game | -3.5 Elo [-24, +17] with 3,000 labels a move | played, labels by the card | - | closed for the card |
+| small searches under a best-first tree | 3 of 6 moves equal to a deep search at 1 s | simulated, too few to judge | days | - |
+| the card checks the few root moves that matter | not tried; each check is one search on the card, the case of the first row | reasoned | - | - |
+| a much bigger net, evaluated in batches | not tried | see below | weeks | training a net: the owner's word |
+
+**The bigger net, by count only.** At 76 Elo a doubling of nodes (measured near 100,000 nodes a move; probably less in longer searches) a net that
+gets 100,000 evaluations a second instead of 2.75 million would have to be about 360 Elo better at equal nodes, at 1 million a second about 110. How
+fast a net of a given size would run was not measured. The narrow tree stands in its way too: wide batches exist only with guesswork.
+
+No idea reached the mark for a prototype (+20 Elo for CPU and card together, or better than one CPU thread).

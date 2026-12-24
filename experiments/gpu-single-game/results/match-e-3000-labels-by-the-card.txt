@@ -1,0 +1,1 @@
+ply 300, 0 games open; 200 pairs [4 56 88 44 8] +102 =192 -106  Elo -3.5 [-24.2, +17.2]; 75517134 labels; seconds: searches 1567, labels 2012, fits 72
