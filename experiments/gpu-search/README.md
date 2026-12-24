@@ -604,6 +604,10 @@ entries (143 KB of tables a game).
 | small, 2,000 nodes | small, 1,000 nodes | +258 (+248 to +268) | 2,500 |
 | small, 500 nodes | small, 1,000 nodes | -269 (-279 to -258) | 2,500 |
 
+**A longer match, 24 December** (`-DRG_DUEL`: both players of a game share its lane, so none idles; openings never used before,
+number of pairs fixed beforehand; small against small gave 500 pairs of exactly 1 to 1): small against full at 1,000 nodes
+**+1.2 Elo (-1.4 to +3.8), 20,000 pairs**.
+
 So the small tables lose nothing measurable at 1,000 nodes and about 10 Elo at 5,000, provided the state is kept,
 and 10% more speed is worth about 35
 Elo at this node count (from the last row).
@@ -755,6 +759,12 @@ move in the `.rdg`, 3.43 a position in the `.rfp`. One CPU thread converts 1.0 t
 - Against 0.98 M positions of `rustduck datagen` (full tables, same engine, net and nodes): 119.2 plies a game against 120.0,
   usable positions 81.7 against 82.4 a game, mean size of the score 622 against 626, draws 37.1% against 38.2% of positions.
 
+**A second file**: seed 1224005, 5,000 nodes, 6,000 games at a time: 28,037 games, 3.56 M searched moves, 2.67 M usable positions
+in 2,126 s and 86 Wh (9.05 M nodes/s while every lane was busy). The same checks passed: 200 replayed games identical (22,863
+searches), all records equal on the other board, 134.8 plies and 95.3 usable positions a game. The desktop's CPU (Ryzen 5
+9600X, 12 threads, nothing else running) makes 3,246 usable positions a second at 5,000 nodes and about 14,000 at 1,000 with
+`rustduck datagen`, more than this card's 1,350 and 9,400 in the two runs.
+
 ## Speed work on the card (by a second agent, on branch gpu-search-speed)
 
 The net kernel and the transposed frame are part of the program above; `cuda/warpgen.cu` and the kernels per group are
@@ -839,6 +849,23 @@ tests. Whole games, 30,000 lanes, 15 s, three rounds in turn, 95% intervals:
 | corrections: all reads before the first write | | +0.01% |
 | parent's position loaded with its frame | | -0.89% |
 | one walk, and move generation before the steps that return | 14.01 | +5.64% +-1.48 |
+
+### The card stood still while the host worked
+
+Two chunks of rounds were queued ahead, so the host's work on the games (moves, end-of-game rules, new jobs) should have cost no
+card time. `--gaps 1`, by the card's own clock, showed otherwise: with 30,000 games it stood still for 24% of the time at 100
+nodes a move and 4 to 5% at 1,000, about the host's share. Copying the results out waited for the following chunk as well,
+also from a non-blocking stream. Now `step_k` writes each result into pinned host memory and nothing is copied. 4,000 games, two
+runs each:
+
+| nodes a move | still, before | after | M nodes/s before | after |
+|---|---|---|---|---|
+| 100 | 18.6 / 17.8% | 0.35 / 0.26% | 7.18 / 7.26 | 8.78 / 8.78 |
+| 1,000 | 2.2 / 4.0% | 0.11 / 0.08% | 9.01 / 8.80 | 9.19 / 9.19 |
+
+`--threads N` spreads the work on the games over threads; after the fix it adds under 1% here. The games do not depend on N
+(150 games and 90 training games, with 1 and 3 threads and with the program before). The host now asks for the end of a chunk
+every 0.1 ms: under WSL the driver's own wait kept a whole core busy. `cuda/pack/` holds the comparison for a faster card.
 
 ### What is left
 
