@@ -888,8 +888,8 @@ runs each, `results/card-2026-12-24/nettest.txt`:
 
 Unfolded the kernel asks for 25 KB an evaluation beyond the layer weights, 267 GB/s, 75% of what plain random reads and
 copies reach in the same program (358 GB/s). The rule set beforehand called for 1.5x to say "limited by bandwidth", so the answer
-is: far memory costs about a third of the net's time, arithmetic and the caches the rest. Folding has to go below the 2.75 MB of
-level 2 cache to help at all. Hardware counters were not read, and the bytes are counted, not measured.
+is: far memory costs about a third of the net's time, arithmetic and the caches the rest. Folding helps little (up to 1.06x) above the 2.75 MB of
+level 2 cache. Hardware counters were not read, and the bytes are counted, not measured.
 
 ### What is left
 
