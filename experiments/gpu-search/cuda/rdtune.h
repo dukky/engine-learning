@@ -1,5 +1,5 @@
 // SPSA on the card, and matches between two sets of constants. Each game's two players read their own set (Params).
-//   --tune log=FILE,iterations=N,pairs=P[,skip=OPENING][,seed=S][,start.NAME=VALUE...]     a tune
+//   --tune log=FILE,iterations=N,pairs=P[,skip=OPENING][,seed=S][,rate=R][,start.NAME=VALUE...]     a tune
 //   --tune log=FILE,fixed=SETS,pairs=P[,skip=OPENING]    a match: SETS has two lines of TUNED numbers, A's and B's
 //   either with dump=FILE,dumped=N: the first N games in full, for port/tunereplay.cpp
 //
@@ -20,6 +20,7 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
     std::string log_path, fixed_path, dump_path;
     int iterations = 0, pairs = 8, skip = 0, dumped = 0;
     u64 seed = 1;
+    double rate = 1;  // times r_end: for quick checks of the machinery only
     double value[TUNED];
     for (int i = 0; i < TUNED; i++) value[i] = TUNE[i].start;
     for (const std::string& w : words) {
@@ -27,7 +28,7 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
         const std::string k = w.substr(0, e), v = e == std::string::npos ? "" : w.substr(e + 1);
         if (k == "log") log_path = v; else if (k == "fixed") fixed_path = v; else if (k == "dump") dump_path = v;
         else if (k == "iterations") iterations = std::stoi(v); else if (k == "pairs") pairs = std::stoi(v);
-        else if (k == "skip") skip = std::stoi(v); else if (k == "seed") seed = std::stoull(v); else if (k == "dumped") dumped = std::stoi(v);
+        else if (k == "skip") skip = std::stoi(v); else if (k == "seed") seed = std::stoull(v); else if (k == "dumped") dumped = std::stoi(v); else if (k == "rate") rate = std::stod(v);
         else {
             bool known = false;
             for (int i = 0; i < TUNED; i++) if (k == std::string("start.") + TUNE[i].name) { value[i] = std::stod(v); known = true; }
@@ -64,7 +65,7 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
     FILE* dump = dump_path.empty() ? nullptr : fopen(dump_path.c_str(), "wb");
     if (!log) { fprintf(stderr, "cannot write %s\n", log_path.c_str()); return 1; }
     const double N = iterations, A = 0.1 * N;
-    fprintf(log, "# start %d of %d iterations, %d pairs each, %u nodes a move, %d games at once, openings from %d, seed %llu\n#", applied, iterations, pairs, nodes, dev.count, skip, (unsigned long long)seed);
+    fprintf(log, "# start %d of %d iterations, %d pairs each, %u nodes a move, %d games at once, openings from %d, seed %llu, rate %g\n#", applied, iterations, pairs, nodes, dev.count, skip, (unsigned long long)seed, rate);
     for (int i = 0; i < TUNED; i++) fprintf(log, " %s=%g", TUNE[i].name, value[i]);
     fprintf(log, "\n");
     // places for sets on the card
@@ -137,7 +138,7 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
         if (--it.left) return;
         if (!fixed) {
             for (int i = 0; i < TUNED; i++) {
-                const double step = TUNE[i].r_end * TUNE[i].c_end * std::pow((A + N) / (A + it.k), 0.602) / std::pow(N / it.k, 0.101);
+                const double step = rate * TUNE[i].r_end * TUNE[i].c_end * std::pow((A + N) / (A + it.k), 0.602) / std::pow(N / it.k, 0.101);
                 value[i] = std::min(std::max(value[i] + it.sign[i] * step * it.net, (double)TUNE[i].low), (double)TUNE[i].high);
             }
             for (int p = 0; p < 2; p++) free_slots.push_back(it.slot[p]);
