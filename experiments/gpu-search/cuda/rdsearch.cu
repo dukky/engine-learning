@@ -729,6 +729,7 @@ int main(int argc, char** argv) {
     DataRun data;
     std::string matches_path, stop_path, resume_path, scores_path, net_path, net_b_path, ref_path, starts_path, games_path;
     int games = 0, threads = 1;
+    u32 used = 0;  // --used N: reference searches with a limit N higher that start with N nodes used up; same results expected
     bool profile = false, gaps = false;
     int every_gen = 1, every_list = 1, every_root = 1, skip = 0;
 #ifndef GPU_EMU
@@ -760,6 +761,7 @@ int main(int argc, char** argv) {
         else if (a == "--seed") data.seed = std::stoull(v); else if (a == "--first") data.first = std::stoul(v);
         else if (a == "--halt") data.halt = std::stod(v); else if (a == "--windows") data.windows = v;
         else if (a == "--drop") data.drop = std::stoi(v);
+        else if (a == "--used") used = std::stoul(v);
         else if (a == "--scores") scores_path = v;
         else if (a == "--resume") resume_path = v;  // timings: go on from random plies of these games
         else if (a == "--dump") games_path = v; else if (a == "--games") games = std::stoi(v);
@@ -798,6 +800,7 @@ int main(int argc, char** argv) {
             std::string x, y;
             MatchJob m;
             if (!(w >> x >> y >> m.pairs >> m.skip >> m.net[0] >> m.net[1])) { fprintf(stderr, "bad line: %s\n", line.c_str()); return 2; }
+            w >> m.nodes[0] >> m.nodes[1];  // may be missing
             m.name = x + " v " + y;
             matches.push_back(m);
         }
@@ -832,7 +835,7 @@ int main(int argc, char** argv) {
         g.threat = h.threat; g.singular = h.singular; g.probcut = h.probcut;
         lanes = std::min(lanes, h.n);
     }
-    g.node_limit = nodes; g.max_depth = depth;
+    g.node_limit = nodes + used; g.max_depth = depth;
     g.lmr = (const u8*)upload(lmr.data(), 4096);
     if (a_side.nodes) g.node_limit = nodes = a_side.nodes;
     cfg_layout(g);
@@ -936,6 +939,7 @@ int main(int argc, char** argv) {
 #ifdef RG_DUEL
         j.who = next & 1;  // both places for tables are tried
 #endif
+        j.spent = used;
         owner[lane] = (int)next++;
         jobs.push_back(j);
     };
@@ -948,7 +952,7 @@ int main(int argc, char** argv) {
         jobs.clear();
         for (const Done& d : done) {
             const Result& w = refs[owner[d.lane]].want;
-            bool ok = d.r.move == w.move && d.r.score == w.score && d.r.nodes == w.nodes && d.r.depth == w.depth;
+            bool ok = d.r.move == w.move && d.r.score == w.score && d.r.nodes - used == w.nodes && d.r.depth == w.depth;
             same += ok;
             over += d.overflow == 1 || d.overflow == 2;
             if (!ok && shown++ < 5)

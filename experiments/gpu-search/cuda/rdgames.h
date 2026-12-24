@@ -320,6 +320,7 @@ static int play_duel(Device& dev, const std::string& starts_path, int pairs, int
 struct MatchJob {
     std::string name, net[2];
     int pairs, skip;
+    u32 nodes[2] = {0, 0};  // a move, for each player; at most the program's limit (0: that)
 };
 struct NetStore {  // the nets on the card; `prepare` reads the next ones in the background
     struct Slot { std::string spec; int users = 0; nf::Net net; std::vector<void*> memory; };
@@ -388,6 +389,7 @@ static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::
     auto starts = read_starts(starts_path.c_str());
     for (const MatchJob& m : list)
         if ((int)starts.size() < m.pairs + m.skip || m.pairs <= 0) { fprintf(stderr, "%s: not enough openings\n", m.name.c_str()); return 1; }
+        else if (m.nodes[0] > nodes || m.nodes[1] > nodes) { fprintf(stderr, "%s: more nodes than the limit of %u\n", m.name.c_str(), nodes); return 1; }
     struct Live { std::vector<double> score; int net[2] = {-1, -1}, left = 0; double begin = 0; unsigned long long plies = 0, depth[2] = {0, 0}, count[2] = {0, 0}, over = 0; };
     struct Seat { Game game; std::vector<u64> keys; int match, index; int moves[2]; };
     std::vector<Live> live(list.size());
@@ -432,6 +434,7 @@ static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::
             for (int i = 0; i < n; i++) j.keys[i] = s.keys[have - n + i];
             j.nkeys = n; j.lane = lane; j.count = ++s.moves[player];
             j.who = player | m.net[player] << 1;
+            j.spent = nodes - (list[s.match].nodes[player] ? list[s.match].nodes[player] : nodes);  // starts with the rest of the limit used up
             jobs.push_back(j);
             return true;
         }
@@ -439,7 +442,7 @@ static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::
         if (o != Illegal) m.score[s.index] = o == WhiteWin ? !(s.index & 1) : o == BlackWin ? s.index & 1 : 0.5;
         if (!--m.left) {
             const MatchJob& l = list[s.match];
-            printf("%s nodes %u: MATCH %s; depth %.2f v %.2f, %.0f plies a game, %llu overflows, %.0fs from first game to last\n", l.name.c_str(), nodes, elo_line(m.score, l.pairs).c_str(),
+            printf("%s nodes %u v %u: MATCH %s; depth %.2f v %.2f, %.0f plies a game, %llu overflows, %.0fs from first game to last\n", l.name.c_str(), l.nodes[0] ? l.nodes[0] : nodes, l.nodes[1] ? l.nodes[1] : nodes, elo_line(m.score, l.pairs).c_str(),
                    (double)m.depth[0] / m.count[0], (double)m.depth[1] / m.count[1], (double)m.plies / (2 * l.pairs), m.over, seconds_since(begin) - m.begin);
             fflush(stdout);
             for (int k = 0; k < 2; k++) store.leave(m.net[k]);
@@ -464,7 +467,7 @@ static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::
             s.game.play({unpacked(s.game.pos, d.r.move), d.r.score, d.r.nodes, d.r.depth});
             m.over += d.overflow == 1 || d.overflow == 2;
             m.depth[player] += d.r.depth; m.count[player]++; m.plies++;
-            total += d.r.nodes;
+            total += d.r.nodes - (list[s.match].nodes[player] ? nodes - list[s.match].nodes[player] : 0);
             if (submit(d.lane)) continue;
             playing--;
             free_seats.push_back(d.lane);
