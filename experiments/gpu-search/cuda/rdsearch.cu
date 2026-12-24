@@ -21,6 +21,7 @@
 #endif
 #include <algorithm>
 #include <chrono>
+#include <time.h>
 #include <atomic>
 #include <cmath>
 #include <condition_variable>
@@ -146,6 +147,9 @@ typedef FixedCfg<9, 0, 10, 1, 1, 1> StepCfg;
 #elif defined(RG_FIX_TT)  // the small player with other table sizes: -DRG_FIX_TT=11 -DRG_FIX_CORR=10
 #define RG_FIXED
 typedef FixedCfg<RG_FIX_TT, 0, RG_FIX_CORR, 1, 1, 1> StepCfg;
+#elif defined(RG_FULL)  // 1 MB hash table and every history at full size
+#define RG_FIXED
+typedef FixedCfg<14, -1, 14, 1, 1, 1> StepCfg;
 #elif defined(RG_TINY)
 #define RG_FIXED
 typedef FixedCfg<8, 0, 10, 0, 0, 0> StepCfg;
@@ -352,8 +356,16 @@ __global__ void eval_k(Lane* lanes, const u32* ctr, rn::Net net, short* acc, con
 }
 #endif
 
-static double seconds_since(std::chrono::steady_clock::time_point t) {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+// steady_clock can run fast under WSL (2% on 24 December); the raw clock was right.
+struct RawClock {
+    typedef std::chrono::nanoseconds duration;
+    typedef duration::rep rep;
+    typedef duration::period period;
+    typedef std::chrono::time_point<RawClock> time_point;
+    static time_point now() { timespec t; clock_gettime(CLOCK_MONOTONIC_RAW, &t); return time_point(duration(t.tv_sec * 1000000000ll + t.tv_nsec)); }
+};
+static double seconds_since(RawClock::time_point t) {
+    return std::chrono::duration<double>(RawClock::now() - t).count();
 }
 
 // Threads that share a loop over the results of a chunk. What an item does may depend on the item alone.
@@ -399,15 +411,55 @@ struct Crew {
 };
 
 // With --profile 1 the kernels are timed one by one (the waits themselves cost speed).
+#if defined(NF_GENERAL) && !defined(GPU_EMU)
+// Single scores of a net, each position from nothing (--scores FILE of port/scores.cpp).
+struct ScoreRef { nf::Planes p; int stm, want, pad[2]; };
+__global__ void scores_k(const ScoreRef* in, u32 n, nf::Net net, int4* acc, nf::Head* heads, int* out) {
+    __shared__ u32 share[NF_WARPS][768];
+    const u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
+    if (i >= n) return;
+    const nf::Planes p = in[i].p;
+    const int v = nf::evaluate(net, p, in[i].stm, 0, acc + (size_t)i * NF_STRIDE, heads + i, share[threadIdx.x / 32], lane);
+    if (!lane) out[i] = v;
+}
+static int check_scores(const nf::Net& net, const std::string& path) {
+    std::vector<ScoreRef> refs;
+    ScoreRef one;
+    FILE* f = fopen(path.c_str(), "rb");
+    while (f && fread(&one, sizeof one, 1, f) == 1) refs.push_back(one);
+    if (f) fclose(f);
+    const u32 n = (u32)refs.size();
+    if (!n) { fprintf(stderr, "no scores in %s\n", path.c_str()); return 1; }
+    ScoreRef* in = (ScoreRef*)gpu_alloc(n * sizeof(ScoreRef));
+    gpu_up(in, refs.data(), n * sizeof(ScoreRef));
+    int4* acc = (int4*)gpu_alloc((size_t)n * NF_STRIDE * 16);
+    nf::Head* heads = (nf::Head*)gpu_alloc(n * sizeof(nf::Head));
+    cudaMemset(heads, 0xff, n * sizeof(nf::Head));
+    int* out = (int*)gpu_alloc(n * 4);
+    scores_k<<<(n + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(in, n, net, acc, heads, out);
+    gpu_sync();
+    std::vector<int> got(n);
+    gpu_down(got.data(), out, n * 4);
+    u32 same = 0;
+    long size = 0;
+    for (u32 i = 0; i < n; i++) {
+        size += std::abs(refs[i].want);
+        if (got[i] == refs[i].want) same++;
+        else if (i - same < 5) printf("DIFF score %u: cpu %d, here %d\n", i, refs[i].want, got[i]);
+    }
+    printf("SCORES %u of %u equal to the engine's, mean size %.0f\n", same, n, (double)size / n);
+    return same != n;
+}
+#endif
 struct Clock {
     bool on;
-    std::chrono::steady_clock::time_point t;
-    explicit Clock(bool on) : on(on) { if (on) { gpu_sync(); t = std::chrono::steady_clock::now(); } }
+    RawClock::time_point t;
+    explicit Clock(bool on) : on(on) { if (on) { gpu_sync(); t = RawClock::now(); } }
     void lap(double& sum) {
         if (!on) return;
         gpu_sync();
         sum += seconds_since(t);
-        t = std::chrono::steady_clock::now();
+        t = RawClock::now();
     }
 };
 #ifdef RG_DUEL
@@ -559,8 +611,8 @@ struct Device {
     }
     Job* next_jobs() { return host_jobs[queued % (AHEAD + 1)]; }  // where the jobs of the next chunk may be written
     void run(int n, std::vector<Done>& out) {
-        auto t = std::chrono::steady_clock::now();
-        auto lap = [&](double& sum) { const auto now = std::chrono::steady_clock::now(); sum += std::chrono::duration<double>(now - t).count(); t = now; };
+        auto t = RawClock::now();
+        auto lap = [&](double& sum) { const auto now = RawClock::now(); sum += std::chrono::duration<double>(now - t).count(); t = now; };
 #ifndef GPU_EMU
         if (gaps) cudaEventRecord(mark[queued % (AHEAD + 2)][0]);
 #endif
@@ -675,7 +727,7 @@ int main(int argc, char** argv) {
     u32 nodes = 1000;
     double seconds = 0, nettest = 0;
     DataRun data;
-    std::string matches_path, stop_path, resume_path, net_path, net_b_path, ref_path, starts_path, games_path;
+    std::string matches_path, stop_path, resume_path, scores_path, net_path, net_b_path, ref_path, starts_path, games_path;
     int games = 0, threads = 1;
     bool profile = false, gaps = false;
     int every_gen = 1, every_list = 1, every_root = 1, skip = 0;
@@ -708,6 +760,7 @@ int main(int argc, char** argv) {
         else if (a == "--seed") data.seed = std::stoull(v); else if (a == "--first") data.first = std::stoul(v);
         else if (a == "--halt") data.halt = std::stod(v); else if (a == "--windows") data.windows = v;
         else if (a == "--drop") data.drop = std::stoi(v);
+        else if (a == "--scores") scores_path = v;
         else if (a == "--resume") resume_path = v;  // timings: go on from random plies of these games
         else if (a == "--dump") games_path = v; else if (a == "--games") games = std::stoi(v);
         else if (a == "--lanes") lanes = std::stoi(v); else if (a == "--nodes") nodes = std::stoul(v);
@@ -753,6 +806,7 @@ int main(int argc, char** argv) {
     }
 #endif
     const nf::Net net = load(net_path), net_b = net_b_path.empty() ? net : load(net_b_path);
+    if (!scores_path.empty()) return check_scores(net, scores_path);
 #else
     nf::Net net = nf::make_net(host.net, upload);
 #endif
@@ -886,7 +940,7 @@ int main(int argc, char** argv) {
         jobs.push_back(j);
     };
     for (int l = 0; l < lanes; l++) give(l);
-    auto begin = std::chrono::steady_clock::now();
+    auto begin = RawClock::now();
     unsigned long long total = 0;
     std::vector<Done> done;
     while (finished < refs.size()) {

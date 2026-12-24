@@ -116,11 +116,11 @@ static int play_games(Device& dev, const std::string& starts_path, const std::st
     std::vector<Done> done;
     std::vector<int> ended;
     std::vector<char> goes_on;
-    auto begin = std::chrono::steady_clock::now();
+    auto begin = RawClock::now();
     double host = 0, t_each = 0;
     while (playing && (!seconds || seconds_since(begin) < seconds)) {
         dev.run(queued, done);
-        auto t = std::chrono::steady_clock::now();
+        auto t = RawClock::now();
         Job* jobs = dev.next_jobs();
         const int n = (int)done.size();
         goes_on.assign(n, 0);
@@ -202,7 +202,7 @@ static int play_match(Device& a, Device& b, const std::string& starts_path, int 
     for (int l = 0; l < seats_n; l++) seats.push_back(fresh(next++));
     a.count = b.count = playing = seats_n;
     for (int l = 0; l < seats_n; l++) submit(l);
-    auto begin = std::chrono::steady_clock::now();
+    auto begin = RawClock::now();
     std::vector<Done> done[2];
     const int passes = a.budget;
     while (playing) {
@@ -274,7 +274,7 @@ static int play_duel(Device& dev, const std::string& starts_path, int pairs, int
     for (int l = 0; l < seats_n; l++) seats.push_back(fresh(next++));
     dev.count = playing = seats_n;
     for (int l = 0; l < seats_n; l++) submit(l);
-    auto begin = std::chrono::steady_clock::now();
+    auto begin = RawClock::now();
     std::vector<Done> done;
     const int passes = dev.budget;
     double told = 0, busy = 0;
@@ -398,7 +398,7 @@ static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::
     size_t at = 0;    // the match whose games are being handed out
     int next = 0, playing = 0;
     unsigned long long total = 0;
-    const auto begin = std::chrono::steady_clock::now();
+    const auto begin = RawClock::now();
     auto open = [&]() {  // gets match `at` ready, if its nets fit beside those still in use
         Live& m = live[at];
         if (m.net[0] >= 0) return true;

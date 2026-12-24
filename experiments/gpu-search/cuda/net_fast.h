@@ -60,6 +60,7 @@ struct Net {
     const u8* side;    // ng::Layout's three tables
     const u8* count;
     const u8* block;
+    int skip;          // neuron of the first small layer that is added to the result as it is; -1 none
     int wide;          // 1, rows of 16-bit weights: ft is then [rows][3][2][32], ordered as the bias. 2, the same weights in ten
                        // bits (the trainer clips at 505): ft is [rows][4][32], the low bytes of weight + 512 as in the 8-bit
                        // form, then the two bits above them, 48 a thread. A third less to fetch.
@@ -117,6 +118,7 @@ static Net make_net(ng::HostNet& s, UP up) {
     Net n;
     n.shift = s.shift;
     n.wide = s.wide;
+    n.skip = s.skip_from;
     for (int b = 0; b < rn::OUT; b++) { n.out_b[b] = s.out_b[b]; n.out_scale[b] = s.out_scale[b]; }
     const size_t rows = (size_t)s.lay.blocks * 768;
     auto wide = [](const int16_t* src, int16_t* out) {
@@ -396,6 +398,9 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
     const float* t = net.tail + bucket * rn::TAIL;
     const float inv = 1.0f / (float)(65025.0f / 512.0f * 64.0f);
     float c = (float)z[0] * inv + __ldg(t + lane);
+#ifdef NF_GENERAL
+    const float straight = __shfl_sync(NF_ALL, c, net.skip & 31);
+#endif
     c = c < 0.0f ? 0.0f : c > 1.0f ? 1.0f : c;
     const float u = c * c;
     const float *w2 = t + rn::H1, *b2 = w2 + rn::H1 * rn::H2, *w3 = b2 + rn::H2, *b3 = w3 + rn::H2;
@@ -408,7 +413,12 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
     float u3 = __ldg(w3 + lane) * (c * c);
     for (int off = 16; off; off >>= 1) u3 += __shfl_xor_sync(NF_ALL, u3, off);
     if (lane) return 0;
+#ifdef NF_GENERAL
+    float top = *b3 + u3;
+    if (net.skip >= 0) top += straight;
+#else
     const float top = *b3 + u3;
+#endif
     const long long all = ((long long)high << 16) + low;
     const double l = ((double)(all / 255) * net.out_scale[bucket] + (double)net.out_b[bucket]) / (double)(255 * 64);
     const double y = (l + (double)top) * 400.0;

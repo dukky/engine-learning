@@ -51,7 +51,7 @@ static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
     std::vector<Done> done;
     u64 next = r.first;
     const u64 end = (u64)r.first + r.games;
-    const auto begin = std::chrono::steady_clock::now();
+    const auto begin = RawClock::now();
     unsigned long long nodes = 0, moves = 0, probes = 0, over = 0, finished = 0, kept_moves = 0, good = 0;
     struct Sample { double t; unsigned long long nodes, moves, good, bytes; double host, writing; };
     std::vector<Sample> samples = {{0, 0, 0, 0, 0, 0, 0}};
@@ -92,7 +92,7 @@ static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
     while (playing) {
         dev.budget = playing * 3 < seats_n ? std::max(passes, 4) : passes;
         dev.run(queued, done);
-        const auto t0 = std::chrono::steady_clock::now();
+        const auto t0 = RawClock::now();
         Job* jobs = dev.next_jobs();
         const int n = (int)done.size();
         was_probe.assign(n, 0); goes_on.assign(n, 0); is_good.assign(n, 0);
@@ -124,7 +124,7 @@ static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
         const double now = seconds_since(begin);
         if (playing == seats_n) full_until = now;
         if (!r.drop && (w.games >= 256 || now - flushed > 30)) {
-            const auto t1 = std::chrono::steady_clock::now();
+            const auto t1 = RawClock::now();
             if (!w.flush()) { fprintf(stderr, "writing %s failed\n", r.out.c_str()); return 1; }
             writing += seconds_since(t1);
             flushed = now;

@@ -3,6 +3,7 @@
 // A layout is a table: which selector a side's king table comes from (by the non-pawn material it faces, split by
 // a faced queen, or by the number of pieces), then the block of each king square.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -71,9 +72,13 @@ inline bool make_layout(const std::string& name, Layout& l) {
     return false;
 }
 
-// A net file with 16-bit feature weights (the trainer's), or the shipped 8-bit form.
+// A net file with 16-bit feature weights (the trainer's), or the shipped 8-bit form. The first small layer may be 16 wide
+// instead of 32: it is then filled up with neurons that never fire. "+skip" after the layout: a net without a linear
+// output, whose last neuron of that layer goes straight to the result (nnue_head.rs, SKIP).
 struct HostNet {
     Layout lay;
+    bool skip = false;
+    int skip_from = -1;  // the neuron that goes straight to the result
     bool wide;
     int shift = 0;
     std::vector<int16_t> rows16, ft_b, out_w;
@@ -83,14 +88,22 @@ struct HostNet {
     double out_scale[rn::OUT];  // the 8-bit form can hold output weights at a scale of their own
     HostNet(const std::string& path, const std::string& layout) {
         for (double& x : out_scale) x = 1.0;
-        if (!make_layout(layout, lay)) { fprintf(stderr, "unknown layout %s\n", layout.c_str()); exit(1); }
+        skip = layout.size() > 5 && layout.compare(layout.size() - 5, 5, "+skip") == 0;
+        if (!make_layout(skip ? layout.substr(0, layout.size() - 5) : layout, lay)) { fprintf(stderr, "unknown layout %s\n", layout.c_str()); exit(1); }
         FILE* f = fopen(path.c_str(), "rb");
         if (!f) { fprintf(stderr, "cannot read %s\n", path.c_str()); exit(1); }
         fseek(f, 0, SEEK_END);
         const long size = ftell(f);
         rewind(f);
         const size_t n = (size_t)lay.blocks * 768 * rn::H;
-        const size_t words = rn::H + rn::OUT * (2 * rn::H + 1) + (size_t)(rn::H1 * rn::H + rn::TAIL) * rn::OUT;
+        const size_t fixed = rn::H + rn::OUT * (2 * rn::H + 1);
+        auto head_words = [](int h1) { return (size_t)(h1 * rn::H + h1 + h1 * rn::H2 + rn::H2 + rn::H2 + 1) * rn::OUT; };
+        int h1 = rn::H1;
+        for (int half : {rn::H1, rn::H1 / 2}) {
+            const size_t w = fixed + head_words(half);
+            if (size == (long)((n + w) * 2) || size == (long)(8 + n + w * 2)) h1 = half;
+        }
+        const size_t words = fixed + head_words(h1);
         bool ok = false;
         wide = size == (long)((n + words) * 2);
         if (wide) { rows16.resize(n); ok = fread(rows16.data(), 2, n, f) == n; }
@@ -109,17 +122,21 @@ struct HostNet {
         ft_b.assign(p, p + rn::H); p += rn::H;
         out_w.assign(p, p + rn::OUT * 2 * rn::H); p += rn::OUT * 2 * rn::H;
         for (int b = 0; b < rn::OUT; b++) out_b[b] = *p++;
+        if (skip) std::fill(out_w.begin(), out_w.end(), (int16_t)0);  // the engine does not look at them
         for (int b = 0; b < rn::OUT; b++) {  // as rn::HostNet reads the head
-            for (int i = 0; i < rn::H1 * rn::H; i++) {
+            for (int i = 0; i < h1 * rn::H; i++) {
                 int v = *p++, w = (v + (v >= 0 ? 64 : -64)) / 128;
                 w1.push_back((int8_t)(w < -127 ? -127 : w > 127 ? 127 : w));
             }
-            for (int k = 0; k < rn::H1; k++) tail.push_back((float)*p++ / 8192.0f);
-            std::vector<float> w2(rn::H1 * rn::H2);
-            for (int m = 0; m < rn::H2; m++) for (int k = 0; k < rn::H1; k++) w2[k * rn::H2 + m] = (float)*p++ / 8192.0f;
+            w1.insert(w1.end(), (size_t)(rn::H1 - h1) * rn::H, 0);
+            for (int k = 0; k < h1; k++) tail.push_back((float)*p++ / 8192.0f);
+            tail.insert(tail.end(), rn::H1 - h1, 0.0f);
+            std::vector<float> w2(rn::H1 * rn::H2, 0.0f);
+            for (int m = 0; m < rn::H2; m++) for (int k = 0; k < h1; k++) { const float v = (float)*p++ / 8192.0f; if (!skip || k != h1 - 1) w2[k * rn::H2 + m] = v; }
             tail.insert(tail.end(), w2.begin(), w2.end());
             for (int i = 0; i < rn::H2 + rn::H2 + 1; i++) tail.push_back((float)*p++ / 8192.0f);
         }
+        if (skip) skip_from = h1 - 1;
     }
 };
 }  // namespace ng
