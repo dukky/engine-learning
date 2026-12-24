@@ -20,15 +20,16 @@ using namespace rg;
 #include "common_sim.h"
 #define ARGS(x) else if (a == #x) x = (decltype(x))v;
 constexpr int F = rn::H + 1;
-static std::vector<BPos> pool;
+struct Sample { BPos p; u16 prev; };
+static std::vector<Sample> pool;
 static size_t want_n, seen_n;
 static u64 rng = 88172645463325252ull;
 static u64 rnd() { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; }
 void rg::note(const Lane*, const Cfg&, const Frame& f, const BPos& cur, int, u64) {
     if (f.known || f.ex) return;
     seen_n++;
-    if (pool.size() < want_n) pool.push_back(cur);
-    else if (const size_t k = rnd() % seen_n; k < want_n) pool[k] = cur;
+    if (pool.size() < want_n) pool.push_back({cur, f.prev});
+    else if (const size_t k = rnd() % seen_n; k < want_n) pool[k] = {cur, f.prev};
 }
 static FastNet* net;
 static float limit = 200;
@@ -84,7 +85,7 @@ struct Player {
     }
 };
 int main(int argc, char** argv) {
-    int quiet = 0, pairs = 100, nodes = 20000, kind = 1, samples = 300, label = 300, keep = 6000, seed = 1, tt = 15, skip = 0;
+    int joint = 0, quiet = 0, pairs = 100, nodes = 20000, kind = 1, samples = 300, label = 300, keep = 6000, seed = 1, tt = 15, skip = 0;
     float lambda = 100;
     std::string weights;
     for (int i = 3; i < argc; i++) {
@@ -94,7 +95,7 @@ int main(int argc, char** argv) {
         const double v = atof(text.c_str());
         a = a.substr(0, e);
         if (a == "weights") weights = text;
-        ARGS(pairs) ARGS(quiet) ARGS(nodes) ARGS(kind) ARGS(samples) ARGS(label) ARGS(keep) ARGS(seed) ARGS(tt) ARGS(lambda) ARGS(limit) ARGS(skip)
+        ARGS(pairs) ARGS(quiet) ARGS(joint) ARGS(nodes) ARGS(kind) ARGS(samples) ARGS(label) ARGS(keep) ARGS(seed) ARGS(tt) ARGS(lambda) ARGS(limit) ARGS(skip)
         else return 2;
     }
     AnyNet host(argv[1]);
@@ -119,6 +120,7 @@ int main(int argc, char** argv) {
     Lane* L = (Lane*)calloc(1, sizeof(Lane));
     rng ^= (u64)seed * 0x9E3779B97F4A7C15ull;
     int count[5] = {0}, wdl[3] = {0};
+    std::vector<Sample> at_pos;
     std::vector<float> X, y;  // this game's labels: residuals against the plain net
     for (int pair = skip; pair < skip + pairs; pair++) {
         std::string fen = book[(size_t)((u64)(pair * 7919 + 13) * 2654435761u % book.size())];
@@ -130,7 +132,7 @@ int main(int argc, char** argv) {
             for (Player& q : P) q.clear();
             labeller.clear();
             P[1].fitted = kind & 1; P[1].fit = file;
-            X.clear(); y.clear();
+            X.clear(); y.clear(); at_pos.clear();
             int moves[2] = {0, 0}, high = 0, flat = 0, result = 1;  // 2 White wins, 0 Black
             for (int ply = 0; ply < 300; ply++) {
                 u16 buf[256];
@@ -148,7 +150,8 @@ int main(int argc, char** argv) {
                 if (flat >= 10) break;
                 if (learn) {
                     int got = 0;
-                    for (const BPos& s : pool) {
+                    for (const Sample& sample : pool) {
+                        const BPos& s = sample.p;
                         if (got >= samples) break;
                         const size_t at = X.size();
                         X.resize(at + F);
@@ -159,13 +162,24 @@ int main(int argc, char** argv) {
                         one_score(&X[at]);
                         const Result t = labeller.search(L, s, {}, label, false, 1);
                         if (!t.depth || (quiet && is_capture(s, t.move)) || iabs(t.score) > 1500 || iabs(raw) > 1500) { X.resize(at); continue; }
-                        y.push_back(std::min(300.0f, std::max(-300.0f, (float)(t.score - raw))));
+                        y.push_back((float)(t.score - raw));
+                        at_pos.push_back(sample);
                         got++;
                     }
-                    if ((int)y.size() > keep) { const size_t cut = y.size() - keep; y.erase(y.begin(), y.begin() + cut); X.erase(X.begin(), X.begin() + cut * F); }
+                    if ((int)y.size() > keep) { const size_t cut = y.size() - keep; y.erase(y.begin(), y.begin() + cut); X.erase(X.begin(), X.begin() + cut * F); at_pos.erase(at_pos.begin(), at_pos.begin() + cut); }
                     // ridge towards the file's weights by conjugate gradients, from the last fit
                     const int n = (int)y.size();
                     if (n >= 200) {
+                        std::vector<float> aim(n);
+                        for (int i = 0; i < n; i++) {  // joint: what the player's correction history, as it stands now, already adds is not learned again
+                            float have = 0;
+                            if (joint) {
+                                CorrAt c;
+                                corr_index(q.g, at_pos[i].p, at_pos[i].prev, c);
+                                have = (float)corr_apply(q.g, q.w.data() - q.g.o_hist, c, at_pos[i].p.stm, 0);
+                            }
+                            aim[i] = std::min(300.0f, std::max(-300.0f, y[i] - have));
+                        }
                         std::vector<float> r0(F), d, h(F);
                         auto normal = [&](const std::vector<float>& v, std::vector<float>& out) {
                             for (int j = 0; j < F; j++) out[j] = lambda * v[j];
@@ -178,7 +192,7 @@ int main(int argc, char** argv) {
                         };
                         std::vector<float> b(F);
                         for (int j = 0; j < F; j++) b[j] = lambda * file[j];
-                        for (int i = 0; i < n; i++) for (int j = 0; j < F; j++) b[j] += X[(size_t)i * F + j] * y[i];
+                        for (int i = 0; i < n; i++) for (int j = 0; j < F; j++) b[j] += X[(size_t)i * F + j] * aim[i];
                         normal(q.fit, h);
                         double rr = 0;
                         for (int j = 0; j < F; j++) { r0[j] = b[j] - h[j]; rr += (double)r0[j] * r0[j]; }

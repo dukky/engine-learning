@@ -161,8 +161,9 @@ int main(int argc, char** argv) {
             }
         };
         if (curve) {
-            const u32 sizes[3] = {300, 1000, 5000};
-            const int most = 30000, most_deep = 3000;
+            const bool small = getenv("SMALL");  // labels a CPU could afford by the thousand
+            const u32 sizes[3] = {small ? 20u : 300u, small ? 60u : 1000u, small ? 200u : 5000u};
+            const int most = small ? 10000 : 30000, most_deep = small ? 10000 : 3000;
             want_n = most * 5 / 4; seen_n = 0; pool.clear();
             Result r = search(L, tt.data(), w.data(), root, keys, big, true);
             const std::vector<Sample> train_pool = pool;

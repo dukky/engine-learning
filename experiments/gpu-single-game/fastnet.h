@@ -2,7 +2,9 @@
 // difference of two positions, and only the head weights of inputs that are not zero. Same values as rn::evaluate.
 #pragma once
 #include "../gpu-search/cuda/netgen.h"
+#ifdef __ARM_NEON
 #include <arm_neon.h>
+#endif
 struct Acc { u64 q0, q1, q2, blk; u32 ctx; bool ok; alignas(16) int16_t v[rn::H]; };
 // Loads a net of any of our king layouts: "FILE" (the net of engine e9f66702, layout s4) or "FILE:LAYOUT", such as a+skip.
 struct AnyNet {
@@ -37,6 +39,7 @@ struct FastNet {
         const int8_t* r[72];
         for (int i = 0; i < na; i++) r[i] = net.ft + (size_t)add[i] * rn::H;
         for (int i = 0; i < ns; i++) r[na + i] = net.ft + (size_t)sub[i] * rn::H;
+#ifdef __ARM_NEON
         const int16x8_t sh = vdupq_n_s16((int16_t)net.shift);
         for (int h = 0; h < rn::H; h += 32) {
             int16x8_t a = vdupq_n_s16(0), b = a, c = a, d = a;
@@ -53,6 +56,14 @@ struct FastNet {
             vst1q_s16(dst + h + 16, vaddq_s16(vld1q_s16(src + h + 16), vshlq_s16(c, sh)));
             vst1q_s16(dst + h + 24, vaddq_s16(vld1q_s16(src + h + 24), vshlq_s16(d, sh)));
         }
+#else
+        for (int h = 0; h < rn::H; h += 128) {  // plain loops: the compiler makes vectors of them
+            int16_t v[128] = {0};
+            for (int i = 0; i < na; i++) for (int j = 0; j < 128; j++) v[j] = (int16_t)(v[j] + r[i][h + j]);
+            for (int i = na; i < na + ns; i++) for (int j = 0; j < 128; j++) v[j] = (int16_t)(v[j] - r[i][h + j]);
+            for (int j = 0; j < 128; j++) dst[h + j] = (int16_t)(src[h + j] + (int16_t)(v[j] << net.shift));
+        }
+#endif
         rows += na + ns;
     }
     // own, other: accumulators of this lane and of its parent, `n` positions of two perspectives each
@@ -100,6 +111,7 @@ struct FastNet {
         const int count = POPC(rg::occ_of(p));
         int bucket = count < 2 ? 0 : (count - 2) * rn::OUT / 32;
         if (bucket > rn::OUT - 1) bucket = rn::OUT - 1;
+#ifdef __ARM_NEON
         int64x2_t lin = vdupq_n_s64(0);
         int32x4_t z[8];
         for (auto& x : z) x = vdupq_n_s32(0);
@@ -141,7 +153,27 @@ struct FastNet {
         }
         int32_t z1[rn::H1];
         for (int q = 0; q < 8; q++) vst1q_s32(z1 + 4 * q, z[q]);
-        if (skip < 0) return rn::finish(net, bucket, vaddvq_s64(lin), z1);
+        const int64_t linear = vaddvq_s64(lin);
+#else
+        int64_t linear = 0;
+        int32_t z1[rn::H1] = {0};
+        for (int s = 0; s < 2; s++) {
+            const int16_t* a = got[p.stm ^ s]->v;
+            const int16_t* w = net.out_w + bucket * 2 * rn::H + s * rn::H;
+            int16_t c[rn::H], x[rn::HALF];
+            for (int j = 0; j < rn::H; j++) c[j] = a[j] < 0 ? 0 : a[j] > 255 ? 255 : a[j];
+            if (skip < 0) for (int j = 0; j < rn::H; j++) linear += (int64_t)((int32_t)c[j] * w[j]) * c[j];
+            for (int j = 0; j < rn::HALF; j++) x[j] = (int16_t)((c[j] * c[j + rn::HALF] + 256) >> 9);
+            if (feat) for (int j = 0; j < rn::HALF; j++) feat[s * rn::HALF + j] = x[j] / 127.0f;
+            const int8_t* wt = by_input.data() + ((size_t)bucket * rn::H + s * rn::HALF) * rn::H1;
+            for (int j = 0; j < rn::HALF; j++) {
+                if (!x[j]) continue;
+                const int8_t* r = wt + (size_t)j * rn::H1;
+                for (int k = 0; k < rn::H1; k++) z1[k] += (int32_t)r[k] * x[j];
+            }
+        }
+#endif
+        if (skip < 0) return rn::finish(net, bucket, linear, z1);
         // without a linear output: one neuron of the first small layer is added to the result as it is
         const float* t = net.tail + bucket * rn::TAIL;
         const float *b1 = t, *w2 = t + rn::H1, *b2 = w2 + rn::H1 * rn::H2, *w3 = b2 + rn::H2, *b3 = w3 + rn::H2;

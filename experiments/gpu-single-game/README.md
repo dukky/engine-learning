@@ -97,3 +97,6 @@ labels), the squared error falls by 3.0% with the correction history, **7.4% wit
 **Games, fixed on 24 December before they start:** 300 pairs an arm at 20,000 nodes a move against the plain net, quiet labels only (the
 label search's best move is no capture): (b) the fit on 60 other games, (c) the fit on this game, 300 labels of 300 nodes a move, the last
 6,000 kept, used from the next move on. Read at 300 pairs, not before; (c) minus (b) is what this game itself adds.
+
+(d), added at 20:18 UTC after 12 pairs of (c) at about -110: the same as (c), but what the correction history already adds is taken off before the
+fit (`joint=1`), as in `adapt.cpp`; in (c) both learn the same error. Also 300 pairs. (c) goes on to its end.
