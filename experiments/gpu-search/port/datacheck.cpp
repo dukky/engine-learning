@@ -1,5 +1,5 @@
 // The data generator's games against the CPU port of Rustduck's search (rd_search.h).
-//   datacheck replay GAMES.rdg [N]              plays the first N games of the file again from (seed, game, nodes)
+//   datacheck replay GAMES.rdg [N] [EVERY]      plays N games of the file, each EVERY-th from the first, again from (seed, game, nodes)
 //   datacheck play OUT.rdg SEED GAMES NODES     plays with Rustduck's full tables, for a comparison with its `datagen`
 #include <memory>
 #include "../chess.h"
@@ -67,11 +67,12 @@ int main(int argc, char** argv) {
     dg::FileHead h;
     long good;
     const int limit = argc > 3 ? std::stoi(argv[3]) : 1 << 30;
-    int games = 0, bad = 0;
+    const int every = argc > 4 ? std::stoi(argv[4]) : 1;  // games are filed as they end: the first of a file are short
+    int games = 0, bad = 0, met = 0;
     unsigned long long searches = 0;
     std::unique_ptr<rd::Search> s;
     const bool ok = dg::read_games(argv[2], h, good, [&](const dg::Stored& there) {
-        if (games >= limit) return;
+        if (games >= limit || met++ % every) return;
         if (!s) {
             rd::Options o;
             o.tt_bits = h.tt_bits; o.cont_bits = (int)h.cont_bits; o.corr_bits = h.corr_bits;
