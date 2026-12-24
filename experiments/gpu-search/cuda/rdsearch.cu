@@ -660,7 +660,23 @@ int main(int argc, char** argv) {
     if (a_side.nodes) g.node_limit = nodes = a_side.nodes;
     cfg_layout(g);
     printf("bytes a lane: %zu (search %zu, tables %u, accumulators %zu)\n", Device::bytes_a_lane(g), sizeof(Lane), g.words * 2, ACC_BYTES);
+#ifndef GPU_EMU
+    // RG_KEEP_FREE_MB: end before (by reckoning) and after (by the driver's count) taking the card's memory if less stays free
+    auto spare = [&](size_t more) {
+        const char* keep = getenv("RG_KEEP_FREE_MB");
+        size_t open = 0, all = 0;
+        cudaMemGetInfo(&open, &all);
+        printf("card memory: %zu MB of %zu free%s\n", open >> 20, all >> 20, more ? " at the start" : " with the games in place");
+        if (!keep || open >= more + ((size_t)std::stoul(keep) << 20)) return;
+        fprintf(stderr, "REFUSED: %d games need %zu MB and %s MB must stay free\n", lanes, more >> 20, keep);
+        exit(3);
+    };
+    spare(lanes * Device::bytes_a_lane(g));
+#endif
     Device dev(g, net, lanes);
+#ifndef GPU_EMU
+    spare(0);
+#endif
     dev.keep = a_side.keep;
 #ifdef RG_MATCH
     if (match) { fprintf(stderr, "this program plays --matches FILE; two different players need the other build\n"); return 2; }
