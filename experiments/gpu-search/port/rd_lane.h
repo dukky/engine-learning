@@ -64,6 +64,7 @@ struct CfgBase {
 struct Cfg : CfgBase {
     int eval_bits;  // evaluation cache, 8 bytes an entry; changes no result (at least 1)
     int tt_bits, cont_bits, corr_bits;  // as rd::Options: buckets of four; cont -1 full, 0 none; corr 0 none
+    int tt8;  // instead of tt_bits: this many sets of eight 8-byte entries (64 bytes a set, any number); 0 the engine's own table
     int counter, capture, threat, singular, probcut;
     // Cuts of quality for speed; 0 is Rustduck's search. lazy: skip the net where the parent's evaluation plus the
     // material won is outside the window by this margin. qcap: captures end this many plies into quiescence.
@@ -74,17 +75,17 @@ struct Cfg : CfgBase {
 __constant__ Cfg duel_cfg[2];  // the two players' settings, for lanes used by both
 #endif
 // The same with the choices known to the compiler: less code, and nothing to test at run time.
-template <int TT, int CONT, int CORR, int COUNTER, int CAPTURE, int THREAT>
+template <int TT, int CONT, int CORR, int COUNTER, int CAPTURE, int THREAT, int TT8 = 0>
 struct FixedCfg : CfgBase {
-    static constexpr int tt_bits = TT, cont_bits = CONT, corr_bits = CORR, counter = COUNTER, capture = CAPTURE, threat = THREAT;
+    static constexpr int tt_bits = TT, cont_bits = CONT, corr_bits = CORR, counter = COUNTER, capture = CAPTURE, threat = THREAT, tt8 = TT8;
     static constexpr int singular = 1, probcut = 1, lazy = 0, qcap = 0, see = 0;
     static bool fits(const Cfg& g) {
         return g.tt_bits == TT && g.cont_bits == CONT && g.corr_bits == CORR && g.counter == COUNTER && g.capture == CAPTURE &&
-               g.threat == THREAT && g.singular == 1 && g.probcut == 1 && !g.lazy && !g.qcap && !g.see;
+               g.threat == THREAT && g.tt8 == TT8 && g.singular == 1 && g.probcut == 1 && !g.lazy && !g.qcap && !g.see;
     }
 };
 INL void cfg_layout(Cfg& g) {
-    u32 at = (4u << g.tt_bits) * 8;  // the table first: 16 bytes an entry
+    u32 at = g.tt8 ? (u32)g.tt8 * 32 : (4u << g.tt_bits) * 8;  // the table first: 16 bytes an entry, or 8
     g.o_hist = at; at += g.threat ? 4 * 8192 : 8192;
     g.o_counter = at; at += g.counter ? 8192 : 0;
     g.o_cont = at; at += g.cont_bits < 0 ? 768 * 384 : g.cont_bits ? 1u << g.cont_bits : 0;
@@ -210,8 +211,55 @@ INL Bucket load_bucket(const Slot* b) {
 #endif
     return e;
 }
+// The small table's entry, 8 bytes: move 0-14, score 15-30, depth+1 31-36, bound 37-38, age 39-41, pv 42, the key's lower 21 bits.
+// It holds no evaluation, which is a function of the position and usually in the evaluation cache. Sets of eight, chosen by the
+// key's upper half, so that a set is the same four loads as four of the larger entries.
+enum : u64 { E8_KEY = (1u << 21) - 1 };
+INL int e8_depth(u64 e) { return (int)((e >> 31) & 63) - 1; }
+INL u64 e8_wide(u64 e) {  // the same entry in the form above, without an evaluation
+    const u64 mv = e & 0x7fff;
+    return (mv ? mv | 0x8000 : 0) | ((e >> 15) & 0xffff) << 17 | (u64)0x8000 << 33 | ((e >> 31) & 63) << 49 | ((e >> 37) & 3) << 57 |
+           ((e >> 39) & 7) << 59 | ((e >> 42) & 1) << 63;
+}
+INL u32 e8_set(u64 key, int sets) { return (u32)(((key >> 32) * (u64)(u32)sets) >> 32); }
+INL u64 e8_at(const Bucket& e, int i) { return i & 1 ? e.s[i >> 1].data : e.s[i >> 1].key; }
+INL u64 tt8_probe(const Slot* tt, int sets, u64 key) {
+    const Bucket e = load_bucket(tt + e8_set(key, sets) * 4);
+    for (int i = 0; i < 8; i++) {
+        const u64 x = e8_at(e, i);
+        if (x >> 43 == (key & E8_KEY) && e8_depth(x) >= 0) return e8_wide(x);
+    }
+    return 0;
+}
+RG_BIG void tt8_store(Slot* tt, int sets, int age, u64 key, int depth, int score, int bound, u32 best, bool pv) {
+    Slot* b = tt + e8_set(key, sets) * 4;
+    const Bucket e = load_bucket(b);
+    int victim = 0, value = 2147483647;
+    u64 old = 0;
+    bool same = false;
+    for (int i = 0; i < 8; i++) {
+        const u64 x = e8_at(e, i);
+        const int d = e8_depth(x);
+        if (d < 0) {
+            if (value > NO_EVAL) { victim = i; old = 0; value = NO_EVAL; }
+            continue;
+        }
+        if (x >> 43 == (key & E8_KEY)) { victim = i; old = x; same = true; break; }
+        const int v = d - 10 * ((age - (int)((x >> 39) & 7)) & 7);
+        if (v < value) { victim = i; old = x; value = v; }
+    }
+    const int cd = iclamp(depth, 0, 61);
+    if (same && bound != EXACT && (int)((old >> 39) & 7) == (age & 7) && cd + 4 <= e8_depth(old)) return;
+    u64 mv = best & 0x7fff;
+    if (same && !mv) mv = old & 0x7fff;
+    pv = pv || (same && ((old >> 42) & 1));
+    const u64 x = mv | (u64)(u16)iclamp(score, -32767, 32767) << 15 | (u64)(cd + 1) << 31 | (u64)bound << 37 | (u64)(age & 7) << 39 |
+                  (u64)pv << 42 | (key & E8_KEY) << 43;
+    ((u64*)b)[victim] = x;
+}
 template <class G>
 INL u64 tt_probe(const G& g, const Slot* tt, u64 key) {
+    if (g.tt8) return tt8_probe(tt, g.tt8, key);
     const Slot* b = tt + ((key & ((1ull << g.tt_bits) - 1)) << 2);
     const Bucket e = load_bucket(b);  // all of it first: a load at a time would wait four times
     for (int i = 0; i < 4; ++i)
@@ -220,6 +268,7 @@ INL u64 tt_probe(const G& g, const Slot* tt, u64 key) {
 }
 template <class G>
 RG_BIG void tt_store(const G& g, Slot* tt, int age, u64 key, int depth, int score, bool has_eval, int raw, int bound, u32 best, bool pv) {
+    if (g.tt8) { tt8_store(tt, g.tt8, age, key, depth, score, bound, best, pv); return; }
     Slot* b = tt + ((key & ((1ull << g.tt_bits) - 1)) << 2);
     int victim = 0, value = 2147483647;
     u64 old = 0;

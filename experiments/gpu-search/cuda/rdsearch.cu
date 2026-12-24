@@ -720,7 +720,7 @@ struct Device {
 // A player: the search's tables and features, its nodes a move and what it keeps between moves.
 struct Player {
     Cfg g = {};
-    int keep = 0;
+    int keep = 0, share = 0;
     u32 nodes = 0;
     std::string text;
     Player() { g.eval_bits = 11; g.tt_bits = 9; g.cont_bits = 0; g.corr_bits = 10; g.counter = g.capture = g.threat = g.singular = g.probcut = 1; }
@@ -735,10 +735,10 @@ struct Player {
             if (eq == std::string::npos || eq > end) return false;
             int v = std::stoi(k.substr(k.find('=') + 1));
             k = k.substr(0, k.find('='));
-            if (k == "tt") g.tt_bits = v; else if (k == "eval") g.eval_bits = v; else if (k == "cont") g.cont_bits = v; else if (k == "corr") g.corr_bits = v;
+            if (k == "tt") g.tt_bits = v; else if (k == "tt8") g.tt8 = v; else if (k == "eval") g.eval_bits = v; else if (k == "cont") g.cont_bits = v; else if (k == "corr") g.corr_bits = v;
             else if (k == "counter") g.counter = v; else if (k == "capture") g.capture = v; else if (k == "threat") g.threat = v;
             else if (k == "singular") g.singular = v; else if (k == "probcut") g.probcut = v; else if (k == "keep") keep = v;
-            else if (k == "nodes") nodes = v;
+            else if (k == "nodes") nodes = v; else if (k == "share") share = v;
             else if (k == "lazy") g.lazy = v; else if (k == "qcap") g.qcap = v; else if (k == "see") g.see = v; else return false;
         }
         return true;
@@ -861,7 +861,8 @@ int main(int argc, char** argv) {
         if (fread(refs.data(), sizeof(Ref), h.n, f) != (size_t)h.n) return 1;
         fclose(f);
         nodes = h.nodes; depth = h.depth;
-        g.tt_bits = 14; g.cont_bits = -1; g.corr_bits = 14; g.counter = g.capture = g.threat = g.singular = g.probcut = 1;  // the engine with Hash=1
+        if (a_side.text.empty())  // else the tables given, for references made with the same ones
+            g.tt_bits = 14, g.cont_bits = -1, g.corr_bits = 14, g.counter = g.capture = g.threat = g.singular = g.probcut = 1;  // the engine with Hash=1
         lanes = std::min(lanes, h.n);
     }
     g.node_limit = nodes + used; g.max_depth = depth;
@@ -873,6 +874,11 @@ int main(int argc, char** argv) {
         Cfg& h = other_cfg = match ? b_side.g : g;
         h.cycles = g.cycles; h.par = g.par; h.max_depth = depth; h.node_limit = b_side.nodes ? b_side.nodes : nodes;
         cfg_layout(h);
+        if (a_side.share) {  // one evaluation cache a game, in the second player's block: both players must have the same net
+            g.words = g.o_eval;
+            g.o_eval = g.words + h.o_eval;
+            g.eval_mask = h.eval_mask;
+        }
         const Cfg two[2] = {g, h};
         cudaMemcpyToSymbol(duel_cfg, two, sizeof two);
     }
