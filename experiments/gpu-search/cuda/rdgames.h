@@ -40,7 +40,8 @@ struct LaneGame {
     Game game;
     std::vector<u64> keys;  // Rustduck's keys of the positions before the current one
     int index;
-    LaneGame(const Pos& p, int index) : game(p), index(index) { game.adjudicate = true; }
+    rg::BPos now;  // game.pos as the search has it
+    LaneGame(const Pos& p, int index) : game(p), index(index), now(packed(p)) { game.adjudicate = true; }
 };
 
 // Games to go on with, for timings of the mix that whole games have (short runs from openings are 7-9% faster): `count`
@@ -68,42 +69,39 @@ static std::vector<LaneGame> resumed(const std::string& path, const std::vector<
         if (!at[i].second) s = LaneGame(starts[at[i].first % starts.size()], 0);
         s.game.prepare(300);
         for (int l : wanted[i]) out[l] = s;
-        s.keys.push_back(packed(s.game.pos).key);
+        s.keys.push_back(s.now.key);
         s.game.play(traces[at[i].first][at[i].second]);
+        s.now = packed(s.game.pos);
     }
     return out;
 }
 
 static int play_games(Device& dev, const std::string& starts_path, const std::string& dump, int limit, double seconds, u32 nodes,
-                      const std::string& resume = "") {
+                      const std::string& resume = "", int threads = 1) {
     auto starts = read_starts(starts_path.c_str());
     if (starts.empty()) { fprintf(stderr, "--ref or --starts is needed\n"); return 1; }
     std::vector<LaneGame> games;
     std::vector<Game> finished_games(limit ? limit : 0, Game(starts[0]));
-    std::vector<Job> jobs;
     int next = 0;
     size_t finished = 0, playing = 0;
-    unsigned long long total = 0, plies = 0, over = 0, finished_plies = 0;
+    unsigned long long total = 0, plies = 0, over = 0;
     int max_fp = 0, max_arena = 0;
-    auto submit = [&](int lane) {  // the lane's game goes on, or a new one takes its place
+    auto write_job = [&](int lane, Job& j) {
+        const LaneGame& s = games[lane];
+        j.root = s.now;
+        const int have = (int)s.keys.size(), n = std::min(have, RG_GAME);
+        memcpy(j.keys, s.keys.data() + have - n, n * sizeof(u64));
+        j.nkeys = n; j.lane = lane; j.count = have + 1; j.who = 0; j.spent = 0;
+    };
+    // The lane's game goes on, or a new one takes its place; false when there is none left.
+    auto submit = [&](int lane, Job& j) {
         for (;;) {
             LaneGame& s = games[lane];
             s.game.prepare(300);
-            if (s.game.outcome == Playing) {
-                Job j;
-                j.root = packed(s.game.pos);
-                int have = (int)s.keys.size(), n = std::min(have, RG_GAME);
-                for (int i = 0; i < n; i++) j.keys[i] = s.keys[have - n + i];
-                j.nkeys = n;
-                j.lane = lane;
-                j.count = have + 1;
-                jobs.push_back(j);
-                return;
-            }
+            if (s.game.outcome == Playing) { write_job(lane, j); return true; }
             finished++;
-            finished_plies += s.game.trace.size();
             if (limit) finished_games[s.index] = s.game;
-            if (limit && next >= limit) { playing--; return; }
+            if (limit && next >= limit) { playing--; return false; }
             s = LaneGame(starts[next % starts.size()], next);
             next++;
         }
@@ -112,24 +110,44 @@ static int play_games(Device& dev, const std::string& starts_path, const std::st
     if (!resume.empty()) games = resumed(resume, starts, dev.count);
     else for (int l = 0; l < dev.count; l++, next++) games.emplace_back(starts[next % starts.size()], next);
     playing = dev.count;
-    for (int l = 0; l < dev.count; l++) submit(l);
+    Crew crew(threads);
+    int queued = 0;
+    for (int l = 0; l < dev.count; l++) queued += submit(l, dev.next_jobs()[queued]);
     std::vector<Done> done;
+    std::vector<int> ended;
+    std::vector<char> goes_on;
     auto begin = std::chrono::steady_clock::now();
-    double host = 0;
+    double host = 0, t_each = 0;
     while (playing && (!seconds || seconds_since(begin) < seconds)) {
-        dev.run(jobs, done);
+        dev.run(queued, done);
         auto t = std::chrono::steady_clock::now();
-        jobs.clear();
-        for (const Done& d : done) {
+        Job* jobs = dev.next_jobs();
+        const int n = (int)done.size();
+        goes_on.assign(n, 0);
+        // Job i answers result i. The games share nothing, so it does not matter which thread takes which.
+        crew.each(n, [&](int i) {
+            const Done& d = done[i];
             LaneGame& s = games[d.lane];
-            s.keys.push_back(packed(s.game.pos).key);
+            s.keys.push_back(s.now.key);
             s.game.play({unpacked(s.game.pos, d.r.move), d.r.score, d.r.nodes, d.r.depth});
+            s.now = packed(s.game.pos);
+            s.game.prepare(300);
+            if (s.game.outcome == Playing) { write_job(d.lane, jobs[i]); goes_on[i] = 1; }
+        });
+        t_each += seconds_since(t);
+        ended.clear();
+        for (int i = 0; i < n; i++) {
+            const Done& d = done[i];
             over += d.overflow == 1 || d.overflow == 2;
             max_fp = std::max(max_fp, d.max_fp); max_arena = std::max(max_arena, d.max_arena);
             total += d.r.nodes;
             plies++;
-            submit(d.lane);
+            if (!goes_on[i]) ended.push_back(i);
         }
+        queued = n;
+        for (int i : ended) goes_on[i] = submit(done[i].lane, jobs[i]);  // new games are dealt out one after another
+        for (size_t k = ended.size(); k--;)  // from the last: what stands behind a gap goes on
+            if (!goes_on[ended[k]]) { if (ended[k] != --queued) jobs[ended[k]] = jobs[queued]; }
         host += seconds_since(t);
     }
     total += dev.open_nodes();  // waits for all that is queued
@@ -137,6 +155,10 @@ static int play_games(Device& dev, const std::string& starts_path, const std::st
     printf("RESULT lanes=%d nodes=%u seconds=%.1f plies=%llu mnps=%.3f plies_s=%.1f games_done=%zu evals_node=%.2f fill=%.2f host=%.0f%% "
            "overflows=%llu frames=%d arena=%d\n", dev.count, nodes, took, plies, total / took / 1e6, total / took / nodes, finished,
            (double)dev.served / std::max(total, 1ull), (double)dev.served / dev.launched / dev.count, 100 * host / took, over, max_fp, max_arena);
+    printf("HOST threads=%d of the time: games %.1f%% (%.1f%% in the shared loop, %.2f us a move), orders to the card %.1f%%, results %.1f%%, waiting for the card %.1f%%",
+           threads, 100 * host / took, 100 * t_each / took, 1e6 * host / std::max(plies, 1ull), 100 * dev.t_launch / took, 100 * dev.t_fetch / took, 100 * dev.t_wait / took);
+    if (dev.gaps) printf("; the card stood still between chunks for %.2f%% of the time, %.1f ms a chunk", 100 * dev.card_idle / (dev.card_idle + dev.card_busy), 1e3 * dev.card_busy / std::max(dev.waited - 1, 1u));
+    printf("\n");
     if (limit && !dump.empty()) write_games(dump.c_str(), finished_games);
     return 0;
 }

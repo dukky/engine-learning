@@ -14,6 +14,7 @@ struct DataRun {
     u32 first = 0, games = 0, nodes = 5000;
     int rand_plies = 8;
     double seconds = 0;   // hand out no new game after this long; the running ones are finished (0: no limit)
+    int threads = 1;
     bool drop = false;    // for timing: everything but the writing
 };
 
@@ -40,7 +41,6 @@ static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
         }
     }
     std::vector<dg::DataGame> seats;
-    std::vector<Job> jobs;
     std::vector<Done> done;
     u64 next = r.first;
     const u64 end = (u64)r.first + r.games;
@@ -49,17 +49,15 @@ static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
     double host = 0, writing = 0, told = 0, flushed = 0, full_until = 0;
     int playing = 0;
     bool closing = false;
-    auto ask = [&](int lane) {  // the game's next search; false when it is over
+    auto ask = [&](int lane, Job& j) {  // the game's next search; false when it is over
         dg::DataGame& s = seats[lane];
         u32 want;
         if (!s.wants(r.nodes, want)) return false;
-        Job j;
-        j.root = s.pos;
+        j.root = s.pos; j.who = 0;
         const int have = (int)s.keys.size(), n = std::min(have, RG_GAME);
-        for (int i = 0; i < n; i++) j.keys[i] = s.keys[have - n + i];
+        memcpy(j.keys, s.keys.data() + have - n, n * sizeof(u64));
         j.nkeys = n; j.lane = lane; j.count = s.count;
         j.spent = r.nodes > want ? r.nodes - want : 0;  // a probe starts with the rest of its nodes spent
-        jobs.push_back(j);
         return true;
     };
     auto fresh = [&](int lane) {
@@ -71,9 +69,12 @@ static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
         return true;
     };
     if (r.nodes < dg::PROBE_NODES) { fprintf(stderr, "at least %u nodes a move, as many as the probe of an opening has\n", dg::PROBE_NODES); return 2; }
-    for (int l = 0; l < dev.count && fresh(l); l++) { ask(l); playing++; }
+    Crew crew(r.threads);
+    for (int l = 0; l < dev.count && fresh(l); l++) ask(l, dev.next_jobs()[playing++]);
     dev.count = playing;
     const int seats_n = playing, passes = dev.budget;
+    int queued = playing;
+    std::vector<char> was_probe, goes_on;
     auto report = [&](const char* what) {
         const double t = seconds_since(begin);
         fprintf(stderr, "%s%.0fs: %.3f M nodes/s, %.0f searched moves/s, %llu games done (%.0f/h), %d running, %.1f MB written, host %.1f%% of the time, writing %.2f%%\n",
@@ -81,23 +82,33 @@ static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
     };
     while (playing) {
         dev.budget = playing * 3 < seats_n ? std::max(passes, 4) : passes;
-        dev.run(jobs, done);
+        dev.run(queued, done);
         const auto t0 = std::chrono::steady_clock::now();
-        jobs.clear();
-        for (const Done& d : done) {
-            dg::DataGame& s = seats[d.lane];
-            const bool probe = s.probing;
-            const u32 spent = probe && r.nodes > dg::PROBE_NODES ? r.nodes - dg::PROBE_NODES : 0;
-            nodes += d.r.nodes - spent;
-            (probe ? probes : moves)++;
+        Job* jobs = dev.next_jobs();
+        const int n = (int)done.size();
+        was_probe.assign(n, 0); goes_on.assign(n, 0);
+        crew.each(n, [&](int i) {  // the games share nothing: any thread may take any
+            dg::DataGame& s = seats[done[i].lane];
+            was_probe[i] = s.probing;
+            s.answer(done[i].r.move, done[i].r.score);
+            goes_on[i] = ask(done[i].lane, jobs[i]);
+        });
+        queued = 0;
+        for (int i = 0; i < n; i++) {
+            const Done& d = done[i];
+            nodes += d.r.nodes - (was_probe[i] && r.nodes > dg::PROBE_NODES ? r.nodes - dg::PROBE_NODES : 0);
+            (was_probe[i] ? probes : moves)++;
             over += d.overflow == 1 || d.overflow == 2;
-            s.answer(d.r.move, d.r.score);
-            if (ask(d.lane)) continue;
-            finished++;
-            kept_moves += s.scores.size();
-            if (!r.drop) w.add(s);
-            if (fresh(d.lane)) ask(d.lane);
-            else playing--;
+            if (!goes_on[i]) {
+                const dg::DataGame& s = seats[d.lane];
+                finished++;
+                kept_moves += s.scores.size();
+                if (!r.drop) w.add(s);
+                if (!fresh(d.lane)) { playing--; continue; }
+                ask(d.lane, jobs[i]);
+            }
+            if (queued != i) jobs[queued] = jobs[i];
+            queued++;
         }
         const double now = seconds_since(begin);
         if (playing == seats_n) full_until = now;

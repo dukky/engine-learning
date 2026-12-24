@@ -21,10 +21,15 @@
 #endif
 #include <algorithm>
 #include <chrono>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <functional>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 #ifdef RG_DUEL  // two players with one net but other tables or node limits, each game in one lane
 #define RG_MATCH
@@ -351,6 +356,48 @@ static double seconds_since(std::chrono::steady_clock::time_point t) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
 }
 
+// Threads that share a loop over the results of a chunk. What an item does may depend on the item alone.
+struct Crew {
+    std::vector<std::thread> hands;
+    std::mutex m;
+    std::condition_variable wake, ended;
+    std::function<void(int)> body;
+    std::atomic<int> next{0};
+    int total = 0, left = 0;
+    unsigned job = 0;
+    bool stop = false;
+    explicit Crew(int threads) {
+        for (int t = 1; t < threads; t++)
+            hands.emplace_back([this] {
+                for (unsigned seen = 0;;) {
+                    std::unique_lock<std::mutex> l(m);
+                    wake.wait(l, [&] { return stop || job != seen; });
+                    if (stop) return;
+                    seen = job;
+                    l.unlock();
+                    work();
+                    l.lock();
+                    if (!--left) ended.notify_one();
+                }
+            });
+    }
+    ~Crew() {
+        { std::lock_guard<std::mutex> l(m); stop = true; }
+        wake.notify_all();
+        for (auto& h : hands) h.join();
+    }
+    void work() { for (int i; (i = next.fetch_add(32)) < total;) for (int k = i; k < i + 32 && k < total; k++) body(k); }
+    template <class F>
+    void each(int n, F&& f) {
+        if (hands.empty() || n < 64) { for (int i = 0; i < n; i++) f(i); return; }
+        { std::lock_guard<std::mutex> l(m); body = std::ref(f); total = n; next = 0; left = (int)hands.size(); job++; }
+        wake.notify_all();
+        work();
+        std::unique_lock<std::mutex> l(m);
+        ended.wait(l, [&] { return !left; });
+    }
+};
+
 // With --profile 1 the kernels are timed one by one (the waits themselves cost speed).
 struct Clock {
     bool on;
@@ -378,13 +425,17 @@ struct Device {
 #endif
     // The host works a chunk of rounds behind the card, so that the card never waits for it: AHEAD chunks are queued,
     // each with its own jobs, and leaves its counters in `snap`.
-    static const int AHEAD = 2;
+#ifndef RG_AHEAD
+#define RG_AHEAD 2
+#endif
+    static const int AHEAD = RG_AHEAD;
     Job *jobs[AHEAD + 1], *host_jobs[AHEAD + 1];
     u32* snap;
     u32 seen = 0, split_seen = 0, queued = 0, waited = 0;  // results and requests read; chunks launched, chunks waited for
 #ifndef GPU_EMU
     cudaStream_t copies;
     cudaEvent_t ready[AHEAD];
+    cudaEvent_t mark[AHEAD + 2][2];  // with --gaps 1: when the card began and ended each chunk
 #endif
 #ifdef RG_HOT
     int4* hot;
@@ -414,6 +465,9 @@ struct Device {
     unsigned turn = 0;
     bool profile = false;
     double t_step = 0, t_prep = 0, t_net = 0;
+    bool gaps = false;
+    double t_launch = 0, t_wait = 0, t_fetch = 0;  // of the host in run(): giving orders, waiting for the card, results
+    double card_idle = 0, card_busy = 0;           // with --gaps 1, by the card's own clock
     unsigned long long served = 0, launched = 0;
     StepCfg step_cfg() const {
 #ifdef RG_FIXED
@@ -446,6 +500,7 @@ struct Device {
 #ifndef GPU_EMU
         cudaStreamCreate(&copies);
         for (auto& e : ready) cudaEventCreateWithFlags(&e, cudaEventBlockingSync | cudaEventDisableTiming);
+        for (auto& e : mark) for (auto& x : e) cudaEventCreate(&x);
 #endif
 #ifdef RG_MATCH
         who = (u32*)gpu_alloc((size_t)count * 4);
@@ -501,9 +556,18 @@ struct Device {
     // Queues the jobs and some rounds, and returns searches that have finished: those of the chunk before, so an early
     // call may return none.
     void run(const std::vector<Job>& next, std::vector<Done>& out) {
-        if (!next.empty()) {
-            const int turn = queued % (AHEAD + 1), n = (int)next.size();
-            memcpy(host_jobs[turn], next.data(), n * sizeof(Job));
+        if (!next.empty()) memcpy(next_jobs(), next.data(), next.size() * sizeof(Job));
+        run((int)next.size(), out);
+    }
+    Job* next_jobs() { return host_jobs[queued % (AHEAD + 1)]; }  // where the jobs of the next chunk may be written
+    void run(int n, std::vector<Done>& out) {
+        auto t = std::chrono::steady_clock::now();
+        auto lap = [&](double& sum) { const auto now = std::chrono::steady_clock::now(); sum += std::chrono::duration<double>(now - t).count(); t = now; };
+#ifndef GPU_EMU
+        if (gaps) cudaEventRecord(mark[queued % (AHEAD + 2)][0]);
+#endif
+        if (n) {
+            const int turn = queued % (AHEAD + 1);
 #ifdef GPU_EMU
             gpu_up(jobs[turn], host_jobs[turn], n * sizeof(Job));
 #else
@@ -539,13 +603,23 @@ struct Device {
 #else
         cudaMemcpyAsync(snap + queued % AHEAD * C_COUNT, ctr, C_COUNT * 4, cudaMemcpyDeviceToHost);
         cudaEventRecord(ready[queued % AHEAD]);
+        if (gaps) cudaEventRecord(mark[queued % (AHEAD + 2)][1]);
 #endif
         queued++;
+        lap(t_launch);
         if (queued - waited < (u32)AHEAD) return;
 #ifndef GPU_EMU
         const cudaError_t e = cudaEventSynchronize(ready[waited % AHEAD]);
         if (e != cudaSuccess) { fprintf(stderr, "CUDA: %s\n", cudaGetErrorString(e)); exit(1); }
+        if (gaps && waited) {
+            cudaEvent_t *was = mark[(waited - 1) % (AHEAD + 2)], *is = mark[waited % (AHEAD + 2)];
+            cudaEventSynchronize(is[1]);
+            float idle = 0, busy = 0;
+            cudaEventElapsedTime(&idle, was[1], is[0]); cudaEventElapsedTime(&busy, is[0], is[1]);
+            card_idle += idle / 1e3; card_busy += busy / 1e3;
+        }
 #endif
+        lap(t_wait);
         const u32* c = snap + waited % AHEAD * C_COUNT;
         const u32 finished = c[C_DONE];
         served += c[C_SPLIT] - split_seen;
@@ -564,6 +638,7 @@ struct Device {
 #endif
             seen += n;
         }
+        lap(t_fetch);
     }
 };
 
@@ -604,8 +679,8 @@ int main(int argc, char** argv) {
     double seconds = 0;
     DataRun data;
     std::string matches_path, stop_path, resume_path, net_path, net_b_path, ref_path, starts_path, games_path;
-    int games = 0;
-    bool profile = false;
+    int games = 0, threads = 1;
+    bool profile = false, gaps = false;
     int every_gen = 1, every_list = 1, every_root = 1, skip = 0;
 #ifndef GPU_EMU
     cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);  // wait asleep, not spinning a CPU core
@@ -642,6 +717,7 @@ int main(int argc, char** argv) {
         else if (a == "--skip") skip = std::stoi(v);  // a match starts at this opening of the file
         else if (a == "--gen") every_gen = std::stoi(v); else if (a == "--list") every_list = std::stoi(v);
         else if (a == "--root") every_root = std::stoi(v);
+        else if (a == "--threads") threads = std::stoi(v); else if (a == "--gaps") gaps = std::stoi(v);
         else if (a == "--profile") profile = std::stoi(v);
         else if (a == "--seconds") seconds = std::stod(v); else if (a == "--depth") depth = std::stoi(v);
         else return 2;
@@ -765,16 +841,16 @@ int main(int argc, char** argv) {
         printf("A: %s nodes=%u | B: %s nodes=%u\n", a_side.text.c_str(), g.node_limit, b_side.text.c_str(), h.node_limit);
         return play_match(dev, other, starts_path, games, skip);
     }
-    dev.budget = budget; dev.rounds = rounds; dev.profile = profile;
+    dev.budget = budget; dev.rounds = rounds; dev.profile = profile; dev.gaps = gaps;
     dev.every_gen = every_gen; dev.every_list = every_list; dev.every_root = every_root;
     if (!data.out.empty()) {
-        data.net_path = net_path; data.stop_file = stop_path; data.seconds = seconds; data.nodes = nodes; data.games = games ? games : 0xffffffffu - data.first;
+        data.net_path = net_path; data.stop_file = stop_path; data.seconds = seconds; data.nodes = nodes; data.threads = threads; data.games = games ? games : 0xffffffffu - data.first;
         dev.keep = 7;  // the generator's engine keeps its tables through a game
         return play_datagen(dev, g, data);
     }
     if (!judge_path.empty()) return judge(dev, starts_path, judge_path, games);
     if (refs.empty()) {
-        int rc = play_games(dev, starts_path, games_path, games, seconds, nodes, resume_path);
+        int rc = play_games(dev, starts_path, games_path, games, seconds, nodes, resume_path, threads);
 #ifdef RG_PROFILE
         dev.print_cycles();
 #endif
