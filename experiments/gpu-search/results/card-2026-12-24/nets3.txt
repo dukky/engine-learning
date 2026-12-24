@@ -1,0 +1,50 @@
+# engine-learning 37e7e17, program mm3 (-DRG_FULL -DRG_MATCH -DNF_GENERAL); 2026-12-24T16:35:10Z
+A: SCORES 2000 of 2000 equal to the engine's, mean size 685
+A 1k: IDENTICAL 493 of 500 searches (move, score, depth, nodes); 500000 nodes in 0.28s, 0 overflows
+A 5k: IDENTICAL 383 of 400 searches (move, score, depth, nodes); 1989750 nodes in 1.28s, 0 overflows
+A long: IDENTICAL 294 of 300 searches (move, score, depth, nodes); 592383 nodes in 0.59s, 0 overflows
+B: SCORES 2000 of 2000 equal to the engine's, mean size 656
+B 1k: IDENTICAL 500 of 500 searches (move, score, depth, nodes); 500000 nodes in 0.27s, 0 overflows
+B 5k: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 1989780 nodes in 1.30s, 0 overflows
+B long: IDENTICAL 300 of 300 searches (move, score, depth, nodes); 592362 nodes in 0.53s, 0 overflows
+C: SCORES 2000 of 2000 equal to the engine's, mean size 631
+C 1k: IDENTICAL 500 of 500 searches (move, score, depth, nodes); 500000 nodes in 0.26s, 0 overflows
+C 5k: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 1989732 nodes in 1.27s, 0 overflows
+C long: IDENTICAL 300 of 300 searches (move, score, depth, nodes); 592341 nodes in 0.66s, 0 overflows
+NOT EXACT: no games
+# A again: its first references took the exchange evaluation (see) from its own commit, which had changed since the search used here (e9f66702); now that search with the net and head of A
+# engine-learning 37e7e17, program mm3 (-DRG_FULL -DRG_MATCH -DNF_GENERAL); 2026-12-24T16:36:25Z
+A: SCORES 2000 of 2000 equal to the engine's, mean size 685
+A 1k: IDENTICAL 500 of 500 searches (move, score, depth, nodes); 500000 nodes in 0.30s, 0 overflows
+A 5k: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 1989750 nodes in 1.30s, 0 overflows
+A long: IDENTICAL 300 of 300 searches (move, score, depth, nodes); 592383 nodes in 0.52s, 0 overflows
+B: SCORES 2000 of 2000 equal to the engine's, mean size 656
+B 1k: IDENTICAL 500 of 500 searches (move, score, depth, nodes); 500000 nodes in 0.30s, 0 overflows
+B 5k: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 1989780 nodes in 1.25s, 0 overflows
+B long: IDENTICAL 300 of 300 searches (move, score, depth, nodes); 592362 nodes in 0.50s, 0 overflows
+C: SCORES 2000 of 2000 equal to the engine's, mean size 631
+C 1k: IDENTICAL 500 of 500 searches (move, score, depth, nodes); 500000 nodes in 0.26s, 0 overflows
+C 5k: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 1989732 nodes in 1.34s, 0 overflows
+C long: IDENTICAL 300 of 300 searches (move, score, depth, nodes); 592341 nodes in 0.59s, 0 overflows
+lanes 2144 (4104212 bytes each, 9776 MB free)
+== 5000 nodes, start 2026-12-24T16:36:38Z
+bytes a lane: 4104212 (search 41648, tables 2011136, accumulators 37312)
+card memory: 10127 MB of 11263 free at the start
+card memory: 1464 MB of 11263 free with the games in place
+B v B nodes 5000: MATCH A scores 0.5000 over 1000 pairs, Elo -0.00 (95% -0.00 to -0.00); pairs 0 0 1000 0 0; depth 7.80 v 7.80, 139 plies a game, 0 overflows, 608s from first game to last
+A v B nodes 5000: MATCH A scores 0.5082 over 10000 pairs, Elo +5.73 (95% +2.25 to +9.22); pairs 715 2140 4032 2326 787; depth 7.82 v 7.84, 133 plies a game, 0 overflows, 3289s from first game to last
+B v C nodes 5000: MATCH A scores 0.5031 over 10000 pairs, Elo +2.14 (95% -1.30 to +5.57); pairs 699 2218 4064 2299 720; depth 7.81 v 7.81, 134 plies a game, 0 overflows, 3258s from first game to last
+A v C nodes 5000: MATCH A scores 0.5094 over 10000 pairs, Elo +6.57 (95% +3.05 to +10.08); pairs 730 2116 4040 2274 840; depth 7.82 v 7.84, 133 plies a game, 0 overflows, 2898s from first game to last
+ALL 4 matches: 41146102925 nodes in 8193s, 5.022 M nodes/s; every lane busy for the first 7898s
+== 5000 nodes, end 2026-12-24T18:53:13Z
+# engine-learning 86fb54f, program mm4; A with 5425 nodes a move, B with 5000
+A 5k with some nodes used up at the start: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 2159750 nodes in 1.28s, 0 overflows
+B 5k with some nodes used up at the start: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 2159780 nodes in 1.30s, 0 overflows
+== scaled match, start 2026-12-24T18:53:16Z
+bytes a lane: 4104212 (search 41648, tables 2011136, accumulators 37312)
+card memory: 10127 MB of 11263 free at the start
+card memory: 1464 MB of 11263 free with the games in place
+A v B nodes 5425 v 5000: MATCH A scores 0.5349 over 10000 pairs, Elo +24.31 (95% +20.79 to +27.84); pairs 597 1916 3979 2509 999; depth 8.00 v 7.85, 135 plies a game, 0 overflows, 2893s from first game to last
+ALL 1 matches: 13926604770 nodes in 2893s, 4.814 M nodes/s; every lane busy for the first 2577s
+== scaled match, end 2026-12-24T19:41:29Z, code 0
+CARDFREE

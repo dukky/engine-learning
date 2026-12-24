@@ -767,6 +767,24 @@ searches), all records equal on the other board, 134.8 plies and 95.3 usable pos
 9600X, 12 threads, nothing else running) makes 3,246 usable positions a second at 5,000 nodes and about 14,000 at 1,000 with
 `rustduck datagen`, more than this card's 1,350 and 9,400 in the two runs.
 
+## Three nets against each other, 24 December
+
+Nets A (engine commit 896a4da1: kings kb64-a, first small layer 16 wide, no linear output), B (8447317b: kb64-a, 32 wide) and C
+(8edf725b: kb16m-s4, 32 wide), all with the search of e9f66702, the full player with 1 MB of hash, balanced openings used nowhere
+before, 10,000 pairs a match fixed beforehand, GTX 1080 Ti. Exact before any game: 2,000 single scores a net against its own
+commit's engine, 1,200 searches a net. `results/card-2026-12-24/nets3.txt`.
+
+| match | nodes a move | Elo for the first (95%) |
+|---|---|---|
+| B v B, 1,000 pairs | 5,000 | 0, every pair 1 to 1 |
+| A v B | 5,000 | +5.7 (+2.2 to +9.2) |
+| B v C | 5,000 | +2.1 (-1.3 to +5.6) |
+| A v C | 5,000 | +6.6 (+3.1 to +10.1) |
+| A v B | 5,425 v 5,000 | +24.3 (+20.8 to +27.8) |
+
+The last gives A the nodes that its measured speed on the CPU (1.085 times B's) buys. These are matches at fixed nodes; only timed
+games decide, and those search far more nodes a move, where a per cent of nodes is worth less.
+
 ## Speed work on the card (by a second agent, on branch gpu-search-speed)
 
 The net kernel and the transposed frame are part of the program above; `cuda/warpgen.cu` and the kernels per group are
