@@ -19,7 +19,7 @@ for r in d1k s5k slong s50k; do l=$($R timeout 60 bin/t2g1 --net $N --ref tr/$r.
 best=0
 free=$(/usr/lib/wsl/lib/nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits)
 for x in "t2g1 11 2" "t2g1 14 2" "t2g1 15 2" "t2g2 14 2" "t2g4 14 2" "t2g1 14 4"; do set -- $x
-  each=$((4070000 + 8 * (1 << $2) + 0)); L=$(((free - 1000) * 1048576 / each / 32 * 32)); rm -f tr/sp.log
+  each=$((4072000 + 16 * (1 << $2))); L=$(((free - 1000) * 1048576 / each / 32 * 32)); rm -f tr/sp.log
   v=$($R timeout 64 bin/$1 --net $N --starts starts40k.bin --lanes $L --budget $3 --tune log=tr/sp.log,iterations=1500,pairs=8,skip=16000 --a "$PL eval=$2 nodes=25000" 2>&1 9>&- | grep "nodes/s" | tail -1 | sed 's/.*s: \([0-9.]*\) M.*/\1/')
   echo "speed: $1 eval=$2 budget $3 games $L: ${v:-failed} M nodes/s" >> $O
   if awk "BEGIN{exit !(${v:-0} > $best)}"; then best=$v; P=$1; E=$2; B=$3; G=$L; fi
