@@ -93,8 +93,11 @@ int main(int argc, char** argv) {
     const int first = atoi(argv[3]), last = atoi(argv[4]), step = atoi(argv[5]);
     const u32 big = argc > 6 ? atoi(argv[6]) : 1000000, label = argc > 7 ? atoi(argv[7]) : 1500;
     const int train_n = argc > 8 ? atoi(argv[8]) : 5000, test_n = 2000;
-    rn::HostNet host(argv[1]);
-    net = new FastNet(host.net);
+    const u32 test_label = argc > 9 ? atoi(argv[9]) : label;
+    const bool curve = argc > 10 && !strcmp(argv[10], "curve");  // how the gain grows with the number of labels and their nodes
+    const char* out = argc > 10 && !curve ? argv[10] : nullptr;  // only fit on everything and write the 1,537 weights there
+    AnyNet host(argv[1]);
+    net = new FastNet(host);
     std::vector<std::string> lines;
     { FILE* f = fopen(argv[2], "r"); char b[8192]; while (f && fgets(b, sizeof b, f)) lines.push_back(b); fclose(f); }
     g.max_depth = 60; g.tt_bits = 18; g.cont_bits = -1; g.corr_bits = 14; g.counter = g.capture = g.threat = g.singular = g.probcut = 1; g.eval_bits = 22;
@@ -137,7 +140,7 @@ int main(int argc, char** argv) {
         memset((void*)evals.data(), 0, evals.size() * sizeof(EvalPair));
         for (Acc& a : acc) a.ok = false;
         std::unordered_set<u64> used;
-        auto make_set = [&](int n, Set& s) {
+        auto make_set = [&](int n, Set& s, u32 label) {
             for (const Sample& q : pool) {
                 if (s.n >= n) break;
                 if (!used.insert(q.p.key).second) continue;
@@ -155,10 +158,65 @@ int main(int argc, char** argv) {
                 s.n++;
             }
         };
+        if (curve) {
+            const u32 sizes[3] = {300, 1000, 5000};
+            const int most = 30000, most_deep = 3000;
+            want_n = most * 5 / 4; seen_n = 0; pool.clear();
+            Result r = search(L, tt.data(), w.data(), root, keys, big, true);
+            const std::vector<Sample> train_pool = pool;
+            play(r.move);
+            r = search(L, tt.data(), w.data(), root, keys, big / 4, false);
+            if (!r.move) continue;
+            play(r.move);
+            std::vector<short> at_start = w;
+            want_n = test_n * 3 / 2; seen_n = 0; pool.clear();
+            search(L, tt.data(), w.data(), root, keys, big, true);
+            w.swap(at_start);
+            const std::vector<Sample> test_pool = pool;
+            Set te;
+            pool = train_pool;
+            for (const Sample& q : pool) used.insert(q.p.key);  // a position of the first tree is no test
+            pool = test_pool;
+            memset((void*)tt2.data(), 0, tt2.size() * 16);
+            make_set(test_n, te, test_label);
+            const double raw = loss(te, te.raw, nullptr, 0, te.n), corr = loss(te, te.corr, nullptr, 0, te.n);
+            printf("%d test %d net %.0f corr %.0f", at, te.n, raw, corr);
+            for (int k = 0; k < 3; k++) {
+                used.clear();
+                pool = train_pool;
+                memset((void*)tt2.data(), 0, tt2.size() * 16); std::fill(w2.begin(), w2.end(), 0);
+                Set tr;
+                make_set(k == 2 ? most_deep : most, tr, sizes[k]);
+                for (int n : {300, 1000, 3000, 10000, 30000}) {
+                    if (n > tr.n && n > most_deep && tr.n < n * 2 / 3) continue;
+                    n = std::min(n, tr.n);
+                    std::vector<float> t(n);
+                    for (int i = 0; i < n; i++) t[i] = cap(tr.y[i] - tr.corr[i]);
+                    double best = 1e18;
+                    float best_l = 0;
+                    for (float l : {10.0f, 30.0f, 100.0f, 300.0f, 1000.0f}) {
+                        const auto v = ridge(tr, t, n * 4 / 5, l);
+                        const double e = loss(tr, tr.corr, &v, n * 4 / 5, n);
+                        if (e < best) best = e, best_l = l;
+                    }
+                    const auto v = ridge(tr, t, n, best_l);
+                    double sx = 0, sy = 0, sxx = 0, sxy = 0;
+                    for (int i = 0; i < n; i++) { const double x = tr.corr[i], y = t[i]; sx += x; sy += y; sxx += x * x; sxy += x * y; }
+                    const double b = (sxy - sx * sy / n) / (sxx - sx * sx / n + 1), a = (sy - b * sx) / n;
+                    std::vector<float> line_fit(te.n);
+                    for (int i = 0; i < te.n; i++) line_fit[i] = (float)(te.corr[i] + a + b * te.corr[i]);
+                    printf(" | %u x %d: %.0f line %.0f b %.2f", sizes[k], n, loss(te, te.corr, &v, 0, te.n), loss(te, line_fit, nullptr, 0, te.n), b);
+                    fflush(stdout);
+                }
+            }
+            printf("\n");
+            continue;
+        }
         want_n = train_n * 5 / 4; seen_n = 0; pool.clear();
         Result r = search(L, tt.data(), w.data(), root, keys, big, true);
         Set tr, te;
-        make_set(train_n, tr);
+        make_set(train_n, tr, label);
+        if (out) { all_tr.push_back(std::move(tr)); fprintf(stderr, "%d ", at); continue; }
         play(r.move);
         r = search(L, tt.data(), w.data(), root, keys, big / 4, false);
         if (!r.move) continue;
@@ -168,10 +226,23 @@ int main(int argc, char** argv) {
         want_n = test_n * 3 / 2; seen_n = 0; pool.clear();
         r = search(L, tt.data(), w.data(), root, keys, big, true);
         w.swap(at_start);
-        make_set(test_n, te);
+        make_set(test_n, te, test_label);
         if (tr.n < 500 || te.n < 300) continue;
         all_tr.push_back(tr); all_te.push_back(te); names.push_back(at);
         fprintf(stderr, "%d ", at);
+    }
+    if (out) {
+        Set all;
+        for (const Set& q : all_tr) {
+            all.x.insert(all.x.end(), q.x.begin(), q.x.end()); all.corr.insert(all.corr.end(), q.raw.begin(), q.raw.end());
+            all.y.insert(all.y.end(), q.y.begin(), q.y.end()); all.n += q.n;
+        }
+        std::vector<float> t(all.n);
+        for (int i = 0; i < all.n; i++) t[i] = cap(all.y[i] - all.corr[i]);
+        const auto v = ridge(all, t, all.n, 1000);
+        FILE* f = fopen(out, "wb"); fwrite(v.data(), 4, F, f); fclose(f);
+        printf("%d positions: %.0f -> %.0f\n", all.n, loss(all, all.corr, nullptr, 0, all.n), loss(all, all.corr, &v, 0, all.n));
+        return 0;
     }
     // each game's test positions: its own fit, a fit on all the other games, both, and only an offset and a scale
     for (size_t k = 0; k < all_tr.size(); k++) {
@@ -221,6 +292,7 @@ int main(int argc, char** argv) {
         fflush(stdout);
         tot[0] += log(corr / raw); tot[1] += log(fit / raw); tot[2] += log(simple / raw); tot[3] += log(general / raw); tot[4] += log(on_top / raw); cnt++;
     }
+    if (curve) return 0;
     printf("mean of %d against the net alone:", cnt);
     const char* what[5] = {"correction history", "own fit", "offset and scale", "fit on other games", "own fit on top of that"};
     for (int k = 0; k < 5; k++) printf(" %s %+.1f%%%s", what[k], 100 * (exp(tot[k] / cnt) - 1), k < 4 ? "," : "\n");

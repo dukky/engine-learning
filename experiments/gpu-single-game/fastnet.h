@@ -1,16 +1,34 @@
 // The shipped net on the CPU, fast enough to serve a simulated card: accumulators kept a lane and changed by the
 // difference of two positions, and only the head weights of inputs that are not zero. Same values as rn::evaluate.
 #pragma once
+#include "../gpu-search/cuda/netgen.h"
 #include <arm_neon.h>
 struct Acc { u64 q0, q1, q2, blk; u32 ctx; bool ok; alignas(16) int16_t v[rn::H]; };
+// Loads a net of any of our king layouts: "FILE" (the net of engine e9f66702, layout s4) or "FILE:LAYOUT", such as a+skip.
+struct AnyNet {
+    ng::HostNet h;
+    rn::Net net;
+    static std::string part(const std::string& s, bool layout) {
+        const size_t c = s.rfind(':');
+        return c == std::string::npos ? (layout ? "s4" : s) : layout ? s.substr(c + 1) : s.substr(0, c);
+    }
+    explicit AnyNet(const std::string& spec) : h(part(spec, false), part(spec, true)) {
+        if (h.wide) { fprintf(stderr, "8-bit rows only\n"); exit(1); }
+        net.ft = h.rows8.data(); net.ft_b = h.ft_b.data(); net.out_w = h.out_w.data(); net.w1 = h.w1.data(); net.tail = h.tail.data();
+        net.shift = h.shift;
+        for (int b = 0; b < rn::OUT; b++) { net.out_b[b] = h.out_b[b]; net.out_scale[b] = h.out_scale[b]; }
+    }
+};
 struct FastNet {
     const rn::Net& net;
+    const ng::Layout& lay;
+    int skip;
     std::vector<int8_t> by_input;  // [bucket][input][neuron]
     float* feat = nullptr;  // when set: the 1,536 inputs of the head go here as well
     u64 rows = 0, evals = 0, rebuilt = 0;
-    explicit FastNet(const rn::Net& n) : net(n), by_input((size_t)rn::OUT * rn::H * rn::H1) {
+    explicit FastNet(const AnyNet& a) : net(a.net), lay(a.h.lay), skip(a.h.skip_from), by_input((size_t)rn::OUT * rn::H * rn::H1) {
         for (int b = 0; b < rn::OUT; b++) for (int k = 0; k < rn::H1; k++) for (int i = 0; i < rn::H; i++)
-            by_input[((size_t)b * rn::H + i) * rn::H1 + k] = n.w1[((size_t)b * rn::H1 + k) * rn::H + i];
+            by_input[((size_t)b * rn::H + i) * rn::H1 + k] = net.w1[((size_t)b * rn::H1 + k) * rn::H + i];
     }
     static int distance(const Acc& a, const rg::BPos& p) {
         return POPC((a.q0 ^ p.q0) | (a.q1 ^ p.q1) | (a.q2 ^ p.q2) | (a.blk ^ p.blk));
@@ -47,7 +65,8 @@ struct FastNet {
         for (int persp = 0; persp < 2; persp++) {
             const u64* o = of[persp ^ 1];
             const u32 faced = 3 * POPC(o[1] | o[2]) + 5 * POPC(o[3]) + 9 * POPC(o[4]);
-            const u32 ctx = rn::context(persp, CTZ(of[persp][5]), faced);
+            const int king = persp ? CTZ(of[persp][5]) ^ 56 : CTZ(of[persp][5]);
+            const u32 ctx = lay.block[lay.side[o[4] != 0][faced] + lay.count[POPC(rg::occ_of(p))]][king] | ((king & 7) >= 4 ? 256u : 0u);
             const Acc* best = nullptr;
             int d = POPC(rg::occ_of(p));
             for (int side = 0; side < 2; side++) {
@@ -122,6 +141,24 @@ struct FastNet {
         }
         int32_t z1[rn::H1];
         for (int q = 0; q < 8; q++) vst1q_s32(z1 + 4 * q, z[q]);
-        return rn::finish(net, bucket, vaddvq_s64(lin), z1);
+        if (skip < 0) return rn::finish(net, bucket, vaddvq_s64(lin), z1);
+        // without a linear output: one neuron of the first small layer is added to the result as it is
+        const float* t = net.tail + bucket * rn::TAIL;
+        const float *b1 = t, *w2 = t + rn::H1, *b2 = w2 + rn::H1 * rn::H2, *w3 = b2 + rn::H2, *b3 = w3 + rn::H2;
+        float z2[rn::H2], u3[rn::H2];
+        const float inv = 1.0f / (float)(65025.0f / 512.0f * 64.0f);
+        for (int m = 0; m < rn::H2; m++) z2[m] = b2[m];
+        for (int k = 0; k < skip; k++) {
+            const float v = (float)z1[k] * inv + b1[k], c = v < 0 ? 0 : v > 1 ? 1 : v, u = c * c;
+            if (u > 0) for (int m = 0; m < rn::H2; m++) z2[m] += w2[k * rn::H2 + m] * u;
+        }
+        for (int m = 0; m < rn::H2; m++) { const float c = z2[m] < 0 ? 0 : z2[m] > 1 ? 1 : z2[m]; u3[m] = w3[m] * (c * c); }
+        for (int w = rn::H2 / 2; w > 0; w /= 2) for (int m = 0; m < w; m++) u3[m] += u3[m + w];
+        const float head = *b3 + u3[0] + ((float)z1[skip] * inv + b1[skip]);
+        const double y = ((double)net.out_b[bucket] / (255 * 64) + (double)head) * 400.0;
+        double out = y < 0 ? -floor(-y + 0.5) : floor(y + 0.5);
+        if (out > 20000) out = 20000;
+        if (out < -20000) out = -20000;
+        return (int)out / 2;
     }
 };

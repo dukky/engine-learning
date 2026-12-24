@@ -1,0 +1,57 @@
+Simulated on the laptop, 24 December. Time to depth against one CPU thread at 2.75 M nodes/s.
+lazy-1                             n= 10 t= 1.00s depth   6.8 (CPU  20.7) speed-up  0.0018 [0.0018, 0.0019]  move=ref 7/10 (CPU 9/10)    0.00 M nodes/s,     1.0 at work
+lazy-1024                          n= 10 t= 1.00s depth   7.7 (CPU  20.7) speed-up  0.0032 [0.0023, 0.0043]  move=ref 5/10 (CPU 9/10)    3.24 M nodes/s,  1024.0 at work
+lazy-256                           n= 10 t= 1.00s depth   8.3 (CPU  20.7) speed-up  0.0039 [0.0029, 0.0051]  move=ref 7/10 (CPU 9/10)    1.08 M nodes/s,   256.0 at work
+lazy-32                            n= 10 t= 1.00s depth   8.3 (CPU  20.7) speed-up  0.0044 [0.0034, 0.0057]  move=ref 7/10 (CPU 9/10)    0.16 M nodes/s,    32.0 at work
+lazy-4096                          n= 10 t= 1.00s depth   6.1 (CPU  20.7) speed-up  0.0014 [0.0012, 0.0017]  move=ref 5/10 (CPU 9/10)    7.20 M nodes/s,  4096.0 at work
+split2-1s                          n= 10 t= 1.00s depth   8.4 (CPU  20.7) speed-up  0.0045 [0.0034, 0.0059]  move=ref 5/10 (CPU 9/10)    0.03 M nodes/s,     9.5 at work
+split3-1s                          n= 10 t= 1.00s depth   8.5 (CPU  20.7) speed-up  0.0043 [0.0031, 0.0059]  move=ref 7/10 (CPU 9/10)    0.02 M nodes/s,     5.5 at work
+split4-1s                          n= 10 t= 1.00s depth   7.8 (CPU  20.7) speed-up  0.0029 [0.0024, 0.0034]  move=ref 7/10 (CPU 9/10)    0.01 M nodes/s,     3.3 at work
+eager2-1s                          n= 10 t= 1.00s depth   8.6 (CPU  20.7) speed-up  0.0045 [0.0034, 0.0061]  move=ref 7/10 (CPU 9/10)    0.04 M nodes/s,    12.6 at work
+eager3-1s                          n= 10 t= 1.00s depth   8.8 (CPU  20.7) speed-up  0.0046 [0.0033, 0.0065]  move=ref 8/10 (CPU 9/10)    0.03 M nodes/s,     7.2 at work
+eager4-1s                          n= 10 t= 1.00s depth   7.8 (CPU  20.7) speed-up  0.0030 [0.0025, 0.0035]  move=ref 8/10 (CPU 9/10)    0.02 M nodes/s,     4.1 at work
+eager2-10s                         n= 10 t=10.00s depth  15.2 (CPU  27.3) speed-up  0.0126 [0.0098, 0.0161]  move=ref 7/10 (CPU 9/10)    0.22 M nodes/s,    70.8 at work
+eager3-10s                         n= 10 t=10.00s depth  15.4 (CPU  27.3) speed-up  0.0122 [0.0095, 0.0158]  move=ref 7/10 (CPU 9/10)    0.17 M nodes/s,    50.1 at work
+r1                                 n=  8 t= 1.00s depth   8.2 (CPU  20.9) speed-up  0.0039 [0.0029, 0.0052]  move=ref 6/8 (CPU 7/8)    0.02 M nodes/s,     6.1 at work
+r12p8                              n=  8 t= 1.00s depth  11.0 (CPU  20.9) speed-up  0.0187 [0.0068, 0.0511]  move=ref 7/8 (CPU 7/8)    5.51 M nodes/s,  1666.5 at work
+r1N                                n=  8 t= 1.00s depth  10.4 (CPU  20.9) speed-up  0.0121 [0.0082, 0.0179]  move=ref 6/8 (CPU 7/8)    0.13 M nodes/s,    20.7 at work
+r1p4                               n=  8 t= 1.00s depth   9.6 (CPU  20.9) speed-up  0.0076 [0.0054, 0.0108]  move=ref 6/8 (CPU 7/8)    0.08 M nodes/s,    12.0 at work
+r4                                 n=  8 t= 1.00s depth  11.6 (CPU  20.9) speed-up  0.0324 [0.0202, 0.0520]  move=ref 4/8 (CPU 7/8)    0.69 M nodes/s,   104.2 at work
+r4N                                n=  8 t= 1.00s depth  12.0 (CPU  20.9) speed-up  0.0500 [0.0302, 0.0829]  move=ref 6/8 (CPU 7/8)    2.10 M nodes/s,   405.8 at work
+r8                                 n=  8 t= 1.00s depth  11.1 (CPU  20.9) speed-up  0.0303 [0.0205, 0.0447]  move=ref 7/8 (CPU 7/8)    2.00 M nodes/s,   347.9 at work
+r8N                                n=  8 t= 0.93s depth  11.5 (CPU  20.5) speed-up  0.0408 [0.0222, 0.0748]  move=ref 7/8 (CPU 7/8)    4.45 M nodes/s,  1220.7 at work
+p10s                               n=  4 t=10.00s depth  19.2 (CPU  27.8) speed-up  0.0676 [0.0359, 0.1273]  move=ref 2/4 (CPU 3/4)    5.01 M nodes/s,  1950.5 at work
+h1080                              n=  3 t= 1.00s depth  19.3 (CPU  20.0) speed-up  1.0256 [0.7202, 1.4605]  move=ref 2/3 (CPU 2/3)   10.88 M nodes/s,  5620.1 at work
+helper with a card ten times as fast against the CPU:
+c1                                 n=  6 t=10.00s depth  21.2 (CPU  21.0) speed-up  1.0797 [0.8816, 1.3224]  move=ref 5/6 (CPU 5/6)    0.61 M nodes/s,    85.2 at work
+c3                                 n=  6 t=10.00s depth  21.3 (CPU  21.0) speed-up  1.2847 [0.9990, 1.6522]  move=ref 5/6 (CPU 5/6)    1.71 M nodes/s,   392.5 at work
+
+fits, net of e9f66702:
+0: train 3000 test 2000; squared error to the label: net 38488, correction history 37626 (-2.2%), and the fit 29677 (-22.9%), lambda 30; offset and scale only 34273 (-11.0%); fit on other games 32474 (-15.6%), own fit on top 29497 (-23.4%)
+1: train 3000 test 2000; squared error to the label: net 41514, correction history 40556 (-2.3%), and the fit 38150 (-8.1%), lambda 30; offset and scale only 41747 (+0.6%); fit on other games 38928 (-6.2%), own fit on top 39574 (-4.7%)
+2: train 3000 test 2000; squared error to the label: net 44054, correction history 43627 (-1.0%), and the fit 38040 (-13.7%), lambda 30; offset and scale only 40300 (-8.5%); fit on other games 38160 (-13.4%), own fit on top 39368 (-10.6%)
+3: train 3000 test 2000; squared error to the label: net 32679, correction history 31645 (-3.2%), and the fit 29419 (-10.0%), lambda 30; offset and scale only 30791 (-5.8%); fit on other games 31299 (-4.2%), own fit on top 31334 (-4.1%)
+4: train 3000 test 2000; squared error to the label: net 35236, correction history 33949 (-3.7%), and the fit 24568 (-30.3%), lambda 30; offset and scale only 28235 (-19.9%); fit on other games 27148 (-23.0%), own fit on top 25220 (-28.4%)
+5: train 3000 test 2000; squared error to the label: net 31470, correction history 31051 (-1.3%), and the fit 25617 (-18.6%), lambda 30; offset and scale only 30028 (-4.6%); fit on other games 28094 (-10.7%), own fit on top 26458 (-15.9%)
+6: train 3000 test 2000; squared error to the label: net 51053, correction history 49130 (-3.8%), and the fit 43569 (-14.7%), lambda 30; offset and scale only 48608 (-4.8%); fit on other games 44826 (-12.2%), own fit on top 43519 (-14.8%)
+7: train 3000 test 2000; squared error to the label: net 34706, correction history 34076 (-1.8%), and the fit 29487 (-15.0%), lambda 30; offset and scale only 32958 (-5.0%); fit on other games 33198 (-4.3%), own fit on top 31586 (-9.0%)
+8: train 3000 test 2000; squared error to the label: net 35528, correction history 34839 (-1.9%), and the fit 25197 (-29.1%), lambda 30; offset and scale only 29330 (-17.4%); fit on other games 27850 (-21.6%), own fit on top 25911 (-27.1%)
+9: train 3000 test 2000; squared error to the label: net 41547, correction history 40478 (-2.6%), and the fit 27570 (-33.6%), lambda 30; offset and scale only 33847 (-18.5%); fit on other games 32033 (-22.9%), own fit on top 27931 (-32.8%)
+10: train 3000 test 2000; squared error to the label: net 46050, correction history 45229 (-1.8%), and the fit 35550 (-22.8%), lambda 30; offset and scale only 39051 (-15.2%); fit on other games 37328 (-18.9%), own fit on top 35760 (-22.3%)
+11: train 3000 test 2000; squared error to the label: net 27415, correction history 25807 (-5.9%), and the fit 25796 (-5.9%), lambda 10000; offset and scale only 28770 (+4.9%); fit on other games 30224 (+10.2%), own fit on top 28440 (+3.7%)
+mean of 12 against the net alone: correction history -2.6%, own fit -19.2%, offset and scale -9.1%, fit on other games -12.4%, own fit on top of that -16.5%
+fits, net of b8b47ba6:
+0: train 3000 test 2000; squared error to the label: net 36597, correction history 35211 (-3.8%), and the fit 29399 (-19.7%), lambda 30; offset and scale only 34195 (-6.6%); fit on other games 31875 (-12.9%), own fit on top 29340 (-19.8%)
+1: train 3000 test 2000; squared error to the label: net 46869, correction history 45532 (-2.9%), and the fit 40383 (-13.8%), lambda 30; offset and scale only 44193 (-5.7%); fit on other games 43784 (-6.6%), own fit on top 41615 (-11.2%)
+2: train 3000 test 2000; squared error to the label: net 35810, correction history 34994 (-2.3%), and the fit 30172 (-15.7%), lambda 30; offset and scale only 34336 (-4.1%); fit on other games 31708 (-11.5%), own fit on top 30810 (-14.0%)
+3: train 3000 test 2000; squared error to the label: net 41112, correction history 40213 (-2.2%), and the fit 34508 (-16.1%), lambda 30; offset and scale only 38928 (-5.3%); fit on other games 37035 (-9.9%), own fit on top 35606 (-13.4%)
+4: train 3000 test 2000; squared error to the label: net 35155, correction history 33459 (-4.8%), and the fit 24664 (-29.8%), lambda 30; offset and scale only 28267 (-19.6%); fit on other games 26988 (-23.2%), own fit on top 25416 (-27.7%)
+5: train 3000 test 2000; squared error to the label: net 30472, correction history 29777 (-2.3%), and the fit 23246 (-23.7%), lambda 30; offset and scale only 28075 (-7.9%); fit on other games 25748 (-15.5%), own fit on top 23682 (-22.3%)
+6: train 3000 test 2000; squared error to the label: net 52462, correction history 50767 (-3.2%), and the fit 44964 (-14.3%), lambda 30; offset and scale only 48726 (-7.1%); fit on other games 46335 (-11.7%), own fit on top 45585 (-13.1%)
+7: train 3000 test 2000; squared error to the label: net 32822, correction history 31884 (-2.9%), and the fit 26142 (-20.4%), lambda 30; offset and scale only 29991 (-8.6%); fit on other games 30768 (-6.3%), own fit on top 27761 (-15.4%)
+8: train 3000 test 2000; squared error to the label: net 30144, correction history 29557 (-1.9%), and the fit 21820 (-27.6%), lambda 30; offset and scale only 26534 (-12.0%); fit on other games 24527 (-18.6%), own fit on top 22269 (-26.1%)
+9: train 3000 test 2000; squared error to the label: net 41292, correction history 39589 (-4.1%), and the fit 28859 (-30.1%), lambda 30; offset and scale only 34004 (-17.7%); fit on other games 31578 (-23.5%), own fit on top 28808 (-30.2%)
+10: train 3000 test 2000; squared error to the label: net 42656, correction history 41838 (-1.9%), and the fit 29909 (-29.9%), lambda 30; offset and scale only 35528 (-16.7%); fit on other games 33613 (-21.2%), own fit on top 29685 (-30.4%)
+11: train 3000 test 2000; squared error to the label: net 28865, correction history 27516 (-4.7%), and the fit 27642 (-4.2%), lambda 30; offset and scale only 29679 (+2.8%); fit on other games 28974 (+0.4%), own fit on top 28936 (+0.2%)
+mean of 12 against the net alone: correction history -3.1%, own fit -20.8%, offset and scale -9.2%, fit on other games -13.7%, own fit on top of that -19.1%
+done

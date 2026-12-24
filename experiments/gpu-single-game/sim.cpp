@@ -156,8 +156,8 @@ int main(int argc, char** argv) {
         ARG(t0) ARG(t1) ARG(limit) ARG(max_nodes)
         else { fprintf(stderr, "what is %s?\n", argv[i]); return 2; }
     }
-    rn::HostNet host(argv[1]);
-    FastNet net(host.net);
+    AnyNet host(argv[1]);
+    FastNet net(host);
     std::vector<std::string> lines;
     { FILE* f = fopen(argv[2], "r"); char b[8192]; while (f && fgets(b, sizeof b, f)) lines.push_back(b); fclose(f); }
 
