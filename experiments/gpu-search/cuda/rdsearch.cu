@@ -128,9 +128,9 @@ __global__ void start_k(const Job* jobs, int njobs, Lane* lanes HOT_PARAM) {
 #if defined(RG_SMALL)
 #define RG_FIXED
 typedef FixedCfg<9, 0, 10, 1, 1, 1> StepCfg;
-#elif defined(RG_PLAYER)  // table bits, continuation, correction bits, counter, capture, threat: -DRG_PLAYER=11,0,10,1,1,1
+#elif defined(RG_FIX_TT)  // the small player with other table sizes: -DRG_FIX_TT=11 -DRG_FIX_CORR=10
 #define RG_FIXED
-typedef FixedCfg<RG_PLAYER> StepCfg;
+typedef FixedCfg<RG_FIX_TT, 0, RG_FIX_CORR, 1, 1, 1> StepCfg;
 #elif defined(RG_TINY)
 #define RG_FIXED
 typedef FixedCfg<8, 0, 10, 0, 0, 0> StepCfg;
