@@ -4,7 +4,7 @@
 // with the same table sizes (port/lanecheck.cpp). Include ../chess.h and rd_board.h first.
 #pragma once
 
-#if defined(GPU_CUDA) && !defined(GPU_EMU)
+#if defined(GPU_CUDA) && (!defined(GPU_EMU) || defined(GPU_WARP))
 #define RG_HOT 1
 #endif
 namespace rg {
@@ -130,7 +130,7 @@ struct alignas(16) Lane {
     alignas(16) Ent A[RG_TACTICS];
     u16 tried[RG_ARENA];           // moves searched: quiets from a node's base up, captures from its end down
     alignas(16) u32 R[256];        // the root's moves
-#ifndef RG_HOT
+#if !defined(RG_HOT) || defined(GPU_EMU)
     u64 akey[RG_SLOTS];  // the position each accumulator belongs to (the plain net of the CPU stand-in)
 #endif
     int se[RG_PLY + 2];
@@ -453,7 +453,7 @@ INL void lane_start(Lane* L, const BPos& root, const u64* keys, int nkeys, int c
     for (int i = from; i < nkeys; i++) L->K[i - from] = keys[i];
     L->K[L->ngame] = root.key;
     for (int i = 0; i < RG_PLY + 2; i++) { L->se[i] = NO_EVAL; L->kill[i][0] = L->kill[i][1] = 0; }
-#ifndef RG_HOT
+#if !defined(RG_HOT) || defined(GPU_EMU)
     for (int i = 0; i < RG_SLOTS; i++) L->akey[i] = 0;
 #endif
     L->fp = 0; L->ret = 0; L->null_idx = 0; L->nodes = 0; L->D = 0; L->best_score = -INF; L->completed = 0;

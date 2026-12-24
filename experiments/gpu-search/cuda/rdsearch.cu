@@ -12,7 +12,9 @@
 #ifndef STEP_BLOCK
 #define STEP_BLOCK 64
 #endif
-#ifdef GPU_EMU
+#ifdef GPU_WARP
+#define LAUNCH_BY(block, kernel, threads, ...) LAUNCH_WARPS(block, kernel, threads, __VA_ARGS__)
+#elif defined(GPU_EMU)
 #define LAUNCH_BY(block, kernel, threads, ...) LAUNCH(kernel, threads, __VA_ARGS__)
 #else
 #define LAUNCH_BY(block, kernel, threads, ...) kernel<<<((threads) + (block) - 1) / (block), (block)>>>(__VA_ARGS__)
