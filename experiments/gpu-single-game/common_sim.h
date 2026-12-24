@@ -2,7 +2,7 @@
 #pragma once
 #include <cstdlib>
 // What a correction may look at. The first fits gave the side to move a bonus whatever the position (an offset of 68 cp, and
-// weights of the same sign for both sides), which no longer is one score seen from two sides: the search loses 160 Elo with it.
+// weights of the same sign for both sides), which no longer is one score seen from two sides: the search lost about 156 Elo with it.
 // So a side's inputs count for it and the other side's against it, without an offset.
 static inline void one_score(float* x) {
     static const bool off = getenv("BOTH_SIDES") != nullptr;

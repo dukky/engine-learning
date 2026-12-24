@@ -84,8 +84,16 @@ are for its first 12 lines (numbers 0 to 11), the fits "on other games" for the 
 
 `BOTH_SIDES=1` gives the first form of the fit, which must not be used: see below.
 
-**Error is not Elo.** In its first form the fit on other games lowered the error by 14% and **lost 161 Elo [-274, -74]** over 15 pairs
+**Error is not Elo.** In its first form the fit on other games lowered the error by 14% and **lost 156 Elo [-243, -85]** over 19 pairs
 of games (stopped there on purpose, not a planned length). Its weights show why: an offset of +68 cp for the side to move and
 weights of mostly the same sign for both sides, so that it no longer was one score seen from two sides. The labels invite
 this: a search nearly always finds the side to move something. `one_score` in `common_sim.h` now allows only what
 counts for one side and equally against the other. All error figures before this paragraph's change are inflated by it.
+
+With one score for both sides (12 positions, 3,000 labels of 300 nodes, tested on 2,000 positions of the next move's tree with 1,000-node
+labels), the squared error falls by 3.0% with the correction history, **7.4% with the fit on this game**, 3.4% with the fit on other games
+(both on top of the correction history). Of the 21% and 14% above, most was the bonus for the side to move.
+
+**Games, fixed on 24 December before they start:** 300 pairs an arm at 20,000 nodes a move against the plain net, quiet labels only (the
+label search's best move is no capture): (b) the fit on 60 other games, (c) the fit on this game, 300 labels of 300 nodes a move, the last
+6,000 kept, used from the next move on. Read at 300 pairs, not before; (c) minus (b) is what this game itself adds.
