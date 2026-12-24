@@ -213,6 +213,185 @@ static int play_match(Device& a, Device& b, const std::string& starts_path, int 
     return 0;
 }
 
+#ifdef RG_MATCH
+// Many matches net against net, one after another on the same lanes: when the last games of one are running, the
+// lanes that are free play the next. A game keeps its lane whoever is to move, so no lane waits for the other side,
+// and only the very end of the list runs with idle lanes. Every search is the one play_match would make: the two
+// players of a game keep their own tables, and a lane forgets its accumulators at every change of net.
+struct MatchJob {
+    std::string name, net[2];
+    int pairs, skip;
+};
+struct NetStore {  // the nets on the card; `prepare` reads the next ones in the background
+    struct Slot { std::string spec; int users = 0; nf::Net net; std::vector<void*> memory; };
+    Device& dev;
+    std::vector<Slot> slots;
+    std::map<std::string, std::future<Slot>> coming;
+    explicit NetStore(Device& dev) : dev(dev), slots(MAX_NETS) {}
+    static Slot read(const std::string& spec) {
+        Slot s;
+        s.spec = spec;
+        const size_t c = spec.rfind(':');
+        if (c == std::string::npos) { fprintf(stderr, "a net is FILE:LAYOUT here: %s\n", spec.c_str()); exit(2); }
+        ng::HostNet h(spec.substr(0, c), spec.substr(c + 1));
+        s.net = nf::make_net(h, [&](const void* data, size_t bytes) {
+            void* d = nullptr;
+            if (cudaMalloc(&d, bytes) != cudaSuccess) { fprintf(stderr, "out of GPU memory for a net\n"); exit(1); }
+            cudaMemcpy(d, data, bytes, cudaMemcpyHostToDevice);
+            s.memory.push_back(d);
+            return d;
+        });
+        return s;
+    }
+    int find(const std::string& spec) const { for (int i = 0; i < (int)slots.size(); i++) if (slots[i].spec == spec) return i; return -1; }
+    bool room(int wanted) const { int n = 0; for (const Slot& s : slots) n += !s.users; return n >= wanted; }
+    void prepare(const std::string& spec) {
+        if (find(spec) < 0 && !coming.count(spec)) coming[spec] = std::async(std::launch::async, read, spec);
+    }
+    int take(const std::string& spec) {  // call only with room
+        int i = find(spec);
+        if (i < 0) {
+            for (i = 0; slots[i].users; i++) {}
+            for (int k = 0; k < (int)slots.size(); k++) if (slots[k].spec.empty() && !slots[k].users) { i = k; break; }
+            if (!slots[i].memory.empty()) { gpu_sync(); for (void* m : slots[i].memory) cudaFree(m); }
+            prepare(spec);
+            slots[i] = coming[spec].get();
+            coming.erase(spec);
+            dev.nets.n[i] = slots[i].net;
+        }
+        slots[i].users++;
+        return i;
+    }
+    void leave(int i) {
+        slots[i].users--;
+        int idle = 0;
+        for (const Slot& s : slots) idle += !s.users && !s.spec.empty();
+        if (!slots[i].users && idle > 2) {  // two are kept: a net often plays the next match too
+            gpu_sync();
+            for (void* m : slots[i].memory) cudaFree(m);
+            slots[i] = Slot();
+        }
+    }
+};
+static std::string elo_line(const std::vector<double>& score, int pairs) {
+    double sum = 0, squares = 0;
+    int n = 0, five[5] = {0, 0, 0, 0, 0};  // pairs by A's points: 0, 1/2, 1, 3/2, 2
+    for (int i = 0; i < pairs; i++)
+        if (score[2 * i] >= 0 && score[2 * i + 1] >= 0) { five[(int)(2 * (score[2 * i] + score[2 * i + 1]))]++; double s = (score[2 * i] + score[2 * i + 1]) / 2; sum += s; squares += s * s; n++; }
+    auto elo = [](double s) { s = std::min(std::max(s, 0.002), 0.998); return -400 * std::log10(1 / s - 1); };
+    const double mean = sum / n, err = 1.96 * std::sqrt(std::max(squares / n - mean * mean, 0.0) / std::max(n - 1, 1));
+    char line[400];
+    snprintf(line, sizeof line, "A scores %.4f over %d pairs, Elo %+.2f (95%% %+.2f to %+.2f); pairs %d %d %d %d %d", mean, n,
+             elo(mean), elo(mean - err), elo(mean + err), five[0], five[1], five[2], five[3], five[4]);
+    return line;
+}
+static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::string& starts_path, u32 nodes, const std::string& stop_file) {
+    auto starts = read_starts(starts_path.c_str());
+    for (const MatchJob& m : list)
+        if ((int)starts.size() < m.pairs + m.skip || m.pairs <= 0) { fprintf(stderr, "%s: not enough openings\n", m.name.c_str()); return 1; }
+    struct Live { std::vector<double> score; int net[2] = {-1, -1}, left = 0; double begin = 0; unsigned long long plies = 0, depth[2] = {0, 0}, count[2] = {0, 0}, over = 0; };
+    struct Seat { Game game; std::vector<u64> keys; int match, index; int moves[2]; };
+    std::vector<Live> live(list.size());
+    std::vector<Seat> seats;
+    std::vector<int> free_seats;
+    std::vector<Job> jobs;
+    NetStore store(dev);
+    size_t at = 0;    // the match whose games are being handed out
+    int next = 0, playing = 0;
+    unsigned long long total = 0;
+    const auto begin = std::chrono::steady_clock::now();
+    auto open = [&]() {  // gets match `at` ready, if its nets fit beside those still in use
+        Live& m = live[at];
+        if (m.net[0] >= 0) return true;
+        if (!store.room(2)) return false;
+        for (int k = 0; k < 2; k++) m.net[k] = store.take(list[at].net[k]);
+        m.score.assign(list[at].pairs * 2, -1);
+        m.left = list[at].pairs * 2;
+        m.begin = seconds_since(begin);
+        if (at + 1 < list.size()) for (int k = 0; k < 2; k++) store.prepare(list[at + 1].net[k]);
+        return true;
+    };
+    auto deal = [&](int lane) {  // a new game for the lane, or none for now
+        while (at < list.size() && next >= list[at].pairs * 2) { at++; next = 0; }
+        if (at >= list.size() || !open()) return false;
+        Seat s{Game(starts[list[at].skip + next / 2]), {}, (int)at, next, {0, 0}};
+        s.game.adjudicate = true;
+        next++;
+        if (lane < (int)seats.size()) seats[lane] = std::move(s);
+        else seats.push_back(std::move(s));
+        return true;
+    };
+    auto submit = [&](int lane) {  // the game's next search; false when it is over
+        Seat& s = seats[lane];
+        Live& m = live[s.match];
+        s.game.prepare(300);
+        if (s.game.outcome == Playing) {
+            const int player = s.game.pos.stm ^ (s.index & 1);  // even games: A is White
+            Job j;
+            j.root = packed(s.game.pos);
+            const int have = (int)s.keys.size(), n = std::min(have, RG_GAME);
+            for (int i = 0; i < n; i++) j.keys[i] = s.keys[have - n + i];
+            j.nkeys = n; j.lane = lane; j.count = ++s.moves[player];
+            j.who = player | m.net[player] << 1;
+            jobs.push_back(j);
+            return true;
+        }
+        const Outcome o = s.game.outcome;
+        if (o != Illegal) m.score[s.index] = o == WhiteWin ? !(s.index & 1) : o == BlackWin ? s.index & 1 : 0.5;
+        if (!--m.left) {
+            const MatchJob& l = list[s.match];
+            printf("%s nodes %u: MATCH %s; depth %.2f v %.2f, %.0f plies a game, %llu overflows, %.0fs from first game to last\n", l.name.c_str(), nodes, elo_line(m.score, l.pairs).c_str(),
+                   (double)m.depth[0] / m.count[0], (double)m.depth[1] / m.count[1], (double)m.plies / (2 * l.pairs), m.over, seconds_since(begin) - m.begin);
+            fflush(stdout);
+            for (int k = 0; k < 2; k++) store.leave(m.net[k]);
+        }
+        return false;
+    };
+    for (int l = 0; l < dev.count && deal(l); l++) { submit(l); playing++; }
+    dev.count = std::min(dev.count, (int)seats.size() + ((int)seats.size() < dev.count && at < list.size() ? dev.count - (int)seats.size() : 0));
+    for (int l = dev.count - 1; l >= (int)seats.size(); l--) free_seats.push_back(l);
+    const int full = playing, passes = dev.budget;
+    std::vector<Done> done;
+    double busy = 0, told = 0;
+    while (playing) {
+        dev.budget = playing * 3 < full ? std::max(passes, 4) : passes;  // the last games: their own pace counts, not the card's
+        dev.run(jobs, done);
+        jobs.clear();
+        for (const Done& d : done) {
+            Seat& s = seats[d.lane];
+            Live& m = live[s.match];
+            const int player = s.game.pos.stm ^ (s.index & 1);
+            s.keys.push_back(packed(s.game.pos).key);
+            s.game.play({unpacked(s.game.pos, d.r.move), d.r.score, d.r.nodes, d.r.depth});
+            m.over += d.overflow == 1 || d.overflow == 2;
+            m.depth[player] += d.r.depth; m.count[player]++; m.plies++;
+            total += d.r.nodes;
+            if (submit(d.lane)) continue;
+            playing--;
+            free_seats.push_back(d.lane);
+        }
+        while (!free_seats.empty()) {
+            // a lane beyond the seats made so far can only be taken in order
+            const int lane = free_seats.back();
+            if (lane > (int)seats.size() || !deal(lane)) break;
+            free_seats.pop_back();
+            submit(lane);
+            playing++;
+        }
+        const double now = seconds_since(begin);
+        if (playing == full) busy = now;
+        if (now - told > 60) {
+            told = now;
+            fprintf(stderr, "%.0fs: %.3f M nodes/s, %d games running, match %zu of %zu\n", now, total / now / 1e6, playing, at + 1, list.size());
+            if (!stop_file.empty()) if (FILE* f = fopen(stop_file.c_str(), "r")) { fclose(f); printf("stopped by %s\n", stop_file.c_str()); return 3; }
+        }
+    }
+    const double took = seconds_since(begin);
+    printf("ALL %zu matches: %llu nodes in %.0fs, %.3f M nodes/s; every lane busy for the first %.0fs\n", list.size(), total, took, total / took / 1e6, busy);
+    return 0;
+}
+#endif
+
 // The judge of search_main.mm on the card: every position of the first `limit` games searched afresh by `dev`'s player.
 static int judge(Device& dev, const std::string& starts_path, const std::string& games_path, int limit) {
     auto starts = read_starts(starts_path.c_str());

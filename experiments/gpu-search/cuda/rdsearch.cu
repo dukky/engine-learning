@@ -26,6 +26,12 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#ifdef RG_MATCH
+#include <fstream>
+#include <future>
+#include <map>
+#include <sstream>
+#endif
 #include "../chess.h"
 #include "../search.h"
 #include "../selfplay.h"
@@ -54,17 +60,27 @@ constexpr size_t ACC_BYTES = NF_STRIDE * 16 + sizeof(nf::Head);
 #endif
 enum { C_REQ, C_SERVE, C_DONE, C_SPLIT, C_COUNT };  // counters
 
-struct Job { BPos root; u64 keys[RG_GAME]; int nkeys, lane, count, pad; };  // count: searches of this player in the game, with this one
+#ifdef RG_MATCH  // net against net: a game has one lane, and in it tables for each player and the number of each net
+constexpr u32 PLAYERS = 2, MAX_NETS = 8;
+struct Nets { nf::Net n[MAX_NETS]; };
+#else
+constexpr u32 PLAYERS = 1;
+#endif
+// who: which player searches, and above bit 0 its net (matches only)
+struct Job { BPos root; u64 keys[RG_GAME]; int nkeys, lane, count, who = 0; u32 spent = 0; };  // spent: nodes of the limit used up before the start  // count: searches of this player in the game, with this one
 struct Done { Result r; int lane; u32 overflow; int max_fp, max_arena; };
 
 // Prepares the tables of the lanes that start a search: a warp a job, 16 bytes a thread at a time.
 __global__ void tables_k(const Job* jobs, int njobs, short* tables, Cfg g, int keep) {
     u32 t = blockIdx.x * blockDim.x + threadIdx.x, j = t / 32;
     if (j >= (u32)njobs) return;
-    int4* p = (int4*)(tables + (size_t)jobs[j].lane * g.words);
+    int4* p = (int4*)(tables + ((size_t)jobs[j].lane * PLAYERS + (jobs[j].who & 1)) * g.words);
     const int count = jobs[j].count;
     for (u32 i = t % 32; i < g.words / 8; i += 32) {
         int what = tables_job(g, i * 8, count, keep);
+#ifdef RG_MATCH
+        if (count == 1) what = T_CLEAR;  // the remembered evaluations too: they were another net's
+#endif
         if (what == T_KEEP) continue;
         int4 v;
         v.x = v.y = v.z = v.w = 0;
@@ -82,12 +98,28 @@ __device__ inline Hot hot_of(int4* all, u32 id) { return Hot{all + (size_t)(id /
 #define HOT_PASS
 #define HOT_PARAM
 #endif
+#ifdef RG_MATCH
+#define WHO_PARAM , u32* who
+#define WHO_PASS , who
+#else
+#define WHO_PARAM
+#define WHO_PASS
+#endif
+#ifdef RG_MATCH
+__global__ void start_k(const Job* jobs, int njobs, Lane* lanes HOT_PARAM WHO_PARAM, nf::Head* heads) {
+#else
 __global__ void start_k(const Job* jobs, int njobs, Lane* lanes HOT_PARAM) {
+#endif
     u32 j = blockIdx.x * blockDim.x + threadIdx.x;
     if (j >= (u32)njobs) return;
     Lane* L = lanes + jobs[j].lane;
     lane_start(L, jobs[j].root, jobs[j].keys, jobs[j].nkeys, jobs[j].count);
+    L->nodes = jobs[j].spent;
     L->state = 1;
+#ifdef RG_MATCH
+    who[jobs[j].lane] = (u32)jobs[j].who;
+    for (int q = 0; q < 2; q++) for (int s = 0; s < NF_SLOTS; s++) heads[jobs[j].lane].ctx[q][s] = ~0u;  // the other net's accumulators
+#endif
 #ifdef RG_HOT
     hot_store(hot_of(hot_all, jobs[j].lane), L->F[0], L->P[0], L->fp, L->phase, L->ret, L->nodes);
 #endif
@@ -102,10 +134,15 @@ typedef FixedCfg<8, 0, 10, 0, 0, 0> StepCfg;
 #else
 typedef Cfg StepCfg;
 #endif
-__global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g, u32* ctr, u32* list, Done* done, int budget, int allow HOT_PARAM PROF_PARAM) {
+__global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g, u32* ctr, u32* list, Done* done, int budget, int allow HOT_PARAM WHO_PARAM PROF_PARAM) {
     u32 id = blockIdx.x * blockDim.x + threadIdx.x;
     Lane* L = lanes + id;
+#ifdef RG_MATCH
+    const u32 side = id < count ? who[id] & 1 : 0;
+    short* w = tables + ((size_t)id * 2 + side) * g.words;
+#else
     short* w = tables + (size_t)id * g.words;
+#endif
 #ifdef RG_HOT
     __shared__ Team teams[STEP_BLOCK / 32];
     const u32 at = id % 32;
@@ -113,7 +150,11 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g, u32* ct
     const u32 t0 = (u32)clock();
 #endif
     if (id - at >= count) return;  // whole warps only
+#ifdef RG_MATCH
+    const Mate mate = {teams + threadIdx.x / 32, lanes + (id - at), tables + (size_t)(id - at) * 2 * g.words, 2 * g.words, at, g.words, side};
+#else
     const Mate mate = {teams + threadIdx.x / 32, lanes + (id - at), tables + (size_t)(id - at) * g.words, g.words, at};
+#endif
     const int end = lane_step(L, g, (Slot*)w, w, budget, allow, hot_of(hot_all, id), mate, id >= count);
 #ifdef RG_PROFILE
     if (at == 0) {
@@ -132,7 +173,7 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g, u32* ct
         L->state = 0;
         Done d;
         d.r = L->res; d.lane = (int)id; d.overflow = L->overflow; d.max_fp = L->max_fp; d.max_arena = L->max_arena;
-        done[atomicAdd(&ctr[C_DONE], 1u)] = d;
+        done[atomicAdd(&ctr[C_DONE], 1u) % (2 * count)] = d;
     } else if (end == 2) list[atomicAdd(&ctr[C_REQ], 1u)] = id;
 }
 // Nodes of the searches still going, so that a timing can count them.
@@ -154,7 +195,14 @@ __global__ void prepare_k(u32* ctr) {
 }
 
 #ifndef GPU_EMU
-__global__ void net_k(Lane* lanes, const u32* ctr, nf::Net net, int4* acc, nf::Head* heads, const u32* list, EvalPair* evals, u32 stride, u32 mask) {
+#ifdef RG_MATCH
+#define NET_PARAM Nets nets, const u32* who
+#define NET_PASS nets, who
+#else
+#define NET_PARAM nf::Net net
+#define NET_PASS net
+#endif
+__global__ void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, nf::Head* heads, const u32* list, EvalPair* evals, u32 stride, u32 mask) {
     __shared__ u32 share[NF_WARPS][768];
     u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
     if (i >= ctr[C_SERVE]) return;
@@ -166,9 +214,15 @@ __global__ void net_k(Lane* lanes, const u32* ctr, nf::Net net, int4* acc, nf::H
     nf::Planes planes;
     planes.q0 = (u64)(u32)a.y << 32 | (u32)a.x; planes.q1 = (u64)(u32)a.w << 32 | (u32)a.z;
     planes.q2 = (u64)(u32)b.y << 32 | (u32)b.x; planes.blk = (u64)(u32)b.w << 32 | (u32)b.z;
+#ifdef RG_MATCH
+    const u32 mine = who[id], block = id * 2 + (mine & 1);
+    const nf::Net net = nets.n[mine >> 1];
+#else
+    const u32 block = id;
+#endif
     int v = nf::evaluate(net, planes, p->stm, ply, acc + (size_t)id * NF_STRIDE, heads + id, share[threadIdx.x / 32], lane);
     if (lane) return;
-    eval_store(evals + (size_t)id * stride, mask, p->key, v);
+    eval_store(evals + (size_t)block * stride, mask, p->key, v);
     L->rq = 0;
 }
 #else  // the plain net of the CPU stand-in
@@ -274,7 +328,21 @@ struct Clock {
 };
 // The device side: lanes that take jobs as they become free.
 struct Device {
-    Lane* lanes; short* tables; short* acc; u32 *ctr, *list; Done* done; Job* jobs;
+    Lane* lanes; short* tables; short* acc; u32 *ctr, *list; Done* done;
+#ifdef RG_MATCH
+    Nets nets;
+    u32* who;
+#endif
+    // The host works a chunk of rounds behind the card, so that the card never waits for it: AHEAD chunks are queued,
+    // each with its own jobs, and leaves its counters in `snap`.
+    static const int AHEAD = 2;
+    Job *jobs[AHEAD + 1], *host_jobs[AHEAD + 1];
+    u32* snap;
+    u32 seen = 0, split_seen = 0, queued = 0, waited = 0;  // results and requests read; chunks launched, chunks waited for
+#ifndef GPU_EMU
+    cudaStream_t copies;
+    cudaEvent_t ready[AHEAD];
+#endif
 #ifdef RG_HOT
     int4* hot;
 #endif
@@ -316,7 +384,7 @@ struct Device {
     }
     Device(const Cfg& cfg, const NetT& net, int count) : g(cfg), net(net), count(count) {
         lanes = (Lane*)gpu_alloc((size_t)count * sizeof(Lane));
-        tables = (short*)gpu_alloc((size_t)count * g.words * 2);
+        tables = (short*)gpu_alloc((size_t)count * PLAYERS * g.words * 2);
 #ifdef GPU_EMU
         acc = (short*)gpu_alloc((size_t)count * ACC_BYTES);
 #else
@@ -326,8 +394,20 @@ struct Device {
 #endif
         ctr = (u32*)gpu_alloc(C_COUNT * 4);
         list = (u32*)gpu_alloc((size_t)count * 4);
-        done = (Done*)gpu_alloc((size_t)count * sizeof(Done));
-        jobs = (Job*)gpu_alloc((size_t)count * sizeof(Job));
+        done = (Done*)gpu_alloc((size_t)count * 2 * sizeof(Done));
+        for (int k = 0; k <= AHEAD; k++) {
+            jobs[k] = (Job*)gpu_alloc((size_t)count * sizeof(Job));
+            host_jobs[k] = (Job*)pinned((size_t)count * sizeof(Job));
+        }
+        snap = (u32*)pinned(AHEAD * C_COUNT * 4);
+#ifndef GPU_EMU
+        cudaStreamCreate(&copies);
+        for (auto& e : ready) cudaEventCreateWithFlags(&e, cudaEventBlockingSync | cudaEventDisableTiming);
+#endif
+#ifdef RG_MATCH
+        who = (u32*)gpu_alloc((size_t)count * 4);
+        for (u32 i = 0; i < MAX_NETS; i++) nets.n[i] = net;
+#endif
 #ifdef RG_HOT
         hot = (int4*)gpu_alloc((size_t)(count + 31) / 32 * 32 * HOT * 16);
 #endif
@@ -335,8 +415,17 @@ struct Device {
         cycles = (unsigned long long*)gpu_alloc((RG_PROF + 1) * 8);
 #endif
     }
+    static void* pinned(size_t bytes) {
+#ifdef GPU_EMU
+        return calloc(bytes, 1);
+#else
+        void* p = nullptr;
+        if (cudaHostAlloc(&p, bytes, cudaHostAllocDefault) != cudaSuccess) { fprintf(stderr, "out of host memory\n"); exit(1); }
+        return p;
+#endif
+    }
     static size_t bytes_a_lane(const Cfg& g) {
-        size_t n = sizeof(Lane) + g.words * 2 + ACC_BYTES + 4 + sizeof(Done) + sizeof(Job);
+        size_t n = sizeof(Lane) + PLAYERS * g.words * 2 + ACC_BYTES + 4 + 2 * sizeof(Done) + (AHEAD + 1) * sizeof(Job);
 #ifdef RG_HOT
         n += HOT * 16;
 #endif
@@ -349,20 +438,38 @@ struct Device {
         LAUNCH(open_k, count, lanes, (u32)count, (unsigned long long*)d HOT_PASS);
         gpu_sync();
         gpu_down(&sum, d, 8);
+        u32 c[C_COUNT];
+        gpu_down(c, ctr, sizeof c);
+        for (u32 i = seen; i != c[C_DONE]; i++) {  // finished, but not returned by run() yet
+            Done one;
+            gpu_down(&one, done + i % (2 * (u32)count), sizeof one);
+            sum += one.r.nodes;
+        }
         return sum;
     }
-    // Starts the jobs, runs some rounds and returns the searches finished since the last call.
+    // Queues the jobs and some rounds, and returns searches that have finished: those of the chunk before, so an early
+    // call may return none.
     void run(const std::vector<Job>& next, std::vector<Done>& out) {
         if (!next.empty()) {
-            gpu_up(jobs, next.data(), next.size() * sizeof(Job));
-            LAUNCH(tables_k, next.size() * 32, jobs, (int)next.size(), tables, g, keep);
-            LAUNCH(start_k, next.size(), jobs, (int)next.size(), lanes HOT_PASS);
+            const int turn = queued % (AHEAD + 1), n = (int)next.size();
+            memcpy(host_jobs[turn], next.data(), n * sizeof(Job));
+#ifdef GPU_EMU
+            gpu_up(jobs[turn], host_jobs[turn], n * sizeof(Job));
+#else
+            cudaMemcpyAsync(jobs[turn], host_jobs[turn], n * sizeof(Job), cudaMemcpyHostToDevice);
+#endif
+            LAUNCH(tables_k, n * 32, jobs[turn], n, tables, g, keep);
+#ifdef RG_MATCH
+            LAUNCH(start_k, n, jobs[turn], n, lanes HOT_PASS WHO_PASS, heads);
+#else
+            LAUNCH(start_k, n, jobs[turn], n, lanes HOT_PASS);
+#endif
         }
         const StepCfg fixed = step_cfg();
         for (int r = 0; r < rounds; r++) {
             Clock c(profile);
             LAUNCH_BY(STEP_BLOCK, step_k, count, lanes, (u32)count, tables, fixed, ctr, list, done, budget,
-                      (turn % every_gen ? 0 : ALLOW_GEN) | (turn % every_list ? 0 : ALLOW_LISTS) | (turn % every_root ? 0 : ALLOW_ROOT) HOT_PASS PROF_PASS);
+                      (turn % every_gen ? 0 : ALLOW_GEN) | (turn % every_list ? 0 : ALLOW_LISTS) | (turn % every_root ? 0 : ALLOW_ROOT) HOT_PASS WHO_PASS PROF_PASS);
             turn++;
             c.lap(t_step);
             LAUNCH(prepare_k, 1, ctr);
@@ -371,23 +478,46 @@ struct Device {
             LAUNCH(eval_k, count * 32, lanes, ctr, net, acc, list, (EvalPair*)(tables + g.o_eval), g.words / 8, g.eval_mask);
 #else
             c.lap(t_prep);
-            net_k<<<(count + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(lanes, ctr, net, (int4*)acc, heads, list, (EvalPair*)(tables + g.o_eval), g.words / 8, g.eval_mask);
+            net_k<<<(count + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(lanes, ctr, NET_PASS, (int4*)acc, heads, list, (EvalPair*)(tables + g.o_eval), g.words / 8, g.eval_mask);
 #endif
             c.lap(t_net);
         }
-        gpu_sync();
-        u32 c[C_COUNT];
-        gpu_down(c, ctr, sizeof c);
-        served += c[C_SPLIT];
+        out.clear();
+#ifdef GPU_EMU
+        memcpy(snap + queued % AHEAD * C_COUNT, ctr, C_COUNT * 4);
+#else
+        cudaMemcpyAsync(snap + queued % AHEAD * C_COUNT, ctr, C_COUNT * 4, cudaMemcpyDeviceToHost);
+        cudaEventRecord(ready[queued % AHEAD]);
+#endif
+        queued++;
+        if (queued - waited < (u32)AHEAD) return;
+#ifndef GPU_EMU
+        const cudaError_t e = cudaEventSynchronize(ready[waited % AHEAD]);
+        if (e != cudaSuccess) { fprintf(stderr, "CUDA: %s\n", cudaGetErrorString(e)); exit(1); }
+#endif
+        const u32* c = snap + waited % AHEAD * C_COUNT;
+        const u32 finished = c[C_DONE];
+        served += c[C_SPLIT] - split_seen;
+        split_seen = c[C_SPLIT];
+        waited++;
         launched += rounds;
-        out.resize(c[C_DONE]);
-        if (c[C_DONE]) gpu_down(out.data(), done, c[C_DONE] * sizeof(Done));
-        u32 zero[C_COUNT] = {0, 0, 0, 0};
-        gpu_up(ctr, zero, sizeof zero);
+        while (seen != finished) {
+            const u32 ring = 2 * (u32)count, at = seen % ring, n = std::min(finished - seen, ring - at);
+            const size_t old = out.size();
+            out.resize(old + n);
+#ifdef GPU_EMU
+            gpu_down(out.data() + old, done + at, n * sizeof(Done));
+#else
+            cudaMemcpyAsync(out.data() + old, done + at, n * sizeof(Done), cudaMemcpyDeviceToHost, copies);
+            cudaStreamSynchronize(copies);
+#endif
+            seen += n;
+        }
     }
 };
 
 #include "rdgames.h"
+#include "rddatagen.h"
 
 // A player: the search's tables and features, its nodes a move and what it keeps between moves.
 struct Player {
@@ -421,7 +551,8 @@ int main(int argc, char** argv) {
     int lanes = 1024, depth = 40, budget = 12, rounds = 16;
     u32 nodes = 1000;
     double seconds = 0;
-    std::string resume_path, net_path, net_b_path, ref_path, starts_path, games_path;
+    DataRun data;
+    std::string matches_path, stop_path, resume_path, net_path, net_b_path, ref_path, starts_path, games_path;
     int games = 0;
     bool profile = false;
     int every_gen = 1, every_list = 1, every_root = 1, skip = 0;
@@ -448,6 +579,11 @@ int main(int argc, char** argv) {
         }
         if (a == "--judge") { judge_path = v; continue; }
         if (a == "--net") net_path = v; else if (a == "--net-b") net_b_path = v; else if (a == "--ref") ref_path = v; else if (a == "--starts") starts_path = v;
+        else if (a == "--matches") matches_path = v;  // lines "A B pairs first-opening netfileA:layout netfileB:layout"
+        else if (a == "--stop") stop_path = v;  // a file whose appearance ends the run
+        else if (a == "--datagen") data.out = v;  // training games into this file, with --games, --seed, --first, --nodes
+        else if (a == "--seed") data.seed = std::stoull(v); else if (a == "--first") data.first = std::stoul(v);
+        else if (a == "--drop") data.drop = std::stoi(v);
         else if (a == "--resume") resume_path = v;  // timings: go on from random plies of these games
         else if (a == "--dump") games_path = v; else if (a == "--games") games = std::stoi(v);
         else if (a == "--lanes") lanes = std::stoi(v); else if (a == "--nodes") nodes = std::stoul(v);
@@ -472,6 +608,24 @@ int main(int argc, char** argv) {
         ng::HostNet h(spec.substr(0, c), spec.substr(c + 1));
         return nf::make_net(h, upload);
     };
+#ifdef RG_MATCH
+    std::vector<MatchJob> matches;
+    if (!matches_path.empty()) {
+        std::ifstream in(matches_path);
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            std::istringstream w(line);
+            std::string x, y;
+            MatchJob m;
+            if (!(w >> x >> y >> m.pairs >> m.skip >> m.net[0] >> m.net[1])) { fprintf(stderr, "bad line: %s\n", line.c_str()); return 2; }
+            m.name = x + " v " + y;
+            matches.push_back(m);
+        }
+        if (matches.empty()) { fprintf(stderr, "no matches in %s\n", matches_path.c_str()); return 2; }
+        net_path = matches[0].net[0];
+    }
+#endif
     const nf::Net net = load(net_path), net_b = net_b_path.empty() ? net : load(net_b_path);
 #else
     nf::Net net = nf::make_net(host.net, upload);
@@ -505,6 +659,13 @@ int main(int argc, char** argv) {
     printf("bytes a lane: %zu (search %zu, tables %u, accumulators %zu)\n", Device::bytes_a_lane(g), sizeof(Lane), g.words * 2, ACC_BYTES);
     Device dev(g, net, lanes);
     dev.keep = a_side.keep;
+#ifdef RG_MATCH
+    if (match) { fprintf(stderr, "this program plays --matches FILE; two different players need the other build\n"); return 2; }
+    if (!matches.empty()) {
+        dev.budget = budget; dev.rounds = rounds;
+        return play_many(dev, matches, starts_path, nodes, stop_path);
+    }
+#endif
     if (match) {
         Cfg& h = b_side.g;
         h.cycles = g.cycles; h.lmr = g.lmr; h.max_depth = depth; h.node_limit = b_side.nodes ? b_side.nodes : nodes;
@@ -523,6 +684,11 @@ int main(int argc, char** argv) {
     }
     dev.budget = budget; dev.rounds = rounds; dev.profile = profile;
     dev.every_gen = every_gen; dev.every_list = every_list; dev.every_root = every_root;
+    if (!data.out.empty()) {
+        data.net_path = net_path; data.stop_file = stop_path; data.seconds = seconds; data.nodes = nodes; data.games = games ? games : 0xffffffffu - data.first;
+        dev.keep = 7;  // the generator's engine keeps its tables through a game
+        return play_datagen(dev, g, data);
+    }
     if (!judge_path.empty()) return judge(dev, starts_path, judge_path, games);
     if (refs.empty()) {
         int rc = play_games(dev, starts_path, games_path, games, seconds, nodes, resume_path);

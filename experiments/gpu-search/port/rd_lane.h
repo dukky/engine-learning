@@ -373,20 +373,30 @@ INL int past_scan(const G& g, const Lane* L, const BPos& p, int ply, u32 except,
     if (far < 2) return 0;
     const u32 top = (u32)(p.key >> 48) * 0x10001u;
     int up = 0;
-    for (int c = (last - 2) >> 3; c >= (last - far) >> 3; c--) {
-        const Quad e = *(const Quad*)(L->KT + c * 8);
-        const u32 x[4] = {e.a ^ top, e.b ^ top, e.c ^ top, e.d ^ top};
-        u32 even = 0, other = 0;
-        for (int k = 0; k < 4; k++) {
-            const int de = last - (c * 8 + 2 * k + odd), dq = last - (c * 8 + 2 * k + 1 - odd);
+    const int low = (last - far) >> 3;
+    for (int c = (last - 2) >> 3; c >= low; c -= 2) {  // sixteen at a time, so that two loads wait together, then eight
+        const Quad e0 = *(const Quad*)(L->KT + c * 8), e1 = *(const Quad*)(L->KT + imax(c - 1, 0) * 8);
+        const u32 x[8] = {e0.a ^ top, e0.b ^ top, e0.c ^ top, e0.d ^ top, e1.a ^ top, e1.b ^ top, e1.c ^ top, e1.d ^ top};
+        u32 even = 0, other = 0, bits[8];
+#ifdef __CUDA_ARCH__
+        #pragma unroll
+#endif
+        for (int k = 0; k < 8; k++) bits[k] = may ? RG_SHARED(g.cycles.filter + (((x[k] >> (16 - 16 * odd)) & 0xffff) >> 5)) : 0;
+#ifdef __CUDA_ARCH__
+        #pragma unroll
+#endif
+        for (int k = 0; k < 8; k++) {
+            const int at = (c - (k >> 2)) * 8 + 2 * (k & 3), de = last - (at + odd), dq = last - (at + 1 - odd);
             if (de >= 2 && de <= far_even && !((x[k] >> (16 * odd)) & 0xffff)) even |= 1u << k;
-            const u32 t = (x[k] >> (16 - 16 * odd)) & 0xffff;
-            if (dq >= 3 && dq <= far_odd && ((RG_SHARED(g.cycles.filter + (t >> 5)) >> (t & 31)) & 1)) other |= 1u << k;
+            if (dq >= 3 && dq <= far_odd && ((bits[k] >> ((x[k] >> (16 - 16 * odd)) & 31)) & 1)) other |= 1u << k;
         }
-        for (; even; even &= even - 1)
-            if (L->K[c * 8 + 2 * CTZ(even) + odd] == p.key) return 1;
+        for (; even; even &= even - 1) {
+            const int k = CTZ(even);
+            if (L->K[(c - (k >> 2)) * 8 + 2 * (k & 3) + odd] == p.key) return 1;
+        }
         for (; other && !up; other &= other - 1) {
-            const u32 m = cycle_lookup(g.cycles, p.key ^ L->K[c * 8 + 2 * CTZ(other) + 1 - odd]);
+            const int k = CTZ(other);
+            const u32 m = cycle_lookup(g.cycles, p.key ^ L->K[(c - (k >> 2)) * 8 + 2 * (k & 3) + 1 - odd]);
             if (m && cycle_playable(p, m, except)) up = 2;
         }
     }
@@ -648,9 +658,19 @@ struct Mate {  // this thread's place in it
     Team* t;
     Lane* lanes;    // the warp's first
     short* tables;
-    u32 words, lane;
+    u32 words, lane;  // words from one lane's tables to the next's
+#ifdef RG_MATCH      // two players a lane, each with tables of its own
+    u32 half, side;   // words from the first player's to the second's; who searches in this lane
+#endif
 };
 #define RG_ALL 0xffffffffu
+#ifdef RG_MATCH
+#define RG_SIDE_BIT(w) ((w).side << 18)
+#define RG_TABLES_OF(w, own, o) ((w).tables + (size_t)(own) * (w).words + ((o).rest >> 18 & 1) * (w).half)
+#else
+#define RG_SIDE_BIT(w) 0
+#define RG_TABLES_OF(w, own, o) ((w).tables + (size_t)(own) * (w).words)
+#endif
 __device__ inline int team_open(const Mate& w, int mine) {  // lays the owners' items end to end; how many there are
     int end = mine;
     #pragma unroll
@@ -990,7 +1010,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 Own& o = t.o[mate.lane];
                 o.q0 = cur.q0; o.q1 = cur.q1; o.q2 = cur.q2; o.blk = cur.blk;
                 o.a = lost[0]; o.b = lost[1]; o.c = lost[2];
-                o.rest = (u32)cur.stm << 16 | (u32)(f.pick == PK_QCAPS || f.pick == PK_PROBCUT) << 17;
+                o.rest = (u32)cur.stm << 16 | (u32)(f.pick == PK_QCAPS || f.pick == PK_PROBCUT) << 17 | RG_SIDE_BIT(mate);
                 for (int i = 0; i < mine; i++) t.item[begin + i] = buf[at + i];
             }
             __syncwarp();
@@ -1010,7 +1030,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                         const int vk = mkind(m) == 5 ? PAWN : kind_at(p, to);
                         const int victim = vk >= 0 ? piece_value(vk) : 0, attacker = piece_value(mover);
                         int sc = v >= 0 ? (victim * 16 + v) * 1024 - imin(attacker, 1023) : v * 16 + victim - attacker;
-                        if (!caps && g.capture) sc += mate.tables[(size_t)own * mate.words + cap_at(g, p, m)] / 8;
+                        if (!caps && g.capture) sc += RG_TABLES_OF(mate, own, o)[cap_at(g, p, m)] / 8;
                         out = sc * 4 + (v >= 0 ? 1 : 2);
                     }
                 }
@@ -1280,7 +1300,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             Own& o = mate.t->o[mate.lane];
             o.q0 = cur.q0; o.q1 = cur.q1; o.q2 = cur.q2; o.blk = cur.blk;
             o.a = t.pawn; o.b = t.minor; o.c = t.rook; o.d = threats;
-            o.k01 = (u32)f.k0 | (u32)f.k1 << 16; o.rest = (u32)f.counter | (u32)us << 16;
+            o.k01 = (u32)f.k0 | (u32)f.k1 << 16; o.rest = (u32)f.counter | (u32)us << 16 | RG_SIDE_BIT(mate);
             o.base = f.base; o.second = f.base + room4(f.nu);
             o.row = main && g.cont_bits ? cont_row(cur, f.prev) : -1;
             quiets = f.pending;
@@ -1305,7 +1325,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                     BPos p;
                     p.q0 = o.q0; p.q1 = o.q1; p.q2 = o.q2; p.blk = o.blk;
                     const u32 m = (mate.lanes + own)->Q[o.base + i - t.begin[own]];
-                    const short* tab = mate.tables + (size_t)own * mate.words;
+                    const short* tab = RG_TABLES_OF(mate, own, o);
                     const int us = o.rest >> 16 & 1, from = mfrom(m), to = mto(m), kind = kind_at(p, from), special = mkind(m);
                     const int h = tab[hist_at(g, us, o.d, m)], ch = !g.cont_bits || o.row < 0 ? 0 : tab[cont_at(g, o.row, kind, to)];
                     const bool k0 = m == (o.k01 & 0xffff), k1 = m == o.k01 >> 16, ctr = m == (o.rest & 0xffff);
