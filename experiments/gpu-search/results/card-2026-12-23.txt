@@ -74,3 +74,49 @@ TDONE
 bytes a lane: 222996 (search 41392, tables 143360, accumulators 37312)
 RESULT lanes=32000 nodes=1000 seconds=480.0 plies=4440962 mnps=9.277 plies_s=9276.9 games_done=20610 evals_node=0.75 fill=0.48 host=2% overflows=0 frames=29 arena=860
 LONGDONE
+
+# long2.log (rds11, whole games)
+bytes a lane: 223172 (search 41392, tables 143360, accumulators 37312)
+RESULT lanes=32000 nodes=1000 seconds=540.0 plies=5139769 mnps=9.537 plies_s=9537.4 games_done=25632 evals_node=0.75 fill=0.48 host=2% overflows=0 frames=29 arena=860
+LONGDONE
+# last.log
+blunders small5000, 300 games: JUDGED 300 games, 45819 moves at 50000 nodes: 1.19 blunders and 5.05 mistakes a game, 0.78 blunders per 100 moves, expected score lost 0.0160 a move; 152.7 plies a game, 53.0% decisive, 0 overflows
+# netmatch: control for timing, 24,000 and 16,000 games
+netmatch/null1k.log:MATCH A scores 0.5000 over 12000 pairs, Elo -0.00 (95% -0.00 to -0.00); depth 4.51 v 4.51, 129 plies a game, 0 overflows, 667s, pairs 0 0 12000 0 0
+netmatch/null1k2.log:MATCH A scores 0.5000 over 8000 pairs, Elo -0.00 (95% -0.00 to -0.00); depth 4.51 v 4.51, 129 plies a game, 0 overflows, 459s, pairs 0 0 8000 0 0
+# netmatch: every net against the CPU
+ctl-s1 s4: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+ctl-s2 s4: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+l5-s1 l5: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+l5-s2 l5: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+q4-s1 q4: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+q4-s2 q4: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+a-s1 a: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+a-s2 a: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+h1536-s1 kb16: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+h1536-s2 kb16: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+e4-s1 e4: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+e4-s2 e4: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+e2-s1 e2: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+e2-s2 e2: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+kb32-s1 kb32: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+kb32-s2 kb32: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+s4-s1 s4: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+s4-s2 s4: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+t80only kb16: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+ownonly kb16: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+mixg15 kb16: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+schA kb16: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+schB kb16: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+schC kb16: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+schD kb16: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+l05 kb16: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+ws0 kb16: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+len15 kb16: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+sub102 kb16: IDENTICAL 300 of 300 searches  | IDENTICAL 200 of 200 searches 
+kb64a-full a: ~/agent-runs/gpu-search/bin/kb64a-full.nnue is not a net of layout a | ~/agent-runs/gpu-search/bin/kb64a-full.nnue is not a net of layout a
+shipped s4: ~/agent-runs/gpu-search/bin/rustduck.nnue is not a net of layout s4 | ~/agent-runs/gpu-search/bin/rustduck.nnue is not a net of layout s4
+CHECKDONE
+# The last two lines above are from before the reader accepted the 8-bit form's scale bytes. Rerun with the fix, 23:27 UTC:
+kb64a-full a: IDENTICAL 300 of 300 searches | IDENTICAL 200 of 200 searches
+shipped s4: IDENTICAL 300 of 300 searches | IDENTICAL 200 of 200 searches

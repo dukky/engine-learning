@@ -1,8 +1,8 @@
 # gpu-search
 
 **Where it stands (23 December, evening):** Rustduck's whole search with its shipped net runs on a GTX 1080 Ti
-with the same moves, scores, depths and node counts as Rustduck itself, at about 252,000 self-play games an hour
-of 1,000 nodes a move (0.84 of the desktop CPU's 12 threads, whose speed was not measured here). See "Rustduck's whole search on the
+with the same moves, scores, depths and node counts as Rustduck itself, at about 259,000 self-play games an hour
+of 1,000 nodes a move (0.87 of the desktop CPU's 12 threads, whose speed was not measured here). See "Rustduck's whole search on the
 card" at the end. The verdicts further up are about the earlier, simpler search and are kept as history.
 
 Experiment: can an alpha-beta search running on the Apple GPU, with thousands of
@@ -577,11 +577,11 @@ halving at every fourth search) stays in place and costs no extra memory.
 - Board functions: 8.5 million comparisons with Rustduck's own on 50,000 positions, none different.
 - State machine against the recursive port on the CPU: `port/wide.sh`, 1,060 searches and 24 whole games.
 - Card against the CPU: move, score, depth and nodes equal on 2,048 searches at 1,000 nodes, 1,500 at 2,000 from
-  long playouts, 512 at 5,000, and 128 at 5,000 with Rustduck's full table sizes.
+  long playouts, 512 at 5,000, and 128 at 5,000 with Rustduck's full table sizes. Repeated with the last build.
 - 200 whole games played on the card with full tables and kept state, replayed by Rustduck itself: 25,756 of
   25,756 searches equal.
-- 512 whole games of the small player at 500 nodes with kept state, played by the ordered-pass build and replayed
-  by the recursive port: 64,274 of 64,274 searches equal.
+- Whole games of the small player with kept state, replayed by the recursive port: 512 at 500 nodes from the
+  ordered-pass build, 64,274 of 64,274 searches equal; 256 at 1,000 nodes from the last build, 33,755 of 33,755.
 - One version (0e4878d) was wrong in 2 of 475 searches while passing the 1,000-node set: the root's moves were
   ordered before the root's evaluation had arrived. The long-playout set was added because of it.
 
@@ -616,10 +616,11 @@ search at 50,000 nodes with a 1 MB table:
 | 500 | 3.02 | - |
 | 1,000 | 2.46 (309 blunders) | 2.17 (279) |
 | 5,000 | 0.93 (142) | 0.69 (100) |
+| 5,000, small: 300 games | 0.78 (357) | not finished |
 
-At 1,000 nodes the gap is within noise. At 5,000 it is about 2.7 standard errors if blunders are independent
-(those of one game are not quite), so the small tables may blunder more often there; 300 games a side are in
-`cuda/next.sh` to settle it.
+At 1,000 nodes the gap is within noise. At 5,000 the first 100 games suggested one (2.7 standard errors if blunders
+were independent), but 300 games of the small player give 0.78, so it shrinks; the full player's 300 are still to be
+judged (`cuda/next.sh`).
 
 ### Speed
 
@@ -634,16 +635,20 @@ At 1,000 nodes the gap is within noise. At 5,000 it is about 2.7 standard errors
 | all steps in one fixed order, options known to the compiler | 24,000 | 9.75 |
 | the same | 32,000 | 9.97 |
 | the same, tiny tables | 48,000 | 10.3 |
+| open frame transposed over a warp's lanes (`rds11`, twice in turn against 10.16 / 10.08) | 32,000 | 10.47 / 10.44 |
 | the same, small tables, **5,000 nodes** a move, 25 s | 32,000 | 9.56 |
 
-**Whole games:** those runs are short and start from openings. Over 8 minutes with 32,000 games going, through
-middlegames and endings (`rds9`, 1,000 nodes), the card did **9.28 M nodes/s, 9,277 moves a second**. The 512
-complete games of this player averaged 132.7 plies, which gives **about 252,000 games an hour**. That is worked out:
-the run itself finished 20,610 games, a low count because all of them started together. At 5,000 nodes the short-run
-speed and 148.9 plies a game give 46,000 an hour; if long games cost the same 7% there, about 43,000.
+**Whole games:** those runs are short and start from openings. With 32,000 games going through middlegames and
+endings the last build (`rds11`, 1,000 nodes, 9 minutes) did **9.54 M nodes/s, 9,537 moves a second**; the build before
+it 9.28 M over 8 minutes. The 512 complete games of this player averaged 132.7 plies, which gives **about 259,000
+games an hour**. That is worked out: the run itself finished 25,632 games, a low count because all of them started
+together. At 5,000 nodes only short runs exist (9.56 M with the build before the last; 148.9 plies a game): 46,000 an
+hour from openings, about 43,000 if whole games cost the same 7%.
 
 Against about 11 M nodes/s for the desktop's 12 threads (a figure from elsewhere, not measured here, and not
-known for whole games) that is 0.84 over whole games. What did not help: register caps (with the
+known for whole games) that is 0.87 over whole games.
+
+What did not help: register caps (with the
 switch, 48 to 96 registers: 2.9 to 6.8 M; with the ordered pass, 128 and 176: 8.4 and 9.0), real function calls,
 letting the rarer steps gather over several rounds (10.0, no change), a kernel per group
 of steps (0 to -10%, measured on branch gpu-search-speed), skipping the net where the parent's value is far
@@ -666,9 +671,59 @@ The common steps have 20 to 23 of 32 lanes active, move generation 6, quiet scor
 header). It checks exactness, then firms up whole-game speed, small and tiny tables at 5,000 nodes on new
 openings, and the blunder rates on 300 games a player.
 
+## Net against net on the card: can it screen nets? (rule fixed 23 December, 23:40 UTC, before the first game)
 
+**Question.** Does the Elo between two nets at 1,000 or 5,000 nodes a move on the card predict the Elo we already
+measured on the CPU at 100,000 or 200,000 nodes? If yes, the card can screen new nets and free OpenBench.
 
-## Speed work on the card (branch gpu-search-speed)
+**Players.** The exact search with small tables, state kept between moves, the same for both sides; only the net
+differs. `rdnet` (`rdsearch.cu` built with `-DRG_SMALL -DNF_GENERAL`) loads two nets of any of our king layouts
+(`cuda/netgen.h`), 16-bit or 8-bit rows. Every opening is played twice with colours swapped.
+
+**Exactness.** For each of 31 nets the engine's own evaluation (built once a layout, `netmatch_bridges.sh`) drove 500
+searches on the CPU (300 at 1,000 nodes, 200 long playouts at 2,000); the card gave the same move, score, depth and
+node count in all 15,500. With a wrong layout on purpose 159 of 300 and 292 of 300 differed. The armed script
+repeats the check and the file hashes, and leaves out any net that fails.
+
+**Pairs** (`cuda/pairs.txt`, 17 and a control): layouts `kb64-a` (two seeds and the full-size net), `q4` (two
+seeds), `l5`, `s4` (two seeds); recipes `t80only`, `ownonly`, `mixg15`, `schC`, `schD`, `len15`, `ws0`, `sub102`; one pair of
+seeds. Known results from -28 to +31. Eleven are known to differ by more than 2 standard errors. They were chosen by
+their known results only: all such pairs of this width, plus near-equal ones.
+
+**Games.** 20,000 a pair at 1,000 nodes (about +-4 Elo, 95%), then 10,000 at 5,000 nodes from other openings (about
++-5), all pairs at 1,000 first; the control 2,000. The first plan was 40,000 at 1,000 nodes; a trial with the control took 667 s
+for 24,000 games, so that would leave no time for 5,000 nodes, and the known results (+-4 to +-9) limit the answer
+more than the card's noise does. Whatever has not finished by 12:00 UTC is left out, in the order of the list.
+Intervals from the pairs of games.
+
+**Rule, for each node count by itself** (`cuda/netfit.py`, fixed with this text). Fit known = slope x card through
+the origin, since which net is called A is arbitrary; the scatter is what is left beyond both sides' game noise.
+
+- **Pass:** all clear pairs (known to differ by more than 2 standard errors) have the right sign, and the scatter is at
+  most 4 Elo.
+- **Fail:** a clear pair has the wrong sign with a card interval that excludes 0, or the 90% interval of the
+  scatter lies wholly above 4.
+- Otherwise **undecided**: say what more is needed.
+- The control, a net against itself, must be exactly level (the two games of an opening are then the same game). If
+  not, nothing counts.
+
+Simulated on these pairs (`cuda/netfit.py --power`, 200 runs each, card +-3), the rule passes 97% of the time when there is no scatter, 63% at a true scatter of 4 Elo, 18%
+at 6 and 5% at 8; it calls "fail" 30% of the time at 6 and 68% at 8.
+
+**Also read, as description only:** whether gains shrink or grow from 1,000 to 5,000 nodes and to the known results
+(the slopes), and whether layouts and recipes behave differently.
+
+**Armed** on 23 December, 23:51 UTC (`cuda/netmatch.sh`; it starts only when a file NETGO appears and stops on NETSTOP).
+Before that only the control was played, for timing: 24,000 games in 667 s and 16,000 in 459 s, every opening exactly level.
+
+**Limits known now.** The known results come from older engine versions, those of the study at 200,000 nodes; several pairs
+share a net, so their errors are not independent; fixed nodes say nothing about speed; nets of other widths cannot be
+played yet.
+
+## Speed work on the card (by a second agent, on branch gpu-search-speed)
+
+The net kernel and the transposed frame are part of the program above; `cuda/warpgen.cu` and the kernels per group are
+only on that branch.
 
 GTX 1080 Ti held at 150 W, 23 December. nvprof's kernel times work under WSL; its hardware counters do not, so
 bytes and thread use below are counted on the CPU stand-in or calculated.

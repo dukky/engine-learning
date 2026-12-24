@@ -15,6 +15,9 @@
 #include <algorithm>
 #include <vector>
 #include "../port/rd_net.h"
+#ifdef NF_GENERAL
+#include "netgen.h"
+#endif
 
 namespace nf {
 #ifndef NF_MAIN
@@ -48,6 +51,12 @@ struct Net {
     int shift;
     int out_b[rn::OUT];
     double out_scale[rn::OUT];
+#ifdef NF_GENERAL
+    const u8* side;    // ng::Layout's three tables
+    const u8* count;
+    const u8* block;
+    int wide;          // rows of 16-bit weights: ft is then [rows][3][2][32], ordered as the bias
+#endif
 };
 
 // ---- host: the net's arrays in the kernel's order ----
@@ -94,19 +103,83 @@ static Net make_net(const rn::Net& s, UP up) {
     return n;
 }
 
+#ifdef NF_GENERAL
+// A net of any layout in netgen.h. The rows are reordered in place of a second copy to save host memory.
+template <class UP>
+static Net make_net(ng::HostNet& s, UP up) {
+    Net n;
+    n.shift = s.shift;
+    n.wide = s.wide;
+    for (int b = 0; b < rn::OUT; b++) { n.out_b[b] = s.out_b[b]; n.out_scale[b] = s.out_scale[b]; }
+    const size_t rows = (size_t)s.lay.blocks * 768;
+    auto wide = [](const int16_t* src, int16_t* out) {
+        for (int r = 0; r < 3; r++)
+            for (int half = 0; half < 2; half++)
+                for (int t = 0; t < 32; t++)
+                    for (int w = 0; w < 4; w++)
+                        for (int h = 0; h < 2; h++) *out++ = src[neuron(r, t, w + 4 * half, h)];
+    };
+    std::vector<int16_t> one(rn::H);
+    if (s.wide) {
+        for (size_t f = 0; f < rows; f++) {
+            memcpy(one.data(), &s.rows16[f * rn::H], rn::H * 2);
+            wide(one.data(), &s.rows16[f * rn::H]);
+        }
+        n.ft = (const int4*)up(s.rows16.data(), s.rows16.size() * 2);
+    } else {
+        std::vector<int8_t> row(rn::H);
+        for (size_t f = 0; f < rows; f++) {
+            memcpy(row.data(), &s.rows8[f * rn::H], rn::H);
+            for (int r = 0; r < 3; r++)
+                for (int t = 0; t < 32; t++)
+                    for (int w = 0; w < 8; w++)
+                        for (int h = 0; h < 2; h++) s.rows8[f * rn::H + (r * 32 + t) * 16 + (w / 2) * 4 + (w & 1) + 2 * h] = row[neuron(r, t, w, h)];
+        }
+        n.ft = (const int4*)up(s.rows8.data(), s.rows8.size());
+    }
+    std::vector<int16_t> bias(rn::H), out_w(rn::OUT * 2 * rn::H), w1;
+    wide(s.ft_b.data(), bias.data());
+    for (int i = 0; i < rn::OUT * 2; i++) {
+        long sum = 0;
+        for (int k = 0; k < rn::H; k++) sum += abs((int)s.out_w[i * rn::H + k]);
+        if (sum * 65025 >= 1ll << 31) { fprintf(stderr, "output weights too large for 32-bit sums\n"); exit(1); }
+        wide(&s.out_w[i * rn::H], &out_w[i * rn::H]);
+    }
+    for (int b = 0; b < rn::OUT; b++)
+        for (int j = 0; j < rn::H; j++)
+            for (int k = 0; k < rn::H1; k++) w1.push_back(s.w1[(size_t)(b * rn::H1 + k) * rn::H + j]);
+    n.bias = (const int4*)up(bias.data(), bias.size() * 2);
+    n.out_w = (const int4*)up(out_w.data(), out_w.size() * 2);
+    n.w1 = (const int4*)up(w1.data(), w1.size() * 2);
+    n.tail = (const float*)up(s.tail.data(), s.tail.size() * 4);
+    n.side = (const u8*)up(s.lay.side, sizeof s.lay.side);
+    n.count = (const u8*)up(s.lay.count, sizeof s.lay.count);
+    n.block = (const u8*)up(s.lay.block, sizeof s.lay.block);
+    return n;
+}
+#endif
+
 // ---- card ----
 #define NF_ALL 0xffffffffu
 __device__ inline u32 add16(u32 a, u32 b) { return ((a & 0x7fff7fffu) + (b & 0x7fff7fffu)) ^ ((a ^ b) & 0x80008000u); }
+__device__ inline u32 sub16(u32 a, u32 b) { return ((a | 0x80008000u) - (b & 0x7fff7fffu)) ^ ((a ^ ~b) & 0x80008000u); }
 __device__ inline int clamp255(int v) { return min(max(v, 0), 255); }
 __device__ inline u64 shfl64(u64 v, int from) {
     u32 lo = __shfl_sync(NF_ALL, (u32)v, from), hi = __shfl_sync(NF_ALL, (u32)(v >> 32), from);
     return (u64)hi << 32 | lo;
 }
-__device__ inline u32 context_of(const Planes& p, int persp) {
+__device__ inline u32 context_of(const Net& net, const Planes& p, int persp) {
     u64 occ = p.q0 | p.q1 | p.q2, mine = persp ? p.blk : occ & ~p.blk, opp = occ & ~mine;
     u64 minor = p.q1 & ~p.q2, rook = p.q2 & ~(p.q0 | p.q1), queen = p.q0 & p.q2, king = p.q1 & p.q2;
     u32 faced = 3 * POPC(minor & opp) + 5 * POPC(rook & opp) + 9 * POPC(queen & opp);
+#ifdef NF_GENERAL
+    int s = CTZ(king & mine);
+    if (persp) s ^= 56;
+    const int sel = __ldg(net.side + ((queen & opp) ? 104 : 0) + (faced < 103 ? faced : 103)) + __ldg(net.count + POPC(occ));
+    return __ldg(net.block + sel * 64 + s) | ((s & 7) >= 4 ? 256u : 0u);
+#else
     return rn::context(persp, CTZ(king & mine), faced);
+#endif
 }
 __device__ inline u64 changed(const Planes& a, const Planes& b) {
     return (a.q0 ^ b.q0) | (a.q1 ^ b.q1) | (a.q2 ^ b.q2) | (a.blk ^ b.blk);
@@ -121,7 +194,7 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
     int bucket = count < 2 ? 0 : (count - 2) * rn::OUT / 32;
     if (bucket > rn::OUT - 1) bucket = rn::OUT - 1;
     // The nearest accumulator of either side: threads 0-15 look at White's, 16-31 at Black's.
-    u32 ctx[2] = {context_of(pos, 0), context_of(pos, 1)};
+    u32 ctx[2] = {context_of(net, pos, 0), context_of(net, pos, 1)};
     u32 side = lane >> 4, s = lane & 15, best = 0xff00;
     Planes old = {0, 0, 0, 0};
     if (s < NF_SLOTS && head->ctx[side][s] == ctx[side]) {
@@ -150,6 +223,9 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
         } else rows = count;
         u64 d = changed(pos, from), add = d & occ, sub = d & (from.q0 | from.q1 | from.q2);
         int offset = -((128 * POPC(add) + 127 * POPC(sub)) << net.shift);
+#ifdef NF_GENERAL
+        if (net.wide) offset = 0;
+#endif
         u32 v[3][8];
         for (int r = 0; r < 3; r++) for (int w = 0; w < 8; w++) v[r][w] = 0;
         const u32 base = (ctx[q] & 255) * 768, flip = (q ? 56 : 0) ^ (ctx[q] & 256 ? 7 : 0);
@@ -162,6 +238,18 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
             b &= b - 1;
             u32 kind = ((u32)(p.q0 >> sq) & 1) + 2 * ((u32)(p.q1 >> sq) & 1) + 4 * ((u32)(p.q2 >> sq) & 1) - 1;
             u32 f = base + (((u32)(p.blk >> sq) & 1) == (u32)q ? 0 : 384) + kind * 64 + (sq ^ flip);
+#ifdef NF_GENERAL
+            if (net.wide) {
+                const int4* row = net.ft + f * 192 + lane;
+                for (int r = 0; r < 3; r++)
+                    for (int half = 0; half < 2; half++) {
+                        const int4 x = __ldg(row + r * 64 + half * 32);
+                        const u32 word[4] = {(u32)x.x, (u32)x.y, (u32)x.z, (u32)x.w};
+                        for (int j = 0; j < 4; j++) v[r][4 * half + j] = plus ? add16(v[r][4 * half + j], word[j]) : sub16(v[r][4 * half + j], word[j]);
+                    }
+                continue;
+            }
+#endif
             const int4* row = net.ft + f * 96 + lane;
             for (int r = 0; r < 3; r++) {
                 int4 x = __ldg(row + r * 32);

@@ -149,7 +149,10 @@ static int play_match(Device& a, Device& b, const std::string& starts_path, int 
     for (int l = 0; l < seats_n; l++) submit(l);
     auto begin = std::chrono::steady_clock::now();
     std::vector<Done> done[2];
+    const int passes = a.budget;
     while (playing) {
+        // with few games left it is their own pace that counts, not the card's: more passes a launch
+        a.budget = b.budget = playing * 3 < seats_n ? std::max(passes, 4) : passes;
         for (int side = 0; side < 2; side++) {
             (side ? b : a).run(jobs[side], done[side]);
             jobs[side].clear();
@@ -166,14 +169,14 @@ static int play_match(Device& a, Device& b, const std::string& starts_path, int 
             }
     }
     double sum = 0, squares = 0;
-    int n = 0;
+    int n = 0, five[5] = {0, 0, 0, 0, 0};  // pairs by A's points: 0, 1/2, 1, 3/2, 2
     for (int i = 0; i < pairs; i++)
-        if (score[2 * i] >= 0 && score[2 * i + 1] >= 0) { double s = (score[2 * i] + score[2 * i + 1]) / 2; sum += s; squares += s * s; n++; }
+        if (score[2 * i] >= 0 && score[2 * i + 1] >= 0) { five[(int)(2 * (score[2 * i] + score[2 * i + 1]))]++; double s = (score[2 * i] + score[2 * i + 1]) / 2; sum += s; squares += s * s; n++; }
     auto elo = [](double s) { s = std::min(std::max(s, 0.002), 0.998); return -400 * std::log10(1 / s - 1); };
     double mean = sum / n, err = 1.96 * std::sqrt(std::max(squares / n - mean * mean, 0.0) / std::max(n - 1, 1));
-    printf("MATCH A scores %.4f over %d pairs, Elo %+.1f (95%% %+.1f to %+.1f); depth %.2f v %.2f, %.0f plies a game, %llu overflows, %.0fs\n", mean, n,
+    printf("MATCH A scores %.4f over %d pairs, Elo %+.2f (95%% %+.2f to %+.2f); depth %.2f v %.2f, %.0f plies a game, %llu overflows, %.0fs, pairs %d %d %d %d %d\n", mean, n,
            elo(mean), elo(mean - err), elo(mean + err), (double)depth[0] / count[0], (double)depth[1] / count[1], (double)plies / (2 * pairs), over,
-           seconds_since(begin));
+           seconds_since(begin), five[0], five[1], five[2], five[3], five[4]);
     return 0;
 }
 

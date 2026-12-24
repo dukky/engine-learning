@@ -29,16 +29,16 @@ step() {  # minutes it may take, name, command...: runs it if it fits, keeps the
 }
 log "start, until $(date -u -d @$END +%H:%M), card: $(nvidia-smi --query-gpu=memory.used,memory.free,power.limit --format=csv,noheader)"
 for r in rslong0:1500 rs1k:2048; do
-  step 3 "exact ${r%:*}" bin/rds10 --net bin/rustduck.nnue --ref bin/desk/${r%:*}.ref --lanes ${r#*:} --budget 1 || { log "not exact: ending"; exit 1; }
+  step 3 "exact ${r%:*}" bin/rds11 --net bin/rustduck.nnue --ref bin/desk/${r%:*}.ref --lanes ${r#*:} --budget 1 || { log "not exact: ending"; exit 1; }
 done
-step 3 "exact rs5k, general build" bin/rds10d --net bin/rustduck.nnue --ref bin/desk/rs5k.ref --lanes 512 --budget 2 || { log "not exact: ending"; exit 1; }
+step 3 "exact rs5k, general build" bin/rds11d --net bin/rustduck.nnue --ref bin/desk/rs5k.ref --lanes 512 --budget 2 || { log "not exact: ending"; exit 1; }
 L=24000; [ "$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits)" -gt 7500 ] && L=32000
-step 13 "whole games, 1,000 nodes" bin/rds10 $RUN --nodes 1000 --lanes $L --budget 1 --seconds 720 --a "keep=7"
-step 19 "small against full, 5,000 nodes, new openings" bin/rds10d $RUN --games 1200 --skip 4000 --lanes 2400 --budget 3 --a "$SMALL nodes=5000" --b "$FULL nodes=5000"
-step 19 "tiny against full, 5,000 nodes" bin/rds10d $RUN --games 1200 --lanes 2400 --budget 3 --a "$TINY nodes=5000" --b "$FULL nodes=5000"
+step 13 "whole games, 1,000 nodes" bin/rds11 $RUN --nodes 1000 --lanes $L --budget 1 --seconds 720 --a "keep=7"
+step 19 "small against full, 5,000 nodes, new openings" bin/rds11d $RUN --games 1200 --skip 4000 --lanes 2400 --budget 3 --a "$SMALL nodes=5000" --b "$FULL nodes=5000"
+step 19 "tiny against full, 5,000 nodes" bin/rds11d $RUN --games 1200 --lanes 2400 --budget 3 --a "$TINY nodes=5000" --b "$FULL nodes=5000"
 for q in "small5000:5000:$SMALL" "full5000:5000:$FULL" "small1000:1000:$SMALL" "full1000:1000:$FULL"; do
   IFS=: read name nodes player <<< "$q"
-  step 13 "games $name" bin/rds10d $RUN --lanes 512 --games 512 --nodes $nodes --budget 3 --a "$player" --dump next/$name.games &&
-    step 12 "blunders $name, 300 games" bin/rds10d $RUN --lanes 3500 --games 300 --nodes 50000 --budget 3 --a "$FULL keep=0" --judge next/$name.games
+  step 13 "games $name" bin/rds11d $RUN --lanes 512 --games 512 --nodes $nodes --budget 3 --a "$player" --dump next/$name.games &&
+    step 12 "blunders $name, 300 games" bin/rds11d $RUN --lanes 3500 --games 300 --nodes 50000 --budget 3 --a "$FULL keep=0" --judge next/$name.games
 done
 log "end"

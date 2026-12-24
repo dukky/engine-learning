@@ -46,7 +46,17 @@ static inline u64 reverse64(u64 x) {
 typedef uint64_t u64; typedef uint32_t u32; typedef uint16_t u16; typedef uint8_t u8;
 #define CTZ(x) ((int)__builtin_ctzll(x))
 #define POPC(x) ((int)__builtin_popcountll(x))
+#ifdef __clang__
 #define REV(x) __builtin_bitreverse64(x)
+#else  // gcc has no such builtin
+static inline u64 reverse64(u64 x) {
+    x = ((x >> 1) & 0x5555555555555555ull) | ((x & 0x5555555555555555ull) << 1);
+    x = ((x >> 2) & 0x3333333333333333ull) | ((x & 0x3333333333333333ull) << 2);
+    x = ((x >> 4) & 0x0F0F0F0F0F0F0F0Full) | ((x & 0x0F0F0F0F0F0F0F0Full) << 4);
+    return __builtin_bswap64(x);
+}
+#define REV(x) reverse64(x)
+#endif
 #endif
 
 #define BIT(s) (((u64)1) << (s))
