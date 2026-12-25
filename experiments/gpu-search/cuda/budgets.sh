@@ -1,14 +1,17 @@
 #!/bin/bash
 # Self-play speed by nodes a move, number of games and table size (one player a game, as for training games). At most 30 minutes.
 # Speeds are from balanced openings; whole games were about 7% slower in earlier runs. Searches under way are counted.
-#   touch GO_BUDGETS starts it. Environment as gamemem.sh; WAIT_PID: a process that must have ended before (may be missing).
+#   touch GO_BUDGETS starts it. Environment as gamemem.sh; WAIT_PID: a process that must have ended before (may be missing);
+# STOP_AT: UTC time by which the card is free again.
 cd "$(dirname "$0")/.."; O=budgets.txt; mkdir -p bin
 until [ -e GO_BUDGETS ]; do sleep 5; done
 trap '[ -n "$AFTER" ] && touch "$AFTER"' EXIT
 [ -n "$WAIT_PID" ] && while kill -0 "$WAIT_PID" 2>/dev/null; do sleep 2; done
 exec 9> "$LOCKS/card.lock"; flock 9
 [ -n "$NETLOCK" ] && until flock -n -s "$NETLOCK" true; do sleep 5; done
-END=$(($(date +%s) + ${LIMIT:-1800})); left() { echo $((END - $(date +%s))); }
+END=$(($(date +%s) + ${LIMIT:-1800}))
+[ -n "$STOP_AT" ] && s=$(date -u -d "$STOP_AT" +%s) && [ $END -gt $s ] && END=$s  # never past this time
+left() { echo $((END - $(date +%s))); }
 say() { echo "$*" | tee -a $O; }
 run() { local s=$1 l=$(left); shift; [ $s -gt $l ] && s=$l; [ $s -lt 5 ] && return 1; timeout -k 5 $s $RUN "$@"; }
 say "# $(cat COMMIT 2>/dev/null), $(date -u +%FT%TZ)"; say "host memory, MB: $(free -m | awk 'NR == 2 {print $2 " in all, " $7 " available"}')"

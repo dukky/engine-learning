@@ -58,6 +58,12 @@ INL constexpr int tp_default(int k) { constexpr int v[TP_COUNT] = TP_VALUES; ret
 #define RG_LIMIT(a, b) g.b
 #define PAR(k) tp_default(k)
 #endif
+// The second level is left out of a card's program unless it is built with -DRG_FAR.
+#ifdef RG_FAR
+#define RG_FAR_SETS g.far_sets
+#else
+#define RG_FAR_SETS 0
+#endif
 struct CfgBase {
     u32 node_limit;
     u32 soft_limit;  // no new depth is begun after this many nodes; 0 none
@@ -68,6 +74,10 @@ struct CfgBase {
     u32 eval_mask;  // sets of two entries in the evaluation cache - 1
     CycleTable cycles;
     const Params* par;  // one set, or with RG_TUNE one a game's player
+    // A second level of the hash table for the player at work, in the host's memory on a card: `far_sets` sets of eight 8-byte entries. It gets
+    // every entry from depth `far_depth` on and is asked at main-search nodes that deep when the first level (tt8) has nothing.
+    struct Slot* far;
+    int far_sets, far_depth;
 };
 struct Cfg : CfgBase {
     int eval_bits;  // evaluation cache, 8 bytes an entry; changes no result (at least 1)
@@ -300,7 +310,11 @@ INL u64 tt_probe(const G& g, const Slot* tt, u64 key) {
 }
 template <class G>
 RG_BIG void tt_store(const G& g, Slot* tt, int age, u64 key, int depth, int score, bool has_eval, int raw, int bound, u32 best, bool pv) {
-    if (g.tt8) { tt8_store(tt, g.tt8, age, key, depth, score, bound, best, pv); return; }
+    if (g.tt8) {
+        if (RG_FAR_SETS && depth >= g.far_depth) tt8_store(g.far, g.far_sets, age, key, depth, score, bound, best, pv);
+        tt8_store(tt, g.tt8, age, key, depth, score, bound, best, pv);
+        return;
+    }
     Slot* b = tt + ((key & ((1ull << g.tt_bits) - 1)) << 2);
     int victim = 0, value = 2147483647;
     u64 old = 0;
@@ -1769,6 +1783,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             else fprintf(stderr, "q %d %d %d %llu %llu\n", ply, alpha, beta, (unsigned long long)cur.key, (unsigned long long)nodes);
 #endif
             u64 e = tt_probe(g, tt, cur.key);
+            if (g.tt8 && !e && RG_FAR_SETS && f.mode == M_NEG && depth >= g.far_depth) e = tt8_probe(g.far, g.far_sets, cur.key);
             f.tt = e;
             f.tt_move = (u16)e;
             bool pv = beta - alpha > 1, cut = false;

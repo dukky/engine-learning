@@ -1,14 +1,15 @@
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -5,6 +5,7 @@
+@@ -5,6 +5,8 @@
  mod emit;
  mod eval;
  mod evalcache;
 +mod memlab;
++mod coro;
  mod eval_params;
  mod hugebox;
  mod hugemem;
-@@ -1198,6 +1199,9 @@
+@@ -1198,6 +1200,9 @@
  }
  
  struct EngineState {
@@ -18,7 +19,7 @@
      zobrist: Zobrist,
      tt: TransTable,
      eval_cache: evalcache::EvalCache,
-@@ -1282,6 +1286,7 @@
+@@ -1282,6 +1287,7 @@
          let nnue_net = Some(std::sync::Arc::new(nnue::Network::embedded()));
          let eval_cache = evalcache::EvalCache::new();
          Self {
@@ -26,7 +27,7 @@
              zobrist,
              tt: TransTable::new(hash_mb),
              eval_cache,
-@@ -1351,7 +1356,8 @@
+@@ -1351,7 +1357,8 @@
  
      /// The per-thread search state (everything but the shared TT).
      fn clear_thread_tables(&mut self) {
@@ -36,7 +37,7 @@
          self.history = [[[[[0; 64]; 64]; 2]; 2]; 2];
          self.counter_moves = [[[None; 64]; 64]; 2];
          self.continuation_history = [[[0; 64]; 6]; 768];
-@@ -1384,17 +1390,12 @@
+@@ -1384,17 +1391,12 @@
      // Halves every entry once; walked in memory order (the 2 MB
      // continuation table used to be strided, ~4% of a 5000-node search).
      fn decay_history(&mut self) {
@@ -60,7 +61,7 @@
      }
  
      fn prepare_for_search(&mut self) {
-@@ -1414,6 +1415,7 @@
+@@ -1414,6 +1416,7 @@
      /// history and correction tables, and has its own (empty) eval cache.
      fn helper_clone(&self) -> Self {
          Self {
@@ -68,7 +69,7 @@
              zobrist: self.zobrist.clone(),
              tt: self.tt.clone(),
              eval_cache: evalcache::EvalCache::new(),
-@@ -1482,6 +1484,7 @@
+@@ -1482,6 +1485,7 @@
  }
  
  fn uci_main() {
@@ -130,7 +131,34 @@
          }
      }
  }
-@@ -599,7 +606,7 @@
+@@ -413,6 +420,7 @@
+     /// searching alone), and how many of `nodes` were already added to it.
+     smp: Option<Arc<SmpShared>>,
+     flushed_nodes: u64,
++    pub(crate) lab_helper: bool,
+ }
+ 
+ /// What the threads of one multi-threaded `go` share besides the TT.
+@@ -453,6 +461,7 @@
+             null_idx: 0,
+             smp: None,
+             flushed_nodes: 0,
++            lab_helper: false,
+         }
+     }
+ 
+@@ -496,6 +505,10 @@
+             self.stop = true;
+             return true;
+         }
++        if crate::coro::on() {
++            crate::coro::pause();
++            if self.lab_helper && crate::coro::stopping() { self.stop = true; return true; }
++        }
+         if self.nodes & 2047 == 0 {
+             cold_path();
+             if stop_requested()
+@@ -599,7 +612,7 @@
      mv: Move,
  ) -> i32 {
      cont_row(board, prev_move)
@@ -139,7 +167,7 @@
          .unwrap_or(0)
  }
  
-@@ -627,12 +634,15 @@
+@@ -627,12 +640,15 @@
  /// "Gravity" update: h += delta - h * |delta| / HISTORY_MAX. Large values
  /// move less in their own direction and more against it, so entries
  /// self-limit to [-HISTORY_MAX, HISTORY_MAX] without a hard clamp.
@@ -157,7 +185,7 @@
  }
  
  /// Pawn-structure history slots (1.5 MB of i16).
-@@ -664,8 +674,9 @@
+@@ -664,8 +680,9 @@
  
  fn apply_history_delta(engine: &mut EngineState, side: Color, threats: u64, mv: Move, delta: i32) {
      let (tf, tt) = threat_slot(threats, mv);
@@ -168,7 +196,7 @@
  }
  
  fn apply_continuation_history_delta(
-@@ -678,8 +689,8 @@
+@@ -678,8 +695,8 @@
      let Some(row) = cont_row(board, prev_move) else {
          return;
      };
@@ -179,7 +207,7 @@
  }
  
  /// Capture-history slot of a capture: (moving kind, to, victim kind).
-@@ -706,7 +717,8 @@
+@@ -706,7 +723,8 @@
  
  fn apply_capture_history_delta(engine: &mut EngineState, side: Color, board: &Board, mv: Move, delta: i32) {
      let (m, t, v) = capture_slot(board, mv);
@@ -189,7 +217,7 @@
  }
  
  // Capture history counts tunables::capture_history_div() times less than one
-@@ -783,8 +795,26 @@
+@@ -783,8 +801,26 @@
          .clamp(0, (depth - 2).max(0))
  }
  
@@ -217,7 +245,7 @@
  }
  
  /// Tightens a static eval with the TT entry's score bound, if not a mate score.
-@@ -1037,7 +1067,7 @@
+@@ -1037,7 +1073,7 @@
              return;
          }
          // No previous move: a row of zeros, so that the loop need not ask.
@@ -226,7 +254,7 @@
          // Off by default, which the compiler then knows.
          let pawn_history = crate::tunables::pawn_hist_order_pct() != 0 && pawn_slot.is_some();
          let lists = [&mut *priority_quiets, &mut *quiets];
-@@ -1046,7 +1076,7 @@
+@@ -1046,7 +1082,7 @@
              let (from, to, kind) = (mv.from() as usize, mv.to() as usize, mover_kind(board, mv));
              let (tf, tt) = threat_slot(threats, mv);
              let h = side_hist[tf][tt][from][to] as i32;
@@ -235,7 +263,24 @@
              let is_k0 = Some(mv) == killers[0];
              let is_k1 = Some(mv) == killers[1];
              let is_counter = Some(mv) == counter_move;
-@@ -1544,8 +1574,23 @@
+@@ -1508,6 +1544,8 @@
+     let smp = search.smp.clone();
+     let restricted_root = search.restricted_root;
+ 
++    let lab = engine.mem.helpers as usize;
++    let lab_jobs = if lab > 0 { lab_jobs(engine, board, &rep_stack, &root_moves, hash, depth, lab) } else { Vec::new() };
+     let mut run_main = || {
+         for d in 1..=depth.max(1) {
+             if search.should_stop() {
+@@ -1535,6 +1573,7 @@
+             }
+ 
+             completed_depth = d;
++            crate::coro::MAIN_DEPTH.with(|m| m.set(d));
+             if let Some(smp) = &search.smp {
+                 smp.main_depth.store(d, Ordering::Relaxed);
+             }
+@@ -1544,8 +1583,23 @@
                  print_info(d, best_score, nodes, elapsed, best_move);
                  reported_nodes = nodes;
              }
@@ -261,7 +306,66 @@
              }
  
              if let Some(soft) = soft_ms {
-@@ -2199,6 +2244,7 @@
+@@ -1591,6 +1645,8 @@
+             smp.stop.store(true, Ordering::Relaxed);
+         });
+         engine.helpers = helpers;
++    } else if lab > 0 {
++        crate::coro::run(&mut run_main, lab_jobs);
+     } else {
+         run_main();
+     }
+@@ -1688,6 +1744,40 @@
+ /// the main thread's last completed depth, odd-numbered helpers one ply
+ /// further ahead, so the threads spread over two depths instead of all
+ /// repeating the same one.
++/// Lanes that help the main search of a position, as coroutines of this thread: one node each in turn, so that a run repeats
++/// exactly. They share the hash table, and with `hshare` every other table as well.
++fn lab_jobs(engine: &mut EngineState, board: &mut Board, rep: &[u64], roots: &[Move], hash: u64, depth: i32, n: usize) -> Vec<Box<dyn FnMut()>> {
++    let shared = engine.mem.hshare != 0;
++    if !shared {
++        while engine.helpers.len() < n { let h = engine.helper_clone(); engine.helpers.push(crate::hugebox::HugeBox::new(h)); }
++    }
++    let main: *mut EngineState = engine;
++    (0..n).map(|i| {
++        // SAFETY (of the experiment): coroutines of one thread, so no two run at once; the engine outlives `run`.
++        let e: *mut EngineState = if shared { main } else { unsafe { let v = &mut (*main).helpers; &mut *v[i] as *mut EngineState } };
++        let state = crate::coro::STATES.with(|s| s.borrow_mut().pop()).flatten();
++        let mut b = board.clone_with_net_state(state);
++        let (mut rep, mut roots) = (rep.to_vec(), roots.to_vec());
++        Box::new(move || {
++            let e = unsafe { &mut *e };
++            if !shared { e.tick_history_decay(); }
++            let mut search = Search::new(None);
++            search.lab_helper = true;
++            let (mut best, mut last) = (-INF, 0i32);
++            loop {
++                let d = (last + 1).max(crate::coro::MAIN_DEPTH.with(|m| m.get()) + 1 + ((i + 1) & 1) as i32);
++                if d > depth.max(1) || search.should_stop() { break; }
++                let (score, mv, done) = aspiration_search(&mut b, d, best, hash, &mut search, e, &mut roots, &mut rep);
++                if !done { break; }
++                best = score; last = d;
++                if let Some(p) = mv.and_then(|m| roots.iter().position(|x| *x == m)) { roots.swap(0, p); }
++            }
++            crate::coro::HELPED.with(|h| h.set(h.get() + search.nodes));
++            crate::coro::STATES.with(|s| s.borrow_mut().push(b.nnue.take()));
++        }) as Box<dyn FnMut()>
++    }).collect()
++}
++
+ fn helper_search(
+     board: &mut Board,
+     engine: &mut EngineState,
+@@ -2120,7 +2210,7 @@
+ 
+     let alpha_orig = alpha;
+     let pv_node = beta - alpha > 1;
+-    let tt_entry = engine.tt.probe(key);
++    let tt_entry = engine.tt.probe_deep(key, depth);
+     let mut tt_move = None;
+     // The position is or was on the principal variation (sticky TT bit).
+     let tt_pv = pv_node || tt_entry.is_some_and(|e| e.pv);
+@@ -2199,6 +2289,7 @@
          if excluded.is_none()
              && beta - alpha <= 1
              && depth <= RFP_MAX_DEPTH
@@ -269,7 +373,7 @@
              && beta.abs() < MATE_SCORE - 1000
          {
              let mut margin = match depth {
-@@ -2225,7 +2271,7 @@
+@@ -2225,7 +2316,7 @@
          depth -= 1;
      }
  
@@ -278,7 +382,7 @@
          let side_c = color_index(board.side_to_move);
          let side_pcs = &board.bb.pieces[side_c];
          let has_non_pawn = (side_pcs[1] | side_pcs[2] | side_pcs[3] | side_pcs[4]) != 0;
-@@ -2378,7 +2424,7 @@
+@@ -2378,7 +2469,7 @@
          }
      }
  
@@ -287,7 +391,7 @@
      let killers = search.killers[ply];
      let pawn_slot = pawn_slot(board);
      // All enemy attacks together also settle the king's moves in the generator
-@@ -2719,7 +2765,7 @@
+@@ -2719,7 +2810,7 @@
          } else {
              let reduction = if quiet
                  && !in_check
@@ -296,7 +400,7 @@
                  && idx >= engine.search_params.lmr_min_move_index
              {
                  let d = (depth as usize).min(LMR_MAX_DEPTH - 1);
-@@ -2755,7 +2801,7 @@
+@@ -2755,7 +2846,7 @@
              } else if !quiet
                  && crate::tunables::lmr_capture_1024() > 0
                  && !in_check
@@ -305,7 +409,7 @@
                  && idx >= engine.search_params.lmr_min_move_index
                  && (stage == Stage::BadCapture
                      || (crate::tunables::lmr_capture_bad_only() == 0 && stage == Stage::GoodCapture))
-@@ -2861,6 +2907,7 @@
+@@ -2861,6 +2952,7 @@
                  }
              }
              if quiet {
@@ -323,7 +427,7 @@
      buckets: crate::hugemem::HashTable<Bucket>,
      current_age: AtomicU8,
  }
-@@ -195,6 +196,7 @@
+@@ -195,14 +196,26 @@
          let n = if n.is_power_of_two() { n } else { n.next_power_of_two() / 2 };
          Self {
              inner: Arc::new(TransTableInner {
@@ -331,10 +435,10 @@
                  // SAFETY: a Bucket is atomics only; all-zero = Bucket::default().
                  buckets: unsafe { crate::hugemem::HashTable::zeroed(n) },
                  current_age: AtomicU8::new(0),
-@@ -202,7 +204,18 @@
+             }),
          }
-     }
- 
++    }
++
 +    /// 2^bits buckets of the engine's own 16-byte entries, or a table of 8-byte ones.
 +    pub(crate) fn sized(bits: u32, small: Option<crate::memlab::SmallTT>) -> Self {
 +        Self { inner: Arc::new(TransTableInner { small,
@@ -343,22 +447,28 @@
 +    pub(crate) fn filled(&self) -> usize {
 +        if let Some(s) = &self.inner.small { return s.filled(); }
 +        self.inner.buckets.all().iter().map(|b| b.slots.iter().filter(|s| data_depth(s.data.load(Ordering::Relaxed)) >= 0).count()).sum()
-+    }
-+
+     }
+ 
      pub(crate) fn clear(&mut self) {
 +        if let Some(s) = &self.inner.small { s.clear(); }
          for bucket in self.inner.buckets.all() {
              for slot in bucket.slots.iter() {
                  slot.key.store(0, Ordering::Relaxed);
-@@ -234,6 +247,7 @@
+@@ -233,7 +246,13 @@
+     }
  
      #[inline(always)]
++    pub(crate) fn probe_deep(&self, key: u64, depth: i32) -> Option<TTEntry> {
++        if let Some(s) = &self.inner.small { return s.probe_deep(key, depth); }
++        self.probe(key)
++    }
++    #[inline(always)]
      pub(crate) fn probe(&self, key: u64) -> Option<TTEntry> {
 +        if let Some(s) = &self.inner.small { return s.probe(key); }
          for slot in self.bucket(key).slots.iter() {
              let data = slot.data.load(Ordering::Relaxed);
              let check = slot.key.load(Ordering::Relaxed);
-@@ -255,6 +269,7 @@
+@@ -255,6 +274,7 @@
          pv: bool,
      ) {
          let current_age = self.inner.current_age.load(Ordering::Relaxed);
