@@ -4,7 +4,8 @@
 #   MODE=hard|clock cuda/known.sh STAGE    STAGE: check, loss, tune, back (in this order; each is one use of the card and may be repeated after
 #   an abort: a tune goes on from its log, a match begins again)
 # Environment as gamemem.sh, and OUT: folder for the logs; STARTS and STARTS2: 40,000 openings for MODE hard, 60,000 others for clock; REFS: folder
-# of the reference files. The program bin/tune comes from cuda/prebuild.sh cuda/known.sh.
+# of the reference files; REPLAY: a library of gamemem/ (RD_BRIDGE) and bin/tunereplay built beside bin/tune, for the engine to repeat the whole
+# games of `check` at once (else they must be repeated by hand before the next stage). The program bin/tune comes from cuda/prebuild.sh cuda/known.sh.
 cd "$(dirname "$0")/.."; mkdir -p bin "$OUT"; MODE=${MODE:-hard}; O=$OUT/known-$MODE.txt
 say() { echo "$*" | tee -a "$O"; }
 run() { local s=$1; shift; timeout -k 5 $s $RUN "$@"; }
@@ -14,8 +15,10 @@ build tune -DNF_CHEAP=5 -DRG_TUNE -DRG_MATCH -DRG_SHARE -DRG_FIX_TT=0 -DRG_FIX_C
 . cuda/known.conf   # TODAY, START (17 values each, by name in STARTWORDS), GAMES, PAIRS, RATE, MATCH, LANES
 T="tt=0 tt8=4096 cont=14 corr=12 keep=7 eval=16 nodes=25000"
 if [ $MODE = clock ]; then W=",clock=1000000:10000"; S=$STARTS2; SEED=2027; else W=""; S=$STARTS; SEED=2026; fi
-exec 9> "$LOCKS/card.lock"; flock 9
-[ -n "$NETLOCK" ] && until flock -n -s "$NETLOCK" true; do sleep 20; done
+if [ -z "$HELD" ]; then  # HELD: known-all.sh holds the lock for all stages of a mode
+  exec 9> "$LOCKS/card.lock"; flock 9
+  [ -n "$NETLOCK" ] && until flock -n -s "$NETLOCK" true; do sleep 20; done
+fi
 nvidia-smi --query-gpu=power.limit --format=csv,noheader >> "$O"
 say "== $1, $MODE, $(cat COMMIT 2>/dev/null), $(date -u +%FT%TZ)"
 card() { $RUN bin/tune --net $NET --starts $S --lanes $LANES --budget 2 --a "$T" --tune "$1$W" >> "$O" 2>> "$OUT/known.err" 9>&-; }
@@ -30,6 +33,12 @@ check)
   # 256 whole games in each mode for the engine to repeat (port/tunereplay.cpp), shortened: 3,000 nodes, or a bank of 120,000 and 1,200 a move
   for w in "" ",clock=120000:1200"; do n=games${w:+-clock}; rm -f $OUT/$n.log
     run 300 bin/tune --net $NET --starts $S --lanes 256 --budget 2 --a "${T/nodes=25000/nodes=3000}" --tune "log=$OUT/$n.log,iterations=16,pairs=8,skip=0,dump=$OUT/$n.dump,dumped=256$w" 2>&1 | grep OVER | tee -a "$O"; done
+  if [ -n "$REPLAY" ]; then
+    F=tt8=32768,ways=8,cont=16384,corr=12
+    for w in "games 3000" "games-clock 120000:1200"; do set -- $w
+      l=$(RD_BRIDGE=$REPLAY run 1500 bin/tunereplay $OUT/$1.dump 256 $F $2 $F $2 9>&- | tail -1); say "the engine repeats $1: $l"
+      [[ "$l" == "256 of 256 games identical"* ]] || { say "NOT EXACT"; exit 1; }; done
+  fi
   # speed in this mode, searches under way counted
   rm -f $OUT/sp.log; run 150 bin/tune --net $NET --starts $S --lanes $LANES --budget 2 --a "$T" --tune "log=$OUT/sp.log,iterations=1500,pairs=8,skip=0,every=30,seconds=90$W" 2>&1 | grep "^exact" | tail -1 | tee -a "$O" ;;
 loss) match loss $OUT/loss.sets 0 ;;
