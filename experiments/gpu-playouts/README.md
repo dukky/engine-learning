@@ -86,6 +86,7 @@ move with two or three moves within 25 cp, free work: the scores of the other mo
 |---|---|
 | `mquick` | 60 quick games, 100 nodes a move, cut after 16 plies |
 | `msmall` | 40 searches of 2,400 nodes, two random plies on |
+| `mshuf` | control: as `mquick`, but the values are dealt to the candidates at random (half as many games) |
 | `mdouble` | control: no helper, A searches 100,000 nodes: the test must see this |
 
 A plays the move with the highest 0.0015 x cp + 0.1 x value (0.0015 points a cp is the slope of the logistic; 0.1 is what the least squares against the 10-second search give, 0.08 to 0.2). One setting each, no
