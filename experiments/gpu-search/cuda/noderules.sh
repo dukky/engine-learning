@@ -3,14 +3,16 @@
 # speed, and a match on against off at equal average nodes. At most 60 minutes, counted from the moment the card is ours.
 # Fixed before the start:
 #   PLAYER  tt8=8192 cont=14 corr=12, one evaluation cache for both (700 KB a player), as many games as fit, 5,600 at most
-#   RULES   on: no new depth after SOFT5 nodes moved by the clock's rules, hard stop at 17,500; off: hard stop at 5,000. SOFT5 was set on
-#           the CPU so that both spend the same on average. At 25,000 nodes SOFT25, hard stop at 87,500 / 25,000.
+#   RULES   on: no new depth after SOFT5 = 3,575 nodes moved by the clock's rules, hard stop at 17,500; off: hard stop at 5,000. Set on the
+#           CPU with this player so that both spend the same on average: 4,946 and 4,965 a move over 800 games. At 25,000 nodes SOFT25 =
+#           25,250 and hard stops of 87,500 and 25,000 (24,500 gave 24,029 against 24,787 over 200 games, hence 3% more).
 #   MATCH   3,000 pairs at 5,000 nodes, openings 20,000 to 22,999 of STARTS, no early stopping. If it does not end in its time there is no result:
 #           the games that end first are not a fair sample.
-#   touch GO_RULES starts it. Environment as gamemem.sh, and TR: folder of the reference files with full tables, SOFT5, SOFT25.
+#   touch GO_RULES starts it. Environment as gamemem.sh, and TR: folder of the reference files with full tables.
 cd "$(dirname "$0")/.."; O=noderules.txt; mkdir -p bin
 until [ -e GO_RULES ]; do sleep 5; done
 trap '[ -n "$AFTER" ] && touch "$AFTER"' EXIT
+SOFT5=3575; SOFT25=25250
 exec 9> "$LOCKS/card.lock"; flock 9
 [ -n "$NETLOCK" ] && until flock -n -s "$NETLOCK" true; do sleep 5; done
 END=$(($(date +%s) + 3480)); left() { echo $((END - $(date +%s))); }
