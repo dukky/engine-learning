@@ -7,7 +7,8 @@
 #include "shim.h"
 #else
 #include <cuda_runtime.h>
-#define LAUNCH(kernel, threads, ...) kernel<<<((threads) + 255) / 256, 256>>>(__VA_ARGS__)
+static cudaStream_t now_stream = 0;  // where kernels go: 0, or a Device's own (--halves 1)
+#define LAUNCH(kernel, threads, ...) kernel<<<((threads) + 255) / 256, 256, 0, now_stream>>>(__VA_ARGS__)
 #endif
 #ifndef STEP_BLOCK
 #define STEP_BLOCK 64
@@ -17,7 +18,7 @@
 #elif defined(GPU_EMU)
 #define LAUNCH_BY(block, kernel, threads, ...) LAUNCH(kernel, threads, __VA_ARGS__)
 #else
-#define LAUNCH_BY(block, kernel, threads, ...) kernel<<<((threads) + (block) - 1) / (block), (block)>>>(__VA_ARGS__)
+#define LAUNCH_BY(block, kernel, threads, ...) kernel<<<((threads) + (block) - 1) / (block), (block), 0, now_stream>>>(__VA_ARGS__)
 #endif
 #include <algorithm>
 #include <chrono>
@@ -28,6 +29,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -233,7 +235,7 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
     if (base >= count) return;  // whole warps only
     // a thread between two games stands by the first of them, without one of its own
     const u32 id = base + thread % 32 / RG_GAP;
-    const bool alone = thread % RG_GAP || id >= count;
+    const bool alone = thread % 32 % RG_GAP || thread % 32 / RG_GAP >= A_WARP || id >= count;
 #else
     u32 id = blockIdx.x * blockDim.x + threadIdx.x;
 #endif
@@ -286,6 +288,9 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
         atomicAdd(cycles, (unsigned long long)(mark[0] - t0));
         for (int k = 1; k < RG_PROF; k++) atomicAdd(cycles + k, (unsigned long long)(mark[k] - mark[k - 1]));
         atomicAdd(cycles + RG_PROF, 1ull);
+        const unsigned long long whole = (u32)clock() - t0;
+        atomicAdd(cycles + RG_PROF + 1, whole);
+        atomicMax(cycles + RG_PROF + 2, whole);
     }
 #endif
 #else
@@ -318,8 +323,13 @@ __global__ void open_k(const Lane* lanes, u32 count, unsigned long long* sum HOT
 #endif
     }
 }
-__global__ void prepare_k(u32* ctr) {
+__global__ void prepare_k(u32* ctr PROF_PARAM) {
     if (blockIdx.x * blockDim.x + threadIdx.x) return;
+#ifdef RG_PROFILE
+    cycles[RG_PROF + 3] += cycles[RG_PROF + 2];  // the slowest warp of each launch
+    cycles[RG_PROF + 4]++;
+    cycles[RG_PROF + 2] = 0;
+#endif
     ctr[C_SERVE] = ctr[C_REQ];
     ctr[C_SPLIT] += ctr[C_REQ];
     ctr[C_REQ] = 0;
@@ -587,6 +597,7 @@ struct Device {
     u32* snap;
     u32 seen = 0, split_seen = 0, queued = 0, waited = 0;  // results and requests read; chunks launched, chunks waited for
 #ifndef GPU_EMU
+    cudaStream_t stream = 0;
     cudaEvent_t ready[AHEAD];
     cudaEvent_t mark[AHEAD + 2][2];  // with --gaps 1: when the card began and ended each chunk
 #endif
@@ -597,10 +608,12 @@ struct Device {
     unsigned long long* cycles;
     void print_cycles() {
         static const char* name[RG_PROF] = {"load", "-", "rootorder", "evalwait", "evaled", "probcut", "gen", "list quiets", "captures", "return", "ret", "after", "rootafter", "rootend", "root", "rootnext", "-", "score filter", "score", "next", "move", "futile", "go", "reduce", "enter", "body", "knights"};
-        unsigned long long c[RG_PROF + 1], sum = 0;
+        unsigned long long c[RG_PROF + 5], sum = 0;
         gpu_down(c, cycles, sizeof c);
         for (int k = 0; k < RG_PROF; k++) sum += c[k];
         printf("cycles a warp and launch: %.0f\n", (double)sum / c[RG_PROF]);
+        printf("STEP a warp's whole time %.0f cycles, the slowest of a launch %.0f, warps a launch %.0f; requests a round %.0f of %d games\n", (double)c[RG_PROF + 1] / c[RG_PROF], (double)c[RG_PROF + 3] / c[RG_PROF + 4],
+               (double)c[RG_PROF] / c[RG_PROF + 4], (double)served / std::max(launched, 1ull), count);
         for (int k = 0; k < RG_PROF; k++) printf("  %-12s %8.0f %5.1f%%\n", name[k], (double)c[k] / c[RG_PROF], 100.0 * c[k] / sum);
     }
 #endif
@@ -676,7 +689,7 @@ struct Device {
         LAUNCH(empty_k, count, lanes, (u32)count, hot);
 #endif
 #ifdef RG_PROFILE
-        cycles = (unsigned long long*)gpu_alloc((RG_PROF + 1) * 8);
+        cycles = (unsigned long long*)gpu_alloc((RG_PROF + 5) * 8);
 #endif
     }
     static void* pinned(size_t bytes) {
@@ -703,6 +716,9 @@ struct Device {
         return n;
     }
     unsigned long long open_nodes() {
+#ifndef GPU_EMU
+        now_stream = stream;
+#endif
         unsigned long long sum = 0;
         void* d = gpu_alloc(8);
         gpu_up(d, &sum, 8);
@@ -727,14 +743,15 @@ struct Device {
         auto t = RawClock::now();
         auto lap = [&](double& sum) { const auto now = RawClock::now(); sum += std::chrono::duration<double>(now - t).count(); t = now; };
 #ifndef GPU_EMU
-        if (gaps) cudaEventRecord(mark[queued % (AHEAD + 2)][0]);
+        now_stream = stream;
+        if (gaps) cudaEventRecord(mark[queued % (AHEAD + 2)][0], stream);
 #endif
         if (n) {
             const int turn = queued % (AHEAD + 1);
 #ifdef GPU_EMU
             gpu_up(jobs[turn], host_jobs[turn], n * sizeof(Job));
 #else
-            cudaMemcpyAsync(jobs[turn], host_jobs[turn], n * sizeof(Job), cudaMemcpyHostToDevice);
+            cudaMemcpyAsync(jobs[turn], host_jobs[turn], n * sizeof(Job), cudaMemcpyHostToDevice, stream);
 #endif
             LAUNCH(tables_k, n * 32, jobs[turn], n, tables, g, keep);
 #ifdef RG_MATCH
@@ -750,13 +767,13 @@ struct Device {
                       (turn % every_gen ? 0 : ALLOW_GEN) | (turn % every_list ? 0 : ALLOW_LISTS) | (turn % every_root ? 0 : ALLOW_ROOT) HOT_PASS WHO_PASS PROF_PASS);
             turn++;
             c.lap(t_step);
-            LAUNCH(prepare_k, 1, ctr);
+            LAUNCH(prepare_k, 1, ctr PROF_PASS);
 #ifdef GPU_EMU
             LAUNCH(update_k, count * 32, lanes, ctr, net, acc, list);
             LAUNCH(eval_k, count * 32, lanes, ctr, net, acc, list, (EvalPair*)(tables + g.o_eval), g.words / 8, g.eval_mask);
 #else
             c.lap(t_prep);
-            net_k<<<(count + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(lanes, ctr, NET_PASS, (int4*)acc, heads, list, (EvalPair*)(tables + EVALS_AT), EVALS_STRIDE, g.eval_mask);
+            net_k<<<(count + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32, 0, now_stream>>>(lanes, ctr, NET_PASS, (int4*)acc, heads, list, (EvalPair*)(tables + EVALS_AT), EVALS_STRIDE, g.eval_mask);
 #endif
             c.lap(t_net);
         }
@@ -764,12 +781,15 @@ struct Device {
 #ifdef GPU_EMU
         memcpy(snap + queued % AHEAD * C_COUNT, ctr, C_COUNT * 4);
 #else
-        cudaMemcpyAsync(snap + queued % AHEAD * C_COUNT, ctr, C_COUNT * 4, cudaMemcpyDeviceToHost);
-        cudaEventRecord(ready[queued % AHEAD]);
-        if (gaps) cudaEventRecord(mark[queued % (AHEAD + 2)][1]);
+        cudaMemcpyAsync(snap + queued % AHEAD * C_COUNT, ctr, C_COUNT * 4, cudaMemcpyDeviceToHost, stream);
+        cudaEventRecord(ready[queued % AHEAD], stream);
+        if (gaps) cudaEventRecord(mark[queued % (AHEAD + 2)][1], stream);
 #endif
         queued++;
         lap(t_launch);
+#ifndef GPU_EMU
+        now_stream = 0;
+#endif
         if (queued - waited < (u32)AHEAD) return;
 #ifndef GPU_EMU
         // Asked now and then instead of waited for: under WSL the driver's wait keeps a whole CPU core busy, blocking or not.
@@ -811,6 +831,35 @@ struct Device {
 #endif
 
 // A player: the search's tables and features, its nodes a move and what it keeps between moves.
+#ifndef GPU_EMU
+// Two devices, each with half of the games and a stream of its own, behind the face of one: while one half's games are in the
+// step kernel, the other half's can be in the net's.
+struct Halves {
+    Device a, b;
+    Cfg& g;
+    int count, budget = 2, rounds = 16, keep = 0;
+    std::vector<Job> part[2];
+    std::vector<Done> got;
+    static int first(int count) { return count / 2 / (int)(A_WARP * 2) * (int)(A_WARP * 2); }
+    Halves(const Cfg& cfg, const nf::Net& net, int count) : a(cfg, net, first(count)), b(cfg, net, count - first(count)), g(a.g), count(count) {
+        cudaStreamCreateWithFlags(&a.stream, cudaStreamNonBlocking);
+        cudaStreamCreateWithFlags(&b.stream, cudaStreamNonBlocking);
+    }
+    void run(const std::vector<Job>& next, std::vector<Done>& out) {
+        for (auto& p : part) p.clear();
+        for (Job j : next) { const bool second = j.lane >= a.count; if (second) j.lane -= a.count; part[second].push_back(j); }
+        b.g.par = a.g.par;
+        out.clear();
+        for (int k = 0; k < 2; k++) {
+            Device& d = k ? b : a;
+            d.budget = budget; d.rounds = rounds; d.keep = keep;
+            d.run(part[k], got);
+            for (Done x : got) { if (k) x.lane += a.count; out.push_back(x); }
+        }
+    }
+    unsigned long long open_nodes() { return a.open_nodes() + b.open_nodes(); }
+};
+#endif
 struct Player {
     Cfg g = {};
     int keep = 0;
@@ -846,6 +895,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> tune;  // --tune KEY=VALUE,...: cuda/rdtune.h
     std::string matches_path, stop_path, resume_path, scores_path, net_path, net_b_path, ref_path, starts_path, games_path;
     int games = 0, threads = 1;
+    bool halves = false;  // --halves 1: a tune's games in two halves with a stream each
     u32 used = 0;  // --used N: reference searches with a limit N higher that start with N nodes used up; same results expected
     size_t ballast = 0;
     bool profile = false, gaps = false;
@@ -879,6 +929,7 @@ int main(int argc, char** argv) {
         else if (a == "--seed") data.seed = std::stoull(v); else if (a == "--first") data.first = std::stoul(v);
         else if (a == "--halt") data.halt = std::stod(v); else if (a == "--windows") data.windows = v;
         else if (a == "--drop") data.drop = std::stoi(v);
+        else if (a == "--halves") halves = std::stoi(v);
         else if (a == "--used") used = std::stoul(v);
         else if (a == "--scores") scores_path = v;
         else if (a == "--tune") { std::istringstream w(v); for (std::string x; std::getline(w, x, ',');) tune.push_back(x); }
@@ -945,8 +996,13 @@ int main(int argc, char** argv) {
         FILE* f = fopen(ref_path.c_str(), "rb");
         TuneRefHead h;  // of port/enginerefs.cpp: searches by the engine itself, each with one of several sets of constants
         if (!f || fread(&h, sizeof h, 1, f) != 1 || memcmp(h.magic, "RDREFS2", 8)) { fprintf(stderr, "no reference file of this version\n"); return 1; }
-        std::vector<int> values((size_t)h.sets * TP_COUNT);
-        if (fread(values.data(), sizeof(int), values.size(), f) != values.size()) return 1;
+        // files from before ca0e1d1e have one constant less: no double extension
+        fseek(f, 0, SEEK_END);
+        const long ints = (ftell(f) - (long)sizeof h - (long)h.n * (long)sizeof(Ref)) / 4 / h.sets;
+        fseek(f, sizeof h, SEEK_SET);
+        if (ints != TP_COUNT && ints != TP_COUNT - 1) { fprintf(stderr, "the reference file has %ld constants a set, not %d\n", ints, (int)TP_COUNT); return 1; }
+        std::vector<int> values((size_t)h.sets * TP_COUNT, SEDBL_OFF);
+        for (int k = 0; k < h.sets; k++) if (fread(&values[(size_t)k * TP_COUNT], sizeof(int), ints, f) != (size_t)ints) return 1;
         sets.resize(h.sets);
         for (int k = 0; k < h.sets; k++) set_params(sets[k], &values[(size_t)k * TP_COUNT]);
 #ifndef RG_TUNE
@@ -997,15 +1053,25 @@ int main(int argc, char** argv) {
     }
 #endif
     if (ballast) gpu_alloc(ballast << 20);
+#if defined(RG_TUNE) && defined(RG_MATCH)
+    std::unique_ptr<Halves> both_halves;
+    if (halves) { both_halves = std::make_unique<Halves>(g, net, lanes); both_halves->budget = budget; both_halves->rounds = rounds; both_halves->keep = a_side.keep; lanes = 64; }
+#endif
     Device dev(g, net, lanes);
 #ifndef GPU_EMU
     spare(0);
 #endif
     dev.keep = a_side.keep;
 #if defined(RG_TUNE) && defined(RG_MATCH)
+    if (!tune.empty() && halves) return play_tune(*both_halves, tune, starts_path, nodes, stop_path);
     if (!tune.empty()) {
-        dev.budget = budget; dev.rounds = rounds;
-        return play_tune(dev, tune, starts_path, nodes, stop_path);
+        dev.budget = budget; dev.rounds = rounds; dev.profile = profile;
+        int rc = play_tune(dev, tune, starts_path, nodes, stop_path);
+#ifdef RG_PROFILE
+        dev.print_cycles();
+#endif
+        if (profile) printf("kernel seconds: step %.2f, prepare %.2f, net %.2f; rounds %llu\n", dev.t_step, dev.t_prep, dev.t_net, dev.launched);
+        return rc;
     }
 #endif
 #ifdef RG_DUEL

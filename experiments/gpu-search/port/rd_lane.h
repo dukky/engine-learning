@@ -33,17 +33,18 @@ constexpr int HISTORY_MAX = 16384, CORR_BOUND = MATE - 2 * MAXP - 1;
 #define RG_GAME 104      // keys of the game before the root
 
 #ifndef RG_OPT
-#define RG_OPT 15  // TIMING: each bit a change of 24 December
+#define RG_OPT 15  // TIMING: each bit a change of 24 December; 16: a child's table lines asked for when its move is played
 #endif
-// The search's constants that the tune moves, with the engine's defaults (main b8b47ba6, and the two full-board terms of
-// 1a657d23, which are off). Built with -DRG_TUNE each game reads its own set; else the compiler knows them.
-enum { TP_ASP, TP_CUT, TP_PRIO, TP_NMP, TP_RFP2, TP_RFP3, TP_FUT, TP_SEEQ, TP_SEM, TP_TTPV, TP_FULL, TP_FULLPCT, TP_CHILD, TP_EXTRA, TP_DIV, TP_BASE, TP_COUNT };
+// The search's constants that a tune moves, with the engine's defaults: main ca0e1d1e, which this search equals, and the two
+// full-board terms of 1a657d23, which are off and not on main. TP_SEDBL at SEDBL_OFF gives the search before ca0e1d1e. Built with -DRG_TUNE each game reads its own set; else the compiler knows them.
+enum { TP_ASP, TP_CUT, TP_PRIO, TP_NMP, TP_RFP2, TP_RFP3, TP_FUT, TP_SEEQ, TP_SEM, TP_TTPV, TP_FULL, TP_FULLPCT, TP_CHILD, TP_EXTRA, TP_DIV, TP_BASE, TP_SEDBL, TP_COUNT };
+constexpr int SEDBL_OFF = 100000;
 struct Params {
     int v[TP_COUNT];
     short lmr[4096];  // [depth][move], 1/1024 ply: from TP_DIV and TP_BASE (lmr_fill)
     u32 limit, soft; int rule;  // with RG_TUNE: this player's node_limit, soft_limit and soft_rule (see CfgBase)
 };
-#define TP_VALUES {21, 2240, 1040, 4608, 90, 249, 75, 17, 28, 1024, 0, 0, 1056, 1143, 1940, -260}
+#define TP_VALUES {21, 2240, 1040, 4608, 90, 249, 75, 17, 28, 1024, 0, 0, 1056, 1143, 1940, -260, 48}
 constexpr int TP_DEFAULT[TP_COUNT] = TP_VALUES;
 INL constexpr int tp_default(int k) { constexpr int v[TP_COUNT] = TP_VALUES; return v[k]; }  // a card's code cannot read the array above
 #ifdef RG_TUNE
@@ -373,6 +374,11 @@ INL int eval_find(const G& g, const short* w, u64 key) {  // NO_EVAL when it is 
     return e.a_key == hi && !((e.a ^ lo) >> 16) ? (int)(short)e.a : e.b_key == hi && !((e.b ^ lo) >> 16) ? (int)(short)e.b : NO_EVAL;
 }
 
+#ifdef __CUDA_ARCH__
+#define RG_TOUCH(at) { u32 gone_; asm volatile("ld.volatile.global.u32 %0, [%1];" : "=r"(gone_) : "l"(at)); }
+#else
+#define RG_TOUCH(at) (void)(at)
+#endif
 // ---- histories ----
 INL void gravity(short& h, int delta) {
     int v = h;
@@ -630,7 +636,7 @@ INL void open_lists(Frame& f) {
 INL void call_neg(Lane* L, int& fp, Frame& f, int resume, int depth, int alpha, int beta, int ply, u32 prev, bool allow, int known, bool cut) {
     f.resume = (u8)resume;
     L->F[fp++] = f;
-    f.xs = resume >= RR_FIRST ? 0 : resume >= R_FIRST && resume <= R_FULL && f.ext > 0 ? (u8)imin(255, f.xs + 1) : f.xs;
+    f.xs = resume >= RR_FIRST ? 0 : resume >= R_FIRST && resume <= R_FULL && f.ext > 0 ? (u8)imin(255, f.xs + f.ext) : f.xs;
     f.ex = resume == R_SE ? f.cur : 0;
     open_lists(f);
     f.mode = M_NEG; f.depth = (short)depth; f.alpha = alpha; f.beta = beta; f.ply = (u8)ply; f.prev = (u16)prev;
@@ -1244,7 +1250,8 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             case R_SE: {
                 int s_tt = from_tt(e_score(f.tt), ply), sb = s_tt - PAR(TP_SEM) * depth / 16;
                 phase = PH_MOVE;
-                if (ret < sb) f.ext = 1;
+                // singular; by two plies off the PV when all other moves stay far below
+                if (ret < sb) f.ext = beta - f.alpha0 <= 1 && sb - ret > PAR(TP_SEDBL) ? 2 : 1;
                 else if (sb >= beta && beta - alpha <= 1) { ret = sb; phase = PH_RETURN; }
                 else if (s_tt >= beta) f.ext = -1;
                 break;
@@ -1672,6 +1679,10 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             make(cur, mv, d);
             L->P[ply + 1] = d;
                     L->K[L->ngame + ply + 1] = d.key; L->KT[L->ngame + ply + 1] = (u16)(d.key >> 48);
+            if (RG_OPT & 16) {  // on their way while the steps up to PH_BODY run; nobody waits for these loads
+                RG_TOUCH((const char*)(tt + (g.tt8 ? e8_set(d.key, g.tt8) * 4 : (u32)(d.key & ((1ull << g.tt_bits) - 1)) << 2)));
+                RG_TOUCH((const char*)((const EvalPair*)(w + g.o_eval) + ((u32)d.key & g.eval_mask)));
+            }
             const bool gives = in_check(d);
             f.gives = gives;
             phase = PH_ENTER;

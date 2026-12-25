@@ -1,0 +1,24 @@
+    1 s  24000 games, Q 1.30, engine 46d9dc02 without its last commit
+         AspirationWindow             21 ->      22.07 ->     22   z +1.0
+         LmrCutNode1024             2240 ->    2244.55 ->   2240   z +0.1
+         LmrPriority1024            1040 ->     923.87 ->    920   z -1.8
+         NmpBase1024                4608 ->    4772.33 ->   4768   z +0.9
+         ReverseFutilityMarginD2      90 ->      92.69 ->     93   z +0.5
+         ReverseFutilityMarginD3     249 ->     250.49 ->    250   z +0.1
+         FutilityMarginD1             75 ->      74.23 ->     74   z -0.2
+         SeeQuietMargin               17 ->      15.80 ->     16   z -1.2
+         SeMarginPerDepth16           28 ->      29.24 ->     29   z +0.7
+         TtPvLmr1024                1024 ->    1088.25 ->   1088   z +1.0
+         LmrFull1024                   0 ->       5.20 ->      0   z +0.1
+         MarginFullPct                 0 ->      -6.24 ->     -6   z -1.6
+         LmrChildEval1024           1056 ->    1212.49 ->   1216   z +2.8
+         LmrExtra1024               1143 ->    1111.61 ->   1112   z -0.5
+         LmrTableDiv                1940 ->    1991.69 ->   1990   z +1.0
+         LmrTableBase               -260 ->    -242.48 ->   -240   z +0.9
+    1 s  on origin/main ea2dc928, carrying: 72f48280 Full-board terms for reductions and pruning margins, off
+  104 s  cargo check, perfttest, selftest 100 ok
+  317 s  tests ok: ['173 passed', '3 passed', '1 passed']
+  320 s  rule tests (report only): FAILED. 38 passed; ['RULE CHANGED: Singular extensions on a path stay within their budget.']
+  393 s  bench 135039, the same in a tune build, which lists all 16 values
+  393 s  spsa-gpu-1225 fddb31e7a74317ffd7f04220f189515c41dd7082 bench 135039 (not pushed)
+rc 0

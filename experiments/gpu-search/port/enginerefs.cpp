@@ -15,7 +15,7 @@
 #include "../selfplay.h"
 static_assert(TUNED == rg::TP_COUNT, "one entry a constant");
 int main(int argc, char** argv) {
-    int n = 200, sets = 1, plies = 0, lone = 0;
+    int n = 200, sets = 1, plies = 0, lone = 0, full = 1, twice = -1;
     u32 nodes = 1000;
     u64 seed = 1;
     if (argc < 2 || !getenv("RD_BRIDGE")) return 2;
@@ -23,7 +23,7 @@ int main(int argc, char** argv) {
     for (int i = 2; i + 1 < argc; i += 2) {
         const std::string a = argv[i];
         const u64 v = std::stoull(argv[i + 1]);
-        if (a == "--n") n = (int)v; else if (a == "--nodes") nodes = (u32)v; else if (a == "--sets") sets = (int)v; else if (a == "--seed") seed = v; else if (a == "--plies") plies = (int)v; else if (a == "--lone") lone = (int)v; else return 2;
+        if (a == "--n") n = (int)v; else if (a == "--nodes") nodes = (u32)v; else if (a == "--sets") sets = (int)v; else if (a == "--seed") seed = v; else if (a == "--plies") plies = (int)v; else if (a == "--lone") lone = (int)v; else if (a == "--full") full = (int)v; else if (a == "--double") twice = (int)v; else return 2;
     }
     rng_s ^= seed * 0x9E3779B97F4A7C15ull;
     RustduckApi api(getenv("RD_BRIDGE"));
@@ -33,6 +33,11 @@ int main(int argc, char** argv) {
     auto rnd = [&] { r ^= r << 13; r ^= r >> 7; r ^= r << 17; return r >> 11; };
     for (int s = 0; s < sets; s++)
         for (const TuneParam& t : TUNE) values.push_back(s || lone ? t.low + (int)(rnd() % (u64)(t.high - t.low + 1)) : t.start);
+    for (size_t i = 0; i < values.size(); i++) {
+        const int k = (int)(i % TUNED);
+        if (!full && (k == rg::TP_FULL || k == rg::TP_FULLPCT)) values[i] = 0;  // --full 0: an engine without the full-board terms
+        if (twice >= 0 && k == rg::TP_SEDBL) values[i] = twice;                 // --double 100000: no double extension
+    }
     FILE* f = fopen(argv[1], "wb");
     if (!f) return 1;
     rg::TuneRefHead h = {{'R', 'D', 'R', 'E', 'F', 'S', '2', 0}, nodes, 40, sets, n};

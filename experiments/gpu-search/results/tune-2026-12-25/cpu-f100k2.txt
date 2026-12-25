@@ -1,0 +1,4 @@
+100 pairs: A +19.1 Elo (95% -3.4 to +41.8), pairs 0 16 58 25 1, depth 14.29 v 14.67
+200 pairs: A +6.9 Elo (95% -9.4 to +23.3), pairs 1 36 120 40 3, depth 14.24 v 14.68
+300 pairs: A +12.2 Elo (95% -1.7 to +26.1), pairs 3 50 176 65 6, depth 14.21 v 14.66
+400 pairs: A +9.6 Elo (95% -2.2 to +21.3), pairs 4 67 238 85 6, depth 14.20 v 14.66

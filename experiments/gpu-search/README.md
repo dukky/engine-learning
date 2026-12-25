@@ -767,6 +767,58 @@ searches), all records equal on the other board, 134.8 plies and 95.3 usable pos
 9600X, 12 threads, nothing else running) makes 3,246 usable positions a second at 5,000 nodes and about 14,000 at 1,000 with
 `rustduck datagen`, more than this card's 1,350 and 9,400 in the two runs.
 
+## Few games with large tables, 25 December
+
+How much of a GTX 1080 Ti (150 W) goes unused when memory limits the games, at 50,000 nodes a move (`cuda/fewgames.sh`,
+`results/card-2026-12-25/few-games.txt`; marks fixed beforehand, unfinished searches counted, rounds within 0.2%). Attainable: 10.35 M nodes/s, the
+small player with 30,000 games.
+
+| games | player | passes a launch | M nodes/s | share |
+|---|---|---|---|---|
+| 2,112 | full tables | 2 | 5.62 | 54% |
+| 5,600 | 700 KB (`tt8=8192 cont=14 corr=12`) | 6 | 6.90 | 67% |
+| 5,600 | the same | 2 | 7.80 | 75% |
+
+- **Kept:** 2 passes instead of 6 at 5,600 games, +13.1%. At 2,112 games 1 / 2 / 4 / 8 passes give 5.26 / 5.62 / 5.28 / 4.50.
+- **Games on every n-th thread** (`RG_GAP`), 2,112 games: 5.45 / 5.62 / 5.46 / 4.82 for n = 1 to 4. At 5,600 games n = 2 costs 12%.
+- **Not kept:** two halves of the games in two streams (`--halves 1`), -5.7% at 2,112 and +2.8% at 5,600; asking for a child's table lines when its
+  move is played (`RG_OPT` 16), -0.5% at both.
+- **Evaluations ahead of need** were only counted (`results/laptop-2026-12-25/rounds-a-node.txt`): for 2 and 4 children at once 7 and 9% fewer
+  rounds a node at 2 passes, for 19 and 47% more evaluations.
+- **Where the time goes** at 2,112 games: the step's slowest thread group takes 36% longer than the mean one, and 132 of 224 places for groups are
+  filled. The net takes 209 microseconds a round for 1,271 evaluations, which on a full batch would be 120.
+
+## A tune on the card, 25 December
+
+`cuda/rdtune.h`: SPSA by OpenBench's rules, every game's two players with constants of their own. 16 constants of the CPU tune's list,
+24,000 games at 50,000 nodes a move, 1 MB of hash a player, 2,112 games at once, 8.5 hours on a GTX 1080 Ti (4.86 M nodes/s). Search of
+1a657d23. Size, rate and stopping rule were written down first (`cuda/tune-1224.sh`); logs in `results/tune-2026-12-25/`.
+
+- **Checks.** A first check of the machinery failed because its far-off value costs nothing at 2,000 nodes (CPU: 1.7 Elo, -7.7 to +11.2). In the
+  second, FutilityMarginD1 started at 160 and fell to 109 (at least 115 was asked for, chance is good for about 19).
+- **Node count matters.** By the engine on the CPU a futility margin of 20 beats 75 by 28 Elo at 2,000 nodes a move, and loses 13.5 at 25,000
+  (-1 to +28) and about 8.5 at 100,000 (0 to 17). Tunes at a few thousand nodes would mislead.
+- **Result.** Q, the mean of z squared, is 1.30 (chance gives 1, and this much in 1 of 5 cases). Only LmrChildEval1024 stands out: 1056 to 1212,
+  z +2.8. Candidate: rustduck branch `spsa-gpu-1225`. **Match on the card against
+  the old values** (`cuda/match-1225.sh`, search of ca0e1d1e, 444 KB of tables, 50,000 nodes, 5,000 pairs): **+1.2 Elo (-2.5 to +4.9)**, no gain shown. 120
+  of its games replayed by the engine are identical; these are the games that ended first.
+
+## Which engine this search equals
+
+Since 25 December: **rustduck main ca0e1d1e** (`port/rd_lane.h`, constants `TP_VALUES`), move, score, depth and nodes, at Hash=1 and full
+histories. The two full-board terms of 1a657d23 are in the code too but off, as they are not on main. Older states of the search:
+
+| engine | what to set or check out |
+|---|---|
+| ca0e1d1e | nothing; constant `SeDoubleMargin` 48 |
+| 1a657d23, b8b47ba6 | `SeDoubleMargin` 100000 (`SEDBL_OFF`): no double extension. Reference files from before have no such value and are read that way |
+| e9f66702 | commit 998d1ba of this repository, with `port/rd_search.h`, the recursive port, which has not been brought forward |
+
+References come from the engine itself now: `build_rustduck.sh` with `FEATURES=tune`, then `port/enginerefs.cpp`; `--full 0` for an engine
+without the full-board terms. **Checked** for ca0e1d1e on the CPU stand-in with the net of 8edf725b: 300 searches at 5,000 nodes with the defaults,
+200 with the extension off, 100 at 20,000 nodes with margin 0, 600 at 4,000 with six random sets of constants, all identical. The
+set can see the change: with the extension off 6 of the first 300 differ. **Not yet run on a card**, nor in whole games.
+
 ## Three nets against each other, 24 December
 
 Nets A (engine commit 896a4da1: kings kb64-a, first small layer 16 wide, no linear output), B (8447317b: kb64-a, 32 wide) and C

@@ -8,5 +8,5 @@ static const TuneParam TUNE[] = {
     {"FutilityMarginD1", 75, 20, 160, 15, 0.002}, {"SeeQuietMargin", 17, 6, 45, 4, 0.002}, {"SeMarginPerDepth16", 28, 10, 80, 7, 0.002},
     {"TtPvLmr1024", 1024, 0, 2048, 250, 0.002}, {"LmrFull1024", 0, -1200, 1200, 220, 0.002}, {"MarginFullPct", 0, -60, 60, 15, 0.002},
     {"LmrChildEval1024", 1056, 0, 2048, 220, 0.002}, {"LmrExtra1024", 1143, 0, 2048, 230, 0.002}, {"LmrTableDiv", 1940, 1400, 2800, 200, 0.002},
-    {"LmrTableBase", -260, -900, 400, 80, 0.002}};
+    {"LmrTableBase", -260, -900, 400, 80, 0.002}, {"SeDoubleMargin", 48, 0, 250, 24, 0.002}};  // the last is not in that list: added with main ca0e1d1e
 constexpr int TUNED = sizeof TUNE / sizeof *TUNE;
