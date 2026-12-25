@@ -1,0 +1,65 @@
+# gpu-playouts
+
+While Rustduck searches on one CPU thread, a graphics card is free for the same time. **Can that free time add anything to the choice of the move?**
+Two uses are closed (`../gpu-single-game`, branch gpu-single-game): alpha-beta for one game on the card, and the card filling the CPU's hash table.
+Here the card gets the search's best two or three moves and plays quick games from them, or runs many small searches. No tree of games.
+
+## Fixed on 25 December, 19:40 UTC, before any result was seen
+
+(Only speeds, lengths of games and the number of different games had been looked at, on 12 positions that are not used again.)
+
+**Where it runs.** On the CPU of a Mac (M3), in turns and with fixed work: the search gets the nodes one Ryzen 5 9600X thread does in the time (2.75 M
+nodes/s, so 2.75 M for 1 s and 27.5 M for 10 s), the card's work gets nodes and games that the card could do in the same time. Everything
+about a card is therefore *scaled* from its measured speeds. Nothing is taken from the search. Not counted: a card's program takes about one CPU
+thread, and the card must know the candidates before the search has ended. Both favour the card.
+
+**What a card can do.** A game is a chain: its nodes follow each other. From the measured time of a node on the GTX 1080 Ti (`../gpu-search`, `../gpu-single-game`):
+
+| scaled | games at once | nodes in a row, 1 s | 10 s |
+|---|---|---|---|
+| GTX 1080 Ti (measured time a node) | 4,096 | 2,400 | 24,000 |
+| | 30,000 | 550 | 5,500 |
+| RTX 5090 (80 us + 0.0065 us x games a pass, 1.42 passes a node; the 80 us is a guess) | 16,384 | 3,800 | 38,000 |
+| | 110,000 | 890 | 8,900 |
+
+So in 1 s a game can have about 2,400 nodes in all, in 10 s about 24,000. More games only lower the noise, which is extrapolated from subsets.
+
+**Positions.** From 3,000 games of Rustduck against rated engines at 120+1 (24 December): one position a game at random, Rustduck to move, own score within
+1.5 pawns, 12 or more points of pieces; about half of them with 46 or more points (full board), kept apart in the results. Taken in file order until 300 have two
+or three moves within 25 cp of the best at 2.75 M nodes, found by searching again without the better ones. Those scores are "the search's own".
+
+**References.** (1) *Main:* long games from the position after each candidate, both sides Rustduck with the clock's rules on nodes, about 20,000 nodes a move, node
+limits varied by up to half, so that games differ; as many a candidate as the night allows (about 70). Value: mean result. (2) *Second:* a search of each
+candidate alone with 27.5 M nodes, ten times the 1-second search; it shares the search's blind spots, and is used for the 1 s question only.
+
+**Arms** (each candidate; the small player of the card: 2,048 hash entries, no continuation history):
+
+| arm | what | fits into |
+|---|---|---|
+| q100 | quick games, 100 nodes a move, first two plies chosen at random among near-equal moves (noise of 10 cp) | whole: 10 s; cut at 16 plies: 1 s |
+| q300 | the same with 300 nodes | whole games: 10 s |
+| q1000 | the same with 1,000 nodes; only on a 5090 cut short, otherwise too long: shows what better play would add | - |
+| leaf2k, leaf24k | four random plies as above, then one search of 2,400 or 24,000 nodes, averaged; nothing is played on | 1 s, 10 s |
+| vary2k, vary24k | searches of the candidate itself with 27 constants of the search varied, averaged | 1 s, 10 s |
+
+Games are cut after 4, 8, 16, 24, 32, 48, 64 plies as well and then count as the expected result of their last score.
+
+**Rule for the choice.** Highest `a x search score + b x arm's value`; a and b by least squares on the differences between candidates of a position,
+against the main reference. Positions are halved by number (even, odd). On one half the best arm (and cut) and its a, b are chosen, on the other
+they are judged, then the other way round; the two are put together. 95% intervals by resampling positions.
+
+**Yardstick:** the mean gain, in points of the main reference, of the chosen move over the search's own first move; next to it the share of positions where the choice is the
+reference's best move, counted only where the reference tells the best two apart by two standard errors.
+
+**Pass mark** (owner, 25 December): a gain clearly above zero (interval above zero), at 1 s or at 10 s, while the same procedure with the arm's values shuffled between
+positions shows none. Also reported: the smallest gain this sample can show, and what it would take to see 5 to 10 Elo.
+
+**In Elo:** gain x near-equal decisions a game / 0.00144 points an Elo. Checked against a second way: the search with 2 and 4 times the nodes, judged by the same
+yardstick, whose worth in games is known roughly (76 Elo a doubling near 100,000 nodes a move, less at longer times).
+
+**Controls.** (a) the search itself with 2 and 4 times the nodes; (b) arms shuffled between positions; (c) leaf and vary arms: no playing on.
+
+**Sure or not.** Does an arm tell when to think longer? Positions are split into halves by the arm's signal (arm and search disagree, or the
+combined scores are close), and the gain of the ten times longer search's choice is compared between the halves, against a split by the search's own score gap.
+
+**Stop rule.** If nothing adds to the search's own scores, that is the answer.
