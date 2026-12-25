@@ -117,6 +117,12 @@ __global__ void tables_k(const Job* jobs, int njobs, short* tables, Cfg g, int k
     int4* p = (int4*)(tables + (size_t)jobs[j].lane * words_of_lane(g) + (jobs[j].who & 1) * words_of_player(g));
 #endif
     const int count = jobs[j].count;
+    if (count == 1 || !(keep & 1)) {  // the second level, in the host's memory, starts empty
+        int4* far = (int4*)(g.far + ((size_t)jobs[j].lane * PLAYERS + (jobs[j].who & 1)) * g.far_sets * 4);
+        int4 zero;
+        zero.x = zero.y = zero.z = zero.w = 0;
+        for (u32 i = t % 32; i < (u32)g.far_sets * 4; i += 32) far[i] = zero;
+    }
 #ifdef RG_SHARE
     const u32 end = g.o_eval / 8;  // the cache is both players', and evaluations stay true from game to game
 #else
@@ -205,7 +211,7 @@ typedef Cfg StepCfg;
 #endif
 #if defined(RG_DUEL)
 #define STEP_CFG unused
-#elif defined(RG_SHARE)
+#elif defined(RG_SHARE) || defined(RG_FAR)
 #define STEP_CFG g_all
 #else
 #define STEP_CFG g
@@ -227,8 +233,11 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
     const Cfg& g = duel_cfg[side];
     const u32 half = duel_cfg[0].words, both = half + duel_cfg[1].words;
 #else
-#ifdef RG_SHARE
+#if defined(RG_SHARE) || defined(RG_FAR)
     StepCfg g = g_all;
+    g.far += ((size_t)id * PLAYERS + side) * g_all.far_sets * 4;
+#endif
+#ifdef RG_SHARE
     g.o_eval += (1 - side) * g_all.o_eval;  // seen from this player's block
     const u32 half = g_all.o_eval, both = words_of_lane(g_all);
 #else
@@ -237,6 +246,10 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
 #endif
     short* w = tables + (size_t)id * both + side * half;
 #else
+#ifdef RG_FAR
+    StepCfg g = g_all;
+    g.far += (size_t)id * g_all.far_sets * 4;
+#endif
     short* w = tables + (size_t)id * g.words;
 #endif
 #ifdef RG_HOT
@@ -610,6 +623,11 @@ struct Device {
     }
     Device(const Cfg& cfg, const NetT& net, int count) : g(cfg), net(net), count(count) {
         lanes = (Lane*)gpu_alloc((size_t)count * sizeof(Lane));
+#ifdef RG_FAR
+        if (g.far_sets) g.far = (Slot*)pinned((size_t)count * PLAYERS * g.far_sets * 4 * sizeof(Slot));
+#else
+        if (g.far_sets) { fprintf(stderr, "a second hash level needs a program built with -DRG_FAR\n"); exit(2); }
+#endif
         tables = (short*)gpu_alloc((size_t)count * words_a_lane(g) * 2);
 #ifdef GPU_EMU
         acc = (short*)gpu_alloc((size_t)count * ACC_BYTES);
@@ -781,7 +799,7 @@ struct Player {
     int keep = 0;
     u32 nodes = 0;
     std::string text;
-    Player() { g.eval_bits = 11; g.tt_bits = 9; g.cont_bits = 0; g.corr_bits = 10; g.counter = g.capture = g.threat = g.singular = g.probcut = 1; }
+    Player() { g.far_depth = 3; g.eval_bits = 11; g.tt_bits = 9; g.cont_bits = 0; g.corr_bits = 10; g.counter = g.capture = g.threat = g.singular = g.probcut = 1; }
     bool set(const std::string& spec) {
         text += (text.empty() ? "" : " ") + spec;
         size_t at = 0;
@@ -796,7 +814,7 @@ struct Player {
             if (k == "tt") g.tt_bits = v; else if (k == "tt8") g.tt8 = v; else if (k == "eval") g.eval_bits = v; else if (k == "cont") g.cont_bits = v; else if (k == "corr") g.corr_bits = v;
             else if (k == "counter") g.counter = v; else if (k == "capture") g.capture = v; else if (k == "threat") g.threat = v;
             else if (k == "singular") g.singular = v; else if (k == "probcut") g.probcut = v; else if (k == "keep") keep = v;
-            else if (k == "nodes") nodes = v; else if (k == "soft") g.soft_limit = v; else if (k == "rule") g.soft_rule = v;
+            else if (k == "nodes") nodes = v; else if (k == "soft") g.soft_limit = v; else if (k == "rule") g.soft_rule = v; else if (k == "far") g.far_sets = v; else if (k == "fardepth") g.far_depth = v;
             else if (k == "lazy") g.lazy = v; else if (k == "qcap") g.qcap = v; else if (k == "see") g.see = v; else return false;
         }
         return true;
