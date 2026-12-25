@@ -20,6 +20,8 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
     std::string log_path, fixed_path, dump_path;
     int iterations = 0, pairs = 8, skip = 0, dumped = 0;
     u64 seed = 1;
+    double every = 60, since = 0;  // seconds between lines on the way
+    unsigned long long from = 0;
     double rate = 1;  // times r_end: for quick checks of the machinery only
     double value[TUNED];
     for (int i = 0; i < TUNED; i++) value[i] = TUNE[i].start;
@@ -28,7 +30,7 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
         const std::string k = w.substr(0, e), v = e == std::string::npos ? "" : w.substr(e + 1);
         if (k == "log") log_path = v; else if (k == "fixed") fixed_path = v; else if (k == "dump") dump_path = v;
         else if (k == "iterations") iterations = std::stoi(v); else if (k == "pairs") pairs = std::stoi(v);
-        else if (k == "skip") skip = std::stoi(v); else if (k == "seed") seed = std::stoull(v); else if (k == "dumped") dumped = std::stoi(v); else if (k == "rate") rate = std::stod(v);
+        else if (k == "skip") skip = std::stoi(v); else if (k == "seed") seed = std::stoull(v); else if (k == "dumped") dumped = std::stoi(v); else if (k == "rate") rate = std::stod(v); else if (k == "every") every = std::stod(v);
         else {
             bool known = false;
             for (int i = 0; i < TUNED; i++) if (k == std::string("start.") + TUNE[i].name) { value[i] = std::stod(v); known = true; }
@@ -197,9 +199,15 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
             idle.push_back(d.lane);
         }
         const double now = seconds_since(begin);
-        if (now - told > 60) {
+        if (now - told > every) {
             told = now;
-            fprintf(stderr, "%.0fs: %.3f M nodes/s, %d games running, %d done, iterations %d dealt, %d applied, mean depth %.2f, %.0f plies a game, overflows %llu\n", now, total / now / 1e6, playing, done_games,
+            // with the searches under way: all games start together, so counting finished searches only is wrong by up to one
+            // search a game, and the games are many
+            const unsigned long long open = dev.open_nodes();
+            const double at_open = seconds_since(begin);
+            if (since == 0) { since = at_open; from = total + open; }
+            else fprintf(stderr, "exact %.3f M nodes/s from %.0f s to %.0f s\n", (total + open - from) / (at_open - since) / 1e6, since, at_open);
+            fprintf(stderr, "%.0fs: %.3f M nodes/s, %d games running, %d done, iterations %d dealt, %d applied, mean depth %.2f, %.0f plies a game, overflows %llu\n", now, (total + open) / now / 1e6, playing, done_games,
                     at + (next > 0), applied, (double)depth / std::max(plies, 1ull), done_games ? (double)plies / (done_games + playing * 0.5) : 0.0, over);
             if (!stop_file.empty()) if (FILE* f = fopen(stop_file.c_str(), "r")) { fclose(f); stopped = true; break; }
         }
