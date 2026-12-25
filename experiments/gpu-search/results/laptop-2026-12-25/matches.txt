@@ -1,0 +1,106 @@
+nodes a move: A 5832, B 4965; plies a game 127.2
+A tt=9,cont=0,corr=10,soft=700,nodes=2000,tm=0 (140 KB) v B tt=9,cont=0,corr=10 (140 KB), 5000 nodes, 2000 pairs: Elo +105.1 (+97.0 to +113.3); 532 s, 5.17 M nodes/s
+23:24:34 ./lab4 memlab match --n 1500 --nodes 25000 --seed 21 --a tt8=16384,ways=8,cont=16384,corr=12 --b ref 
+nodes a move: A 24823, B 24820; plies a game 129.1
+A tt8=16384,ways=8,cont=16384,corr=12 (316 KB) v B ref (17308 KB), 25000 nodes, 1500 pairs: Elo -6.4 (-13.8 to +1.1); 2029 s, 4.74 M nodes/s
+23:58:23 ./lab4 memlab match --n 150 --nodes 5000 --seed 12 --a tt=9,cont=0,corr=10,soft=600,nodes=3000,tm=7 --b tt=9,cont=0,corr=10,soft=600,nodes=2000 
+nodes a move: A 4200, B 5057; plies a game 135.4
+A tt=9,cont=0,corr=10,soft=600,nodes=3000,tm=7 (140 KB) v B tt=9,cont=0,corr=10,soft=600,nodes=2000 (140 KB), 5000 nodes, 150 pairs: Elo -5.8 (-31.3 to +19.7); 35 s, 5.33 M nodes/s
+23:58:58 ./lab4 memlab match --n 2000 --nodes 5000 --seed 12 --a tt=9,cont=0,corr=10,soft=600,nodes=2000 --b tt=9,cont=0,corr=10 
+nodes a move: A 5082, B 4967; plies a game 130.1
+A tt=9,cont=0,corr=10,soft=600,nodes=2000 (140 KB) v B tt=9,cont=0,corr=10 (140 KB), 5000 nodes, 2000 pairs: Elo +60.6 (+52.9 to +68.4); 483 s, 5.42 M nodes/s
+00:07:01 ./labt6 memlab match --n 3000 --nodes 1000 --seed 31 --a tt=14 --b tt=14 --cb pretune.txt 
+nodes a move: A 997, B 997; plies a game 121.5
+A tt=14 (1948 KB) v B tt=14 (1948 KB), 1000 nodes, 3000 pairs: Elo -10.5 (-17.9 to -3.1); 137 s, 5.31 M nodes/s
+00:09:18 ./labt6 memlab match --n 2000 --nodes 5000 --seed 13 --a tt=9,cont=0,corr=10,soft=715,nodes=3500,tm=7 --b tt=9,cont=0,corr=10,soft=600,nodes=2000 
+nodes a move: A 4943, B 5092; plies a game 130.7
+A tt=9,cont=0,corr=10,soft=715,nodes=3500,tm=7 (140 KB) v B tt=9,cont=0,corr=10,soft=600,nodes=2000 (140 KB), 5000 nodes, 2000 pairs: Elo +33.5 (+25.8 to +41.1); 476 s, 5.51 M nodes/s
+00:17:14 ./labt6 memlab match --n 150 --nodes 5000 --seed 14 --a tt=9,cont=0,corr=10,soft=715,nodes=3500,tm=15 --b tt=9,cont=0,corr=10,soft=600,nodes=2000,tm=8 
+nodes a move: A 4716, B 4837; plies a game 134.2
+A tt=9,cont=0,corr=10,soft=715,nodes=3500,tm=15 (140 KB) v B tt=9,cont=0,corr=10,soft=600,nodes=2000,tm=8 (140 KB), 5000 nodes, 150 pairs: Elo +30.2 (+4.4 to +56.3); 38 s, 5.07 M nodes/s
+00:17:52 ./labt6 memlab match --n 3000 --nodes 5000 --seed 32 --a tt=14 --b tt=14 --cb pretune.txt 
+nodes a move: A 4967, B 4967; plies a game 131.2
+A tt=14 (1948 KB) v B tt=14 (1948 KB), 5000 nodes, 3000 pairs: Elo +0.3 (-6.1 to +6.7); 761 s, 5.13 M nodes/s
+00:30:34 ./lab4 memlab match --n 1500 --nodes 50000 --seed 22 --a tt8=16384,ways=8,cont=16384,corr=12 --b ref 
+nodes a move: A 49663, B 49666; plies a game 129.5
+A tt8=16384,ways=8,cont=16384,corr=12 (316 KB) v B ref (17308 KB), 50000 nodes, 1500 pairs: Elo -10.3 (-17.2 to -3.5); 4075 s, 4.73 M nodes/s
+01:38:29 ./labt6 memlab match --n 2000 --nodes 5000 --seed 15 --a tt=9,cont=0,corr=10,soft=715,nodes=3500,tm=7 --b tt=9,cont=0,corr=10 
+nodes a move: A 4899, B 4965; plies a game 130.0
+A tt=9,cont=0,corr=10,soft=715,nodes=3500,tm=7 (140 KB) v B tt=9,cont=0,corr=10 (140 KB), 5000 nodes, 2000 pairs: Elo +102.0 (+94.0 to +110.1); 503 s, 5.09 M nodes/s
+01:46:53 ./proxy.sh 50000 tt=14
+50000 tt=14: depth -0.029 +-0.030, same move 72.6%
+01:48:23 ./proxy.sh 50000 tt8=16384,ways=8
+50000 tt8=16384,ways=8: depth -0.165 +-0.030, same move 71.9%
+01:49:48 ./proxy.sh 50000 tt8=32768,ways=8
+50000 tt8=32768,ways=8: depth -0.072 +-0.029, same move 72.2%
+01:51:14 ./proxy.sh 50000 cont=16384
+50000 cont=16384: depth -0.031 +-0.031, same move 71.3%
+01:52:41 ./proxy.sh 50000 cont=65536
+50000 cont=65536: depth -0.031 +-0.032, same move 71.8%
+01:54:09 ./proxy.sh 50000 corr=12
+50000 corr=12: depth +0.013 +-0.030, same move 71.6%
+01:55:36 ./labt6 memlab match --n 1000 --nodes 5000 --seed 51 --a tt=14 --b tt=14 --ca SeMinDepth=99 
+nodes a move: A 4968, B 4969; plies a game 130.2
+A tt=14 (1948 KB) v B tt=14 (1948 KB), 5000 nodes, 1000 pairs: Elo -19.0 (-29.6 to -8.3); 253 s, 5.12 M nodes/s
+01:59:49 ./labt6 memlab match --n 1000 --nodes 5000 --seed 51 --a tt=14,corr=0 --b tt=14  
+nodes a move: A 4967, B 4968; plies a game 132.6
+A tt=14,corr=0 (1689 KB) v B tt=14 (1948 KB), 5000 nodes, 1000 pairs: Elo -8.5 (-19.6 to +2.6); 256 s, 5.14 M nodes/s
+02:04:05 ./labt6 memlab match --n 1000 --nodes 5000 --seed 51 --a tt=14,off=1 --b tt=14  
+nodes a move: A 4968, B 4967; plies a game 129.7
+A tt=14,off=1 (1948 KB) v B tt=14 (1948 KB), 5000 nodes, 1000 pairs: Elo -6.9 (-17.8 to +3.9); 255 s, 5.06 M nodes/s
+02:08:20 ./labt6 memlab match --n 1000 --nodes 5000 --seed 51 --a tt=14,off=2 --b tt=14  
+nodes a move: A 4963, B 4965; plies a game 128.5
+A tt=14,off=2 (1948 KB) v B tt=14 (1948 KB), 5000 nodes, 1000 pairs: Elo -117.0 (-129.4 to -104.8); 248 s, 5.16 M nodes/s
+02:12:28 ./labt6 memlab match --n 1000 --nodes 5000 --seed 51 --a tt=14,off=4 --b tt=14  
+nodes a move: A 4968, B 4969; plies a game 134.3
+A tt=14,off=4 (1948 KB) v B tt=14 (1948 KB), 5000 nodes, 1000 pairs: Elo -45.6 (-56.7 to -34.6); 182 s, 7.35 M nodes/s
+02:15:29 ./labt6 memlab match --n 1000 --nodes 5000 --seed 51 --a tt=14 --b tt=14 --ca IirMinDepth=99 
+nodes a move: A 4967, B 4968; plies a game 132.4
+A tt=14 (1948 KB) v B tt=14 (1948 KB), 5000 nodes, 1000 pairs: Elo -13.7 (-24.7 to -2.8); 179 s, 7.33 M nodes/s
+02:18:29 ./labt6 memlab match --n 1000 --nodes 5000 --seed 51 --a tt=14 --b tt=14 --ca ProbcutMinDepth=99 
+nodes a move: A 4968, B 4968; plies a game 132.0
+A tt=14 (1948 KB) v B tt=14 (1948 KB), 5000 nodes, 1000 pairs: Elo -0.9 (-11.6 to +9.9); 171 s, 7.66 M nodes/s
+02:21:20 ./lab4 memlab match --n 1500 --nodes 50000 --seed 22 --a tt8=65536,ways=8,cont=16384,corr=12 --b ref 
+nodes a move: A 49677, B 49670; plies a game 126.8
+A tt8=65536,ways=8,cont=16384,corr=12 (700 KB) v B ref (17308 KB), 50000 nodes, 1500 pairs: Elo -0.9 (-7.8 to +5.9); 2773 s, 6.81 M nodes/s
+03:07:34 ./labt6 memlab match --n 600 --nodes 25000 --seed 52 --a tt=14 --b tt=14 --ca SeMinDepth=99 
+nodes a move: A 24801, B 24813; plies a game 129.2
+A tt=14 (1948 KB) v B tt=14 (1948 KB), 25000 nodes, 600 pairs: Elo -36.0 (-47.9 to -24.3); 564 s, 6.82 M nodes/s
+03:16:58 ./labt6 memlab match --n 600 --nodes 25000 --seed 52 --a tt=14,corr=0 --b tt=14  
+nodes a move: A 24813, B 24822; plies a game 134.4
+A tt=14,corr=0 (1689 KB) v B tt=14 (1948 KB), 25000 nodes, 600 pairs: Elo -29.6 (-41.8 to -17.4); 591 s, 6.78 M nodes/s
+03:26:49 ./labt6 memlab match --n 600 --nodes 25000 --seed 52 --a tt=14,off=4 --b tt=14  
+nodes a move: A 24800, B 24802; plies a game 132.4
+A tt=14,off=4 (1948 KB) v B tt=14 (1948 KB), 25000 nodes, 600 pairs: Elo -66.2 (-78.5 to -54.1); 571 s, 6.90 M nodes/s
+03:36:20 ./labt6 memlab match --n 600 --nodes 25000 --seed 52 --a tt=14,off=1 --b tt=14  
+nodes a move: A 24845, B 24829; plies a game 130.4
+A tt=14,off=1 (1948 KB) v B tt=14 (1948 KB), 25000 nodes, 600 pairs: Elo -24.4 (-36.3 to -12.5); 617 s, 6.30 M nodes/s
+03:46:38 ./labt6 memlab match --n 600 --nodes 25000 --seed 53 --a tt=14,soft=715,nodes=3500,tm=7 --b tt=14 
+nodes a move: A 18905, B 24819; plies a game 135.3
+A tt=14,soft=715,nodes=3500,tm=7 (1948 KB) v B tt=14 (1948 KB), 25000 nodes, 600 pairs: Elo +23.8 (+12.4 to +35.2); 520 s, 6.83 M nodes/s
+03:55:17 ./lab4 memlab match --n 1500 --nodes 25000 --seed 21 --a tt8=32768,ways=8,cont=16384,corr=12 --b ref 
+nodes a move: A 24817, B 24816; plies a game 128.0
+A tt8=32768,ways=8,cont=16384,corr=12 (444 KB) v B ref (17308 KB), 25000 nodes, 1500 pairs: Elo -3.1 (-10.7 to +4.4); 1363 s, 6.99 M nodes/s
+04:18:01 ./labt6 memlab match --n 1000 --nodes 25000 --seed 54 --a tt=14,soft=930,nodes=3500,tm=7 --b tt=14 
+nodes a move: A 23447, B 24818; plies a game 130.7
+A tt=14,soft=930,nodes=3500,tm=7 (1948 KB) v B tt=14 (1948 KB), 25000 nodes, 1000 pairs: Elo +73.9 (+64.9 to +83.0); 928 s, 6.80 M nodes/s
+04:33:29 ./labt6 memlab spsa --a tt=9,cont=0,corr=10,soft=715,nodes=3500,tm=7 --params params27.txt --n 20000 --nodes 5000 --seed 61 --out spsa5k.txt
+05:35:45 ./labt6 memlab match --n 4000 --nodes 5000 --seed 62 --a tt=9,cont=0,corr=10,soft=715,nodes=3500,tm=7 --b tt=9,cont=0,corr=10,soft=715,nodes=3500,tm=7 --ca spsa5k.txt 
+nodes a move: A 4954, B 4954; plies a game 133.7
+A tt=9,cont=0,corr=10,soft=715,nodes=3500,tm=7 (140 KB) v B tt=9,cont=0,corr=10,soft=715,nodes=3500,tm=7 (140 KB), 5000 nodes, 4000 pairs: Elo -0.0 (-0.0 to -0.0); 537 s, 9.86 M nodes/s
+05:44:43 ./labt6 memlab match --n 2000 --nodes 25000 --seed 33 --a tt=14 --b tt=14 --cb pretune.txt 
+nodes a move: A 24827, B 24826; plies a game 130.6
+A tt=14 (1948 KB) v B tt=14 (1948 KB), 25000 nodes, 2000 pairs: Elo -3.6 (-10.1 to +2.9); 2074 s, 6.25 M nodes/s
+06:19:17 ./labt6 memlab match --n 400 --nodes 5000 --seed 71 --a tt8=65536,ways=8,cont=16384,corr=12,soft=715,nodes=3500,tm=7 --b tt8=65536,ways=8,cont=16384,corr=12 
+nodes a move: A 4946, B 4965; plies a game 133.7
+A tt8=65536,ways=8,cont=16384,corr=12,soft=715,nodes=3500,tm=7 (700 KB) v B tt8=65536,ways=8,cont=16384,corr=12 (700 KB), 5000 nodes, 400 pairs: Elo +102.3 (+85.0 to +120.1); 73 s, 7.24 M nodes/s
+06:20:30 ./labt6 memlab match --n 100 --nodes 25000 --seed 72 --a tt8=65536,ways=8,cont=16384,corr=12,soft=980,nodes=3500,tm=7 --b tt8=65536,ways=8,cont=16384,corr=12 
+nodes a move: A 24029, B 24787; plies a game 136.3
+A tt8=65536,ways=8,cont=16384,corr=12,soft=980,nodes=3500,tm=7 (700 KB) v B tt8=65536,ways=8,cont=16384,corr=12 (700 KB), 25000 nodes, 100 pairs: Elo +90.6 (+58.7 to +124.0); 104 s, 6.38 M nodes/s
+06:22:14 ./labt6 memlab match --n 4000 --nodes 5000 --seed 62 --a tt=9,cont=0,corr=10,soft=715,nodes=3500,tm=7 --b tt=9,cont=0,corr=10,soft=715,nodes=3500,tm=7 --ca spsa5k_int.txt 
+nodes a move: A 5154, B 4954; plies a game 134.7
+A tt=9,cont=0,corr=10,soft=715,nodes=3500,tm=7 (140 KB) v B tt=9,cont=0,corr=10,soft=715,nodes=3500,tm=7 (140 KB), 5000 nodes, 4000 pairs: Elo +18.1 (+12.7 to +23.4); 780 s, 6.98 M nodes/s
+06:35:15 ./labt6 memlab match --n 2000 --nodes 25000 --seed 33 --a tt=14,soft=930,nodes=3500,tm=7 --b tt=14,soft=930,nodes=3500,tm=7 --cb pretune.txt 
+nodes a move: A 23745, B 23237; plies a game 134.0
+A tt=14,soft=930,nodes=3500,tm=7 (1948 KB) v B tt=14,soft=930,nodes=3500,tm=7 (1948 KB), 25000 nodes, 2000 pairs: Elo +2.7 (-3.3 to +8.7); 1975 s, 6.38 M nodes/s
+07:08:10 ./labt6 memlab match --n 1500 --nodes 5000 --seed 41 --low 0 --high 80 --a tt=14 --b tt=14,nodes=900  

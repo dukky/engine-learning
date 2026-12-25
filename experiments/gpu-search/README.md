@@ -995,6 +995,25 @@ The 5,000-node players are the small ones (2,048 entries, no continuation histor
 of the nominal nodes, hard stop at 3.5 times. This is worth having for training games and for tests at fixed nodes. The engine gains
 nothing on a clock, where it already does this.
 
+### Constants for 5,000 nodes
+
+27 constants tuned on the laptop at 5,000 nodes with both rules, the small player, 40,000 games (`gamemem/params27.txt`, result
+`gamemem/spsa5k.txt`): against today's values **+18.1 (+12.7 to +23.4)**, 4,000 pairs, but with 5,154 against 4,954 nodes a move. The 4% more nodes
+are worth about 9 Elo at our rate of 2.2 a per cent, so about +9 is left, an estimate. (The first run of this match was void: the program did
+not read the unrounded values, both sides were equal, and it gave exactly 0.) A tune under these rules rewards spending more; it must
+hold the average.
+
+### Where to use the rules
+
+| use | switch? | why, and what to report |
+|---|---|---|
+| training games | yes, once the card has passed `cuda/noderules.sh` | stronger play at the same cost. Labels of settled positions then come from fewer nodes than those of open ones; what that does to a net is not known. Record both limits and the average nodes a move (the file's header has the limits) |
+| net against net | yes, the same rules on both sides | nearer to timed play. A net whose best move settles sooner spends less, so the averages can differ: report them, and set one side's limit so that they agree within 1% |
+| search tests at fixed nodes | only where the change is not about the root, the window or the clock | such a change alters how nodes are spent as well as the play. Report both averages; compare only with matches under the same rules; timed games still decide |
+
+Results with a hard limit and with rules must not be put in one table without saying so. The averages were kept equal by choosing the limit on the
+engine beforehand, with the same player: 3,575 for the 5,000-node player with 700 KB gives 4,946 against 4,965 nodes a move (800 games).
+
 ## How many nodes a move does a test need? (25 December)
 
 Parts of the search switched off, each against the whole search (1 MB of hash), next to the known results at 100,000 nodes (24 December,
@@ -1012,7 +1031,10 @@ Parts of the search switched off, each against the whole search (1 MB of hash), 
 
 At 25,000 nodes the four that were played agree with 100,000 within the errors. At 5,000 every sign is right, but what needs depth shows a fifth to a half
 of its worth. These are large effects; small ones are not covered. The constants tuned this week against those before: -10.5 (-17.9 to -3.1) at 1,000
-nodes, +0.3 (-6.1 to +6.7) at 5,000, and +2.4 and +10.5 in timed games at 10+0.1 and 60+0.6.
+nodes, +0.3 (-6.1 to +6.7) at 5,000, -3.6 (-10.1 to +2.9) at 25,000, against +2.4 and +10.5 in timed games at 10+0.1 and 60+0.6. So a gain of this
+size in long games does not show at 25,000 nodes with a hard limit; three of the 18 values concern the clock and cannot show at all. With the node
+rules on for both sides: +2.7 (-3.3 to +8.7), 2,000 pairs on the same openings, but the new constants used 2.2% more nodes (23,745 against
+23,237); the change from the hard limit is +6.3 +-8.7. That does not settle whether tuning games should use the rules.
 
 ### Proposed calibration on the card
 
