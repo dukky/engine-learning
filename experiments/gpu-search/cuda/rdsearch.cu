@@ -847,6 +847,7 @@ int main(int argc, char** argv) {
     std::string matches_path, stop_path, resume_path, scores_path, net_path, net_b_path, ref_path, starts_path, games_path;
     int games = 0, threads = 1;
     u32 used = 0;  // --used N: reference searches with a limit N higher that start with N nodes used up; same results expected
+    size_t ballast = 0;
     bool profile = false, gaps = false;
     int every_gen = 1, every_list = 1, every_root = 1, skip = 0;
 #ifndef GPU_EMU
@@ -891,6 +892,7 @@ int main(int argc, char** argv) {
         else if (a == "--nettest") nettest = std::stod(v);  // seconds a timing
         else if (a == "--threads") threads = std::stoi(v); else if (a == "--gaps") gaps = std::stoi(v);
         else if (a == "--profile") profile = std::stoi(v);
+        else if (a == "--ballast") ballast = std::stoul(v);  // MB of the card taken, written once and never used, to see what a full card costs
         else if (a == "--seconds") seconds = std::stod(v); else if (a == "--depth") depth = std::stoi(v);
         else return 2;
     }
@@ -994,6 +996,7 @@ int main(int argc, char** argv) {
         lanes = (int)std::min((size_t)65536, (size_t)(open * 0.75) / (Device::bytes_a_lane(g) + 2 * ACC_BYTES)) / 64 * 64;
     }
 #endif
+    if (ballast) gpu_alloc(ballast << 20);
     Device dev(g, net, lanes);
 #ifndef GPU_EMU
     spare(0);
