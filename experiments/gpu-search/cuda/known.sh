@@ -35,8 +35,8 @@ check)
     run 300 bin/tune --net $NET --starts $S --lanes 256 --budget 2 --a "${T/nodes=25000/nodes=3000}" --tune "log=$OUT/$n.log,iterations=16,pairs=8,skip=0,dump=$OUT/$n.dump,dumped=256$w" 2>&1 | grep OVER | tee -a "$O"; done
   if [ -n "$REPLAY" ]; then
     F=tt8=32768,ways=8,cont=16384,corr=12
-    for w in "games 3000" "games-clock 120000:1200"; do set -- $w
-      l=$(RD_BRIDGE=$REPLAY run 1500 bin/tunereplay $OUT/$1.dump 256 $F $2 $F $2 9>&- | tail -1); say "the engine repeats $1: $l"
+    for w in "games 3000" "games-clock 120000:1200"; do n=${w% *}; q=${w#* }
+      l=$(RD_BRIDGE=$REPLAY run 1500 bin/tunereplay $OUT/$n.dump 256 $F $q $F $q 9>&- | tail -1); say "the engine repeats $n: $l"
       [[ "$l" == "256 of 256 games identical"* ]] || { say "NOT EXACT"; exit 1; }; done
   fi
   # speed in this mode, searches under way counted
