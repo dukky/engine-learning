@@ -187,7 +187,13 @@ typedef FixedCfg<9, 0, 10, 1, 1, 1> StepCfg;
 #ifndef RG_FIX_TT8
 #define RG_FIX_TT8 0
 #endif
-typedef FixedCfg<RG_FIX_TT, RG_FIX_CONT, RG_FIX_CORR, 1, 1, 1, RG_FIX_TT8> StepCfg;
+#ifndef RG_FIX_COUNTER
+#define RG_FIX_COUNTER 1
+#endif
+#ifndef RG_FIX_THREAT
+#define RG_FIX_THREAT 1
+#endif
+typedef FixedCfg<RG_FIX_TT, RG_FIX_CONT, RG_FIX_CORR, RG_FIX_COUNTER, 1, RG_FIX_THREAT, RG_FIX_TT8> StepCfg;
 #elif defined(RG_FULL)  // 1 MB hash table and every history at full size
 #define RG_FIXED
 typedef FixedCfg<14, -1, 14, 1, 1, 1> StepCfg;
