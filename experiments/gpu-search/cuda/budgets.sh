@@ -27,7 +27,7 @@ free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits)
 # time_ PROGRAM TABLES NODES SECONDS GAMES (0: what fits)
 time_() { local l=$5 r
   if [ $l = 0 ]; then local each=$(run 60 bin/$1 --net $NET --starts $STARTS --lanes 32 --games 1 --a "$2 nodes=100" 2>&1 | sed -n 's/^bytes a lane: \([0-9]*\).*/\1/p'); l=$(((free - 900) * 1048576 / ${each:-9999999} / 32 * 32)); fi
-  r=$(run $(($4 + 60)) bin/$1 --net $NET --starts $STARTS --lanes $l --budget 6 --seconds $4 --a "$2 nodes=$3" 2>&1 | grep "^RESULT"); say "$1 nodes=$3: ${r:-failed, $l games}"; }
+  r=$(run $(($4 + 60)) bin/$1 --net $NET --starts $STARTS --lanes $l --budget 2 --seconds $4 --a "$2 nodes=$3" 2>&1 | grep "^RESULT"); say "$1 nodes=$3: ${r:-failed, $l games}"; }
 time_ mid "$M" 25000 60 0; time_ mid "$M" 50000 60 0; time_ full "$F" 25000 60 0; time_ full "$F" 50000 60 0; time_ mid "$M" 5000 40 0
 for n in 1000 5000; do for l in 12000 24000 0; do time_ small "$S" $n 40 $l; done; for l in 24000 40000 0; do time_ least "$E" $n 40 $l; done; done
 say "end $(date -u +%T), $(left) s left"

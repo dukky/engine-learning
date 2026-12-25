@@ -26,7 +26,7 @@ L=6016
 one() {
   [ -x bin/$2 ] || return
   nvidia-smi --query-gpu=power.draw,clocks.sm,memory.used --format=csv,noheader,nounits -l 2 > watts.txt 2>/dev/null & local w=$!
-  run 75 bin/$2 --net $NET --starts $STARTS --lanes $L --budget 6 --seconds 30 ${5:+--profile 1} --a "$3 nodes=$4" > run.log 2>&1
+  run 75 bin/$2 --net $NET --starts $STARTS --lanes $L --budget 2 --seconds 30 ${5:+--profile 1} --a "$3 nodes=$4" > run.log 2>&1
   kill $w; wait $w 2>/dev/null
   local p=$(awk -F, 'NR > 6 {a += $1; b += $2; if ($3 > c) c = $3; n++} END {printf "%.0f W, %.0f MHz, %d MB", n ? a / n : 0, n ? b / n : 0, c}' watts.txt)
   if [ -n "$5" ]; then say "$1 nodes=$4 kernels: $(grep "^kernel" run.log)"; else say "$1 nodes=$4: $(sed -n 's/^RESULT.*mnps=\([0-9.]*\).*evals_node=\([0-9.]*\) fill=\([0-9.]*\).*/\1 M nodes\/s, \2 evaluations a node, \3 of the games in each net batch/p' run.log), $p"; fi
