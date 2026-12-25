@@ -212,7 +212,7 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
     if (base >= count) return;  // whole warps only
     // a thread between two games stands by the first of them, without one of its own
     const u32 id = base + thread % 32 / RG_GAP;
-    const bool alone = thread % RG_GAP || thread % 32 / RG_GAP >= A_WARP || id >= count;
+    const bool alone = thread % 32 % RG_GAP || thread % 32 / RG_GAP >= A_WARP || id >= count;
 #else
     u32 id = blockIdx.x * blockDim.x + threadIdx.x;
 #endif
