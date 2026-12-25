@@ -22,13 +22,19 @@ pub(crate) struct Mem {
     pub decay: i32,
     pub nodes: i32,
     pub off: i32, // 1 null move, 2 reverse futility, 4 reductions
+    pub helpers: i32, // lanes beside the main one
+    pub hshare: i32,  // they share the histories too
+    pub tag: i32,    // bits of the key compared
+    pub coarse: i32, // step of stored scores
+    pub l2: i32,     // entries of a second level, asked and written from depth l2k on
+    pub l2k: i32,
     pub soft_abs: i32,
     pub soft: i32, // stop after an iteration beyond this many thousandths of the nodes
     pub tm: i32,   // 1 stability, 2 score drop, 4 share of the best move: the clock's rules on `soft`
 }
 impl Default for Mem {
     fn default() -> Self {
-        Mem { memlab: 0, cont: -1, cont8: 0, hist8: 0, cap8: 0, counter: 1, threat: 1, corr: 14, corr8: 0, tt_bits: 18, tt8: 0, ways: 4, age: 10, qs: 0, decay: 1, nodes: 0, off: 0, soft_abs: 0, soft: 0, tm: 0 }
+        Mem { memlab: 0, cont: -1, cont8: 0, hist8: 0, cap8: 0, counter: 1, threat: 1, corr: 14, corr8: 0, tt_bits: 18, tt8: 0, ways: 4, age: 10, qs: 0, decay: 1, nodes: 0, off: 0, helpers: 0, hshare: 1, tag: 21, coarse: 0, l2: 0, l2k: 3, soft_abs: 0, soft: 0, tm: 0 }
     }
 }
 impl Mem {
@@ -45,7 +51,7 @@ impl Mem {
             match k {
                 "cont" => m.cont = v, "cont8" => m.cont8 = v, "hist8" => m.hist8 = v, "cap8" => m.cap8 = v, "counter" => m.counter = v,
                 "threat" => m.threat = v, "corr" => m.corr = v, "corr8" => m.corr8 = v, "tt" => m.tt_bits = v, "tt8" => m.tt8 = v,
-                "ways" => m.ways = v, "age" => m.age = v, "qs" => m.qs = v, "nodes" => m.nodes = v, "off" => m.off = v, "soft" => m.soft = v, "tm" => m.tm = v,
+                "ways" => m.ways = v, "age" => m.age = v, "qs" => m.qs = v, "nodes" => m.nodes = v, "off" => m.off = v, "tag" => m.tag = v, "coarse" => m.coarse = v, "l2" => m.l2 = v, "l2k" => m.l2k = v, "helpers" => m.helpers = v, "hshare" => m.hshare = v, "soft" => m.soft = v, "tm" => m.tm = v,
                 _ => panic!("{k}?"),
             }
         }
@@ -64,7 +70,13 @@ impl Mem {
 
 /// 8 bytes an entry: move 15, score 16, depth + 1 6, bound 2, age 3, pv 1, key 21. No evaluation: it is a function of the
 /// position, and the evaluation cache has most of them.
-pub(crate) struct SmallTT { e: Vec<AtomicU64>, sets: u64, ways: usize, age: i32, qs: i32 }
+/// Counts for the second level and for what old entries are worth: probes, hits by age 0-7, second level asked, found, written.
+pub(crate) static COUNT: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+pub(crate) static COUNTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[inline(always)]
+fn count(i: usize) { if COUNTING.load(Relaxed) { COUNT[i].fetch_add(1, Relaxed); } }
+
+pub(crate) struct SmallTT { e: Vec<AtomicU64>, sets: u64, ways: usize, age: i32, qs: i32, tag: u64, coarse: i32, l2: Option<Box<SmallTT>>, l2k: i32, now: AtomicU64, second: bool }
 const TAG: u64 = (1 << 21) - 1;
 #[inline(always)]
 fn depth_of(e: u64) -> i32 { (e >> 31 & 63) as i32 - 1 }
@@ -72,9 +84,21 @@ fn depth_of(e: u64) -> i32 { (e >> 31 & 63) as i32 - 1 }
 fn age_of(e: u64) -> i32 { (e >> 39 & 7) as i32 }
 impl SmallTT {
     fn new(m: &Mem) -> Self {
-        SmallTT { e: (0..m.tt8).map(|_| AtomicU64::new(0)).collect(), sets: (m.tt8 / m.ways) as u64, ways: m.ways as usize, age: m.age, qs: m.qs }
+        SmallTT { e: (0..m.tt8).map(|_| AtomicU64::new(0)).collect(), sets: (m.tt8 / m.ways) as u64, ways: m.ways as usize, age: m.age, qs: m.qs,
+            tag: (1 << m.tag) - 1, coarse: m.coarse, l2k: m.l2k, now: AtomicU64::new(0), second: m.l2 < 0,
+            l2: (m.l2 > 0).then(|| Box::new(SmallTT::new(&Mem { tt8: m.l2, ways: 8, age: 10, qs: 0, l2: -1, tag: 21, coarse: 0, ..*m }))) }
     }
-    pub fn clear(&self) { for e in &self.e { e.store(0, Relaxed); } }
+    pub fn clear(&self) { for e in &self.e { e.store(0, Relaxed); } if let Some(l) = &self.l2 { l.clear(); } }
+    /// For a node of this depth: the second level is asked when the first has nothing.
+    pub fn probe_deep(&self, key: u64, depth: i32) -> Option<tt::TTEntry> {
+        let r = self.probe(key);
+        if r.is_some() || depth < self.l2k { return r; }
+        let l = self.l2.as_ref()?;
+        count(9);
+        let r = l.probe(key);
+        if r.is_some() { count(10); }
+        r
+    }
     pub fn filled(&self) -> usize { self.e.iter().filter(|e| e.load(Relaxed) != 0).count() }
     #[inline(always)]
     fn set(&self, key: u64) -> &[AtomicU64] {
@@ -83,9 +107,11 @@ impl SmallTT {
     }
     #[inline(always)]
     pub fn probe(&self, key: u64) -> Option<tt::TTEntry> {
+        if !self.second { count(0); }
         for e in self.set(key) {
             let e = e.load(Relaxed);
-            if e >> 43 == key & TAG && depth_of(e) >= 0 {
+            if e >> 43 & self.tag == key & self.tag && depth_of(e) >= 0 {
+                if !self.second { count(1 + ((self.now.load(Relaxed) as i32 - age_of(e)) & 7) as usize); }
                 let mv = (e & 0x7fff) as u16;
                 return Some(tt::TTEntry {
                     depth: depth_of(e) as i16, score: (e >> 15) as u16 as i16 as i32, static_eval: i16::MIN,
@@ -100,13 +126,17 @@ impl SmallTT {
     pub fn store(&self, key: u64, depth: i32, score: i32, bound: tt::Bound, best: Option<Move>, pv: bool, age: u8) {
         if self.qs == 2 && depth <= 0 { return; }
         let now = (age & 7) as i32;
+        self.now.store(now as u64, Relaxed);
+        if let Some(l) = &self.l2 { if depth >= self.l2k { count(11); l.store(key, depth, score, bound, best, pv, age); } }
         let set = self.set(key);
+        let mut room = set.len(); // 3: entries of depth 0 have only the first quarter of a set
+        if self.qs == 3 && depth <= 0 { room /= 4; }
         let (mut victim, mut old, mut value, mut same) = (0, 0u64, i32::MAX, false);
-        for (i, s) in set.iter().enumerate() {
+        for (i, s) in set.iter().enumerate().take(room) {
             let e = s.load(Relaxed);
             let d = depth_of(e);
             if d < 0 { if value > i32::MIN { victim = i; old = 0; value = i32::MIN; } continue; }
-            if e >> 43 == key & TAG { victim = i; old = e; same = true; break; }
+            if e >> 43 & self.tag == key & self.tag { victim = i; old = e; same = true; break; }
             let v = d - self.age * ((now - age_of(e)) & 7);
             if v < value { victim = i; old = e; value = v; }
         }
@@ -117,6 +147,8 @@ impl SmallTT {
         if same && mv == 0 { mv = old & 0x7fff; }
         let pv = pv || (same && old >> 42 & 1 != 0);
         let b = match bound { tt::Bound::Exact => 0u64, tt::Bound::Lower => 1, tt::Bound::Upper => 2 };
+        // coarser scores, rounded so that a bound stays true
+        let score = if self.coarse > 1 && score.abs() < 28_000 { let c = self.coarse; match b { 1 => score.div_euclid(c) * c, 2 => -((-score).div_euclid(c) * c), _ => (score + c / 2).div_euclid(c) * c } } else { score };
         let sc = score.clamp(-32767, 32767) as i16 as u16 as u64;
         set[victim].store(mv | sc << 15 | ((cd + 1) as u64) << 31 | b << 37 | (now as u64) << 39 | (pv as u64) << 42 | (key & TAG) << 43, Relaxed);
     }
@@ -286,6 +318,7 @@ pub(crate) fn run() {
     let first: usize = get("--first", "0").parse().unwrap();
     LOW.store(get("--low", "0").parse().unwrap(), Relaxed);
     HIGH.store(get("--high", "80").parse().unwrap(), Relaxed);
+    COUNTING.store(get("--count", "0") == "1", Relaxed);
     let scores = get("--scores", "");  // a file for every game's scores: "pair white result score score ..." (the mover's view)
     let score_file = Mutex::new((!scores.is_empty()).then(|| std::fs::File::create(&scores).unwrap()));
     let net = std::sync::Arc::new(nnue::Network::embedded());
@@ -309,6 +342,7 @@ pub(crate) fn run() {
             spawn(&|| {
                 let mut p = [Player::new(cfg[0], &net), Player::new(cfg[1], &net)];
                 for k in 0..2 { p[k].set = sets[k].clone(); }
+                if get("--onetable", "0") == "1" { let t = p[0].e.tt.clone(); p[1].e.tt = t; }
                 let mut judge = Player::new(Mem { memlab: 1, tt_bits: 10, ..Mem::default() }, &net);
                 let mut cache = evalcache::EvalCache::new();
                 if get("--sim", "0") == "1" { cache.sim = Some(Box::new(Sim::new())); }
@@ -341,6 +375,7 @@ pub(crate) fn run() {
             let m = v.iter().sum::<f64>() / n;
             let sd = (v.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / (n - 1.0) / n).sqrt() * 1.96;
             let mean = |k: usize| side[k].load(Relaxed) as f64 / moves[k].load(Relaxed).max(1) as f64;
+            if cfg[0].helpers + cfg[1].helpers > 0 { println!("helpers' nodes: {:.0} for every main search of the helped side", coro::TOTAL.load(Relaxed) as f64 / moves[(cfg[0].helpers == 0) as usize].load(Relaxed) as f64); }
             println!("nodes a move: A {:.0}, B {:.0}; plies a game {:.1}", mean(0), mean(1), (moves[0].load(Relaxed) + moves[1].load(Relaxed)) as f64 / 2.0 / n);
             println!("A {} ({} KB) v B {} ({} KB), {nodes} nodes, {} pairs: Elo {:+.1} ({:+.1} to {:+.1}); {:.0} s, {:.2} M nodes/s", get("--a", "ref"), cfg[0].bytes() / 1024,
                 get("--b", "ref"), cfg[1].bytes() / 1024, v.len(), elo(m), elo(m - sd), elo(m + sd), t0.elapsed().as_secs_f64(), total.load(Relaxed) as f64 / t0.elapsed().as_secs_f64() / 1e6);
@@ -405,6 +440,7 @@ pub(crate) fn run() {
             let text: Vec<String> = rows.iter().map(|r| format!("{} {} {} {} {} {}", r.0, r.1, r.2, r.3, r.4, r.5)).collect();
             std::fs::write(get("--out", "/dev/null"), text.join("\n") + "\n").unwrap();
             let d = rows.iter().map(|r| r.4 as f64).sum::<f64>() / rows.len() as f64;
+            if COUNTING.load(Relaxed) { let c: Vec<f64> = COUNT.iter().map(|x| x.load(Relaxed) as f64 / total.load(Relaxed) as f64).collect(); println!("a node: probes {:.3}, hits by age {:.4?}, second level asked {:.4} found {:.4} written {:.4}", c[0], &c[1..9], c[9], c[10], c[11]); }
             println!("{} ({} KB): {} searches, mean depth {:.3}, {:.2} M nodes/s", get("--a", "ref"), cfg.bytes() / 1024, rows.len(), d, total.load(Relaxed) as f64 / t0.elapsed().as_secs_f64() / 1e6);
         }
         // memlab spsa --a CFG --params FILE ("name start low high c_end") --pairs-total N --n PAIRS --out LOG: one pair an iteration,

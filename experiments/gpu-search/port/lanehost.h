@@ -71,7 +71,7 @@ struct Player {
     int keep = 0;
     u32 nodes = 0;
     std::string text;
-    Player() { g.eval_bits = 11; g.tt_bits = 9; g.cont_bits = 0; g.corr_bits = 10; g.counter = g.capture = g.threat = g.singular = g.probcut = 1; }
+    Player() { g.far_depth = 3; g.eval_bits = 11; g.tt_bits = 9; g.cont_bits = 0; g.corr_bits = 10; g.counter = g.capture = g.threat = g.singular = g.probcut = 1; }
     bool set(const std::string& spec) {
         text += (text.empty() ? "" : " ") + spec;
         size_t at = 0;
@@ -86,7 +86,7 @@ struct Player {
             if (k == "tt") g.tt_bits = v; else if (k == "tt8") g.tt8 = v; else if (k == "eval") g.eval_bits = v; else if (k == "cont") g.cont_bits = v; else if (k == "corr") g.corr_bits = v;
             else if (k == "counter") g.counter = v; else if (k == "capture") g.capture = v; else if (k == "threat") g.threat = v;
             else if (k == "singular") g.singular = v; else if (k == "probcut") g.probcut = v; else if (k == "keep") keep = v;
-            else if (k == "nodes") nodes = v; else if (k == "soft") g.soft_limit = v; else if (k == "rule") g.soft_rule = v;
+            else if (k == "nodes") nodes = v; else if (k == "soft") g.soft_limit = v; else if (k == "rule") g.soft_rule = v; else if (k == "far") g.far_sets = v; else if (k == "fardepth") g.far_depth = v;
             else if (k == "lazy") g.lazy = v; else if (k == "qcap") g.qcap = v; else if (k == "see") g.see = v; else return false;
         }
         return true;

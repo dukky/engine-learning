@@ -148,7 +148,8 @@ struct Device {
     id<MTLCommandBuffer> running[AHEAD];
     int rounds_of[AHEAD] = {};
     u32 seen = 0, split_seen = 0, queued = 0, waited = 0;
-    bool gaps = true;
+    bool gaps = true, profile = false;
+    double profile_s[3] = {0, 0, 0};  // starts, steps, net
     double t_launch = 0, t_wait = 0, t_fetch = 0, card_idle = 0, card_busy = 0, longest = 0, last_end = 0;
     unsigned long long served = 0, launched = 0;
 
@@ -247,12 +248,25 @@ struct Device {
             }
             [e useResource:slots usage:MTLResourceUsageRead]; [e useResource:filter usage:MTLResourceUsageRead]; [e useResource:params usage:MTLResourceUsageRead];
             const NSUInteger team = (NSUInteger)(sizeof_team + 15) / 16 * 16;
+            // With --profile 1 every kernel has a command buffer of its own, whose times the GPU gives.
+            double* const sums = profile_s;
+            auto cut = [&](int k) {
+                if (!profile) return;
+                [e endEncoding];
+                [c addCompletedHandler:^(id<MTLCommandBuffer> b) { sums[k] += b.GPUEndTime - b.GPUStartTime; }];
+                [c commit];
+                c = [gpu.queue commandBuffer];
+                e = [c computeCommandEncoder];
+                [e useResource:slots usage:MTLResourceUsageRead]; [e useResource:filter usage:MTLResourceUsageRead]; [e useResource:params usage:MTLResourceUsageRead];
+            };
+            cut(0);
             for (int r = 0; r < rounds; r++) {
                 [e setComputePipelineState:step_p];
                 [e setBuffer:lanes offset:0 atIndex:0]; [e setBuffer:tables offset:0 atIndex:1]; [e setBuffer:cfg offset:0 atIndex:2]; [e setBytes:&a length:sizeof a atIndex:3];
                 [e setBuffer:ctr offset:0 atIndex:4]; [e setBuffer:list offset:0 atIndex:5]; [e setBuffer:done offset:0 atIndex:6]; [e setBuffer:hot offset:0 atIndex:7];
                 [e setThreadgroupMemoryLength:team atIndex:0];
                 [e dispatchThreadgroups:MTLSizeMake((count + 31) / 32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+                cut(1);
                 [e setComputePipelineState:prepare_p];
                 [e setBuffer:ctr offset:0 atIndex:0];
                 [e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
@@ -262,6 +276,7 @@ struct Device {
                 [e setBuffer:net.out_w offset:0 atIndex:10]; [e setBuffer:net.w1 offset:0 atIndex:11]; [e setBuffer:net.tail offset:0 atIndex:12]; [e setBuffer:net.info offset:0 atIndex:13];
                 [e setThreadgroupMemoryLength:768 * 4 atIndex:0];
                 [e dispatchThreadgroupsWithIndirectBuffer:ctr indirectBufferOffset:C_ARGS * 4 threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+                cut(2);
             }
             [e setComputePipelineState:snap_p];
             [e setBuffer:ctr offset:0 atIndex:0]; [e setBuffer:snap offset:0 atIndex:1]; [e setBytes:&a length:sizeof a atIndex:2];
@@ -355,7 +370,7 @@ static int compare(Device& dev, const std::vector<Ref>& refs) {
 
 int main(int argc, char** argv) {
     @autoreleasepool {
-        int lanes = 1024, depth = 40, budget = 2, rounds = 4, games = 0, threads = 1;
+        int lanes = 1024, depth = 40, budget = 2, rounds = 4, games = 0, threads = 1, profile = 0;
         u32 nodes = 1000;
         double seconds = 0, target = 30;
         std::string net_path, ref_path, starts_path, games_path, resume_path;
@@ -369,7 +384,7 @@ int main(int argc, char** argv) {
             if (a == "--net") net_path = v; else if (a == "--ref") ref_path = v; else if (a == "--starts") starts_path = v; else if (a == "--dump") games_path = v;
             else if (a == "--resume") resume_path = v; else if (a == "--games") games = std::stoi(v); else if (a == "--lanes") lanes = std::stoi(v);
             else if (a == "--nodes") nodes = std::stoul(v); else if (a == "--budget") budget = std::stoi(v); else if (a == "--rounds") rounds = std::stoi(v);
-            else if (a == "--ms") target = std::stod(v);  // milliseconds a command buffer; 0: always --rounds
+            else if (a == "--profile") profile = std::stoi(v); else if (a == "--ms") target = std::stod(v);  // milliseconds a command buffer; 0: always --rounds
             else if (a == "--threads") threads = std::stoi(v); else if (a == "--seconds") seconds = std::stod(v); else if (a == "--depth") depth = std::stoi(v);
             else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
         }
@@ -395,11 +410,13 @@ int main(int argc, char** argv) {
         ng::HostNet host(net_path.substr(0, colon), colon == std::string::npos ? "a+skip" : net_path.substr(colon + 1));  // the engine's layout today
         GpuNet net(gpu, host);
         Device dev(gpu, net, g, lanes);
-        dev.budget = budget; dev.rounds = rounds; dev.keep = player.keep; dev.target = target / 1e3;
+        dev.budget = budget; dev.rounds = rounds; dev.keep = player.keep; dev.target = profile ? 0 : target / 1e3; dev.profile = profile;
         if (!refs.empty()) return compare(dev, refs);
         const int rc = play_games(dev, starts_path, games_path, games, seconds, g.node_limit, resume_path, threads);
         printf("GPU busy %.1f%% of the time between its buffers, longest buffer %.0f ms, rounds a buffer at the end %d, %.2f GB\n",
                100 * dev.card_busy / (dev.card_busy + dev.card_idle), 1e3 * dev.longest, dev.rounds, gpu.taken / 1e9);
+        if (profile) printf("GPU seconds: starts %.2f, steps %.2f, net %.2f; %.2f M evaluations/s in the net, %.2f ms a step launch\n", dev.profile_s[0], dev.profile_s[1], dev.profile_s[2],
+                            dev.served / dev.profile_s[2] / 1e6, 1e3 * dev.profile_s[1] / dev.launched);
         return rc;
     }
 }
