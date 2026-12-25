@@ -113,7 +113,7 @@ __host__ __device__ inline u32 words_of_lane(const G& g) {
 }
 // who: which player searches, and above bit 0 its net (matches only)
 struct Job { BPos root; u64 keys[RG_GAME]; int nkeys, lane, count, who = 0; u32 spent = 0, soft = 0; };  // spent: nodes of the limit used up before the start; with `soft`, a clock's limits (Lane::plain 2)  // count: searches of this player in the game, with this one
-struct Done { Result r; int lane; u32 overflow; int max_fp, max_arena; };
+struct Done { Result r; int lane; u32 overflow; int max_fp, max_arena; u32 spent; };  // spent: as in the job; r.nodes counts them too
 
 #ifndef RG_HOT
 #undef RG_GAP
@@ -311,7 +311,7 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
     if (end == 1) {
         L->state = 0;
         Done d;
-        d.r = L->res; d.lane = (int)id; d.overflow = L->overflow; d.max_fp = L->max_fp; d.max_arena = L->max_arena;
+        d.r = L->res; d.lane = (int)id; d.overflow = L->overflow; d.max_fp = L->max_fp; d.max_arena = L->max_arena; d.spent = L->spent;
         done[atomicAdd(&ctr[C_DONE], 1u) % (2 * count)] = d;
     } else if (end == 2) list[atomicAdd(&ctr[C_REQ], 1u)] = id;
 }
@@ -763,7 +763,7 @@ struct Device {
         u32 c[C_COUNT];
         gpu_down(c, ctr, sizeof c);
         for (u32 i = seen; i != c[C_DONE]; i++) {  // finished, but not returned by run() yet
-            sum += done[i % (2 * (u32)count)].r.nodes;
+            sum += done[i % (2 * (u32)count)].r.nodes - done[i % (2 * (u32)count)].spent;
         }
         return sum;
     }

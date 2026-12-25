@@ -25,7 +25,7 @@ match() {  # NAME SETS FIRST_OPENING
 printf '%s\n%s\n' "$START" "$TODAY" > $OUT/loss.sets
 case $1 in
 check)
-  ref() { local l=$(run 200 bin/tune --net $NET --ref $REFS/$1.ref --lanes $2 --budget 2 --a "$T" 2>&1 | grep -v "^bytes\|^card" | tail -1); say "exact $1: $l"; set -- $l; [[ "$l" == IDENTICAL*" 0 overflows" ]] && [ "$2" = "$4" ] || { say "NOT EXACT"; exit 1; }; }
+  ref() { local l=$(run 200 bin/tune --net $NET --ref $REFS/$1.ref --lanes $2 --budget 2 --a "${T/ nodes=25000/}" 2>&1 | grep -v "^bytes\|^card" | tail -1); say "exact $1: $l"; set -- $l; [[ "$l" == IDENTICAL*" 0 overflows" ]] && [ "$2" = "$4" ] || { say "NOT EXACT"; exit 1; }; }
   ref k5k 2000; ref k25k 300; ref kclock 300
   # 256 whole games in each mode for the engine to repeat (port/tunereplay.cpp), shortened: 3,000 nodes, or a bank of 120,000 and 1,200 a move
   for w in "" ",clock=120000:1200"; do n=games${w:+-clock}; rm -f $OUT/$n.log
@@ -36,7 +36,7 @@ loss) match loss $OUT/loss.sets 0 ;;
 tune)
   for try in 1 2 3 4 5; do card log=$OUT/tune-$MODE.log,iterations=$((GAMES / 2 / PAIRS)),pairs=$PAIRS,skip=10000,seed=$SEED,rate=$RATE,$STARTWORDS && break; say "ended badly, going on from the log"; sleep 10; done
   # every value as the tune left it, rounded; nothing is looked at or left out
-  grep -- "->" "$O" | tail -17 | awk '{v = $4; printf "%s%d", NR > 1 ? " " : "", v < 0 ? int(v - 0.5) : int(v + 0.5)} END {print ""}' > $OUT/end-$MODE.set
+  grep -- "->" "$O" | tail -17 | awk '{v = $4; printf("%s%d", (NR > 1 ? " " : ""), (v < 0 ? int(v - 0.5) : int(v + 0.5)))} END {print ""}' > $OUT/end-$MODE.set
   say "values at the end: $(cat $OUT/end-$MODE.set)"
   grep "^# nodes" $OUT/tune-$MODE.log | awk '{p += $4; m += $5; n++} END {if (n) printf "average nodes a move: plus %.0f, minus %.0f over %d steps\n", p / n, m / n, n}' | tee -a "$O" ;;
 back) printf '%s\n%s\n' "$(cat $OUT/end-$MODE.set)" "$START" > $OUT/back-$MODE.sets; match back $OUT/back-$MODE.sets 5000 ;;
