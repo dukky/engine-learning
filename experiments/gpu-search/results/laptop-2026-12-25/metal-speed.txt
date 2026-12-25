@@ -1,0 +1,27 @@
+metal/speed.sh, two rounds
+10:53 load 138.90 nodes=1000 games=16384 mnps=5.074 evals_node=0.33 overflows=0 longest 51 ms, 6.15 GB [keep=7 eval=14]
+10:55 load 173.80 nodes=5000 games=8192 mnps=4.785 evals_node=0.37 overflows=0 longest 34 ms, 3.11 GB [keep=7 eval=14]
+10:58 load 159.28 nodes=25000 games=4096 mnps=4.163 evals_node=0.44 overflows=0 longest 36 ms, 1.60 GB [keep=7 eval=14]
+11:01 load 233.77 nodes=25000 games=4096 mnps=3.945 evals_node=0.47 overflows=0 longest 37 ms, 3.94 GB [tt=0 tt8=8192 cont=14 corr=12 keep=7 eval=14]
+11:06 load 247.16 nodes=50000 games=4096 mnps=3.934 evals_node=0.48 overflows=0 longest 37 ms, 1.60 GB [keep=7 eval=14]
+11:10 load 337.99 nodes=50000 games=4096 mnps=3.771 evals_node=0.51 overflows=8 longest 35 ms, 3.94 GB [tt=0 tt8=8192 cont=14 corr=12 keep=7 eval=14]
+11:11 load 317.19 nodes=1000 games=16384 mnps=5.480 evals_node=0.33 overflows=0 longest 44 ms, 6.15 GB [keep=7 eval=14]
+11:13 load 274.74 nodes=5000 games=8192 mnps=4.819 evals_node=0.37 overflows=0 longest 35 ms, 3.11 GB [keep=7 eval=14]
+11:16 load 185.70 nodes=25000 games=4096 mnps=4.161 evals_node=0.44 overflows=0 longest 37 ms, 1.60 GB [keep=7 eval=14]
+11:19 load 231.48 nodes=25000 games=4096 mnps=3.922 evals_node=0.47 overflows=0 longest 34 ms, 3.94 GB [tt=0 tt8=8192 cont=14 corr=12 keep=7 eval=14]
+11:24 load 200.14 nodes=50000 games=4096 mnps=3.953 evals_node=0.48 overflows=0 longest 36 ms, 1.60 GB [keep=7 eval=14]
+11:29 load 26.43 nodes=50000 games=4096 mnps=3.745 evals_node=0.51 overflows=8 longest 35 ms, 3.94 GB [tt=0 tt8=8192 cont=14 corr=12 keep=7 eval=14]
+
+sustained, 8192 games, 1000 nodes, 60 s runs back to back
+11:31:46 5.109 load 18.03
+11:32:57 5.414 load 49.87
+11:34:08 5.372 load 26.51
+11:35:19 5.358 load 97.83
+11:36:30 5.359 load 168.17
+11:37:41 5.364 load 193.75
+11:38:52 5.404 load 219.02
+11:40:03 5.309 load 234.27
+11:41:14 5.380 load 209.60
+11:42:25 5.329 load 236.13
+11:43:36 5.330 load 190.94
+11:44:47 5.375 load 81.40

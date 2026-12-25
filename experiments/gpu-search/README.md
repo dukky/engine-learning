@@ -3,7 +3,7 @@
 **Where it stands (23 December, evening):** Rustduck's whole search with its shipped net runs on a GTX 1080 Ti
 with the same moves, scores, depths and node counts as Rustduck itself, at about 259,000 self-play games an hour
 of 1,000 nodes a move (0.87 of the desktop CPU's 12 threads, whose speed was not measured here). See "Rustduck's whole search on the
-card" at the end. The verdicts further up are about the earlier, simpler search and are kept as history.
+card" at the end. The same search also runs on Apple's GPU since 25 December ("The whole search on Apple's GPU", last section). The verdicts further up are about the earlier, simpler search and are kept as history.
 
 Experiment: can an alpha-beta search running on the Apple GPU, with thousands of
 independent games at once, make low-node self-play games faster than 2 CPU cores
@@ -1082,3 +1082,118 @@ the match program for several nets built with `-DRG_FIX_TT8`, and its check agai
 | waiting positions sorted by king block; 4 to 6 bit weights | sorting tried, -1%; rows all in the cache would give 1.19 times for the net alone | ruled out as below 1.5 times |
 | the idle player's tables in the host's memory | 700 KB a player, moved in and out once a move: about 0.7 GB/s at 12 M nodes/s and 25,000 nodes, halves the memory a game (calculated) | possible, only if more games turn out to help |
 | search steps sorted by kind over lanes; a net for quiescence | not counted | open |
+
+## The whole search on Apple's GPU (25 December)
+
+MacBook Air M3 (10-core GPU, 24 GB, no fan). Files: `metal/`; build with `metal/build.sh`, options at the top of `metal/rdsearch.mm`.
+
+### One source
+
+`port/rd_board.h` and `port/rd_lane.h` are now read by the CPU, CUDA and Metal compilers alike. Metal's language 4.1 (macOS 27) allows pointers
+that do not name their address space, so little had to change: no derived structs, 64-bit constants written `ul`, constants marked `constant`.
+After the first commit the CUDA reading of both files was compared token by token with the one before: only the grouping of one struct's
+members differs. Later commits add small functions under new names (`knight_from(sq)` for `knight_att(BIT(sq))`, `bit_on`), and the CPU stand-in still agrees.
+**nvcc has not compiled any of it yet.**
+The host compiles the kernels at run time for one player and one net, so all sizes are constants (5 to 10 s).
+
+The engine's last rounding is in double precision, which this GPU lacks: `metal/round.h` does it in whole numbers, equal to doubles on 60 million
+values, most of them next to a step (`metal/roundtest.cpp`).
+
+### Exactness
+
+Engine ca0e1d1e with its shipped net: move, score, depth and nodes equal on 2,304 of 2,304 searches (1,024 at 1,000 nodes, 512 at 2,000
+from long playouts, 512 at 5,000, 192 at 25,000, 64 at 50,000), and on all 33,723 searches of 256 whole games with full tables replayed by the engine
+(`port/gamecheck.cpp`). Whole games equal to the CPU stand-in's byte for byte: 96 with the small tables and 64 with the 700 KB player, at 1,000 nodes, and 24 at 5,000.
+
+### Speed
+
+Whole games: every lane goes on from a random ply of a finished game with empty tables; the first 25 to 120 s are left out and searches under way are
+counted (`metal/speed.sh`). Two rounds. **The Mac was not quiet**: other work kept three to four CPU threads busy, which also takes memory bandwidth from the
+GPU. M nodes/s:
+
+| nodes a move | games | small player (2,048 entries) | 700 KB player | GTX 1080 Ti, small player, whole games (above) |
+|---|---|---|---|---|
+| 1,000 | 16,384 | 5.07 / 5.48 | - | 14.58 |
+| 5,000 | 8,192 | 4.79 / 4.82 | - | 12.43 |
+| 25,000 | 4,096 | 4.16 / 4.16 | 3.95 / 3.92 | - |
+| 50,000 | 4,096 | 3.93 / 3.95 | 3.77 / 3.75 | - |
+
+Both with 16,384 entries of evaluation cache. Eight searches of each 50,000-node run with the 700 KB player went deeper than the 64 plies the program holds and stopped there. The first
+exact version did 4.14 to 4.25 where the program of the middle of the day did 4.91 to 4.96 (three runs in turn); the larger evaluation cache and more games came on top.
+Speed against games, 1,000 nodes, M nodes/s: 512 2.1, 1,024 3.2, 2,048 4.4, 4,096 4.6, 8,192 5.1 to 5.4, 16,384 5.1 to 5.5, 32,768 5.4 (with the small cache).
+
+Sustained, 8,192 games at 1,000 nodes, twelve runs of 60 s back to back over 14 minutes: 5.11, then 5.31 to 5.41 throughout. The missing fan did not show.
+
+The engine's own generator (`datagen`, engine ca0e1d1e, 16 MB of hash) on **one** CPU thread, with three other threads busy: 2.1 M nodes/s at 1,000 nodes, 2.0 at
+5,000, 1.9 at 25,000. So the GPU is worth about two and a half such threads. Four and eight threads wait for a quiet Mac.
+
+### What limits it
+
+The two kernels take about 40% (steps) and 60% (net) of the time, and wait for different things.
+
+**The net waits for memory.** The kernel alone on one real batch (`--nettest`, 4,003 requests of 8,192 games): 
+
+| | M evaluations/s |
+|---|---|
+| as in the search | 5.45 |
+| nothing written | 6.01 |
+| rows folded onto 0.1 MB | 9.11 |
+| accumulators folded onto 64 games, nothing written | 6.61 |
+| both folded, nothing written | 10.19 |
+
+
+It asks for about 17 KB an evaluation (counted, not measured), 5.4 M times a second, so some 92 GB/s; the same GPU fetches 82 to 95 GB/s of random pieces of 1.5
+or 3 KB from areas of 75 MB and more (one run, Mac busy) (`metal/memtest.mm`; 600 GB/s from its 2 MB cache). It cannot get faster here without needing less.
+
+**The steps wait for their own long chains.** One group of 32 games takes 0.18 ms for a launch even with the GPU to itself. A core has about 7 such
+groups at work at once, so more games than that only queue. What makes it faster is a shorter chain, fewer separate lines of 128 bytes (each more a game costs 1.9%, measured
+by adding some), or more groups at once: they are bounded by shared memory (10.7 KB a group instead of 6.6: 25% slower) and, below that, probably by
+registers. By a clock made of a group that only counts (`RD_DEFS=RG_TICKS`): move generation 24%, playing a move with its exchange and check tests 16%, table and corrections 11%, picking
+9%, entering a node 8%, the root's order 5%, exchange values 5%.
+
+### What carried over from the card, and what did not
+
+| from CUDA | here |
+|---|---|
+| only the weights of non-zero inputs, rows two values at a time | yes; first layer of 16 neurons and 8-bit weights: +1% |
+| all steps in one fixed order, open frame transposed over the group | yes, as they are |
+| evaluation cache | yes, and larger: 16,384 entries for 2,048 is +6% at 1,000 nodes and +16% at 5,000. Memory is not short here |
+| repetition walk with two loads at a time | yes |
+| results written to shared memory | free: it is all one memory |
+| up to 32,000 games | 8,192 are enough, 16,384 gain a few per cent, 32,768 (8.5 GB) 2% more |
+
+New here:
+
+| change | effect (time of the kernel it is in, same 400 launches) |
+|---|---|
+| a node keeps no accumulator of its own; the parent's is made and kept when a second child asks | net -14%, in two steps |
+| accumulators as sums without bias in 11, 11 and 10 bits, neurons sorted so that the narrow ones get 10 | net -11% |
+| accumulators of far positions kept by king block | net -4% |
+| no arrays in the net kernel that the compiler puts in memory | net -5% |
+| frame and corrections in one line; keys only in positions; requests and values in lists shared by 32 games | steps -7% |
+| exchange tests by the nearest piece on each half-line, with additions only | steps -3 to -4% |
+| less shared memory a group | steps -3% |
+
+A shift, a bit count or a reversal costs this GPU as much as four additions, a 64-bit shift by a variable sixteen (`metal/optest.mm`).
+
+Tried and dropped: the net for one half of the games beside the steps of the other (-2%, although the two wait for different things); steps and
+net in one kernel without lists (3.9 against 5.1 M); several rows requested at once (-7 to -35%); requests sorted by king block (+5% on the net alone, less
+than the sort would cost); the thread arrays of moves in the game's memory (0); a table instead of multiplications for keys (+1%, kept).
+
+### What an M5 Max or M5 Ultra could do: an estimate, nothing measured
+
+From the shares above, on this Mac a net of zero cost would give about 12 M nodes/s at 1,000 nodes (the steps alone), and a net whose rows and accumulators
+came from the cache about 7 M (calculated).
+
+Assumed: the net's 56% of the time shrinks with memory bandwidth (100 GB/s here, 614 in the M5 Max, about 1,200 in the Ultra), by 5 to 6.1 times; the steps'
+44% with the cores (10, 40, 80) and what a core gained since the M3, by 4 to 5.5 times; the Ultra is 1.6 to 2 times the Max; games grow with the cores (12 to 25 GB, no
+problem there).
+
+| M nodes/s | this Mac | M5 Max, 40 cores (estimate) | M5 Ultra, 80 cores (estimate) |
+|---|---|---|---|
+| 1,000 nodes | 5.3 | 24 to 31 | 38 to 62 |
+| 5,000 | 4.8 | 22 to 28 | 35 to 56 |
+| 25,000 | 4.2 | 19 to 24 | 30 to 49 |
+
+Both limits grow about alike in these chips, so neither becomes the only one. Their CPUs grow too: one thread here does 40% of the whole GPU's work, so before buying a Mac for its
+GPU the CPU cores of the same machine should be timed; they may well do more.
