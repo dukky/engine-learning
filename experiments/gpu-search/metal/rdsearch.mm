@@ -180,6 +180,7 @@ struct Device {
     int rounds_of[AHEAD] = {};
     u32 seen = 0, split_seen = 0, queued = 0, waited = 0;
     bool gaps = true, profile = false;
+    FILE* trace = nullptr;  // --trace FILE
     std::vector<double> profile_s[3];  // starts, steps, net: seconds of each launch
     size_t laps[3] = {0, 0, 0};
     double t_launch = 0, t_wait = 0, t_fetch = 0, card_idle = 0, card_busy = 0, longest = 0, last_end = 0;
@@ -339,6 +340,19 @@ struct Device {
             [e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
             [e endEncoding];
             [c commit];
+            if (trace) {  // the requests this launch has served, for port/netcount.cpp: rounds must be 1
+                [c waitUntilCompleted];
+                static u32 launch = 0;
+                const u32 n = ((const u32*)ctr.contents)[C_SERVE], *l = (const u32*)list.contents;
+                for (u32 i = 0; i < n; i++) {
+                    const int ply = (int)(l[i] >> 24);
+                    const Lane& L = ((const Lane*)lanes.contents)[l[i] & 0xffffff];
+                    const BPos &p = L.P[ply], &b = L.P[std::max(ply - 1, 0)];
+                    const u64 r[12] = {(u64)l[i] << 32 | launch, p.q0, p.q1, p.q2, p.blk, p.key, b.q0, b.q1, b.q2, b.blk, b.key, (u64)L.D};
+                    fwrite(r, sizeof r, 1, trace);
+                }
+                launch++;
+            }
             running[queued % AHEAD] = c;
             rounds_of[queued % AHEAD] = rounds;
             queued++;
@@ -446,7 +460,8 @@ struct Device {
 
 #include "../cuda/rdgames.h"
 
-static int compare(Device& dev, const std::vector<Ref>& refs) {
+// write: the results found here go into this file instead, for other tables than the engine's to be compared elsewhere (--write-ref)
+static int compare(Device& dev, std::vector<Ref> refs, const std::string& write, const TuneRefHead& head) {
     std::vector<Job> jobs;
     std::vector<int> owner(dev.count, -1);
     size_t next = 0, finished = 0;
@@ -466,6 +481,7 @@ static int compare(Device& dev, const std::vector<Ref>& refs) {
         dev.run(jobs, done);
         jobs.clear();
         for (const Done& d : done) {
+            if (!write.empty()) refs[owner[d.lane]].want = d.r;
             const Result& w = refs[owner[d.lane]].want;
             const bool ok = d.r.move == w.move && d.r.score == w.score && d.r.nodes == w.nodes && d.r.depth == w.depth;
             same += ok;
@@ -479,6 +495,13 @@ static int compare(Device& dev, const std::vector<Ref>& refs) {
         }
         if (seconds_since(begin) > 120) { printf("STOPPED after 120 s with %zu of %zu searches done\n", finished, refs.size()); return 1; }
     }
+    if (!write.empty()) {
+        FILE* f = fopen(write.c_str(), "wb");
+        fwrite(&head, sizeof head, 1, f); fwrite(TP_DEFAULT, sizeof TP_DEFAULT, 1, f); fwrite(refs.data(), sizeof(Ref), refs.size(), f);
+        fclose(f);
+        printf("written: %zu searches, %llu nodes, %d overflows\n", refs.size(), total, over);
+        return 0;
+    }
     printf("IDENTICAL %d of %zu searches (move, score, depth, nodes); %llu nodes in %.2fs, %d overflows, longest command buffer %.0f ms\n", same, refs.size(), total,
            seconds_since(begin), over, 1e3 * dev.longest);
     return same != (int)refs.size();
@@ -489,7 +512,7 @@ int main(int argc, char** argv) {
         int lanes = 1024, depth = 40, budget = 2, rounds = 4, games = 0, threads = 1, profile = 0;
         u32 nodes = 1000;
         double seconds = 0, target = 30, warm = 0;
-        std::string net_path, ref_path, starts_path, games_path, resume_path;
+        std::string net_path, ref_path, starts_path, games_path, resume_path, trace, write_ref;
         std::vector<std::string> nettest;  // --nettest "DEFINES" for each variant: metal/net.h
         Player player;
         Cfg& g = player.g;
@@ -501,14 +524,14 @@ int main(int argc, char** argv) {
             if (a == "--net") net_path = v; else if (a == "--ref") ref_path = v; else if (a == "--starts") starts_path = v; else if (a == "--dump") games_path = v;
             else if (a == "--resume") resume_path = v; else if (a == "--games") games = std::stoi(v); else if (a == "--lanes") lanes = std::stoi(v);
             else if (a == "--nodes") nodes = std::stoul(v); else if (a == "--budget") budget = std::stoi(v); else if (a == "--rounds") rounds = std::stoi(v);
-            else if (a == "--warm") warm = std::stod(v); else if (a == "--nettest") nettest.push_back(v); else if (a == "--profile") profile = std::stoi(v); else if (a == "--ms") target = std::stod(v);  // milliseconds a command buffer; 0: always --rounds
+            else if (a == "--trace") trace = v; else if (a == "--write-ref") write_ref = v; else if (a == "--warm") warm = std::stod(v); else if (a == "--nettest") nettest.push_back(v); else if (a == "--profile") profile = std::stoi(v); else if (a == "--ms") target = std::stod(v);  // milliseconds a command buffer; 0: always --rounds
             else if (a == "--threads") threads = std::stoi(v); else if (a == "--seconds") seconds = std::stod(v); else if (a == "--depth") depth = std::stoi(v);
             else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
         }
         std::vector<Ref> refs;
+        TuneRefHead h = {};
         if (!ref_path.empty()) {
             FILE* f = fopen(ref_path.c_str(), "rb");
-            TuneRefHead h;
             if (!f || fread(&h, sizeof h, 1, f) != 1 || memcmp(h.magic, "RDREFS2", 8)) { fprintf(stderr, "no reference file of this version\n"); return 1; }
             std::vector<int> values((size_t)h.sets * TP_COUNT);
             if (fread(values.data(), sizeof(int), values.size(), f) != values.size()) return 1;
@@ -527,8 +550,8 @@ int main(int argc, char** argv) {
         ng::HostNet host(net_path.substr(0, colon), colon == std::string::npos ? "a+skip" : net_path.substr(colon + 1));  // the engine's layout today
         GpuNet net(gpu, host);
         Device dev(gpu, net, g, lanes);
-        dev.budget = budget; dev.rounds = rounds; dev.keep = player.keep; dev.target = profile ? 0 : target / 1e3; dev.profile = profile; for (auto& t : dev.profile_s) t.reserve(profile ? 1 << 22 : 0);
-        if (!refs.empty()) return compare(dev, refs);
+        dev.budget = budget; dev.rounds = rounds; dev.keep = player.keep; dev.target = profile ? 0 : target / 1e3; dev.profile = profile; if (!trace.empty()) { dev.trace = fopen(trace.c_str(), "wb"); dev.rounds = 1; dev.target = 0; } for (auto& t : dev.profile_s) t.reserve(profile ? 1 << 22 : 0);
+        if (!refs.empty()) return compare(dev, refs, write_ref, h);
         const int rc = play_games(dev, starts_path, games_path, games, seconds, g.node_limit, resume_path, threads, warm);
         if (getenv("RD_DEFS") && strstr(getenv("RD_DEFS"), "RG_TICKS")) {  // where a group of the step spends its time, by a clock that another group is (short runs, few games)
             static const char* name[28] = {"pass", "rootorder", "evalwait", "evaled", "probcut", "gen", "list quiets", "captures", "return", "ret", "after", "rootafter", "rootend", "root", "rootnext", "-", "score filter", "score", "next", "move", "futile", "go", "reduce", "enter", "body", "knights", "store", "load"};
