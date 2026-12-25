@@ -55,6 +55,7 @@ constexpr int TP_DEFAULT[TP_COUNT] = {21, 2240, 1040, 4608, 90, 249, 75, 17, 28,
 struct CfgBase {
     u32 node_limit;
     u32 soft_limit;  // no new depth is begun after this many nodes; 0 none
+    int soft_rule;   // that number moves as the engine's clock does (soft_target)
     int max_depth;
     // offsets into a lane's table block, in 16-bit words
     u32 o_hist, o_counter, o_cont, o_cap, o_corr, o_ccorr, o_eval, words;
@@ -180,9 +181,30 @@ struct alignas(16) Lane {
     int state, item, rq, rq_ply;  // rq: 1 while waiting for the evaluation of P[rq_ply]
     Result res;
     int max_fp, max_arena, age;
+    // For soft_target: depths in a row with the same best move, the score before, and each root move's nodes over all depths
+    // (by its two squares, as the engine counts them; RM is the order of generation).
+    int stable, before;
+    u32 root_from, RN[256];
+    u16 RM[256];
 };
 
 INL int iabs(int v) { return v < 0 ? -v : v; }
+INL int root_slot(const Lane* L, int n, u32 m) {
+    for (int i = 0; i < n; i++) if (!((L->RM[i] ^ m) & 0xfff)) return i;
+    return 0;
+}
+// The engine's rules for its clock, with nodes for time: more when the best move has just changed or the score fell, less when the
+// best move has long been the same or took most of the nodes.
+INL u32 soft_target(const Lane* L, u32 soft, int n, u32 nodes) {
+    const int scale = L->stable <= 0 ? 150 : L->stable == 1 ? 120 : L->stable == 2 ? 100 : L->stable == 3 ? 85 : 70;
+    u64 target = (u64)soft * (u32)scale / 100;
+    if (L->D >= 4 && L->best_score < L->before - 40) target = target * 125 / 100;
+    if (L->D >= 8 && nodes) {
+        const int share = (int)((u64)L->RN[root_slot(L, n, L->best_move)] * 100 / nodes);
+        target = target * (u32)((share < 168 ? 168 - share : 0) * 75 / 100) / 100;
+    }
+    return (u32)target;
+}
 INL int imax(int a, int b) { return a > b ? a : b; }
 INL int imin(int a, int b) { return a < b ? a : b; }
 INL int iclamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -612,7 +634,8 @@ INL void lane_start(Lane* L, const BPos& root, const u64* keys, int nkeys, int c
     f.mode = M_ROOT; f.ply = 0; f.base = f.tbase = 0; f.n = 0; f.nu = f.nt = 0;
     u16 buf[256];
     int n = gen(root, false, 0, buf);
-    for (int i = 0; i < n; i++) L->R[i] = buf[i];
+    for (int i = 0; i < n; i++) { L->R[i] = buf[i]; L->RM[i] = buf[i]; L->RN[i] = 0; }
+    L->stable = 0; L->before = -INF; L->root_from = 0;
     f.n = (short)n;
     f.known = in_check(root);
     L->phase = PH_ROOT;
@@ -1296,6 +1319,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
         RG_MEET(phase)
         RG_MARK(11)
         if (phase == PH_ROOTAFTER) do {
+            if (g.soft_rule) L->RN[root_slot(L, f.n, f.cur)] += nodes - L->root_from;
             if (ret > f.best) { f.best = ret; f.best_move = f.cur; }
             if (ret > f.alpha) f.alpha = ret;
             f.idx++;
@@ -1309,7 +1333,9 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             phase = PH_ROOT;
             if (L->D >= 4 && s <= L->wa) { L->wa = imax(L->wa - 2 * PAR(TP_ASP), -INF); break; }
             if (L->D >= 4 && s >= L->wb) { L->wb = imin(L->wb + 2 * PAR(TP_ASP), INF); break; }
+            L->before = L->best_score;
             L->best_score = s;
+            L->stable = f.best_move && f.best_move != L->best_move ? 0 : L->stable + 1;
             if (f.best_move) {
                 L->best_move = f.best_move;
                 for (int i = 0; i < f.n; i++)
@@ -1329,7 +1355,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 break;
             }
             if (L->D == L->completed) {
-                if (L->D >= g.max_depth || (g.soft_limit && nodes >= g.soft_limit)) { finished = true; break; }
+                if (L->D >= g.max_depth || (g.soft_limit && L->D && nodes >= (g.soft_rule ? soft_target(L, g.soft_limit, f.n, nodes) : g.soft_limit))) { finished = true; break; }
                 L->D++;
                 L->wa = -INF; L->wb = INF;
                 if (L->D >= 4 && L->best_score > -INF) { L->wa = L->best_score - PAR(TP_ASP); L->wb = L->best_score + PAR(TP_ASP); }
@@ -1353,6 +1379,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
         RG_MARK(14)
         if (phase == PH_ROOTNEXT) do {
             f.cur = (u16)L->R[f.idx];
+            L->root_from = nodes;
             f.test = 0;
             phase = PH_GO;
         } while (0);

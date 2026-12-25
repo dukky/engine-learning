@@ -1,0 +1,15 @@
+AspirationWindow 30
+LmrTableDiv 1882
+LmrTableBase -272
+LmrNotImproving1024 295
+LmrCutNode1024 2048
+LmrPriority1024 1205
+NmpBase1024 4096
+NmpDepthMul1024 256
+ReverseFutilityMarginD2 82
+ReverseFutilityMarginD3 257
+FutilityMarginD1 78
+SeMarginPerDepth16 32
+SeeQuietMargin 19
+HistoryBonusMul 160
+CorrLimit 1107
