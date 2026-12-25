@@ -33,7 +33,7 @@ constexpr int HISTORY_MAX = 16384, CORR_BOUND = MATE - 2 * MAXP - 1;
 #define RG_GAME 104      // keys of the game before the root
 
 #ifndef RG_OPT
-#define RG_OPT 15  // TIMING: each bit a change of 24 December
+#define RG_OPT 15  // TIMING: each bit a change of 24 December; 16: a child's table lines asked for when its move is played
 #endif
 // The search's constants that the tune moves, with the engine's defaults (main b8b47ba6, and the two full-board terms of
 // 1a657d23, which are off). Built with -DRG_TUNE each game reads its own set; else the compiler knows them.
@@ -347,6 +347,11 @@ INL int eval_find(const G& g, const short* w, u64 key) {  // NO_EVAL when it is 
     return e.a_key == hi && !((e.a ^ lo) >> 16) ? (int)(short)e.a : e.b_key == hi && !((e.b ^ lo) >> 16) ? (int)(short)e.b : NO_EVAL;
 }
 
+#ifdef __CUDA_ARCH__
+#define RG_TOUCH(at) { u32 gone_; asm volatile("ld.volatile.global.u32 %0, [%1];" : "=r"(gone_) : "l"(at)); }
+#else
+#define RG_TOUCH(at) (void)(at)
+#endif
 // ---- histories ----
 INL void gravity(short& h, int delta) {
     int v = h;
@@ -1646,6 +1651,10 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             make(cur, mv, d);
             L->P[ply + 1] = d;
                     L->K[L->ngame + ply + 1] = d.key; L->KT[L->ngame + ply + 1] = (u16)(d.key >> 48);
+            if (RG_OPT & 16) {  // on their way while the steps up to PH_BODY run; nobody waits for these loads
+                RG_TOUCH((const char*)(tt + (g.tt8 ? e8_set(d.key, g.tt8) * 4 : (u32)(d.key & ((1ull << g.tt_bits) - 1)) << 2)));
+                RG_TOUCH((const char*)((const EvalPair*)(w + g.o_eval) + ((u32)d.key & g.eval_mask)));
+            }
             const bool gives = in_check(d);
             f.gives = gives;
             phase = PH_ENTER;

@@ -16,7 +16,8 @@
 struct TuneSeat { Game game; std::vector<u64> keys; int iter, index, moves[2]; };
 struct TuneIter { int left = 0, net = 0, slot[2] = {-1, -1}, k = 0; signed char sign[TUNED]; int values[2][TUNED]; std::vector<double> score; };
 
-static int play_tune(Device& dev, const std::vector<std::string>& words, const std::string& starts_path, u32 nodes, const std::string& stop_file) {
+template <class D>  // a Device or Halves
+static int play_tune(D& dev, const std::vector<std::string>& words, const std::string& starts_path, u32 nodes, const std::string& stop_file) {
     std::string log_path, fixed_path, dump_path;
     int iterations = 0, pairs = 8, skip = 0, dumped = 0;
     u64 seed = 1;
