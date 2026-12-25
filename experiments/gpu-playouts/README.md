@@ -4,7 +4,7 @@ While Rustduck searches on one CPU thread, a graphics card is free for the same 
 Two uses are closed (`../gpu-single-game`, branch gpu-single-game): alpha-beta for one game on the card, and the card filling the CPU's hash table.
 Here the card gets the search's best two or three moves and plays quick games from them, or runs many small searches. No tree of games.
 
-## Fixed on 25 December, 19:40 UTC, before any result was seen
+## Fixed on 25 December, 19:25 UTC, before any result was seen
 
 (Only speeds, lengths of games and the number of different games had been looked at, on 12 positions that are not used again.)
 
@@ -63,3 +63,11 @@ yardstick, whose worth in games is known roughly (76 Elo a doubling near 100,000
 combined scores are close), and the gain of the ten times longer search's choice is compared between the halves, against a split by the search's own score gap.
 
 **Stop rule.** If nothing adds to the search's own scores, that is the answer.
+
+## Added on 25 December, 21:00 UTC, before their results
+
+At 10 long games a candidate the arms with random first plies spread candidates twice as far apart as the reference does: a choice among moves by searches of 50 to 100 nodes
+lets blunders in. Three arms with a better choice (two plies, 1,000 nodes for every legal move) are added: `leaf2b` and `leaf24b` (300 and 100 searches of 2,400 and
+24,000 nodes) and `q300b` (300 games). They join the arms of the two tests; the results without them are given as well.
+
+A fault in the agreement figure was mended at 20:27 (positions where all games of both moves were drawn had counted as told apart); the yardstick itself was not touched.
