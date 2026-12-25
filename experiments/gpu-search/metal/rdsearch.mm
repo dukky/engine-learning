@@ -348,7 +348,10 @@ struct Device {
                     const int ply = (int)(l[i] >> 24);
                     const Lane& L = ((const Lane*)lanes.contents)[l[i] & 0xffffff];
                     const BPos &p = L.P[ply], &b = L.P[std::max(ply - 1, 0)];
-                    const u64 r[12] = {(u64)l[i] << 32 | launch, p.q0, p.q1, p.q2, p.blk, p.key, b.q0, b.q1, b.q2, b.blk, b.key, (u64)L.D};
+                    const u32 id = l[i] & 0xffffff;
+                    const int* h = (const int*)hot.contents + ((size_t)(id / 32) * (HOT_BYTES / 16 * 32) + id % 32) * 4;
+                    const u64 mode = (u32)h[4 * 32 * 4 + 3] & 255, phase = (u32)h[(HOT_BYTES / 16 - 1) * 32 * 4 + 1];  // of the open node; its phase says what the value is for
+                    const u64 r[12] = {(u64)l[i] << 32 | launch, p.q0, p.q1, p.q2, p.blk, p.key, b.q0, b.q1, b.q2, b.blk, b.key, (u64)L.D | mode << 8 | phase << 16};
                     fwrite(r, sizeof r, 1, trace);
                 }
                 launch++;
