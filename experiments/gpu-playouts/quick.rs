@@ -41,6 +41,57 @@ fn think(p: &mut Player, cache: &mut evalcache::EvalCache, r: &Root, nodes: u64,
 }
 fn unit(s: &mut u64) -> f64 { (tt::splitmix64(s) >> 11) as f64 / (1u64 << 53) as f64 }
 
+/// One quick game from `start`, as arm "games" plays them (two random plies, node limits +-50%): result for side `us` or -1 and its score at the cut.
+#[allow(clippy::too_many_arguments)]
+fn one(p: &mut Player, probe: &mut Player, cache: &mut evalcache::EvalCache, start: &Board, keys0: &[u64], known: &mut std::collections::HashMap<u64, Vec<(Move, f64)>>,
+       s: &mut u64, nodes: f64, cutat: usize, us: usize) -> (i32, i32, u64) {
+    fresh(p, keys0);
+    let (mut b, mut keys) = (start.clone(), keys0.to_vec());
+    let (mut high, mut low, mut flat, mut used, mut n) = (0, 0, 0, 0u64, 0usize);
+    let ours = |r: i32| if us == 0 { r } else { 2 - r };
+    loop {
+        if let Some(r) = ended(&mut b, &keys) { return (ours(r), 0, used); }
+        if n >= 400 { return (1, 0, used); }
+        let mv = if n < 2 {
+            let list = known.entry(*keys.last().unwrap()).or_insert_with(|| {
+                let mut moves = Vec::new();
+                b.generate_legal_moves(false, &mut moves);
+                moves.iter().map(|m| {
+                    let mut d = b.clone();
+                    d.make_move(*m);
+                    let mut keys = keys.clone();
+                    keys.push(tt::board_hash(&d, &probe.e.zobrist));
+                    let v = match ended(&mut d, &keys) {
+                        Some(1) => 0,
+                        Some(_) => 30000,
+                        None => { probe.e.position_history.clear(); probe.e.position_history.extend_from_slice(&keys); let x = probe.go(&mut d, cache, 100); used += x.3; -x.1 }
+                    };
+                    (*m, v as f64)
+                }).collect()
+            });
+            let mut best = (list[0].0, f64::MIN);
+            for (m, v) in list.iter() { let x = v - 10.0 * (-(unit(s).max(1e-300)).ln()).ln(); if x > best.1 { best = (*m, x); } }
+            best.0
+        } else {
+            let (m, sc, _, x) = p.go(&mut b, cache, (nodes * (0.5 + unit(s))) as u64);
+            used += x;
+            let v = if color_index(b.side_to_move) == us { sc } else { -sc };
+            if n - 1 >= cutat { return (-1, v, used); }
+            high = if v >= 600 { high + 1 } else { 0 };
+            low = if v <= -600 { low + 1 } else { 0 };
+            flat = if v.abs() <= 10 { flat + 1 } else { 0 };
+            if high >= 4 { return (2, v, used); }
+            if low >= 4 { return (0, v, used); }
+            if n >= 60 && flat >= 12 { return (1, v, used); }
+            m.expect("a move")
+        };
+        b.make_move(mv);
+        keys.push(tt::board_hash(&b, &p.e.zobrist));
+        p.played(&b);
+        n += 1;
+    }
+}
+
 pub(crate) fn run() {
     let a: Vec<String> = std::env::args().skip(2).collect();
     let get = |k: &str, d: &str| a.iter().position(|x| x == k).map_or(d.to_string(), |i| a[i + 1].clone());
@@ -62,7 +113,7 @@ pub(crate) fn run() {
     });
     // candidates of a position: "cand id move score depth"
     let mut cands: Vec<(usize, String)> = Vec::new();
-    if a[0] != "cands" {
+    if a[0] != "cands" && a[0] != "match" {
         for l in std::fs::read_to_string(get("--cands", "")).unwrap().lines() {
             let w: Vec<&str> = l.split_whitespace().collect();
             if w[0] == "cand" { cands.push((w[1].parse().unwrap(), w[2].to_string())); }
@@ -240,7 +291,106 @@ pub(crate) fn run() {
             });
             eprintln!("{} plies", plies.load(Relaxed));
         }
-        _ => panic!("cands, search or games"),
+        // Rustduck with quick games beside its search (A) against the same search alone (B), equal nodes for the search itself.
+        // A's own search picks; every other move within --within cp (searches of the same size without the better ones, not counted) is a
+        // candidate; --games quick games of --qnodes a move, cut after --cut, from each; best --wa * cp + --wb * value (points) is played.
+        // --shuffle 1: the values are dealt to the candidates at random. --double 1 instead: A only searches twice the nodes.
+        "match" => {
+            let (pairs, from) = (num("--pairs", 100.0) as usize, num("--from", 0.0) as usize);
+            let (within, games, qn, cutat) = (num("--within", 25.0) as i32, num("--games", 60.0) as usize, num("--qnodes", 100.0), num("--cut", 16.0) as usize);
+            let (wa, wb, slope, book) = (num("--wa", 1.0), num("--wb", 0.0), num("--slope", 0.0059), num("--book", 16.0) as usize);
+            let (shuffle, double) = (num("--shuffle", 0.0) == 1.0, num("--double", 0.0) == 1.0);
+            let point = |cp: i32| 1.0 / (1.0 + (-slope * cp as f64).exp());
+            let (asked, switched, moves, extra) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+            spawn(&|| {
+                let full = format!("tt={}", get("--tt", "15"));
+                let mut p = [Player::new(Mem::parse(&full), &net), Player::new(Mem::parse(&full), &net)];
+                let mut aux = Player::new(Mem::parse(&full), &net);
+                let mut quick = Player::new(Mem::parse("tt=9,cont=0,corr=10"), &net);
+                let mut probe = Player::new(Mem::parse("tt=8,cont=0,corr=0"), &net);
+                let mut cache = evalcache::EvalCache::new();
+                loop {
+                    let g = from + next.fetch_add(1, Relaxed);
+                    if g >= from + pairs { break; }
+                    if done.contains(&g.to_string()) { continue; }
+                    let words: Vec<&str> = lines[g % lines.len()].split_whitespace().collect();
+                    let start = root(&words[..words.len().min(2 + book)].join(" "), &p[0].e.zobrist);
+                    let mut sum = Vec::new();
+                    for a_side in 0..2usize {
+                        let mut s = (g as u64 * 2 + a_side as u64).wrapping_mul(0x9E3779B97F4A7C15);
+                        let mut b = start.board.clone();
+                        let mut keys = start.keys.clone();
+                        for q in p.iter_mut() { fresh(q, &keys); }
+                        let (mut high, mut low, mut flat, mut n) = (0, 0, 0, 0usize);
+                        let white = loop {
+                            if let Some(r) = ended(&mut b, &keys) { break r; }
+                            if n >= 400 { break 1; }
+                            let stm = color_index(b.side_to_move);
+                            let is_a = stm == a_side;
+                            let k = if is_a { 0 } else { 1 };
+                            let (m, sc, _, x) = p[k].go(&mut b, &mut cache, if is_a && double { 2 * nodes } else { nodes });
+                            total.fetch_add(x, Relaxed);
+                            let w = if stm == 0 { sc } else { -sc };
+                            high = if w >= 800 { high + 1 } else { 0 };
+                            low = if w <= -800 { low + 1 } else { 0 };
+                            flat = if w.abs() <= 10 { flat + 1 } else { 0 };
+                            if high >= 4 { break 2; }
+                            if low >= 4 { break 0; }
+                            if n >= 70 && flat >= 12 { break 1; }
+                            let mut mv = m.expect("a move");
+                            if is_a && !double {
+                                moves.fetch_add(1, Relaxed);
+                                if sc.abs() <= 400 {
+                                    let here = Root { id: 0, board: b.clone(), keys: keys.clone() };
+                                    let mut left = Vec::new();
+                                    b.generate_legal_moves(false, &mut left);
+                                    let mut found = vec![(mv, sc)];
+                                    while found.len() < 3 {
+                                        left.retain(|x| found.iter().all(|f| f.0 != *x));
+                                        if left.is_empty() { break; }
+                                        let (m, v, _, x) = think(&mut aux, &mut cache, &here, nodes, &left.iter().map(|m| move_to_uci(*m)).collect::<Vec<_>>());
+                                        extra.fetch_add(x, Relaxed);
+                                        if v < sc - within || v.abs() > 20000 { break; }
+                                        found.push((m.unwrap(), v.min(sc)));
+                                    }
+                                    if found.len() > 1 {
+                                        asked.fetch_add(1, Relaxed);
+                                        let mut value = Vec::new();
+                                        for (m, _) in &found {
+                                            let mut c = b.clone();
+                                            c.make_move(*m);
+                                            let mut ks = keys.clone();
+                                            ks.push(tt::board_hash(&c, &quick.e.zobrist));
+                                            let (mut known, mut v) = (std::collections::HashMap::new(), 0.0);
+                                            for _ in 0..games {
+                                                let (r, last, x) = one(&mut quick, &mut probe, &mut cache, &c, &ks, &mut known, &mut s, qn, cutat, stm);
+                                                extra.fetch_add(x, Relaxed);
+                                                v += if r >= 0 { r as f64 / 2.0 } else { point(last) };
+                                            }
+                                            value.push(v / games as f64);
+                                        }
+                                        if shuffle { for i in (1..value.len()).rev() { value.swap(i, (unit(&mut s) * (i + 1) as f64) as usize); } }
+                                        let mut best = (0, f64::MIN);
+                                        for i in 0..found.len() { let x = wa * found[i].1 as f64 + wb * value[i]; if x > best.1 { best = (i, x); } }
+                                        if best.0 != 0 { switched.fetch_add(1, Relaxed); }
+                                        mv = found[best.0].0;
+                                    }
+                                }
+                            }
+                            b.make_move(mv);
+                            keys.push(tt::board_hash(&b, &p[0].e.zobrist));
+                            for q in p.iter_mut() { q.played(&b); }
+                            n += 1;
+                        };
+                        sum.push(if a_side == 0 { white } else { 2 - white });
+                    }
+                    write!(out.lock().unwrap(), "m {g} {} {}\ndone {g}\n", sum[0], sum[1]).unwrap();
+                }
+            });
+            let f = |x: &AtomicU64| x.load(Relaxed) as f64;
+            eprintln!("A's moves {}, with candidates {:.3}, changed {:.3}, extra nodes a move asked {:.0}", f(&moves), f(&asked) / f(&moves).max(1.0), f(&switched) / f(&moves).max(1.0), f(&extra) / f(&asked).max(1.0));
+        }
+        _ => panic!("cands, search, games or match"),
     }
     let t = t0.elapsed().as_secs_f64();
     eprintln!("{:.0} s, {:.1} G nodes, {:.2} M nodes/s", t, total.load(Relaxed) as f64 / 1e9, total.load(Relaxed) as f64 / t / 1e6);

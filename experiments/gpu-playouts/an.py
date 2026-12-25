@@ -55,11 +55,11 @@ def cut(g,ply):
         out[k]=np.array(x)
     return out
 raw={}
-for n in ('q100','q300','q1000'):
+for n in ('q100','q300','q300b','q1000'):
     g=read(n)
     if g:
         for c in (0,4,8,16,24,32,48,64): raw[f'{n}@{c or "end"}']=cut(g,c)
-for n in ('leaf2k','vary2k','leaf24k','vary24k'):
+for n in ('leaf2k','vary2k','leaf24k','vary24k','leaf2b','leaf24b'):
     g=read(n)
     if g: raw[n]=cut(g,1)
 raw={n:v for n,v in raw.items() if all((i,m) in v for i in ids for m in C[i])}

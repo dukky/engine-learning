@@ -1,6 +1,8 @@
 """The two tests fixed beforehand (1 s, 10 s), their shuffled controls, full boards apart, noise by games, thinking longer."""
 from an import *
-S1=['q100@8','q100@16','leaf2k','vary2k'];S10=['q100@end','q100@16','q100@32','q100@64','q300@16','q300@32','q300@48','q300@end','leaf2k','leaf24k','vary2k','vary24k']
+import os
+NEW=not os.environ.get('OLD')
+S1=['q100@8','q100@16','leaf2k','vary2k']+['leaf2b']*NEW;S10=['q100@end','q100@16','q100@32','q100@64','q300@16','q300@32','q300@48','q300@end','leaf2k','leaf24k','vary2k','vary24k']+['leaf2b','leaf24b','q300b@16','q300b@32','q300b@48','q300b@end']*NEW
 S1=[a for a in S1 if a in A];S10=[a for a in S10 if a in A]
 own10=scores('own10');have=own10 and all((i,m) in own10 for i in ids for m in C[i])
 deep={k:float(P(v)) for k,v in own10.items()} if have else None
@@ -42,7 +44,7 @@ if have:
     test('1 s, judged by 10 s search',S1,own,deep)
     print('\n== TEST 10 s: own scores of 27.5 M nodes, gain over that search\'s choice');test('10 s',S10,own10,ref,base10)
 print('\n== noise of a candidate\'s value by number of games, and what stays')
-for a in ('q100@16','q100@end','q300@end','leaf2k','leaf24k','vary2k','vary24k'):
+for a in ('q100@16','q100@end','q300@end','q300b@end','q1000@end','leaf2k','leaf24k','leaf2b','leaf24b','vary2k','vary24k'):
     if a not in raw: continue
     t=[];N=min(len(raw[a][i,m]) for i in ids for m in C[i])
     for n in (10,25,50,100,200,400,750):

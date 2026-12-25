@@ -64,10 +64,30 @@ combined scores are close), and the gain of the ten times longer search's choice
 
 **Stop rule.** If nothing adds to the search's own scores, that is the answer.
 
-## Added on 25 December, 21:00 UTC, before their results
+## Added on 25 December, 20:55 UTC, before their results
 
 At 10 long games a candidate the arms with random first plies spread candidates twice as far apart as the reference does: a choice among moves by searches of 50 to 100 nodes
 lets blunders in. Three arms with a better choice (two plies, 1,000 nodes for every legal move) are added: `leaf2b` and `leaf24b` (300 and 100 searches of 2,400 and
 24,000 nodes) and `q300b` (300 games). They join the arms of the two tests; the results without them are given as well.
 
 A fault in the agreement figure was mended at 20:27 (positions where all games of both moves were drawn had counted as told apart); the yardstick itself was not touched.
+
+## The main reference does not work; matches instead (25 December, 23:45 UTC, before the first game of a match)
+
+The long games are repeatable (halves of the games agree, correlation 0.56) but do not see what is known to be real: judged by them, a search with 110 times the nodes (25,000 to
+2.75 M) chooses no better, and they correlate only 0.14 with the 10-second search. Games from one position follow a few lines, so their value is that of the
+line one player happens to choose, not of the move. More games do not mend that, so they stop at 30 a candidate. The 10-second search does see more nodes (4 times the nodes: +4.7
+[+2.3, +7.6] thousandths of a point), but shares the search's blind spots. **The test fixed above therefore cannot decide.**
+
+Instead, real games at a smaller scale. A and B are Rustduck with 50,000 nodes a move, hash 2 MB, 16 book plies from the ladder games, each opening with both colours. A also gets, on every
+move with two or three moves within 25 cp, free work: the scores of the other moves (searches of 50,000 nodes each, not counted) and
+
+| match | free work for every candidate |
+|---|---|
+| `mquick` | 60 quick games, 100 nodes a move, cut after 16 plies |
+| `msmall` | 40 searches of 2,400 nodes, two random plies on |
+| `mdouble` | control: no helper, A searches 100,000 nodes: the test must see this |
+
+A plays the move with the highest 0.0015 x cp + 0.1 x value (0.0015 points a cp is the slope of the logistic; 0.1 is what the least squares against the 10-second search give, 0.08 to 0.2). One setting each, no
+tuning. `mdouble` 300 pairs; the other two in turns of 60 pairs until 04:15 UTC, read at the end. Pass: interval above zero.
+The scale favours the helper: a quick game of 100 nodes a move knows more beside a search of 50,000 nodes than beside one of 2.75 M.
