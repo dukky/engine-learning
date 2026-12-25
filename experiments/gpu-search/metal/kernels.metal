@@ -85,6 +85,8 @@ kernel void net_k(device Lane* lanes [[buffer(0)]], device short* tables [[buffe
     const int v = net_evaluate(net, ulong4(p.q0, p.q1, p.q2, p.blk), p.stm, ply, acc + (size_t)id * NF_STRIDE, acc + (size_t)id * NF_STRIDE, before, before_key, heads + id, (threadgroup ushort*)(share + 192), share, lane);
     if (lane) return;
     eval_store((device EvalPair*)(tables + (size_t)(id & TEST_TABLES) * g.words + g.o_eval), g.eval_mask, p.key, v);
+#ifdef KEEP_RQ
     L->rq = 0;
+#endif
 #endif
 }

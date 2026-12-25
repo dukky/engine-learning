@@ -17,6 +17,19 @@ typedef ulong u64; typedef uint u32; typedef ushort u16; typedef uchar u8;
 #define CTZ(x) ((int)ctz((u64)(x)))
 #define POPC(x) ((int)popcount((u64)(x)))
 #define REV(x) reverse_bits((u64)(x))
+#ifndef PLAIN_BITS  // 64-bit work in the 32-bit halves the GPU has
+#undef CTZ
+#undef POPC
+#undef REV
+inline int ctz_halves(ulong x) { const uint2 h = as_type<uint2>(x); return h.x ? (int)ctz(h.x) : 32 + (int)ctz(h.y); }
+inline int popc_halves(ulong x) { const uint2 h = as_type<uint2>(x); return (int)(popcount(h.x) + popcount(h.y)); }
+inline ulong rev_halves(ulong x) { const uint2 h = as_type<uint2>(x); return as_type<ulong>(uint2(reverse_bits(h.y), reverse_bits(h.x))); }
+inline ulong bit_halves(int s) { const uint b = 1u << (s & 31); return as_type<ulong>(s & 32 ? uint2(0, b) : uint2(b, 0)); }
+#define CTZ(x) ctz_halves((u64)(x))
+#define POPC(x) popc_halves((u64)(x))
+#define REV(x) rev_halves((u64)(x))
+#define BIT(s) bit_halves((int)(s))
+#endif
 #elif defined(GPU_CUDA)
 #include <cstdint>
 #define TH
@@ -59,7 +72,9 @@ static inline u64 reverse64(u64 x) {
 #endif
 #endif
 
+#ifndef BIT
 #define BIT(s) (((u64)1) << (s))
+#endif
 enum { PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, NOPIECE };
 #define FILE_A 0x0101010101010101ul
 #define FILE_H 0x8080808080808080ul

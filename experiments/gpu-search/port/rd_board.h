@@ -62,6 +62,11 @@ INL u64 of_kind(const BPos& p, int k) {
     return r & (c & 4 ? p.q2 : ~p.q2);
 }
 INL int kind_at(const BPos& p, int sq) {  // -1 empty
+#if defined(__METAL_VERSION__) && !defined(PLAIN_BITS)
+    const uint3 h = sq & 32 ? uint3(as_type<uint2>(p.q0).y, as_type<uint2>(p.q1).y, as_type<uint2>(p.q2).y) : uint3(as_type<uint2>(p.q0).x, as_type<uint2>(p.q1).x, as_type<uint2>(p.q2).x);
+    const uint3 b = h >> (sq & 31) & 1;
+    return (int)(b.x | b.y << 1 | b.z << 2) - 1;
+#endif
     return (int)(((u32)(p.q0 >> sq) & 1) | (((u32)(p.q1 >> sq) & 1) << 1) | (((u32)(p.q2 >> sq) & 1) << 2)) - 1;
 }
 INL int colour_at(const BPos& p, int sq) { return (int)(p.blk >> sq) & 1; }
