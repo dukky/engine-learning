@@ -74,6 +74,7 @@ int main(int argc, char** argv) {
     const bool ok = dg::read_games(argv[2], h, good, [&](const dg::Stored& there) {
         if (games >= limit || met++ % every) return;
         if (!s) {
+            if (h.soft || h.tt8) { fprintf(stderr, "this port knows neither the node rules nor the small table\n"); exit(2); }
             rd::Options o;
             o.tt_bits = h.tt_bits; o.cont_bits = (int)h.cont_bits; o.corr_bits = h.corr_bits;
             s = std::make_unique<rd::Search>(prim, o);

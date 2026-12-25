@@ -128,7 +128,8 @@ struct FileHead {
     u32 nodes, rand_plies;
     u32 label;                // a record's score is score * label / 1024, rounded away from zero at the half
     u32 tt_bits, cont_bits, corr_bits;
-    u32 other[4];
+    u32 soft, rule;           // no new depth after this many nodes, moved by the clock's rules or not (rd_lane.h); `nodes` is then the hard limit
+    u32 tt8, other;           // sets of the table with 8-byte entries, 0 for the engine's own table
 };
 static_assert(sizeof(FileHead) == 64, "layout");
 struct BlockHead { char magic[4]; u32 games, bytes, crc; };  // RDBK

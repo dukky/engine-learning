@@ -27,7 +27,7 @@ static bool usable(const BPos& p, u32 m, int score) {
 }
 static int play_datagen(Device& dev, const Cfg& g, const DataRun& r) {
     dg::FileHead head = {{'R', 'D', 'G', 'A', 'M', 'E', 'S', '1'}, r.seed, dg::file_sum(r.net_path.c_str()), r.nodes, (u32)r.rand_plies, 2048,
-                         (u32)g.tt_bits, (u32)g.cont_bits, (u32)g.corr_bits, {0, 0, 0, 0}};
+                         (u32)g.tt_bits, (u32)g.cont_bits, (u32)g.corr_bits, g.soft_limit, (u32)g.soft_rule, (u32)g.tt8, 0};
     dg::GameWriter w;
     std::set<u32> had;  // games of an earlier run into the same file
     if (!r.drop) {
