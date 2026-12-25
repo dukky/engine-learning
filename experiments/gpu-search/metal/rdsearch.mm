@@ -40,6 +40,7 @@ struct Gpu {
     id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
     id<MTLCommandQueue> queue = [dev newCommandQueue];
     id<MTLLibrary> lib;
+    std::string source;
     size_t taken = 0;
     id<MTLBuffer> buffer(size_t bytes, bool ours = true) {  // ours: the host looks at it too
         bytes = std::max<size_t>(bytes, 16);
@@ -58,6 +59,7 @@ struct Gpu {
             for (size_t at; (at = t.find("#pragma once")) != std::string::npos;) t.replace(at, 12, "            ");
             src += "#line 1 \"" + std::string(f) + "\"\n" + t;
         }
+        source = src;
         MTLCompileOptions* o = [MTLCompileOptions new];
         o.languageVersion = (MTLLanguageVersion)((4 << 16) + 1);  // pointers without a named address space
         NSError* e = nil;
@@ -149,17 +151,18 @@ struct Device {
     int rounds_of[AHEAD] = {};
     u32 seen = 0, split_seen = 0, queued = 0, waited = 0;
     bool gaps = true, profile = false;
-    double profile_s[3] = {0, 0, 0};  // starts, steps, net
+    std::vector<double> profile_s[3];  // starts, steps, net: seconds of each launch
+    size_t laps[3] = {0, 0, 0};
     double t_launch = 0, t_wait = 0, t_fetch = 0, card_idle = 0, card_busy = 0, longest = 0, last_end = 0;
     unsigned long long served = 0, launched = 0;
 
-    static std::string defines(const Cfg& g, const GpuNet& n) {
+    static std::string defines(const Cfg& g, const GpuNet& n, const char* trial = getenv("RD_DEFS")) {
         char s[600];
         snprintf(s, sizeof s, "#define P_TT %d\n#define P_CONT %d\n#define P_CORR %d\n#define P_COUNTER %d\n#define P_CAPTURE %d\n#define P_THREAT %d\n#define P_TT8 %d\n"
                  "#define NET_H1 %d\n#define NET_SKIP %d\n#define NET_SHIFT %d\n#define NET_LINEAR %d\n",
                  g.tt_bits, g.cont_bits, g.corr_bits, g.counter, g.capture, g.threat, g.tt8, n.h1, n.skip, n.shift, (int)n.linear);
         std::string all = s;
-        if (const char* more = getenv("RD_DEFS")) {  // "A=1 B": for trials
+        if (const char* more = trial) {  // "A=1 B": for trials
             std::string w = more;
             for (size_t at = 0; at < w.size();) {
                 size_t end = std::min(w.find(' ', at), w.size());
@@ -230,6 +233,28 @@ struct Device {
         if (!next.empty()) memcpy((void*)next_jobs(), next.data(), next.size() * sizeof(Job));
         run((int)next.size(), out);
     }
+    void step_call(id<MTLComputeCommandEncoder> e, const StepArgs& a) {
+        [e setComputePipelineState:step_p];
+        [e setBuffer:lanes offset:0 atIndex:0]; [e setBuffer:tables offset:0 atIndex:1]; [e setBuffer:cfg offset:0 atIndex:2];
+        [e setBytes:&a length:sizeof a atIndex:3];
+        [e setBuffer:ctr offset:0 atIndex:4]; [e setBuffer:list offset:0 atIndex:5]; [e setBuffer:done offset:0 atIndex:6]; [e setBuffer:hot offset:0 atIndex:7];
+        [e setThreadgroupMemoryLength:(NSUInteger)(sizeof_team + 15) / 16 * 16 atIndex:0];
+        [e dispatchThreadgroups:MTLSizeMake((count + 31) / 32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    }
+    void prepare_call(id<MTLComputeCommandEncoder> e) {
+        [e setComputePipelineState:prepare_p];
+        [e setBuffer:ctr offset:0 atIndex:0];
+        [e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+    }
+    void net_call(id<MTLComputeCommandEncoder> e, id<MTLComputePipelineState> p, id<MTLBuffer> ft, id<MTLBuffer> out, id<MTLBuffer> scores) {
+        [e setComputePipelineState:p];
+        [e setBuffer:lanes offset:0 atIndex:0]; [e setBuffer:tables offset:0 atIndex:1]; [e setBuffer:cfg offset:0 atIndex:2]; [e setBuffer:list offset:0 atIndex:5];
+        [e setBuffer:acc offset:0 atIndex:6]; [e setBuffer:heads offset:0 atIndex:7]; [e setBuffer:ft offset:0 atIndex:8]; [e setBuffer:net.bias offset:0 atIndex:9];
+        [e setBuffer:net.out_w offset:0 atIndex:10]; [e setBuffer:net.w1 offset:0 atIndex:11]; [e setBuffer:net.tail offset:0 atIndex:12]; [e setBuffer:net.info offset:0 atIndex:13];
+        if (out) { [e setBuffer:out offset:0 atIndex:14]; [e setBuffer:scores offset:0 atIndex:15]; }
+        [e setThreadgroupMemoryLength:768 * 4 atIndex:0];
+        [e dispatchThreadgroupsWithIndirectBuffer:ctr indirectBufferOffset:C_ARGS * 4 threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+    }
     void run(int n, std::vector<Done>& out) {
         @autoreleasepool {
             auto t = RawClock::now();
@@ -241,19 +266,20 @@ struct Device {
             if (n) {
                 [e setComputePipelineState:tables_p];
                 [e setBuffer:job offset:0 atIndex:0]; [e setBytes:&a length:sizeof a atIndex:1]; [e setBuffer:tables offset:0 atIndex:2]; [e setBuffer:cfg offset:0 atIndex:3];
-                [e dispatchThreadgroups:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+                [e dispatchThreadgroups:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];  // other memory than the next
                 [e setComputePipelineState:start_p];
                 [e setBuffer:job offset:0 atIndex:0]; [e setBuffer:lanes offset:0 atIndex:1]; [e setBuffer:hot offset:0 atIndex:2];
                 [e dispatchThreads:MTLSizeMake(n, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
             }
             [e useResource:slots usage:MTLResourceUsageRead]; [e useResource:filter usage:MTLResourceUsageRead]; [e useResource:params usage:MTLResourceUsageRead];
-            const NSUInteger team = (NSUInteger)(sizeof_team + 15) / 16 * 16;
             // With --profile 1 every kernel has a command buffer of its own, whose times the GPU gives.
-            double* const sums = profile_s;
             auto cut = [&](int k) {
                 if (!profile) return;
                 [e endEncoding];
-                [c addCompletedHandler:^(id<MTLCommandBuffer> b) { sums[k] += b.GPUEndTime - b.GPUStartTime; }];
+                const size_t at = laps[k]++;
+                std::vector<double>* const to = &profile_s[k];
+                to->resize(at + 1);
+                [c addCompletedHandler:^(id<MTLCommandBuffer> b) { (*to)[at] = b.GPUEndTime - b.GPUStartTime; }];
                 [c commit];
                 c = [gpu.queue commandBuffer];
                 e = [c computeCommandEncoder];
@@ -261,22 +287,9 @@ struct Device {
             };
             cut(0);
             for (int r = 0; r < rounds; r++) {
-                [e setComputePipelineState:step_p];
-                [e setBuffer:lanes offset:0 atIndex:0]; [e setBuffer:tables offset:0 atIndex:1]; [e setBuffer:cfg offset:0 atIndex:2]; [e setBytes:&a length:sizeof a atIndex:3];
-                [e setBuffer:ctr offset:0 atIndex:4]; [e setBuffer:list offset:0 atIndex:5]; [e setBuffer:done offset:0 atIndex:6]; [e setBuffer:hot offset:0 atIndex:7];
-                [e setThreadgroupMemoryLength:team atIndex:0];
-                [e dispatchThreadgroups:MTLSizeMake((count + 31) / 32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
-                cut(1);
-                [e setComputePipelineState:prepare_p];
-                [e setBuffer:ctr offset:0 atIndex:0];
-                [e dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
-                [e setComputePipelineState:net_p];
-                [e setBuffer:lanes offset:0 atIndex:0]; [e setBuffer:tables offset:0 atIndex:1]; [e setBuffer:cfg offset:0 atIndex:2]; [e setBuffer:list offset:0 atIndex:5];
-                [e setBuffer:acc offset:0 atIndex:6]; [e setBuffer:heads offset:0 atIndex:7]; [e setBuffer:net.ft offset:0 atIndex:8]; [e setBuffer:net.bias offset:0 atIndex:9];
-                [e setBuffer:net.out_w offset:0 atIndex:10]; [e setBuffer:net.w1 offset:0 atIndex:11]; [e setBuffer:net.tail offset:0 atIndex:12]; [e setBuffer:net.info offset:0 atIndex:13];
-                [e setThreadgroupMemoryLength:768 * 4 atIndex:0];
-                [e dispatchThreadgroupsWithIndirectBuffer:ctr indirectBufferOffset:C_ARGS * 4 threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
-                cut(2);
+                step_call(e, a); cut(1);
+                prepare_call(e);
+                net_call(e, net_p, net.ft, nil, nil); cut(2);
             }
             [e setComputePipelineState:snap_p];
             [e setBuffer:ctr offset:0 atIndex:0]; [e setBuffer:snap offset:0 atIndex:1]; [e setBytes:&a length:sizeof a atIndex:2];
@@ -292,14 +305,13 @@ struct Device {
             finish_one();
             lap(t_wait);
             const u32* s = (const u32*)snap.contents + (waited - 1) % AHEAD * C_COUNT;
-            const u32 finished = s[C_DONE];
             served += s[C_SPLIT] - split_seen;
             split_seen = s[C_SPLIT];
-            const Done* from = (const Done*)done.contents;
-            for (; seen != finished; seen++) out.push_back(from[seen % (2 * (u32)count)]);
+            for (const u32 finished = s[C_DONE]; seen != finished; seen++) out.push_back(result(seen));
             lap(t_fetch);
         }
     }
+    const Done& result(u32 i) const { return ((const Done*)done.contents)[i % (2 * (u32)count)]; }
     void finish_one() {
         id<MTLCommandBuffer> c = running[waited % AHEAD];
         [c waitUntilCompleted];
@@ -315,6 +327,46 @@ struct Device {
         waited++;
         if (target) rounds = std::min(std::max((int)(target / took * r + 0.5), std::max(1, r / 2)), std::min(r * 2, 64));
     }
+    // The net kernel alone, on the requests of one real step, again and again in turn over the variants (lists of defines): what its
+    // time goes to. Nothing it writes is read. Rows folded are rows of zeros, so that the inputs of the layers stay as many.
+    void net_test(const std::vector<std::string>& variants, double ms) {
+        while (waited != queued) finish_one();
+        StepArgs a = {(u32)count, budget, ALLOW_ALL, keep, 0, 0};
+        now([&](id<MTLComputeCommandEncoder> e) {
+            [e useResource:slots usage:MTLResourceUsageRead]; [e useResource:filter usage:MTLResourceUsageRead]; [e useResource:params usage:MTLResourceUsageRead];
+            step_call(e, a);
+            prepare_call(e);
+        });
+        const int n = (int)((const u32*)ctr.contents)[C_SERVE];
+        id<MTLBuffer> out = gpu.buffer(acc.length, false), scores = gpu.buffer(n * 4), zeros = gpu.buffer(128 * rn::H);
+        memset(zeros.contents, 0, zeros.length);
+        std::vector<id<MTLComputePipelineState>> p;
+        for (const auto& v : variants) { gpu.compile(defines(g, net, ("NET_TEST=1 " + v).c_str())); p.push_back(gpu.kernel("net_k")); }
+        std::vector<std::vector<double>> t(variants.size());
+        std::vector<long> sum(variants.size());
+        std::vector<double> mean(variants.size());
+        int times = 4;
+        for (int round = 0; round < 9; round++)
+            for (size_t k = 0; k < p.size(); k++) {
+                id<MTLCommandBuffer> c = [gpu.queue commandBuffer];
+                id<MTLComputeCommandEncoder> e = [c computeCommandEncoder];
+                for (int i = 0; i < times; i++) net_call(e, p[k], variants[k].find("NT_ROWS") != std::string::npos ? zeros : net.ft, out, scores);
+                [e endEncoding]; [c commit]; [c waitUntilCompleted];
+                if (c.status != MTLCommandBufferStatusCompleted) fail("GPU", c.error);
+                const double took = c.GPUEndTime - c.GPUStartTime;
+                if (!round) { if (!k) times = std::max(1, (int)(times * ms / 1e3 / took)); continue; }
+                t[k].push_back(took / times);
+                sum[k] = 0;
+                mean[k] = 0;
+                for (int i = 0; i < n; i++) mean[k] += (double)((const int*)scores.contents)[i] / n;
+                for (int i = 0; i < n; i++) sum[k] = sum[k] * 31 + ((const int*)scores.contents)[i];
+            }
+        printf("NET ALONE %d requests of %d games\n", n, count);
+        for (size_t k = 0; k < p.size(); k++) {
+            std::sort(t[k].begin(), t[k].end());
+            printf("  %-60s %6.2f M evaluations/s (best %.2f)  scores %08x, mean %.2f\n", variants[k].c_str(), n / t[k][t[k].size() / 2] / 1e6, n / t[k][0] / 1e6, (u32)sum[k], mean[k]);
+        }
+    }
     unsigned long long open_nodes() {  // of the searches still going, and of those finished but not returned
         while (waited != queued) finish_one();
         unsigned long long sum = 0;
@@ -323,7 +375,7 @@ struct Device {
         const int words = HOT_BYTES / 16;
         for (int i = 0; i < count; i++) if (l[i].state == 1) sum += (u32)h[(size_t)(i / 32) * (words * 32) * 4 + ((words - 1) * 32 + i % 32) * 4 + 3];
         const u32 finished = ((const u32*)ctr.contents)[C_DONE];
-        for (u32 i = seen; i != finished; i++) sum += ((const Done*)done.contents)[i % (2 * (u32)count)].r.nodes;
+        for (u32 i = seen; i != finished; i++) sum += result(i).r.nodes;
         return sum;
     }
 };
@@ -374,6 +426,7 @@ int main(int argc, char** argv) {
         u32 nodes = 1000;
         double seconds = 0, target = 30;
         std::string net_path, ref_path, starts_path, games_path, resume_path;
+        std::vector<std::string> nettest;  // --nettest "DEFINES" for each variant: metal/net.h
         Player player;
         Cfg& g = player.g;
         for (int i = 1; i < argc; i++) {
@@ -384,7 +437,7 @@ int main(int argc, char** argv) {
             if (a == "--net") net_path = v; else if (a == "--ref") ref_path = v; else if (a == "--starts") starts_path = v; else if (a == "--dump") games_path = v;
             else if (a == "--resume") resume_path = v; else if (a == "--games") games = std::stoi(v); else if (a == "--lanes") lanes = std::stoi(v);
             else if (a == "--nodes") nodes = std::stoul(v); else if (a == "--budget") budget = std::stoi(v); else if (a == "--rounds") rounds = std::stoi(v);
-            else if (a == "--profile") profile = std::stoi(v); else if (a == "--ms") target = std::stod(v);  // milliseconds a command buffer; 0: always --rounds
+            else if (a == "--nettest") nettest.push_back(v); else if (a == "--profile") profile = std::stoi(v); else if (a == "--ms") target = std::stod(v);  // milliseconds a command buffer; 0: always --rounds
             else if (a == "--threads") threads = std::stoi(v); else if (a == "--seconds") seconds = std::stod(v); else if (a == "--depth") depth = std::stoi(v);
             else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
         }
@@ -410,13 +463,17 @@ int main(int argc, char** argv) {
         ng::HostNet host(net_path.substr(0, colon), colon == std::string::npos ? "a+skip" : net_path.substr(colon + 1));  // the engine's layout today
         GpuNet net(gpu, host);
         Device dev(gpu, net, g, lanes);
-        dev.budget = budget; dev.rounds = rounds; dev.keep = player.keep; dev.target = profile ? 0 : target / 1e3; dev.profile = profile;
+        dev.budget = budget; dev.rounds = rounds; dev.keep = player.keep; dev.target = profile ? 0 : target / 1e3; dev.profile = profile; for (auto& t : dev.profile_s) t.reserve(profile ? 1 << 22 : 0);
         if (!refs.empty()) return compare(dev, refs);
         const int rc = play_games(dev, starts_path, games_path, games, seconds, g.node_limit, resume_path, threads);
         printf("GPU busy %.1f%% of the time between its buffers, longest buffer %.0f ms, rounds a buffer at the end %d, %.2f GB\n",
                100 * dev.card_busy / (dev.card_busy + dev.card_idle), 1e3 * dev.longest, dev.rounds, gpu.taken / 1e9);
-        if (profile) printf("GPU seconds: starts %.2f, steps %.2f, net %.2f; %.2f M evaluations/s in the net, %.2f ms a step launch\n", dev.profile_s[0], dev.profile_s[1], dev.profile_s[2],
-                            dev.served / dev.profile_s[2] / 1e6, 1e3 * dev.profile_s[1] / dev.launched);
+        if (profile) {  // the work of the n-th launch is the same in every run: launches 200 to 599 can be compared
+            const auto sum = [&](int k, size_t from, size_t to) { double t = 0; for (size_t i = from; i < std::min(to, dev.profile_s[k].size()); i++) t += dev.profile_s[k][i]; return t; };
+            printf("GPU seconds: starts %.2f, steps %.2f, net %.2f; %.2f M evaluations/s in the net; launches 200 to 599: step %.4f ms, net %.4f ms\n", sum(0, 0, 1u << 31), sum(1, 0, 1u << 31), sum(2, 0, 1u << 31),
+                   dev.served / sum(2, 0, 1u << 31) / 1e6, sum(1, 200, 600) / 0.4, sum(2, 200, 600) / 0.4);
+        }
+        if (!nettest.empty()) dev.net_test(nettest, 25);
         return rc;
     }
 }

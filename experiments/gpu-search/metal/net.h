@@ -2,12 +2,26 @@
 // The host sets NET_H1 (neurons of the first small layer: 16 or 32), NET_SKIP (the one added to the result as it is, -1 none),
 // NET_SHIFT and NET_LINEAR (0: the net has no linear output) when it compiles this.
 #pragma once
+#ifndef NF_MAIN
 #define NF_MAIN 4   // accumulators a side by ply (power of two)
+#endif
 #ifndef NF_EXTRA
 #define NF_EXTRA 2  // and for positions that needed many rows, oldest replaced
 #endif
 #define NF_SLOTS (NF_MAIN + NF_EXTRA)
-#define NF_FAR 8    // rows from which a position goes to the extra slots
+#ifndef NF_KEYED
+#define NF_KEYED 1
+#endif
+#ifndef NF_STORE_FAR
+#define NF_STORE_FAR 1
+#endif
+#ifndef NET_LEAF
+#define NET_LEAF 1  // 0: keep every accumulator
+#endif
+#ifndef NF_FAR
+#define NF_FAR 8
+#endif
+// rows from which a position goes to the extra slots
 #define NF_SIDE 192 // 16-byte pieces in one side's accumulator
 #define NF_STRIDE (NF_SLOTS * 2 * NF_SIDE)
 struct Planes { ulong4 b; };  // q0, q1, q2, blk
@@ -33,7 +47,23 @@ INL uint net_context(constant NetInfo& n, ulong4 p, int persp) {
 }
 INL u64 net_changed(ulong4 a, ulong4 b) { const ulong4 d = a ^ b; return d.x | d.y | d.z | d.w; }
 
-INL int net_evaluate(thread const Net& net, ulong4 pos, int stm, int ply, device uint4* acc, device Head* head, threadgroup uint* share, uint lane) {
+// Timings of this kernel alone (rdsearch_metal --nettest): rows and accumulators folded onto few places, nothing kept.
+#ifdef NET_TEST
+#ifndef NT_ROWS
+#define NT_ROWS 0xffffffffu
+#endif
+#ifndef NT_ACC
+#define NT_ACC 0xffffffffu
+#endif
+#ifndef NT_WRITE
+#define NT_WRITE 1
+#endif
+#else
+#define NT_ROWS 0xffffffffu
+#define NT_WRITE 1
+#endif
+
+INL int net_evaluate(thread const Net& net, ulong4 pos, int stm, int ply, device const uint4* acc, device uint4* acc_out, int cut, int hm, device Head* head, threadgroup uint* share, uint lane) {
     const u64 occ = pos.x | pos.y | pos.z;
     const int count = POPC(occ), bucket = min(count < 2 ? 0 : (count - 2) / 4, 7);
     // The nearest accumulator of either side: threads 0-15 look at White's, 16-31 at Black's.
@@ -51,7 +81,9 @@ INL int net_evaluate(thread const Net& net, ulong4 pos, int stm, int ply, device
     const uint4 old_a = as_type<uint4>(old.xy), old_b = as_type<uint4>(old.zw);
     int4 z[NET_H1 / 4];
     for (int k = 0; k < NET_H1 / 4; k++) z[k] = 0;
-    int lin = 0;
+    int lin = 0, keeps[2], rows_all = 0;
+    bool far_[2];
+    uint4 held[2][6];  // both accumulators, until the value says whether they are worth keeping
     for (int q = 0; q < 2; q++) {
         const int slot = bests[q] & 255;
         int rows = bests[q] >> 8;
@@ -76,15 +108,21 @@ INL int net_evaluate(thread const Net& net, ulong4 pos, int stm, int ply, device
             if (plus) add &= add - 1; else sub &= sub - 1;
             const uint kind = ((uint)(p.x >> sq) & 1) + 2 * ((uint)(p.y >> sq) & 1) + 4 * ((uint)(p.z >> sq) & 1) - 1;
             const uint f = base + (((uint)(p.w >> sq) & 1) == (uint)q ? 0 : 384) + kind * 64 + ((uint)sq ^ flip);
-            device const uint4* row = net.ft + f * 96 + lane;
+            device const uint4* row = net.ft + (f & NT_ROWS) * 96 + lane;
             for (int r = 0; r < 3; r++) {
                 const uint4 x = row[r * 32] ^ bias;
                 even[r] += x & 0x00ff00ffu;
                 odd[r] += (x >> 8) & 0x00ff00ffu;
             }
         }
+#if NF_KEYED  // a place by king block, so that a side that comes back to a block finds its last accumulator there
+        const int keep = rows >= NF_FAR && NF_EXTRA ? NF_MAIN + (int)(((ctx[q] & 255) * 5 + (ctx[q] >> 8) * 3 + ((ctx[q] & 255) >> 4)) % NF_EXTRA) : ply & (NF_MAIN - 1);
+#else
         const int keep = rows >= NF_FAR && NF_EXTRA ? NF_MAIN + (int)((head->next[q] + 1) % (NF_EXTRA ? NF_EXTRA : 1)) : ply & (NF_MAIN - 1);
-        device uint4* dst = acc + (keep * 2 + q) * NF_SIDE;
+#endif
+        far_[q] = NF_STORE_FAR && rows >= NF_FAR;
+        keeps[q] = keep;
+        rows_all += rows;
         const int p = q ^ stm;  // 0: the side to move
         ushort4 xs[6];
         uint found = 0;
@@ -93,8 +131,8 @@ INL int net_evaluate(thread const Net& net, ulong4 pos, int stm, int ply, device
             const uint4 e = even[r] << NET_SHIFT, o = odd[r] << NET_SHIFT;  // no carry between halves: at most 33 rows of 255 fit
             const short4 l0 = as_type<short4>(a0.xy) + as_type<short4>(uint2(e.x, o.x)) + offset, l1 = as_type<short4>(a0.zw) + as_type<short4>(uint2(e.y, o.y)) + offset;
             const short4 m0 = as_type<short4>(a1.xy) + as_type<short4>(uint2(e.z, o.z)) + offset, m1 = as_type<short4>(a1.zw) + as_type<short4>(uint2(e.w, o.w)) + offset;
-            dst[r * 64 + lane] = uint4(as_type<uint2>(l0), as_type<uint2>(l1));
-            dst[r * 64 + 32 + lane] = uint4(as_type<uint2>(m0), as_type<uint2>(m1));
+            held[q][2 * r] = uint4(as_type<uint2>(l0), as_type<uint2>(l1));
+            held[q][2 * r + 1] = uint4(as_type<uint2>(m0), as_type<uint2>(m1));
             const ushort4 cl0 = ushort4(clamp(l0, 0, 255)), cl1 = ushort4(clamp(l1, 0, 255)), cm0 = ushort4(clamp(m0, 0, 255)), cm1 = ushort4(clamp(m1, 0, 255));
 #if NET_LINEAR
             device const uint4* ow = net.out_w + ((bucket * 2 + p) * 3 + r) * 64 + lane;
@@ -106,11 +144,6 @@ INL int net_evaluate(thread const Net& net, ulong4 pos, int stm, int ply, device
             xs[2 * r] = (cl0 * cm0 + ushort(256)) >> 9;
             xs[2 * r + 1] = (cl1 * cm1 + ushort(256)) >> 9;
             for (int k = 0; k < 4; k++) found += (xs[2 * r][k] != 0) + (xs[2 * r + 1][k] != 0);
-        }
-        if (lane == 0) {
-            head->at[q][keep] = pos;
-            head->ctx[q][keep] = ctx[q];
-            if (keep >= NF_MAIN) head->next[q] = keep - NF_MAIN;
         }
         // The non-zero pairs of the whole group, in one list.
         uint at = simd_prefix_exclusive_sum(found);
@@ -148,9 +181,31 @@ INL int net_evaluate(thread const Net& net, ulong4 pos, int stm, int ply, device
 #if NET_LINEAR
     share_low = simd_sum(lin & 0xffff); share_high = simd_sum(lin >> 16);
 #endif
-    if (lane) return 0;
-    float top = t[NET_H1 + NET_H1 * 32 + 64] + u3;
-    if (NET_SKIP >= 0) top += straight;
-    const long all = ((long)share_high << 16) + share_low;
-    return round_eval((int)(all / 255), net.info.scale[bucket], net.info.out_b[bucket], top, as_type<uint>(top));
+    int value = 0;
+    if (!lane) {
+        float top = t[NET_H1 + NET_H1 * 32 + 64] + u3;
+        if (NET_SKIP >= 0) top += straight;
+        const long all = ((long)share_high << 16) + share_low;
+        value = round_eval((int)(all / 255), net.info.scale[bucket], net.info.out_b[bucket], top, as_type<uint>(top));
+    }
+    // Writing the accumulators costs more memory traffic than reading them. A node whose value ends it has no children, and any other
+    // position the lane still holds serves as well as the parent, for a few rows more.
+    const bool leaf = NET_LEAF && simd_broadcast_first(rg::scale_eval(value, hm)) >= cut;
+    if (NT_WRITE)
+        for (int q = 0; q < 2; q++) {
+            if (leaf && !far_[q]) continue;
+            device uint4* dst = acc_out + (keeps[q] * 2 + q) * NF_SIDE + lane;
+            for (int r = 0; r < 6; r++) dst[r * 32] = held[q][r];
+#ifndef NET_TEST
+            if (lane == 0) {
+                head->at[q][keeps[q]] = pos;
+                head->ctx[q][keeps[q]] = ctx[q];
+                if (keeps[q] >= NF_MAIN) head->next[q] = keeps[q] - NF_MAIN;
+            }
+#endif
+        }
+#ifdef NT_COUNT  // instead of the value: 1 rows added, 2 sides built from nothing, 3 kept
+    return NT_COUNT == 1 ? rows_all : NT_COUNT == 2 ? (bests[0] >> 8 == 255) + (bests[1] >> 8 == 255) : !leaf;
+#endif
+    return value;
 }

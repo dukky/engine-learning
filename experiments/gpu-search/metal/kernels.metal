@@ -6,6 +6,9 @@ typedef FixedCfg<P_TT, P_CONT, P_CORR, P_COUNTER, P_CAPTURE, P_THREAT, P_TT8> St
 
 INL Hot hot_of(device int4* all, u32 id) { Hot h; h.at = all + (size_t)(id / 32) * (HOT * 32) + id % 32; return h; }
 
+#ifndef TEST_TABLES
+#define TEST_TABLES 0xffffffffu  // timing only: tables folded onto those of a few lanes
+#endif
 kernel void sizes_k(device u32* out [[buffer(0)]]) {
     out[0] = sizeof(Lane); out[1] = sizeof(StepCfg); out[2] = sizeof(Job); out[3] = sizeof(Done); out[4] = sizeof(Head); out[5] = sizeof(Team);
     out[6] = HOT * 16; out[7] = NF_STRIDE * 16; out[8] = sizeof(NetInfo); out[9] = sizeof(Params);
@@ -40,9 +43,9 @@ kernel void step_k(device Lane* lanes [[buffer(0)]], device short* tables [[buff
                    threadgroup Team* team [[threadgroup(0)]], uint group [[threadgroup_position_in_grid]], uint at [[thread_index_in_simdgroup]]) {
     const u32 base = group * 32, id = base + at;
     device Lane* L = lanes + id;
-    device short* w = tables + (size_t)id * g.words;
+    device short* w = tables + (size_t)(id & TEST_TABLES) * g.words;
     Mate mate;
-    mate.t = team; mate.lanes = lanes + base; mate.tables = tables + (size_t)base * g.words; mate.words = g.words; mate.lane = at;
+    mate.t = team; mate.lanes = lanes + base; mate.tables = tables + (size_t)(base & TEST_TABLES) * g.words; mate.words = g.words; mate.lane = at;
     const int end = lane_step(L, g, (device Slot*)w, w, a.budget, a.allow, hot_of(hot, id), mate, id >= a.count, g.par);
     if (end == 1) {
         L->state = 0;
@@ -63,14 +66,22 @@ kernel void snap_k(device const u32* ctr [[buffer(0)]], device u32* snap [[buffe
 kernel void net_k(device Lane* lanes [[buffer(0)]], device short* tables [[buffer(1)]], constant StepCfg& g [[buffer(2)]], device const u32* list [[buffer(5)]],
                   device uint4* acc [[buffer(6)]], device Head* heads [[buffer(7)]], device const uint4* ft [[buffer(8)]], device const uint4* bias [[buffer(9)]],
                   device const uint4* out_w [[buffer(10)]], device const short4* w1 [[buffer(11)]], device const float* tail [[buffer(12)]], constant NetInfo& info [[buffer(13)]],
+#ifdef NET_TEST
+                  device uint4* acc_out [[buffer(14)]], device int* scores [[buffer(15)]],
+#endif
                   threadgroup uint* share [[threadgroup(0)]], uint i [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
     const u32 id = list[i];
     device Lane* L = lanes + id;
     const int ply = L->rq_ply;
     const BPos p = L->P[ply];
     const Net net = {ft, bias, out_w, w1, tail, info};
-    const int v = net_evaluate(net, ulong4(p.q0, p.q1, p.q2, p.blk), p.stm, ply, acc + (size_t)id * NF_STRIDE, heads + id, share, lane);
+#ifdef NET_TEST
+    const int v = net_evaluate(net, ulong4(p.q0, p.q1, p.q2, p.blk), p.stm, ply, acc + (size_t)(id & NT_ACC) * NF_STRIDE, acc_out + (size_t)(id & NT_ACC) * NF_STRIDE, L->rq_cut, p.hm, heads + id, share, lane);
+    if (!lane) scores[i] = v;
+#else
+    const int v = net_evaluate(net, ulong4(p.q0, p.q1, p.q2, p.blk), p.stm, ply, acc + (size_t)id * NF_STRIDE, acc + (size_t)id * NF_STRIDE, L->rq_cut, p.hm, heads + id, share, lane);
     if (lane) return;
-    eval_store((device EvalPair*)(tables + (size_t)id * g.words + g.o_eval), g.eval_mask, p.key, v);
+    eval_store((device EvalPair*)(tables + (size_t)(id & TEST_TABLES) * g.words + g.o_eval), g.eval_mask, p.key, v);
     L->rq = 0;
+#endif
 }

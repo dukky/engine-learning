@@ -7,6 +7,9 @@
 #if defined(__METAL_VERSION__) || (defined(GPU_CUDA) && (!defined(GPU_EMU) || defined(GPU_WARP)))
 #define RG_HOT 1
 #endif
+#if defined(__METAL_VERSION__) || defined(GPU_METAL)
+#define RG_LEAF 1
+#endif
 namespace rg {
 RG_K constexpr int MATE = 30000, INF = 1000000, NO_EVAL = -2147483647 - 1, MAXP = 128;
 RG_K constexpr int HISTORY_MAX = 16384, CORR_BOUND = MATE - 2 * MAXP - 1;
@@ -213,6 +216,9 @@ struct alignas(16) Lane {
     int D, wa, wb, best_score, completed;
     u32 best_move, overflow;
     int state, item, rq, rq_ply;  // rq: 1 while waiting for the evaluation of P[rq_ply]
+#ifdef RG_LEAF
+    int rq_cut;  // from this evaluation on the node probably returns at once, and nobody will need its accumulator
+#endif
     Result res;
     int max_fp, max_arena, age;
     // For soft_target: depths in a row with the same best move, the score before, and each root move's nodes over all depths
@@ -222,6 +228,7 @@ struct alignas(16) Lane {
     u16 RM[256];
 };
 
+INL int likely_margin(int depth) { return depth <= 1 ? 43 : depth == 2 ? 90 : 249 + (depth - 3) * 91; }  // about the reverse futility margin
 INL int iabs(int v) { return v < 0 ? -v : v; }
 INL int root_slot(const Lane* L, int n, u32 m) {
     for (int i = 0; i < n; i++) if (!((L->RM[i] ^ m) & 0xfff)) return i;
@@ -881,7 +888,12 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
     bool finished = false, waiting = false;
 #define RG_WANT_EVAL(at, key, next, then)                                                  \
     if (eval_find(g, w, key) != NO_EVAL) phase = then;                                     \
-    else { L->rq = 1; L->rq_ply = (at); phase = next; waiting = true; }
+    else { L->rq = 1; L->rq_ply = (at); RG_CUT_AT(-f.alpha + likely_margin(f.depth - 2)) phase = next; waiting = true; }
+#ifdef RG_LEAF
+#define RG_CUT_AT(v) L->rq_cut = (v);
+#else
+#define RG_CUT_AT(v)
+#endif
 // Keeps the compiler from wiring steps directly to each other, which splits the warp and explodes the code.
 // The groups are loops that run once, which the compiler cannot know; without them it needs over 9 GB.
 #ifdef __CUDA_ARCH__
@@ -1850,7 +1862,10 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             } else {
                 const int had = eval_find(g, w, cur.key);
                 if (had != NO_EVAL) { f.raw = (short)had; phase = PH_EVALED; }
-                else { L->rq = 1; L->rq_ply = ply; phase = PH_EVALWAIT; waiting = true; }
+                else {
+                    L->rq = 1; L->rq_ply = ply; phase = PH_EVALWAIT; waiting = true;
+                    RG_CUT_AT(f.mode == M_QS ? beta : pv || ex || f.depth > 7 ? INF : beta + likely_margin(f.depth))
+                }
             }
         } while (0);
         RG_MEET(phase)
@@ -1865,6 +1880,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
     RG_MARK(RG_PROF - 1)
 #undef RG_MARK
 #undef RG_WANT_EVAL
+#undef RG_CUT_AT
 #undef RG_MEET
 #undef RG_GROUP
 #undef RG_GROUP_END
