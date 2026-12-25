@@ -76,6 +76,9 @@ struct CfgBase {
     // every entry from depth `far_depth` on and is asked at main-search nodes that deep when the first level (tt8) has nothing.
     struct Slot* far;
     int far_sets, far_depth;
+    // With RG_HOST: the first near_lanes games have their hash table on the card after all, at `near_tt`, so that both memories are used.
+    struct Slot* near_tt;
+    u32 near_lanes;
 };
 struct Cfg : CfgBase {
     int eval_bits;  // evaluation cache, 8 bytes an entry; changes no result (at least 1)

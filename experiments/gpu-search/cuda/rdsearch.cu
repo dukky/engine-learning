@@ -81,6 +81,12 @@ constexpr u32 PLAYERS = 1;
 #if defined(RG_SHARE) && (!defined(RG_MATCH) || defined(RG_DUEL))
 #error "RG_SHARE is for RG_MATCH without RG_DUEL"
 #endif
+// Where the hash table (RG_HOST) or its second level (RG_FAR) of a lane's player begins.
+template <class G>
+__host__ __device__ inline Slot* far_of(const G& g, u32 lane, u32 side) {
+    const bool near = lane < g.near_lanes;
+    return (near ? g.near_tt : g.far) + ((size_t)(near ? lane : lane - g.near_lanes) * PLAYERS + side) * g.far_sets * 4;
+}
 template <class G>
 __host__ __device__ inline u32 words_of_player(const G& g) {
 #ifdef RG_SHARE
@@ -118,7 +124,7 @@ __global__ void tables_k(const Job* jobs, int njobs, short* tables, Cfg g, int k
 #endif
     const int count = jobs[j].count;
     if (count == 1 || !(keep & 1)) {  // the second level, in the host's memory, starts empty
-        int4* far = (int4*)(g.far + ((size_t)jobs[j].lane * PLAYERS + (jobs[j].who & 1)) * g.far_sets * 4);
+        int4* far = (int4*)far_of(g, (u32)jobs[j].lane, (u32)jobs[j].who & 1);
         int4 zero;
         zero.x = zero.y = zero.z = zero.w = 0;
         for (u32 i = t % 32; i < (u32)g.far_sets * 4; i += 32) far[i] = zero;
@@ -240,7 +246,7 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
 #else
 #if defined(RG_SHARE) || (defined(RG_FAR) || defined(RG_HOST))
     StepCfg g = g_all;
-    g.far += ((size_t)id * PLAYERS + side) * g_all.far_sets * 4;
+    g.far = far_of(g_all, id, side);
 #endif
 #ifdef RG_SHARE
     g.o_eval += (1 - side) * g_all.o_eval;  // seen from this player's block
@@ -253,7 +259,7 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
 #else
 #if defined(RG_FAR) || defined(RG_HOST)
     StepCfg g = g_all;
-    g.far += (size_t)id * g_all.far_sets * 4;
+    g.far = far_of(g_all, id, 0);
 #endif
     short* w = tables + (size_t)id * g.words;
 #endif
@@ -629,7 +635,13 @@ struct Device {
     Device(const Cfg& cfg, const NetT& net, int count) : g(cfg), net(net), count(count) {
         lanes = (Lane*)gpu_alloc((size_t)count * sizeof(Lane));
 #if defined(RG_FAR) || defined(RG_HOST)
-        if (g.far_sets) g.far = (Slot*)pinned((size_t)count * PLAYERS * g.far_sets * 4 * sizeof(Slot));
+        if (g.far_sets) {
+            const size_t each = (size_t)PLAYERS * g.far_sets * 4 * sizeof(Slot), near = std::min((size_t)g.near_lanes, (size_t)count);
+            g.near_lanes = (u32)near;
+            if (near) g.near_tt = (Slot*)gpu_alloc(near * each);
+            if (near < (size_t)count) g.far = (Slot*)pinned((count - near) * each);
+            printf("hash tables: %zu MB on the card for %zu games, %zu MB of the host's memory for %zu\n", near * each >> 20, near, (count - near) * each >> 20, count - near);
+        }
 #else
         if (g.far_sets) { fprintf(stderr, "a second hash level needs a program built with -DRG_FAR\n"); exit(2); }
 #endif
@@ -819,7 +831,7 @@ struct Player {
             if (k == "tt") g.tt_bits = v; else if (k == "tt8") g.tt8 = v; else if (k == "eval") g.eval_bits = v; else if (k == "cont") g.cont_bits = v; else if (k == "corr") g.corr_bits = v;
             else if (k == "counter") g.counter = v; else if (k == "capture") g.capture = v; else if (k == "threat") g.threat = v;
             else if (k == "singular") g.singular = v; else if (k == "probcut") g.probcut = v; else if (k == "keep") keep = v;
-            else if (k == "nodes") nodes = v; else if (k == "soft") g.soft_limit = v; else if (k == "rule") g.soft_rule = v; else if (k == "far") g.far_sets = v; else if (k == "fardepth") g.far_depth = v;
+            else if (k == "nodes") nodes = v; else if (k == "soft") g.soft_limit = v; else if (k == "rule") g.soft_rule = v; else if (k == "far") g.far_sets = v; else if (k == "fardepth") g.far_depth = v; else if (k == "near") g.near_lanes = v;
             else if (k == "lazy") g.lazy = v; else if (k == "qcap") g.qcap = v; else if (k == "see") g.see = v; else return false;
         }
         return true;
