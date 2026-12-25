@@ -799,7 +799,9 @@ small player with 30,000 games.
 - **Node count matters.** By the engine on the CPU a futility margin of 20 beats 75 by 28 Elo at 2,000 nodes a move, and loses 13.5 at 25,000
   (-1 to +28) and about 8.5 at 100,000 (0 to 17). Tunes at a few thousand nodes would mislead.
 - **Result.** Q, the mean of z squared, is 1.30 (chance gives 1, and this much in 1 of 5 cases). Only LmrChildEval1024 stands out: 1056 to 1212,
-  z +2.8. Candidate: rustduck branch `spsa-gpu-1225`; no games with it yet.
+  z +2.8. Candidate: rustduck branch `spsa-gpu-1225`. **Match on the card against
+  the old values** (`cuda/match-1225.sh`, search of ca0e1d1e, 444 KB of tables, 50,000 nodes, 5,000 pairs): **+1.2 Elo (-2.5 to +4.9)**, no gain shown. 120
+  of its games replayed by the engine are identical; these are the games that ended first.
 
 ## Which engine this search equals
 

@@ -1,0 +1,18 @@
+# engine-learning 3b54287, 2026-12-25T12:56:12Z
+exact dfull m1k: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 400000 nodes in 0.59s, 0 overflows
+exact dfull m5k: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 1978857 nodes in 3.14s, 0 overflows
+exact dfull mlong: IDENTICAL 320 of 320 searches (move, score, depth, nodes); 948070 nodes in 1.50s, 0 overflows
+exact dfull m50k: IDENTICAL 128 of 128 searches (move, score, depth, nodes); 6340507 nodes in 12.45s, 0 overflows
+exact dsmall t5k: IDENTICAL 600 of 600 searches (move, score, depth, nodes); 2970376 nodes in 1.55s, 0 overflows
+exact dsmall tlong: IDENTICAL 300 of 300 searches (move, score, depth, nodes); 1442020 nodes in 1.39s, 0 overflows
+exact dsmall t50k: IDENTICAL 128 of 128 searches (move, score, depth, nodes); 6207112 nodes in 11.66s, 0 overflows
+22 2240 920 4768 93 250 74 16 29 1088 0 -6 1216 1112 1990 -240 48
+21 2240 1040 4608 90 249 75 17 28 1024 0 0 1056 1143 1940 -260 48
+== match, start 2026-12-25T12:56:46Z
+bytes a lane: 1517092 (search 43200, tables 978944, accumulators 37312)
+card memory: 10127 MB of 11263 free at the start
+card memory: 1150 MB of 11263 free with the games in place
+MATCH OVER: 10000 games in 8227s, 7.527 M nodes/s, mean depth 12.35, 62 overflows
+average nodes a move: A 49670, B 49674
+MATCH A scores 0.5018 over 5000 pairs, Elo +1.22 (95% -2.47 to +4.90); pairs 100 1032 2713 1043 112
+== match, end 2026-12-25T15:13:53Z, code 0
