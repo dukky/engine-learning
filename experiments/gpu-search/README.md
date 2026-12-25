@@ -767,6 +767,19 @@ searches), all records equal on the other board, 134.8 plies and 95.3 usable pos
 9600X, 12 threads, nothing else running) makes 3,246 usable positions a second at 5,000 nodes and about 14,000 at 1,000 with
 `rustduck datagen`, more than this card's 1,350 and 9,400 in the two runs.
 
+## A tune on the card, 25 December
+
+`cuda/rdtune.h`: SPSA by OpenBench's rules, every game's two players with constants of their own. 16 constants of the CPU tune's list,
+24,000 games at 50,000 nodes a move, 1 MB of hash a player, 2,112 games at once, 8.5 hours on a GTX 1080 Ti (4.86 M nodes/s). Search of
+1a657d23. Size, rate and stopping rule were written down first (`cuda/tune-1224.sh`); logs in `results/tune-2026-12-25/`.
+
+- **Checks.** A first check of the machinery failed because its far-off value costs nothing at 2,000 nodes (CPU: 1.7 Elo, -7.7 to +11.2). In the
+  second, FutilityMarginD1 started at 160 and fell to 109 (at least 115 was asked for, chance is good for about 19).
+- **Node count matters.** By the engine on the CPU a futility margin of 20 beats 75 by 28 Elo at 2,000 nodes a move, and loses 13.5 at 25,000
+  (-1 to +28) and about 8.5 at 100,000 (0 to 17). Tunes at a few thousand nodes would mislead.
+- **Result.** Q, the mean of z squared, is 1.30 (chance gives 1, and this much in 1 of 5 cases). Only LmrChildEval1024 stands out: 1056 to 1212,
+  z +2.8. Candidate: rustduck branch `spsa-gpu-1225`; no games with it yet.
+
 ## Which engine this search equals
 
 Since 25 December: **rustduck main ca0e1d1e** (`port/rd_lane.h`, constants `TP_VALUES`), move, score, depth and nodes, at Hash=1 and full
