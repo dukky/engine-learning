@@ -1134,8 +1134,40 @@ the match program for several nets built with `-DRG_FIX_TT8`, and its check agai
 
 ## A cheaper net kernel (25 December)
 
-At 25,000 nodes a move the net is about 55% of the card's kernel time. `cuda/net_cheap.h` (built in with `-DNF_CHEAP=15`) returns the same scores
-with less traffic and arithmetic. **Not timed on the card yet**: `cuda/cheap.sh` does that, part by part, with its rules fixed beforehand.
+At 25,000 nodes a move the net was about 55% of the card's kernel time. `cuda/net_cheap.h` returns the same scores with less traffic and arithmetic. **Build with
+`-DNF_CHEAP=5`** (parts 1 and 4 below): 10.72 against 9.10 M nodes/s at 25,000 nodes a move, and training games at 5,000 nodes, with a larger evaluation cache as well, 15.05 against 11.37.
+
+### On the card (GTX 1080 Ti, 150 W, 25 December)
+
+All programs repeated every reference search (3,000 of this player, 1,728 of the engine's own with full tables) and 512 whole games exactly. `cuda/cheap.sh` and `cuda/cheap2.sh`, rules fixed beforehand,
+`results/card-2026-12-25/`. 6,016 games at 25,000 nodes a move, 444 KB player, M nodes/s, two rounds:
+
+| parts | M nodes/s | |
+|---|---|---|
+| none (before) | 9.17 / 9.11 | |
+| 1: only what the net has | 10.37 / 10.32 | +13% |
+| **1 and 4: packed too** | **10.76 / 10.71** | +17%; three times in turn later: 10.72, 10.73, 10.73 against 9.10 each, **+17.8%** |
+| 1, 2 and 4: and the parent's accumulator instead of every node's | 10.21 / 10.18 | |
+| all four | 9.96 / 9.95 | |
+| all, at least 20 warps on a processor | 8.94 / 8.93 | |
+| all, at least 24 | 7.83 / 7.83 | |
+
+The parent rule was the largest gain on the Mac and loses 5% here, although it writes a quarter as many accumulators: this card is held back less by memory traffic, and the rule costs it instructions. More warps
+at the price of spilled registers lose clearly. The time of the net's kernel fell from 11.5 to 9.5 s in runs of equal length in which more nodes were done.
+
+**Training games**, small player, whole games (`--resume`), 5,000 nodes a move; screened once each, M nodes/s:
+
+| evaluation cache a game | games | 2 passes | 1 pass |
+|---|---|---|---|
+| 64 KB | 30,016 | 14.19 | 14.72 |
+| **128 KB** | 27,520 | 14.62 | **14.99** |
+| 256 KB | 20,000 | 14.41 | 14.51 |
+
+The best against the program before (16 KB, 30,016 games, 1 pass), three times in turn: **15.05, 15.05, 15.04 against 11.38, 11.37, 11.37, +32%**. Evaluations a node fall from 0.50 to 0.39. About 1 GB of the card stays free. The
+12.4 to 12.6 published for the old program were not reached today; the search and the net have changed since, and the timing here begins after 16 s. At 1,000 nodes the same setting gave 16.3 (one run of 12 s;
+the old program 13.7 with 2 passes in the other script).
+
+**A tune's program**, with 512 KB of evaluation cache for both players and 5,504 games: 9.93 at 25,000 nodes a move and 9.61 at 50,000 (one run each), against 8.49 at 25,000 for the old one with 64 KB and 6,016 games.
 
 ### What helped on Apple's GPU, and here
 
@@ -1148,7 +1180,7 @@ with less traffic and arithmetic. **Not timed on the card yet**: `cuda/cheap.sh`
 | no arrays that end in memory | -5% | does not apply: nvcc keeps them in registers |
 
 New here: the kernel uses 162 registers, so 12 warps fit a processor at once. The new one uses about 135, and `-DNF_BLOCKS=5` or 6 makes the compiler stay at 96 or 80 at the price
-of some spilling (20 or 24 warps). Which is best only the card can say.
+of some spilling (20 or 24 warps). The card says no to that (above).
 
 ### Counted
 
@@ -1173,7 +1205,7 @@ from the caches, are saved on top.
 ### Exactness
 
 `port/netwarp.cpp` runs the card's kernel on the CPU, 32 coroutines a warp, on evaluations of a real run with every game's accumulators kept as on the card, and compares each score with a plain
-sum: 120,000 of 120,000 equal for all four parts, 60,000 of 60,000 for each of the smaller sets. On the card `cheap.sh` checks searches and whole games before it times anything.
+sum: 120,000 of 120,000 equal for all four parts, 60,000 of 60,000 for each of the smaller sets. The searches and games repeated on the card are listed above.
 
 ### What another net could save on a GPU (rough, nothing built)
 
