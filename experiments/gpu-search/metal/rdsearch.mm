@@ -299,6 +299,24 @@ struct Device {
         [e setThreadgroupMemoryLength:192 * 4 + 768 * 2 atIndex:0];
         [e dispatchThreadgroupsWithIndirectBuffer:ctr indirectBufferOffset:C_ARGS * 4 threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     }
+    // --log SECONDS: the nodes so far, searches under way counted as they stand, every so often (to see what else runs beside)
+    double log_every = 0, log_next = 0;
+    unsigned long long log_done = 0;
+    RawClock::time_point log_from;
+    void log(const std::vector<Done>& out) {
+        for (const Done& d : out) log_done += d.r.nodes;
+        if (!queued) return;
+        if (!log_next) { log_from = RawClock::now(); log_next = 1e-9; }
+        const double t = seconds_since(log_from);
+        if (t < log_next) return;
+        log_next += log_every;
+        unsigned long long sum = log_done;
+        const int* h = (const int*)hot.contents;
+        const int words = HOT_BYTES / 16;
+        for (int i = 0; i < count; i++) sum += (u32)h[(size_t)(i / 32) * (words * 32) * 4 + ((words - 1) * 32 + i % 32) * 4 + 3];
+        printf("LOG %.3f %llu\n", std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count(), sum);
+        fflush(stdout);
+    }
     void run(int n, std::vector<Done>& out) {
         @autoreleasepool {
             auto t = RawClock::now();
@@ -369,6 +387,7 @@ struct Device {
             split_seen = s[C_SPLIT];
             for (const u32 finished = s[C_DONE]; seen != finished; seen++) out.push_back(result(seen));
             lap(t_fetch);
+            if (log_every) log(out);
         }
     }
     const Done& result(u32 i) const { return ((const Done*)done.contents)[i % (2 * (u32)count)]; }
@@ -514,7 +533,7 @@ int main(int argc, char** argv) {
     @autoreleasepool {
         int lanes = 1024, depth = 40, budget = 2, rounds = 4, games = 0, threads = 1, profile = 0;
         u32 nodes = 1000;
-        double seconds = 0, target = 30, warm = 0;
+        double seconds = 0, target = 30, warm = 0, log_every = 0;
         std::string net_path, ref_path, starts_path, games_path, resume_path, trace, write_ref;
         std::vector<std::string> nettest;  // --nettest "DEFINES" for each variant: metal/net.h
         Player player;
@@ -527,7 +546,7 @@ int main(int argc, char** argv) {
             if (a == "--net") net_path = v; else if (a == "--ref") ref_path = v; else if (a == "--starts") starts_path = v; else if (a == "--dump") games_path = v;
             else if (a == "--resume") resume_path = v; else if (a == "--games") games = std::stoi(v); else if (a == "--lanes") lanes = std::stoi(v);
             else if (a == "--nodes") nodes = std::stoul(v); else if (a == "--budget") budget = std::stoi(v); else if (a == "--rounds") rounds = std::stoi(v);
-            else if (a == "--trace") trace = v; else if (a == "--write-ref") write_ref = v; else if (a == "--warm") warm = std::stod(v); else if (a == "--nettest") nettest.push_back(v); else if (a == "--profile") profile = std::stoi(v); else if (a == "--ms") target = std::stod(v);  // milliseconds a command buffer; 0: always --rounds
+            else if (a == "--log") log_every = std::stod(v); else if (a == "--trace") trace = v; else if (a == "--write-ref") write_ref = v; else if (a == "--warm") warm = std::stod(v); else if (a == "--nettest") nettest.push_back(v); else if (a == "--profile") profile = std::stoi(v); else if (a == "--ms") target = std::stod(v);  // milliseconds a command buffer; 0: always --rounds
             else if (a == "--threads") threads = std::stoi(v); else if (a == "--seconds") seconds = std::stod(v); else if (a == "--depth") depth = std::stoi(v);
             else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
         }
@@ -553,7 +572,7 @@ int main(int argc, char** argv) {
         ng::HostNet host(net_path.substr(0, colon), colon == std::string::npos ? "a+skip" : net_path.substr(colon + 1));  // the engine's layout today
         GpuNet net(gpu, host);
         Device dev(gpu, net, g, lanes);
-        dev.budget = budget; dev.rounds = rounds; dev.keep = player.keep; dev.target = profile ? 0 : target / 1e3; dev.profile = profile; if (!trace.empty()) { dev.trace = fopen(trace.c_str(), "wb"); dev.rounds = 1; dev.target = 0; } for (auto& t : dev.profile_s) t.reserve(profile ? 1 << 22 : 0);
+        dev.budget = budget; dev.rounds = rounds; dev.keep = player.keep; dev.target = profile ? 0 : target / 1e3; dev.profile = profile; dev.log_every = log_every; if (!trace.empty()) { dev.trace = fopen(trace.c_str(), "wb"); dev.rounds = 1; dev.target = 0; } for (auto& t : dev.profile_s) t.reserve(profile ? 1 << 22 : 0);
         if (!refs.empty()) return compare(dev, refs, write_ref, h);
         const int rc = play_games(dev, starts_path, games_path, games, seconds, g.node_limit, resume_path, threads, warm);
         if (getenv("RD_DEFS") && strstr(getenv("RD_DEFS"), "RG_TICKS")) {  // where a group of the step spends its time, by a clock that another group is (short runs, few games)

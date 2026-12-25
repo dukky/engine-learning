@@ -1124,8 +1124,23 @@ Speed against games, 1,000 nodes, M nodes/s: 512 2.1, 1,024 3.2, 2,048 4.4, 4,09
 
 Sustained, 8,192 games at 1,000 nodes, twelve runs of 60 s back to back over 14 minutes: 5.11, then 5.31 to 5.41 throughout. The missing fan did not show.
 
-The engine's own generator (`datagen`, engine ca0e1d1e, 16 MB of hash) on **one** CPU thread, with three other threads busy: 2.1 M nodes/s at 1,000 nodes, 2.0 at
-5,000, 1.9 at 25,000. So the GPU is worth about two and a half such threads. Four and eight threads wait for a quiet Mac.
+### Against the Mac's own CPU, and both together
+
+The engine's own generator (`datagen`, engine ca0e1d1e, 16 MB of hash) against the GPU, 13:03 to 13:31 UTC with no match or build running, runs of about 60 s, M nodes/s. The
+GPU figures here come from the nodes counted every second (`--log 1`) after 25 s:
+
+| nodes a move | 1 thread | 4 threads | 8 threads | GPU alone | both: CPU + GPU |
+|---|---|---|---|---|---|
+| 5,000 | 3.8 | 10.4 | 9.9, 10.4, 10.0 | 5.4 | 8 threads: 2.3 + 4.7 = 7.0 (310 s); 6 threads: 2.3 + 4.7 = 7.0 (328 s) |
+| 25,000 | 3.4 | 8.5 | 8.7 | 4.6 | 8 threads: 2.0 + 4.1 = 6.0; 4 threads: 2.1 + 4.1 = 6.2 |
+| 1,000 | - | - | 9.8 | 5.2 (builds running) | - |
+| 50,000 | - | - | 8.9 | - | - |
+
+- The GPU does about half of what the CPU does, or the work of one and a half threads. Four threads already do what eight do.
+- **Both at once do less than the CPU alone**: 7.0 against 10. The CPU falls to a fifth, the GPU loses 10 to 12%. Four or six threads beside the GPU give the same.
+  In that state half of the CPU's time was reported idle although its threads wanted to run. A shared limit of power or heat would explain that; it was not measured, and macOS reported no thermal warning.
+- So on this Mac the CPU alone is the best use for games.
+- An earlier rough figure of 2.1 M for one thread was taken while the machine was busy and is withdrawn. The GPU's speeds in the table above were also taken beside other work and are 10% low at 5,000 and 25,000 nodes.
 
 ### What limits it
 
@@ -1195,5 +1210,6 @@ problem there).
 | 5,000 | 4.8 | 22 to 28 | 35 to 56 |
 | 25,000 | 4.2 | 19 to 24 | 30 to 49 |
 
-Both limits grow about alike in these chips, so neither becomes the only one. Their CPUs grow too: one thread here does 40% of the whole GPU's work, so before buying a Mac for its
-GPU the CPU cores of the same machine should be timed; they may well do more.
+Both limits grow about alike in these chips, so neither becomes the only one. The first column is from the busy Mac; the quiet one was 10% faster at 5,000 and 25,000 nodes, which
+would raise those rows alike. On this Mac the CPU does twice the GPU's work, so before buying a Mac for its GPU the CPU cores of the same machine should be timed. The GPU's share is
+larger in the big chips (4 and 8 times the GPU cores, but only about 2 to 5 times the CPU cores), and a cooled desktop may let both run at once.

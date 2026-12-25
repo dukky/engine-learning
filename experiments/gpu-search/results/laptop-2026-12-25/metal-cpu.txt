@@ -1,0 +1,20 @@
+metal against the engine's generator (ca0e1d1e), quiet Mac, 25 December; run1 was ended after its sixth run and run2 took over
+# 2026-12-25T13:03:25Z
+13:04 nodes 5000 CPU 1 threads: 3.79 M nodes/s over 54 s, load before 7.9; others busy: none
+13:05 nodes 5000 CPU 4 threads: 10.44 M nodes/s over 62 s, load before 4.4; others busy: none
+13:06 nodes 5000 CPU 8 threads: 9.89 M nodes/s over 80 s, load before 4.9; others busy: 53.9 sysmond; 44.6 Activity; 18.4 Google
+13:08 nodes 5000 GPU alone: 5.40 M nodes/s over 60 s, load before 43.6; others busy: none
+13:13 nodes 5000 both, CPU 8 threads: CPU 2.27 + GPU 4.73 = 7.00 M nodes/s over 310 s, load before 13.0; others busy: 20.3 Google; 18.6 Google; 17.5 Visual
+13:19 nodes 5000 both, CPU 6 threads: CPU 2.25 + GPU 4.74 = 6.98 M nodes/s over 328 s, load before 163.3; others busy: 28.4 Google
+13:20 nodes 25000 CPU 1 threads: 3.42 M nodes/s over 50 s, load before 165.7; others busy: none
+13:21 nodes 25000 CPU 4 threads: 8.51 M nodes/s over 66 s, load before 73.0; others busy: none
+13:23 nodes 25000 CPU 8 threads: 8.67 M nodes/s over 77 s, load before 27.9; others busy: 65.9 Google; 48.9 Google; 48.0 Google
+13:24 nodes 25000 GPU alone: 4.57 M nodes/s over 60 s, load before 34.3; others busy: none
+13:26 nodes 25000 both, CPU 8 threads: CPU 1.98 + GPU 4.06 = 6.04 M nodes/s over 68 s, load before 8.6; others busy: 84.3 deleted; 34.3 mds; 21.6 Activity
+13:27 nodes 25000 both, CPU 4 threads: CPU 2.12 + GPU 4.09 = 6.21 M nodes/s over 64 s, load before 94.9; others busy: 93.0 mediaanalysisd; 37.7 runningboardd; 30.4 sysmond
+13:28 nodes 5000 CPU 8 threads: 10.39 M nodes/s over 47 s, load before 91.6; others busy: 71.3 PerfPowerServices; 49.9 sysmond; 33.7 Activity
+13:29 nodes 5000 CPU 8 threads: 10.02 M nodes/s over 52 s, load before 109.4; others busy: 69.4 sysmond; 53.8 Google; 40.1 Activity
+13:30 nodes 1000 CPU 8 threads: 9.82 M nodes/s over 51 s, load before 70.8; others busy: 30.5 launchd; 21.7 mdworker_shared
+13:31 nodes 50000 CPU 8 threads: 8.94 M nodes/s over 60 s, load before 55.5; others busy: none
+13:32 nodes 1000 GPU alone: 5.16 M nodes/s over 60 s, load before 67.1; others busy: 100.0 XprotectService; 94.3 rustc; 91.5 rustc
+13:34 nodes 5000 GPU alone: 4.94 M nodes/s over 60 s, load before 41.4; others busy: 96.0 rustc; 94.3 oahd-helper 94.3 oahd-helper; 71.4 corespotlightd
