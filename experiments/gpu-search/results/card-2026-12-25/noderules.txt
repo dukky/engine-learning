@@ -1,0 +1,20 @@
+# b348477, SOFT5 3575, SOFT25 25250, 2026-12-25T10:50:20Z
+exact d1k.ref []: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 400000 nodes in 0.69s, 0 overflows
+exact s5k.ref []: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 1977480 nodes in 3.46s, 0 overflows
+exact slong.ref []: IDENTICAL 320 of 320 searches (move, score, depth, nodes); 934464 nodes in 1.39s, 0 overflows
+exact s50k.ref []: IDENTICAL 128 of 128 searches (move, score, depth, nodes); 6351103 nodes in 13.87s, 0 overflows
+exact off5k.ref [tt=0 tt8=8192 cont=14 corr=12 keep=7 eval=14]: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9792572 nodes in 3.33s, 0 overflows
+exact on5k.ref [tt=0 tt8=8192 cont=14 corr=12 keep=7 eval=14 soft=3575 rule=1]: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9838100 nodes in 4.74s, 0 overflows
+exact on25k.ref [tt=0 tt8=8192 cont=14 corr=12 keep=7 eval=14 soft=25250 rule=1]: IDENTICAL 300 of 300 searches (move, score, depth, nodes); 7595638 nodes in 18.34s, 0 overflows
+games at once: 5600 (1648164 bytes each, 9774 MB free)
+speed off 5,000: exact 8.701 M nodes/s, 1739 moves/s, from 25 s to 75 s; nodes a finished search 4999
+speed on 5,000: exact 8.288 M nodes/s, 1683 moves/s, from 25 s to 75 s; nodes a finished search 4786
+speed on 5,000: exact 8.284 M nodes/s, 1682 moves/s, from 25 s to 75 s; nodes a finished search 4785
+speed off 5,000: exact 8.648 M nodes/s, 1730 moves/s, from 25 s to 75 s; nodes a finished search 4999
+speed off 25,000: exact 7.237 M nodes/s, 276 moves/s, from 40 s to 120 s; nodes a finished search 24994
+speed on 25,000: exact 6.998 M nodes/s, 268 moves/s, from 40 s to 120 s; nodes a finished search 23510
+== match on (A) against off (B), 2849 s left, 11:00:51
+MATCH OVER: 6000 games in 589s, 6.497 M nodes/s, mean depth 7.89, 0 overflows
+average nodes a move: A 4979, B 4967
+MATCH A scores 0.6385 over 3000 pairs, Elo +98.82 (95% +92.77 to +104.93); pairs 37 286 1109 1114 454
+end 11:10:41, 2259 s left

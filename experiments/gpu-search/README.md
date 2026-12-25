@@ -971,10 +971,18 @@ GTX 1080 Ti, 25 December, 498616a: 3,900 of 3,900 searches (5,000 to 50,000 node
 tables, both places for tables and the shared cache in use; 40 of 40 whole games replayed by the engine are identical. 11,680 games of the
 316 KB player fit beside each other, against 2,112.
 
-**Speed: not known yet.** That run counted finished searches only, and all games start together, so 60 s are wrong by up to one search a
-game: 11,680 games do 4.9 to 9.7 M nodes/s, 19,232 of a still smaller player under 8 M, and today's 2,112 full ones 5.28 to 6.16, not 5.28.
-So the gain is at most about 1.8 times. The forecast made before (12.5 M) used the speeds of the program with one known player, which is
-faster than the one a tune needs; it was wrong. `cuda/gamemem2.sh` measures it with the searches under way counted.
+**Speed at 25,000 nodes a move**, the tune's program, searches under way counted (`cuda/gamemem2.sh`, 71f7bca):
+
+| tables a player | games | M nodes/s |
+|---|---|---|
+| full, 2 MB | 2,112 | 5.80 / 5.77 |
+| 700 KB | 4,096 | 6.94 |
+| 700 KB | 5,600 | **7.67** |
+| 316 KB | 2,048 / 4,096 / 6,016 | 4.63 / 6.57 / 7.24 |
+| 316 KB | 8,192 / 11,680 | 7.09 / 7.48 |
+
+So smaller tables make a tune 1.32 times as fast, and more than about 6,000 games add almost nothing. An earlier run (`gamemem.txt`) counted finished
+searches only and is of no use for speed; the forecast of 12.5 M was wrong. Why the speed levels off is being measured (`cuda/why.sh`).
 
 A tune with more games at once also learns later: at 8 pairs a step and 6,000 games a step's result arrives about 375 steps after its values
 were dealt. More pairs a step, or more steps, are needed to make use of the games.
@@ -983,7 +991,8 @@ were dealt. More pairs a step, or more steps, are needed to make use of the game
 
 A search cut off at a fixed number of nodes throws its unfinished depth away. `soft=N` begins no new depth after N nodes; `rule=1` moves N
 as the engine's clock does (more after a change of best move or a fall of the score, less for a stable move or one that took most of the
-nodes). Both are exact against the engine on the CPU stand-in (300 of 300 searches each) and **have not run on the card**. Equal average
+nodes). Both are exact against the engine (300 of 300 searches each on the CPU stand-in; on the card 2,300 of 2,300, and 100 of 100 whole games
+with the rules on one side only, replayed by the engine). Equal average
 nodes, against a hard limit:
 
 | rules | nodes a move | average nodes, with against without | Elo (95%) | pairs |
@@ -992,8 +1001,12 @@ nodes, against a hard limit:
 | both, against soft alone | 5,000 | 4,943 / 5,092 | +33.5 (+25.8 to +41.1) | 2,000 |
 | both | 5,000 | 4,899 / 4,965 | **+102.0 (+94.0 to +110.1)** | 2,000 |
 | both | 25,000 | 23,447 / 24,818 | **+73.9 (+64.9 to +83.0)** | 1,000 |
+| both, **on the card**, 700 KB player | 5,000 | 4,979 / 4,967 | **+98.8 (+92.8 to +104.9)** | 3,000 |
 
-The 5,000-node players are the small ones (2,048 entries, no continuation history), the others the full ones with 1 MB. Limits: 0.715 (0.93 at 25,000)
+Searches of uneven length cost the GTX 1080 Ti 4.5% of its nodes/s at 5,000 nodes (8.70 and 8.65 M without the rules, 8.29 and 8.28 with) and 3.3% at
+25,000 (7.24 and 7.00, one run each), 5,600 games at once.
+
+The laptop's 5,000-node players are the small ones (2,048 entries, no continuation history), the others the full ones with 1 MB. Limits: 0.715 (0.93 at 25,000)
 of the nominal nodes, hard stop at 3.5 times. This is worth having for training games and for tests at fixed nodes. The engine gains
 nothing on a clock, where it already does this.
 

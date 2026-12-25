@@ -1,0 +1,12 @@
+# 71f7bca, 2026-12-25T10:42:22Z
+speed full2 games=2112 budget=2 tt=14 cont=-1 corr=14 eval=14: exact 5.802 M nodes/s from 8 s to 40 s
+speed small1 games=2048 budget=6 tt=0 tt8=2048 cont=14 corr=12 eval=13: exact 4.630 M nodes/s from 8 s to 40 s
+speed small1 games=4096 budget=6 tt=0 tt8=2048 cont=14 corr=12 eval=13: exact 6.565 M nodes/s from 8 s to 40 s
+speed small1 games=6016 budget=6 tt=0 tt8=2048 cont=14 corr=12 eval=13: exact 7.235 M nodes/s from 8 s to 40 s
+speed small1 games=8192 budget=6 tt=0 tt8=2048 cont=14 corr=12 eval=13: exact 7.091 M nodes/s from 8 s to 40 s
+speed small1 games=11680 budget=6 tt=0 tt8=2048 cont=14 corr=12 eval=13: exact 7.476 M nodes/s from 8 s to 40 s
+speed small1 games=11680 budget=12 tt=0 tt8=2048 cont=14 corr=12 eval=13: exact 6.476 M nodes/s from 8 s to 40 s
+speed mid1 games=4096 budget=6 tt=0 tt8=8192 cont=14 corr=12 eval=14: exact 6.940 M nodes/s from 8 s to 40 s
+speed mid1 games=5600 budget=6 tt=0 tt8=8192 cont=14 corr=12 eval=14: exact 7.665 M nodes/s from 8 s to 40 s
+speed full2 games=2112 budget=2 tt=14 cont=-1 corr=14 eval=14: exact 5.771 M nodes/s from 8 s to 40 s
+end 10:50:19
