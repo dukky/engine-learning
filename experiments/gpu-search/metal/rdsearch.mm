@@ -53,7 +53,7 @@ struct Gpu {
     id<MTLBuffer> filled(const void* data, size_t bytes) { id<MTLBuffer> b = buffer(bytes); memcpy(b.contents, data, bytes); return b; }
     void compile(const std::string& defines) {
         const std::string dir = std::string(__FILE__).substr(0, std::string(__FILE__).rfind('/')) + "/../bin/metal/";
-        std::string src = defines;
+        std::string src = "#include <metal_stdlib>\nusing namespace metal;\n" + defines;
         src += "#define CLZ64(x) ((int)clz((u64)(x)))\n";
         for (const char* f : {"prelude.h", "chess.h", "rd_board.h", "rd_lane.h", "rd_jobs.h", "round.h", "net.h", "kernels.metal"}) {
             std::string t = file_text(dir + f);
@@ -190,7 +190,12 @@ struct Device {
                  "#define NET_H1 %d\n#define NET_SKIP %d\n#define NET_SHIFT %d\n#define NET_LINEAR %d\n#define NET_W1_BITS %d\n",
                  g.tt_bits, g.cont_bits, g.corr_bits, g.counter, g.capture, g.threat, g.tt8, n.h1, n.skip, n.shift, (int)n.linear, n.w1_bits);
         std::string all = s;
-        all += "constant ulong RG_ZOBS[] = {";
+        const auto four = [](u64 a, u64 b, u64 c, u64 d) { return "ulong4(" + std::to_string(a) + "ul," + std::to_string(b) + "ul," + std::to_string(c) + "ul," + std::to_string(d) + "ul),"; };
+        all += "#define RG_TABLES 1\nconstant ulong4 RG_LINES[64] = {";
+        for (int k = 0; k < 64; k++) all += four(diag_mask(k), anti_mask(k), file_line(k) & ~BIT(k), rank_line(k) & ~BIT(k));
+        all += "};\nconstant ulong4 RG_LEAPS[64] = {";
+        for (int k = 0; k < 64; k++) all += four(knight_att(BIT(k)), king_att(BIT(k)), pawn_att(BIT(k), 0), pawn_att(BIT(k), 1));
+        all += "};\nconstant ulong RG_ZOBS[] = {";
         for (u32 k = 0; k < 800; k++) all += std::to_string(zob(k)) + "ul,";
         all += "};\n";
         if (const char* more = trial) {  // "A=1 B": for trials

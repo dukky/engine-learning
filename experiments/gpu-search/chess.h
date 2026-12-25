@@ -125,11 +125,33 @@ INL u64 anti_mask(int sq) {
     int d = 56 - 8 * (sq & 7) - (sq & 56), n = -d & (d >> 31), s = d & (-d >> 31);
     return ((0x0102040810204080ul >> s) << n) & ~BIT(sq);
 }
+#ifdef RG_TABLES
+// Metal, with tables the host writes into the program (metal/rdsearch.mm). On Apple's GPU a shift, a bit reversal or a count costs four
+// additions, and a 64-bit shift by a variable sixteen (metal/optest.mm). So the lines come from a table, the board is reversed
+// once for all lines, and what they give is reversed back once. RG_LINES: diagonal, antidiagonal, file, rank without the square.
+inline ulong2 rays_up(ulong2 line, ulong occ, ulong twice) { const ulong2 o = line & occ; return (o ^ (o - twice)) & line; }
+inline u64 rays(ulong2 up, ulong2 down, int sq, u64 occ) {
+    const ulong s = BIT(sq), r = BIT(63 - sq);
+    const ulong2 a = rays_up(up, occ, s + s), b = rays_up(down, REV(occ), r + r);
+    return a.x | a.y | REV(b.x | b.y);
+}
+inline u64 bishop_att(int sq, u64 occ) { return rays(RG_LINES[sq].xy, RG_LINES[63 - sq].xy, sq, occ); }
+inline u64 rook_att(int sq, u64 occ) { return rays(RG_LINES[sq].zw, RG_LINES[63 - sq].zw, sq, occ); }
+inline u64 knight_from(int sq) { return RG_LEAPS[sq].x; }
+inline u64 king_from(int sq) { return RG_LEAPS[sq].y; }
+inline u64 pawn_from(int sq, int c) { return c ? RG_LEAPS[sq].w : RG_LEAPS[sq].z; }
+inline u32 bit_on(u64 x, int sq) { const uint2 h = as_type<uint2>(x); return (sq & 32 ? h.y : h.x) >> (sq & 31) & 1; }
+#else
+INL u64 knight_from(int sq) { return knight_att(BIT(sq)); }
+INL u64 king_from(int sq) { return king_att(BIT(sq)); }
+INL u64 pawn_from(int sq, int c) { return pawn_att(BIT(sq), c); }
+INL u32 bit_on(u64 x, int sq) { return (u32)(x >> sq) & 1; }
 INL u64 bishop_att(int sq, u64 occ) { return line_att(occ, diag_mask(sq), sq) | line_att(occ, anti_mask(sq), sq); }
 INL u64 rook_att(int sq, u64 occ) {
     u64 fm = (FILE_A << (sq & 7)) & ~BIT(sq), rm = (0xFFul << (sq & 56)) & ~BIT(sq);
     return line_att(occ, fm, sq) | line_att(occ, rm, sq);
 }
+#endif
 
 INL bool attacked(const TH Pos& p, int sq, int by) {
     u64 occ = p.col[0] | p.col[1], mine = p.col[by], s = BIT(sq);

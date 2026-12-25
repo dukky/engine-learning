@@ -62,19 +62,19 @@ INL u64 of_kind(const BPos& p, int k) {
     return r & (c & 4 ? p.q2 : ~p.q2);
 }
 INL int kind_at(const BPos& p, int sq) {  // -1 empty
-#if defined(__METAL_VERSION__) && !defined(PLAIN_BITS)
+#if defined(RG_TABLES)
     const uint3 h = sq & 32 ? uint3(as_type<uint2>(p.q0).y, as_type<uint2>(p.q1).y, as_type<uint2>(p.q2).y) : uint3(as_type<uint2>(p.q0).x, as_type<uint2>(p.q1).x, as_type<uint2>(p.q2).x);
     const uint3 b = h >> (sq & 31) & 1;
     return (int)(b.x | b.y << 1 | b.z << 2) - 1;
 #endif
     return (int)(((u32)(p.q0 >> sq) & 1) | (((u32)(p.q1 >> sq) & 1) << 1) | (((u32)(p.q2 >> sq) & 1) << 2)) - 1;
 }
-INL int colour_at(const BPos& p, int sq) { return (int)(p.blk >> sq) & 1; }
+INL int colour_at(const BPos& p, int sq) { return (int)bit_on(p.blk, sq); }
 INL int king_of(const BPos& p, int c) { return CTZ(kings(p) & side_of(p, c)); }
 
 // The n-th number (from 1) of Rustduck's key sequence; no table to fetch.
 INL u64 zob(u32 n) {
-#ifdef RG_ZOB_TABLE  // Metal, where a table is cheaper than six 64-bit multiplications; written by the host
+#ifdef RG_TABLES
     return RG_ZOBS[n];
 #endif
     u64 z = 0x9e3779b97f4a7c15ul * (u64)(n + 1);
@@ -102,20 +102,29 @@ INL u64 full_hash(const BPos& p) {
 // ---- lines ----
 INL u64 file_line(int sq) { return FILE_A << (sq & 7); }
 INL u64 rank_line(int sq) { return 0xFFul << (sq & 56); }
+#ifdef RG_TABLES
+INL u64 empty_bishop(int sq) { const ulong4 l = RG_LINES[sq]; return l.x | l.y; }
+INL u64 empty_rook(int sq) { const ulong4 l = RG_LINES[sq]; return l.z | l.w; }
+#else
 INL u64 empty_bishop(int sq) { return diag_mask(sq) | anti_mask(sq); }
 INL u64 empty_rook(int sq) { return (file_line(sq) | rank_line(sq)) & ~BIT(sq); }
+#endif
 // Squares strictly between a and b, which share a line.
 INL u64 between(int a, int b) {
     int lo = a < b ? a : b, hi = a < b ? b : a;
+#ifdef RG_TABLES
+    const ulong4 l = RG_LINES[lo];
+    const u64 line = (lo & 7) == (hi & 7) ? l.z : (lo >> 3) == (hi >> 3) ? l.w : (hi & 7) > (lo & 7) ? l.x : l.y;
+#else
     u64 line = (lo & 7) == (hi & 7) ? file_line(lo) : (lo >> 3) == (hi >> 3) ? rank_line(lo)
              : (hi & 7) > (lo & 7) ? diag_mask(lo) : anti_mask(lo);
+#endif
     return line & (BIT(hi) - 1) & ~((BIT(lo) << 1) - 1);
 }
 
 // Whether `sq` is attacked by side `by` when the board's occupied squares are `occ` and by's pieces `mine`.
 RG_BIG bool attacked_by(const BPos& p, int sq, int by, u64 mine, u64 occ) {
-    u64 s = BIT(sq);
-    if ((pawn_att(s, by ^ 1) & pawns(p) & mine) | (knight_att(s) & knights(p) & mine) | (king_att(s) & kings(p) & mine)) return true;
+    if ((pawn_from(sq, by ^ 1) & pawns(p) & mine) | (knight_from(sq) & knights(p) & mine) | (king_from(sq) & kings(p) & mine)) return true;
     u64 d = diag_sliders(p) & mine, o = ortho_sliders(p) & mine;
     if ((empty_bishop(sq) & d) && (bishop_att(sq, occ) & d)) return true;
     return (empty_rook(sq) & o) && (rook_att(sq, occ) & o);
@@ -127,9 +136,16 @@ INL bool in_check(const BPos& p) {
 // ---- make ----
 INL void lift(BPos& p, int sq) { u64 k = ~BIT(sq); p.q0 &= k; p.q1 &= k; p.q2 &= k; p.blk &= k; }
 INL void place(BPos& p, int c, int kind, int sq) {
+#ifdef RG_TABLES
+    const int with = kind + 1;
+    const u64 b = BIT(sq);
+    p.q0 |= with & 1 ? b : 0; p.q1 |= with & 2 ? b : 0; p.q2 |= with & 4 ? b : 0;
+    p.blk |= c ? b : 0;
+#else
     u64 code = (u64)(kind + 1);
     p.q0 |= (code & 1) << sq; p.q1 |= ((code >> 1) & 1) << sq; p.q2 |= ((code >> 2) & 1) << sq;
     p.blk |= (u64)c << sq;
+#endif
 }
 // Whether `cap` may legally take, en passant, the pawn that has just arrived on `to`.
 INL bool ep_capturable(const BPos& p, int to, int cap) {
@@ -138,7 +154,7 @@ INL bool ep_capturable(const BPos& p, int to, int cap) {
     if (!beside) return false;
     int k = king_of(p, cap), e = cap ^ 1;
     u64 enemy = side_of(p, e), target = cap == 0 ? pushed << 8 : pushed >> 8;
-    if ((pawn_att(BIT(k), cap) & pawns(p) & enemy & ~pushed) | (knight_att(BIT(k)) & knights(p) & enemy)) return false;
+    if ((pawn_from(k, cap) & pawns(p) & enemy & ~pushed) | (knight_from(k) & knights(p) & enemy)) return false;
     for (; beside; beside &= beside - 1) {
         u64 occ = (occ_of(p) ^ (beside & (0 - beside)) ^ pushed) | target;
         if (!((bishop_att(k, occ) & diag_sliders(p) & enemy) | (rook_att(k, occ) & ortho_sliders(p) & enemy))) return true;
@@ -228,7 +244,7 @@ INL void gen_to(const BPos& p, bool caps, u64 enemy_att, S& out) {
     // checks and pins
     int checks = 0;
     u64 evasion = ~0ul, pinned = 0;
-    u64 leapers = ((pawn_att(king_bit, us) & pawns(p)) | (knight_att(king_bit) & knights(p)) | (king_att(king_bit) & kings(p))) & them;
+    u64 leapers = ((pawn_from(k, us) & pawns(p)) | (knight_from(k) & knights(p)) | (king_from(k) & kings(p))) & them;
     for (; leapers; leapers &= leapers - 1) { checks++; evasion = checks == 1 ? leapers & (0 - leapers) : 0; }
     u64 snipers = ((empty_bishop(k) & diag_sliders(p)) | (empty_rook(k) & ortho_sliders(p))) & them;
     u64 pinners = 0;
@@ -290,7 +306,7 @@ INL void gen_to(const BPos& p, bool caps, u64 enemy_att, S& out) {
         }
     }
     if (p.ep < 64)
-        for (u64 from = pawn_att(BIT(p.ep), e) & pw; from; from &= from - 1) {
+        for (u64 from = pawn_from(p.ep, e) & pw; from; from &= from - 1) {
             int sq = CTZ(from), cap = us == 0 ? p.ep - 8 : p.ep + 8;
             u64 occ2 = (occ & ~BIT(sq) & ~BIT(cap)) | BIT(p.ep);
             if (!attacked_by(p, k, e, them & ~BIT(cap), occ2)) out.one(sq, p.ep, 5);
@@ -298,7 +314,7 @@ INL void gen_to(const BPos& p, bool caps, u64 enemy_att, S& out) {
     if (checks < 2) {
         for (u64 b = knights(p) & own & ~pinned; b; b &= b - 1) {
             int sq = CTZ(b);
-            out.from(sq, knight_att(BIT(sq)) & target & evasion);
+            out.from(sq, knight_from(sq) & target & evasion);
         }
         u64 dg = diag_sliders(p) & own, ort = ortho_sliders(p) & own;
         for (u64 b = dg | ort; b; b &= b - 1) {
@@ -311,7 +327,7 @@ INL void gen_to(const BPos& p, bool caps, u64 enemy_att, S& out) {
         }
     }
 #undef RG_ALLOWED
-    u64 lifted = occ & ~king_bit, safe = king_att(king_bit) & target;
+    u64 lifted = occ & ~king_bit, safe = king_from(k) & target;
     if (enemy_att) safe &= ~enemy_att;
     else
         for (u64 t = safe; t; t &= t - 1)
@@ -325,7 +341,7 @@ INL void gen_to(const BPos& p, bool caps, u64 enemy_att, S& out) {
                 int right = kr << side, corner = side ? base : base + 7, a = side ? base + 3 : base + 5, b = side ? base + 2 : base + 6;
                 u64 gap = (side ? 0x0Eul : 0x60ul) << base;
                 if (!(p.castle & right) || !(rk & BIT(corner)) || (occ & gap)) continue;
-                bool bad = enemy_att ? ((enemy_att >> a) | (enemy_att >> b)) & 1
+                bool bad = enemy_att ? bit_on(enemy_att, a) | bit_on(enemy_att, b)
                                      : attacked_by(p, a, e, them, lifted) || attacked_by(p, b, e, them, lifted);
                 if (!bad) out.one(k, b, 6);
             }
@@ -377,11 +393,11 @@ INL void swap_start(const BPos& p, u32 m, Swap& s) {
     s.value = piece_value(pk >= 0 ? pk : pc);
 }
 INL void swap_attackers(const BPos& p, Swap& s) {
-    u64 t = BIT(s.t), white = ~p.blk;
+    u64 white = ~p.blk;
     s.diag = diag_sliders(p);
     s.ortho = ortho_sliders(p);
-    s.attackers = (pawn_att(t, 1) & pawns(p) & white) | (pawn_att(t, 0) & pawns(p) & p.blk) | (knight_att(t) & knights(p)) |
-                  (king_att(t) & kings(p)) | (bishop_att(s.t, s.occ) & s.diag) | (rook_att(s.t, s.occ) & s.ortho);
+    s.attackers = (pawn_from(s.t, 1) & pawns(p) & white) | (pawn_from(s.t, 0) & pawns(p) & p.blk) | (knight_from(s.t) & knights(p)) |
+                  (king_from(s.t) & kings(p)) | (bishop_att(s.t, s.occ) & s.diag) | (rook_att(s.t, s.occ) & s.ortho);
 }
 INL void swap_next(const BPos& p, Swap& s, u64 mine) {
     s.occ &= ~least_valuable(p, mine, s.t, s.value);
@@ -454,10 +470,10 @@ RG_BIG CheckInfo check_info(const BPos& p) {
 }
 RG_BIG bool gives_check(const BPos& p, const CheckInfo& c, u32 m) {
     int us = p.stm, from = mfrom(m), to = mto(m), kind = mkind(m);
-    u64 own = side_of(p, us), fb = BIT(from), tb = BIT(to), kb = BIT(c.k);
+    u64 own = side_of(p, us), fb = BIT(from), tb = BIT(to);
     int pc = kind_at(p, from);
     if (kind == 0) {
-        u64 squares = pc == PAWN ? pawn_att(kb, us ^ 1) : pc == KNIGHT ? knight_att(kb) : pc == KING ? 0
+        u64 squares = pc == PAWN ? pawn_from(c.k, us ^ 1) : pc == KNIGHT ? knight_from(c.k) : pc == KING ? 0
                     : (pc != ROOK ? c.b_att : 0) | (pc != BISHOP ? c.r_att : 0);
         if (squares & tb) return true;
         if (!(c.discoverers & fb)) return false;
@@ -469,10 +485,10 @@ RG_BIG bool gives_check(const BPos& p, const CheckInfo& c, u32 m) {
         occ = (occ & ~BIT(rf)) | BIT(rt);
         o = (o & ~BIT(rf)) | BIT(rt);
     } else if (kind == 5) {
-        if (pawn_att(kb, us ^ 1) & tb) return true;
+        if (pawn_from(c.k, us ^ 1) & tb) return true;
         occ &= ~BIT(us == 0 ? to - 8 : to + 8);
     } else if (kind) {
-        if (kind == KNIGHT) { if (knight_att(kb) & tb) return true; }
+        if (kind == KNIGHT) { if (knight_from(c.k) & tb) return true; }
         else { if (kind != ROOK) d |= tb; if (kind != BISHOP) o |= tb; }
     }
     return (bishop_att(c.k, occ) & d) || (rook_att(c.k, occ) & o);

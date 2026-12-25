@@ -9,6 +9,9 @@
 #endif
 #if defined(__METAL_VERSION__) || defined(GPU_METAL)
 #define RG_LEAF 1
+#ifndef FAR_LAYOUT
+#define RG_CLOSE 1  // Metal: every lane's own load fetches a line of 128 bytes, and those lines are what the search waits for; so less of them
+#endif
 #endif
 namespace rg {
 RG_K constexpr int MATE = 30000, INF = 1000000, NO_EVAL = -2147483647 - 1, MAXP = 128;
@@ -161,6 +164,12 @@ enum Phase { PH_ENTER, PH_BODY, PH_EVALWAIT, PH_EVALED, PH_PROBCUT, PH_NEXT, PH_
              PH_GEN, PH_SCORE, PH_FUTILE, PH_FIFTY, PH_KNIGHTS, PH_STALE, PH_ROOTORDER, PH_COUNT };
 enum StageG : u8 { SG_TT, SG_GOOD, SG_PRIORITY, SG_QUIET, SG_BAD };
 
+struct alignas(16) CorrAt { u16 slot[4]; int eval; short cont, pad; };  // correction entries, corrected evaluation
+#ifdef RG_CLOSE  // a frame and its corrections are one line
+#define RG_CORR f.corr
+#else
+#define RG_CORR L->C[fp]
+#endif
 struct alignas(16) Frame {
     int alpha, beta, alpha0, best;
     u64 tt;  // the probed entry, 0 when there is none
@@ -180,10 +189,12 @@ struct alignas(16) Frame {
     // test: PH_GO first asks whether the move wins `thr`; passed: the futility test has let the move through
     int thr;
     signed char known, ext;
+#ifdef RG_CLOSE
+    CorrAt corr;
+#endif
 };
 
 // Parts of a frame that few steps need, in arrays of their own.
-struct alignas(16) CorrAt { u16 slot[4]; int eval; short cont, pad; };  // correction entries, corrected evaluation
 struct alignas(16) Threats { u64 pawn, minor, rook, pad; };             // squares attacked by pieces up to this kind
 // The best a quiet move can promise by the futility rule.
 // How full the board is: pieces of both sides, minor 3, rook 5, queen 9, against 40, held to 22 either way.
@@ -193,10 +204,18 @@ INL int futility_of(const Frame& f, const BPos& p, const Params* par) { return f
 
 struct alignas(16) Quad { u32 a, b, c, d; };
 struct Result { u32 move; int score; u32 nodes; int depth; };
+#ifdef RG_CLOSE
+struct alignas(128) Lane {
+#else
 struct alignas(16) Lane {
+#endif
     BPos P[RG_PLY + 2];
+#ifdef RG_CLOSE
+    alignas(128) Frame F[RG_FRAMES];
+#else
     Frame F[RG_FRAMES];
     CorrAt C[RG_FRAMES];
+#endif
     Threats T[RG_FRAMES];
     alignas(16) u32 Q[RG_ARENA];   // quiets, packed
     alignas(16) Ent A[RG_TACTICS];
@@ -401,7 +420,7 @@ INL void gravity(short& h, int delta) {
 template <class G>
 INL u32 hist_at(const G& g, int side, u64 threats, u32 m) {
     u32 i = ((u32)side << 12) | (mfrom(m) << 6) | mto(m);
-    if (g.threat) i |= ((u32)((threats >> mfrom(m)) & 1) << 14) | ((u32)((threats >> mto(m)) & 1) << 13);
+    if (g.threat) i |= (bit_on(threats, mfrom(m)) << 14) | (bit_on(threats, mto(m)) << 13);
     return g.o_hist + i;
 }
 INL int cont_row(const BPos& p, u32 prev) {
@@ -449,7 +468,7 @@ INL int corr_apply(const G& g, const short* w, const CorrAt& c, int stm, int raw
     if (c.cont >= 0) sum += 42 * w[g.o_ccorr + stm * 768 + c.cont];
     return iclamp(raw + (sum >> 10), -CORR_BOUND, CORR_BOUND);
 }
-INL bool is_capture(const BPos& p, u32 m) { return mkind(m) == 5 || ((occ_of(p) >> mto(m)) & 1); }
+INL bool is_capture(const BPos& p, u32 m) { return mkind(m) == 5 || bit_on(occ_of(p), mto(m)); }
 template <class G>
 INL void corr_update(const G& g, short* w, const CorrAt& c, const BPos& p, int depth, int best, u32 best_move, int bound) {
     if (!g.corr_bits || iabs(best) >= 25000 - MAXP) return;
@@ -483,7 +502,13 @@ INL int refine(u64 e, int se, int ply) {
 }
 
 // ---- draws ----
+#ifdef RG_CLOSE  // the line's keys are in its positions
+INL u64 past_key(const Lane* L, int i) { return i < L->ngame ? L->K[i] : L->P[i - L->ngame].key; }
+#define RG_KEEP_KEY(at, key)
+#else
 INL u64 past_key(const Lane* L, int i) { return L->K[i]; }
+#define RG_KEEP_KEY(at, key) L->K[at] = key;
+#endif
 INL bool repeats(const Lane* L, const BPos& p, int ply) {
     int last = L->ngame + ply, clock = p.hm;
     if (last < 2 || clock < 4) return false;
@@ -545,11 +570,11 @@ INL int past_scan(const G& g, const Lane* L, const BPos& p, int ply, u32 except,
         }
         for (; even; even &= even - 1) {
             const int k = CTZ(even);
-            if (L->K[(c - (k >> 2)) * 8 + 2 * (k & 3) + odd] == p.key) return 1;
+            if (past_key(L, (c - (k >> 2)) * 8 + 2 * (k & 3) + odd) == p.key) return 1;
         }
         for (; other && !up; other &= other - 1) {
             const int k = CTZ(other);
-            const u32 m = cycle_lookup(g.cycles, p.key ^ L->K[(c - (k >> 2)) * 8 + 2 * (k & 3) + 1 - odd]);
+            const u32 m = cycle_lookup(g.cycles, p.key ^ past_key(L, (c - (k >> 2)) * 8 + 2 * (k & 3) + 1 - odd));
             if (m && cycle_playable(p, m, except)) up = 2;
         }
     }
@@ -675,7 +700,7 @@ INL void lane_start(Lane* L, const BPos& root, const u64* keys, int nkeys, int c
     int from = nkeys > RG_GAME ? nkeys - RG_GAME : 0;
     L->ngame = nkeys - from;
     for (int i = from; i < nkeys; i++) { L->K[i - from] = keys[i]; L->KT[i - from] = (u16)(keys[i] >> 48); }
-    L->K[L->ngame] = root.key; L->KT[L->ngame] = (u16)(root.key >> 48);
+    RG_KEEP_KEY(L->ngame, root.key) L->KT[L->ngame] = (u16)(root.key >> 48);
     for (int i = 0; i < RG_PLY + 2; i++) { L->se[i] = NO_EVAL; L->kill[i][0] = L->kill[i][1] = 0; }
 #if (!defined(RG_HOT) || defined(GPU_EMU)) && !defined(GPU_METAL)
     for (int i = 0; i < RG_SLOTS; i++) L->akey[i] = 0;
@@ -763,7 +788,7 @@ struct TeamSink {
     __device__ inline void quiet(u64 t, u32 code) {
         const u32 mul = code >> 31 ? 65 : 64, add = code & 0x7fffffff;
         const int to = mto(tt);
-        if (tt && ((t >> to) & 1) && add + to * mul == tt) { found = true; t ^= BIT(to); }
+        if (tt && bit_on(t, to) && add + to * mul == tt) { found = true; t ^= BIT(to); }
         if (!t) return;
         const int c = POPC(t);
         if (ns < RG_SEGS) { Seg& s = seg[ns++]; s.to = t; s.code = code; s.before = nu; }
@@ -789,7 +814,7 @@ struct TeamSink {
         for (; t; t &= t - 1) {
             const int to = CTZ(t);
             n += 4;
-            for (int k = 4; k >= 1; k--) one_(to - delta, to, k, k == 4 || ((them >> to) & 1));
+            for (int k = 4; k >= 1; k--) one_(to - delta, to, k, k == 4 || bit_on(them, to));
         }
     }
     __device__ inline void one_(int f, int to, int kind, bool tactical) {
@@ -933,7 +958,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
         if ((allow & ALLOW_ROOT) && phase == PH_ROOTORDER) do {  // the root's evaluation has arrived
             if (!f.check) {
                 if (!f.passed) f.raw = (short)eval_find(g, w, cur.key);
-                L->se[0] = refine(f.tt, corr_apply(g, w, L->C[0], cur.stm, scale_eval(f.raw, cur.hm)), 0);
+                L->se[0] = refine(f.tt, corr_apply(g, w, RG_CORR, cur.stm, scale_eval(f.raw, cur.hm)), 0);
             }
             Maps mp = threat_maps(cur, cur.stm ^ 1);
             u64 own = side_of(cur, cur.stm);
@@ -950,7 +975,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
                     s = (pk >= 0 ? piece_value(pk) : 0) - 100 + (mkind(m) == 6 ? 10 : 0) + w[hist_at(g, cur.stm, g.threat ? mp.all : 0, m)];
                     int k = kind_at(cur, from);
                     u64 lesser = k == KNIGHT || k == BISHOP ? mp.pawn : k == ROOK ? mp.minor : k == QUEEN ? mp.rook : 0;
-                    if (((threatened & lesser) >> from) & 1 && !((lesser >> mto(m)) & 1)) s += 8085;
+                    if (bit_on(threatened & lesser, from) && !bit_on(lesser, mto(m))) s += 8085;
                 }
                 const int key = (s + 40000) << 8 | (255 - i);
                 int j = i;
@@ -979,9 +1004,9 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
         if (phase == PH_EVALED) do {
             const int ply = f.ply;
             int alpha = f.alpha, beta = f.beta, depth = f.depth;
-            const CorrAt c = L->C[fp];
+            const CorrAt c = RG_CORR;
             const int corrected = corr_apply(g, w, c, cur.stm, scale_eval(f.raw, cur.hm));
-            L->C[fp].eval = corrected;
+            RG_CORR.eval = corrected;
             const int se = refine(f.tt, corrected, ply);
             f.se = (short)se;
             if (f.mode == M_QS) {
@@ -1018,7 +1043,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
                 BPos d;
                 make_null(cur, d);
                 L->P[ply + 1] = d;
-                L->K[L->ngame + ply + 1] = d.key; L->KT[L->ngame + ply + 1] = (u16)(d.key >> 48);
+                RG_KEEP_KEY(L->ngame + ply + 1, d.key) L->KT[L->ngame + ply + 1] = (u16)(d.key >> 48);
                 f.null_save = (short)L->null_idx;
                 L->null_idx = L->ngame + ply + 1;
                 call_neg(L, fp, f, R_NULL, depth - 1 - (PAR(TP_NMP) + depth * 259) / 1024, -beta, -beta + 1, ply + 1, 0, false, 0, !f.cut);
@@ -1109,7 +1134,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
                 u32 m = buf[i];
                 if (m == f.tt_move) { found = true; continue; }
                 int kind = mkind(m);
-                if (((them >> mto(m)) & 1) || kind == 4 || kind == 5) buf[tactical++] = (u16)m;
+                if (bit_on(them, mto(m)) || kind == 4 || kind == 5) buf[tactical++] = (u16)m;
                 else quiet.push(m);
             }
             quiet.finish();
@@ -1127,7 +1152,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
                 int mover = kind_at(cur, mfrom(m)), to = mto(m);
                 if (caps) {
                     u64 lost = mover == KNIGHT || mover == BISHOP ? lost_minor : mover == ROOK ? lost_rook : mover == QUEEN ? lost_queen : 0;
-                    if ((lost >> to) & 1) continue;
+                    if (bit_on(lost, to)) continue;
                 }
                 int s = g.see ? (see_ge(cur, m, 0) ? 0 : -100) : see(cur, m);
                 if (caps && s < 0) continue;
@@ -1199,7 +1224,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
                 const int mover = kind_at(p, mfrom(m)), to = mto(m);
                 int out = 0;  // score * 4 + 1 good, 2 bad, 0 left out
                 const u64 gone = !caps ? 0 : mover == KNIGHT || mover == BISHOP ? o.a : mover == ROOK ? o.b : mover == QUEEN ? o.c : 0;
-                if (!((gone >> to) & 1)) {
+                if (!bit_on(gone, to)) {
                     const int v = its.see ? (see_ge(p, m, 0) ? 0 : -100) : see(p, m);
                     if (!caps || v >= 0) {
                         const int vk = mkind(m) == 5 ? PAWN : kind_at(p, to);
@@ -1368,7 +1393,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
             }
             ret = f.alpha;
             if (!f.ex) {
-                if (!f.check) corr_update(g, w, L->C[fp], cur, depth, f.best, f.best_move, LOWER);
+                if (!f.check) corr_update(g, w, RG_CORR, cur, depth, f.best, f.best_move, LOWER);
                 tt_store(g, tt, L->age, cur.key, depth, to_tt(ret, ply), !f.check, f.raw, LOWER, f.best_move, f.tt_pv);
             }
             phase = PH_RETURN;
@@ -1429,7 +1454,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
                 CorrAt c;
                 corr_index(g, cur, 0, c);
                 c.eval = c.pad = 0;
-                L->C[0] = c;
+                RG_CORR = c;
             }
             if (f.tt && e_eval(f.tt) != -32768) { f.raw = (short)e_eval(f.tt); f.passed = 1; }
             else { f.passed = 0; RG_WANT_EVAL(0, cur.key, PH_ROOTORDER, PH_ROOTORDER) }
@@ -1514,7 +1539,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
                     if (special == 6) score += 10;
                     else if (special >= 1 && special <= 4) score += piece_value(special);
                     const u64 lesser = kind == KNIGHT || kind == BISHOP ? o.a : kind == ROOK ? o.b : kind == QUEEN ? o.c : 0;
-                    const int esc = (lesser >> from) & ~(lesser >> to) & 1 ? 8085 : 0;
+                    const int esc = bit_on(lesser, from) & ~bit_on(lesser, to) ? 8085 : 0;
                     good = k0 || k1 || ctr || h > 0 || ch > 0;
                     out = pack_quiet((good ? score : imax(score, h)) + esc, m);
                 }
@@ -1552,7 +1577,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
                 if (special == 6) score += 10;
                 else if (special >= 1 && special <= 4) score += piece_value(special);
                 u64 lesser = kind == KNIGHT || kind == BISHOP ? t.pawn : kind == ROOK ? t.minor : kind == QUEEN ? t.rook : 0;
-                int esc = ((threatened >> from) & ~(lesser >> to) & 1) ? 8085 : 0;
+                int esc = (bit_on(threatened, from) & ~bit_on(lesser, to)) ? 8085 : 0;
                 if (refutation || h > 0 || ch > 0) first.push(pack_quiet(score + esc, m));
                 else rest.push(pack_quiet(imax(score, h) + esc, m));
             }
@@ -1600,7 +1625,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
                 phase = PH_RETURN;
                 if (f.ex) { ret = best == -INF ? f.alpha : best; break; }
                 int bound = best <= f.alpha0 ? UPPER : EXACT;
-                if (!f.check) corr_update(g, w, L->C[fp], cur, f.depth, best, f.best_move, bound);
+                if (!f.check) corr_update(g, w, RG_CORR, cur, f.depth, best, f.best_move, bound);
                 tt_store(g, tt, L->age, cur.key, f.depth, to_tt(best, ply), !f.check, f.raw, bound, bound == UPPER ? 0 : f.best_move, f.tt_pv);
                 ret = best;
                 break;
@@ -1697,7 +1722,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
             BPos d;
             make(cur, mv, d);
             L->P[ply + 1] = d;
-                    L->K[L->ngame + ply + 1] = d.key; L->KT[L->ngame + ply + 1] = (u16)(d.key >> 48);
+                    RG_KEEP_KEY(L->ngame + ply + 1, d.key) L->KT[L->ngame + ply + 1] = (u16)(d.key >> 48);
             if (RG_OPT & 16) {  // on their way while the steps up to PH_BODY run; nobody waits for these loads
                 RG_TOUCH((const char*)(tt + (g.tt8 ? e8_set(d.key, g.tt8) * 4 : (u32)(d.key & ((1ul << g.tt_bits) - 1)) << 2)));
                 RG_TOUCH((const char*)((const EvalPair*)(w + g.o_eval) + ((u32)d.key & g.eval_mask)));
@@ -1844,7 +1869,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
                 CorrAt c;
                 corr_index(g, cur, f.prev, c);
                 c.eval = c.pad = 0;
-                L->C[fp] = c;
+                RG_CORR = c;
             }
             if (e && e_eval(e) != -32768) { f.raw = (short)e_eval(e); phase = PH_EVALED; }
             else if (g.lazy && f.est != -32768 && !pv && !ex && (f.mode == M_QS || depth <= 3) && f.est - g.lazy -
