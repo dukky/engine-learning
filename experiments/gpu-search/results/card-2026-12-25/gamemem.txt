@@ -1,0 +1,15 @@
+# 498616a, 2026-12-25T01:37:43Z
+exact mem1 s5k: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9778191 nodes in 2.06s, 0 overflows
+exact mem1 s25k: IDENTICAL 300 of 300 searches (move, score, depth, nodes); 7025434 nodes in 7.68s, 0 overflows
+exact mem1 s50k: IDENTICAL 100 of 100 searches (move, score, depth, nodes); 4595767 nodes in 13.23s, 0 overflows
+exact mem2 q5k: IDENTICAL 1500 of 1500 searches (move, score, depth, nodes); 7295998 nodes in 1.85s, 0 overflows
+speed t2g2 eval=14 budget=2 games=2112 nodes=25000: 60s: 5.280 M nodes/s, 2112 games running, 0 done, iterations 132 dealt, 0 applied, mean depth 10.17, 0 plies a game, overflows 0
+speed mem1 eval=12 budget=6 games=12192 nodes=25000: 60s: 5.077 M nodes/s, 12192 games running, 4 done, iterations 763 dealt, 0 applied, mean depth 10.08, 2 plies a game, overflows 0
+speed mem1 eval=13 budget=6 games=11680 nodes=25000: 60s: 4.866 M nodes/s, 11680 games running, 4 done, iterations 731 dealt, 0 applied, mean depth 10.09, 2 plies a game, overflows 0
+speed mem1 eval=14 budget=6 games=10816 nodes=25000: 60s: 4.536 M nodes/s, 10816 games running, 4 done, iterations 677 dealt, 0 applied, mean depth 10.10, 2 plies a game, overflows 0
+speed mem1 eval=13 budget=10 games=11680 nodes=25000: 60s: 4.865 M nodes/s, 11680 games running, 4 done, iterations 731 dealt, 0 applied, mean depth 10.09, 2 plies a game, overflows 0
+speed mem1 eval=13 budget=6 games=11680 nodes=50000: 60s: 0.000 M nodes/s, 11680 games running, 4 done, iterations 731 dealt, 0 applied, mean depth 40.00, 0 plies a game, overflows 0
+speed mem1 eval=13 budget=6 games=6016 nodes=25000: 60s: 5.339 M nodes/s, 6016 games running, 4 done, iterations 377 dealt, 0 applied, mean depth 10.06, 4 plies a game, overflows 0
+speed mem2 eval=12 budget=6 games=19232 nodes=25000: 60s: 0.337 M nodes/s, 19232 games running, 8 done, iterations 1203 dealt, 0 applied, mean depth 11.18, 0 plies a game, overflows 0
+speed t2g2 eval=14 budget=2 games=2112 nodes=25000: 60s: 5.276 M nodes/s, 2112 games running, 0 done, iterations 132 dealt, 0 applied, mean depth 10.17, 0 plies a game, overflows 0
+games written: 379504 bytes; end 01:51:31

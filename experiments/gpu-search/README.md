@@ -916,3 +916,131 @@ level 2 cache. Hardware counters were not read, and the bytes are counted, not m
 The net is about half of the time and near its floor in rows; a narrower net is the larger lever (see the
 widths above). In the search, what remains is each lane's own loads: table probe, frames pushed and popped, lists.
 Not tried: leaving out the accumulator's write where a cutoff is expected (at most 2 to 3%, calculated).
+
+## Memory a game: which bytes buy strength (25 December)
+
+**Answer.** 700 KB a player instead of 2 MB loses nothing measurable at 50,000 nodes a move, 444 KB nothing measurable at 25,000. A tune's
+game then takes about 1.65 or 1.1 MB instead of 4.1. The hash table is what must not shrink too far; the histories may.
+How fast the card is with that many games is **still open** (below).
+
+### Where the memory goes
+
+A tune's game took 4.07 MB, 98% of it two players' tables; search state and accumulators are 83 KB together. A player, in the full mode, with
+what is really used at 25,000 nodes a move (60 games of the engine; entries that are not zero):
+
+| table | KB | entries | one search from empty | a whole game |
+|---|---|---|---|---|
+| hash | 1,024 | 65,536 | 6,600 | 306,000 different ones stored |
+| continuation history | 576 | 294,912 | 880 | 12,700 |
+| corrections | 259 | 131,072 + 1,536 | 680 | 24,400 |
+| quiet history | 64 | 32,768 | 370 | 3,500 |
+| counter moves | 16 | 8,192 | 160 | 2,000 |
+| capture history | 9 | 4,608 | 170 | 820 |
+
+### What was changed
+
+- `tt8=SETS`: hash entries of 8 bytes, eight a set. They leave out the evaluation, which is a function of the position and is mostly in the
+  evaluation cache; 21 bits of the key are kept besides the set's number, so about one probe in 260,000 that should miss meets a full set and
+  finds a wrong entry. The table's move is only played if it is legal.
+- `cont=14`: continuation history hashed into 16,384 entries; `corr=12`: correction tables of 4,096 entries. Both existed.
+- `-DRG_SHARE`: one evaluation cache for both players of a game (same net only). Simulated on 60 games: 16,384 entries for both leave 0.166
+  net evaluations a node, two caches of 2,048 leave 0.216.
+
+### Strength
+
+Matches of the engine itself with changeable tables (`gamemem/lab.patch` and `gamemem/memlab.rs` on rustduck 1a657d23; three laptop
+threads, 5 to 7 M nodes/s), equal nodes, 1,500 pairs fixed beforehand, against full tables with 16 MB of hash:
+
+| player, KB | hash entries | nodes a move | Elo (95%) |
+|---|---|---|---|
+| 316 | 16,384 | 25,000 | -6.4 (-13.8 to +1.1) |
+| 316 | 16,384 | 50,000 | **-10.3 (-17.2 to -3.5)** |
+| 444 | 32,768 | 25,000 | -3.1 (-10.7 to +4.4) |
+| 700 | 65,536 | 50,000 | -0.9 (-7.8 to +5.9) |
+
+All have `cont=14 corr=12` and the other tables in full. Same openings at a node count: 444 minus 316 KB +3.2 +-10.0, 700 minus 316 KB
++9.4 +-9.5. Depth reached in fixed games (a cheap test, only for sorting) pointed the same way: at 50,000 nodes 16,384 entries cost 0.165
+plies, 32,768 0.072, 1 MB of the engine's own entries 0.029, the smaller histories 0.03 or less, each +-0.03. Entries of one byte in the
+histories, a counter move by piece and square, and no threat split cost 0.03 plies or less but save too little to be worth their code.
+
+### On the card
+
+GTX 1080 Ti, 25 December, 498616a: 3,900 of 3,900 searches (5,000 to 50,000 nodes, four sets of constants) equal the engine's with the same
+tables, both places for tables and the shared cache in use; 40 of 40 whole games replayed by the engine are identical. 11,680 games of the
+316 KB player fit beside each other, against 2,112.
+
+**Speed: not known yet.** That run counted finished searches only, and all games start together, so 60 s are wrong by up to one search a
+game: 11,680 games do 4.9 to 9.7 M nodes/s, 19,232 of a still smaller player under 8 M, and today's 2,112 full ones 5.28 to 6.16, not 5.28.
+So the gain is at most about 1.8 times. The forecast made before (12.5 M) used the speeds of the program with one known player, which is
+faster than the one a tune needs; it was wrong. `cuda/gamemem2.sh` measures it with the searches under way counted.
+
+A tune with more games at once also learns later: at 8 pairs a step and 6,000 games a step's result arrives about 375 steps after its values
+were dealt. More pairs a step, or more steps, are needed to make use of the games.
+
+## Spending a move's nodes better (25 December)
+
+A search cut off at a fixed number of nodes throws its unfinished depth away. `soft=N` begins no new depth after N nodes; `rule=1` moves N
+as the engine's clock does (more after a change of best move or a fall of the score, less for a stable move or one that took most of the
+nodes). Both are exact against the engine on the CPU stand-in (300 of 300 searches each) and **have not run on the card**. Equal average
+nodes, against a hard limit:
+
+| rules | nodes a move | average nodes, with against without | Elo (95%) | pairs |
+|---|---|---|---|---|
+| soft | 5,000 | 5,082 / 4,967 | +60.6 (+52.9 to +68.4) | 2,000 |
+| both, against soft alone | 5,000 | 4,943 / 5,092 | +33.5 (+25.8 to +41.1) | 2,000 |
+| both | 5,000 | 4,899 / 4,965 | **+102.0 (+94.0 to +110.1)** | 2,000 |
+| both | 25,000 | 23,447 / 24,818 | **+73.9 (+64.9 to +83.0)** | 1,000 |
+
+The 5,000-node players are the small ones (2,048 entries, no continuation history), the others the full ones with 1 MB. Limits: 0.715 (0.93 at 25,000)
+of the nominal nodes, hard stop at 3.5 times. This is worth having for training games and for tests at fixed nodes. The engine gains
+nothing on a clock, where it already does this.
+
+## How many nodes a move does a test need? (25 December)
+
+Parts of the search switched off, each against the whole search (1 MB of hash), next to the known results at 100,000 nodes (24 December,
+1,000 games each, about +-12):
+
+| left out | 5,000 nodes, 1,000 pairs | 25,000 nodes, 600 pairs | 100,000 nodes |
+|---|---|---|---|
+| singular extensions | -19.0 +-10.7 | -36.0 +-11.8 | -41 |
+| corrections | -8.5 +-11.2 | -29.6 +-12.2 | -38 |
+| null move | -6.9 +-10.9 | -24.4 +-11.9 | -31 |
+| late move reductions | -45.6 +-11.1 | -66.2 +-12.2 | -53 +-16 |
+| reverse futility | -117.0 +-12.3 | - | -84 |
+| internal reduction | -13.7 +-11.0 | - | -11 |
+| ProbCut | -0.9 +-10.8 | - | -8 |
+
+At 25,000 nodes the four that were played agree with 100,000 within the errors. At 5,000 every sign is right, but what needs depth shows a fifth to a half
+of its worth. These are large effects; small ones are not covered. The constants tuned this week against those before: -10.5 (-17.9 to -3.1) at 1,000
+nodes, +0.3 (-6.1 to +6.7) at 5,000, and +2.4 and +10.5 in timed games at 10+0.1 and 60+0.6.
+
+### Proposed calibration on the card
+
+**Question:** can nets trained on other data, where 1,000 nodes gave the wrong answer in 7 of 8 cases, be judged at 25,000? Four pairs of
+`cuda/pairs.txt` with known results, 4,000 games each at 25,000 nodes (about +-7), the 444 KB player, openings used nowhere before:
+
+| pair | known, at 200,000 nodes | card at 1,000 nodes |
+|---|---|---|
+| ownonly, h1536-s1 | -15.0 +-8.7 | +46 |
+| t80only, h1536-s1 | -27.7 +-8.6 | -178 |
+| schC, schB | +30.8 +-8.3 | in the 24 December run, not looked up here |
+| s4-s2, h1536-s2 | +20.9 +-8.3 | +5.3 +-4.0 |
+
+First 100 openings of a net against itself: must be exactly level. **Pass:** all four signs right, and each result within the two errors
+together (about +-11) of the known one. If only `ownonly` or `t80only` fails, that pair again at 50,000. **Time:** 13 billion nodes a pair (3.2 M nodes a
+game, from the laptop's games), so 36 minutes at 6 M nodes/s and 2.4 hours for all four; the speed is a guess until measured. Needed first:
+the match program for several nets built with `-DRG_FIX_TT8`, and its check against the engine for each net.
+
+## Larger ideas, sorted (25 December)
+
+| idea | what is known | verdict |
+|---|---|---|
+| nodes where they matter (`soft`, `rule`) | +102 Elo at 5,000 nodes, +74 at 25,000 at equal average, matches | built; next the card |
+| hash without evaluations, small histories | 2.7 to 3.9 times as many games (calculated), no measurable loss | built, exact on the card; speed open |
+| larger evaluation cache, shared by the players | 23% fewer net evaluations (simulated); the net is about half of the time, so about 10% speed (calculated) | built, exact on the card; not timed alone |
+| net 1,024 wide for training games | -32 Elo at equal nodes in our own matches against 1.22 times the speed, worth about +40 at 5,000 nodes (from 2.2 Elo a per cent) | about level; not worth a net |
+| evaluations shared between games | no two games shared a position after 16 plies | ruled out |
+| skipping the net where a cheap bound decides | tried on the card on 23 December, within 1% | ruled out |
+| waiting positions sorted by king block; 4 to 6 bit weights | sorting tried, -1%; rows all in the cache would give 1.19 times for the net alone | ruled out as below 1.5 times |
+| the idle player's tables in the host's memory | 700 KB a player, moved in and out once a move: about 0.7 GB/s at 12 M nodes/s and 25,000 nodes, halves the memory a game (calculated) | possible, only if more games turn out to help |
+| search steps sorted by kind over lanes; a net for quiescence | not counted | open |
