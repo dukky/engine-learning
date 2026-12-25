@@ -943,8 +943,9 @@ what is really used at 25,000 nodes a move (60 games of the engine; entries that
   evaluation cache; 21 bits of the key are kept besides the set's number, so about one probe in 260,000 that should miss meets a full set and
   finds a wrong entry. The table's move is only played if it is legal.
 - `cont=14`: continuation history hashed into 16,384 entries; `corr=12`: correction tables of 4,096 entries. Both existed.
-- `-DRG_SHARE`: one evaluation cache for both players of a game (same net only). Simulated on 60 games: 16,384 entries for both leave 0.166
-  net evaluations a node, two caches of 2,048 leave 0.216.
+- `-DRG_SHARE`: one evaluation cache for both players of a game (same net only). Simulated on 60 games: 16,384 entries for both leave 0.50
+  net evaluations a node, two caches of 2,048 leave 0.65 (corrected: first given as 0.166 and 0.216, each laptop thread's count divided by the
+  nodes of all three; the ratio was right).
 
 ### Strength
 
@@ -956,6 +957,7 @@ threads, 5 to 7 M nodes/s), equal nodes, 1,500 pairs fixed beforehand, against f
 | 316 | 16,384 | 25,000 | -6.4 (-13.8 to +1.1) |
 | 316 | 16,384 | 50,000 | **-10.3 (-17.2 to -3.5)** |
 | 444 | 32,768 | 25,000 | -3.1 (-10.7 to +4.4) |
+| 444 | 32,768 | 50,000 | -1.6 (-8.7 to +5.4) |
 | 700 | 65,536 | 50,000 | -0.9 (-7.8 to +5.9) |
 
 All have `cont=14 corr=12` and the other tables in full. Same openings at a node count: 444 minus 316 KB +3.2 +-10.0, 700 minus 316 KB
