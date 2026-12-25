@@ -65,13 +65,16 @@ __device__ inline void acc_load(u32 (&a)[3][8], const int4* p) {
     const int4 x0 = p[0], x1 = p[32], x2 = p[64], x3 = p[96];
     const u32 lo[8] = {(u32)x0.x, (u32)x0.y, (u32)x0.z, (u32)x0.w, (u32)x1.x, (u32)x1.y, (u32)x1.z, (u32)x1.w};
     const u32 hi[8] = {(u32)x2.x, (u32)x2.y, (u32)x2.z, (u32)x2.w, (u32)x3.x, (u32)x3.y, (u32)x3.z, (u32)x3.w};
-    for (int w = 0; w < 8; w++) {  // each value is held with half its range added: acc_move takes that off
+    for (int w = 0; w < 8; w++) {  // still with half its range added
         a[0][w] = (lo[w] & 0x7ffu) | (hi[w] & 0x7ffu) << 16;
         a[1][w] = (lo[w] >> 11 & 0x7ffu) | (hi[w] << 5 & 0x7ff0000u);
         a[2][w] = lo[w] >> 22 | (hi[w] >> 6 & 0x3ff0000u);
     }
 }
-__device__ inline bool acc_save(const u32 (&a)[3][8], int4* p) {  // false: it does not fit, and is not kept
+// Packed values stay as loaded, with half their range added (raised), and rows are added as unsigned bytes: `off` is what must be taken off
+// each value in the end. So nothing is negative on the way and nothing carries from one half of a word to the other.
+__device__ inline u32 both(int v) { return (v & 0xffff) * 0x10001u; }
+__device__ inline bool acc_save(const u32 (&a)[3][8], int off, bool raised, int4* p) {  // false: it does not fit, and is not kept
     if (!CH_PACK) {
         for (int r = 0; r < 3; r++) {
             p[r * 64] = make_int4(a[r][0], a[r][1], a[r][2], a[r][3]);
@@ -80,8 +83,9 @@ __device__ inline bool acc_save(const u32 (&a)[3][8], int4* p) {  // false: it d
         return true;
     }
     u32 lo[8], hi[8], over = 0;
+    const u32 k0 = both((raised ? 0 : 1024) - off), k2 = both((raised ? 0 : 512) - off);
     for (int w = 0; w < 8; w++) {
-        const u32 x = add16(a[0][w], 0x04000400u), y = add16(a[1][w], 0x04000400u), z = add16(a[2][w], 0x02000200u);
+        const u32 x = add16(a[0][w], k0), y = add16(a[1][w], k0), z = add16(a[2][w], k2);
         over |= ((x | y) & 0xf800f800u) | (z & 0xfc00fc00u);
         lo[w] = (x & 0xffffu) | (y & 0xffffu) << 11 | z << 22;
         hi[w] = x >> 16 | (y >> 16) << 11 | (z >> 16) << 22;
@@ -92,12 +96,13 @@ __device__ inline bool acc_save(const u32 (&a)[3][8], int4* p) {  // false: it d
     return true;
 }
 // Takes side q's accumulator from one position to another.
-__device__ inline void acc_move(u32 (&a)[3][8], const Net& net, const Planes& from, const Planes& to, int q, u32 ctx, bool raised, u32 lane) {  // raised: as acc_load leaves packed values
+__device__ inline void acc_move(u32 (&a)[3][8], int& off, const Net& net, const Planes& from, const Planes& to, int q, u32 ctx, u32 lane) {
     const u64 d = changed(to, from);
     u64 add = d & (to.q0 | to.q1 | to.q2), sub = d & (from.q0 | from.q1 | from.q2);
-    const int offset = -((128 * POPC(add) + 127 * POPC(sub)) << (CH_PACK ? 0 : net.shift));
-    u32 v[3][8];
-    for (int r = 0; r < 3; r++) for (int w = 0; w < 8; w++) v[r][w] = 0;
+    const int offset = 128 * POPC(add) + 127 * POPC(sub);
+    u32 sum[3][8];
+    u32 (&v)[3][8] = CH_PACK ? a : sum;
+    if (!CH_PACK) for (int r = 0; r < 3; r++) for (int w = 0; w < 8; w++) v[r][w] = 0;
     const u32 base = (ctx & 255) * 768, flip = (q ? 56 : 0) ^ (ctx & 256 ? 7 : 0);
     while (add | sub) {
         const bool plus = add != 0;
@@ -117,15 +122,8 @@ __device__ inline void acc_move(u32 (&a)[3][8], const Net& net, const Planes& fr
             }
         }
     }
-    if (CH_PACK) {
-        for (int r = 0; r < 3; r++) {
-            const u32 off = ((offset - (raised ? r < 2 ? 1024 : 512 : 0)) & 0xffff) * 0x10001u;
-            // a raised value is small and positive, so adding the rows cannot carry into the upper half
-            for (int w = 0; w < 8; w++) a[r][w] = raised ? add16(a[r][w] + v[r][w], off) : add16(add16(a[r][w], off), v[r][w]);
-        }
-        return;
-    }
-    const u32 off2 = (offset & 0xffff) * 0x10001u;
+    if (CH_PACK) { off += offset; return; }  // at most 2,047 + 64 rows of 255 a value: no carry
+    const u32 off2 = both(-(offset << net.shift));
     for (int r = 0; r < 3; r++) for (int w = 0; w < 8; w++) a[r][w] = add16(add16(a[r][w], off2), v[r][w] << net.shift);
 }
 
@@ -160,7 +158,8 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
         int rows = pick >> 8;
         Planes from = {0, 0, 0, 0};
         u32 a[3][8];
-        bool raised = CH_PACK && rows != 255;
+        const bool raised = CH_PACK && rows != 255;
+        int off = 0;
         if (rows != 255) {
             const int t = q * 16 + slot;
             from.q0 = shfl64(old.q0, t); from.q1 = shfl64(old.q1, t);
@@ -177,14 +176,14 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
         if (again && rows > step && context_of(net, parent, q) == ctx[q]) { way = rows_between(from, parent); via = way + step <= rows + 2; }
         for (int leg = via ? 0 : 1; leg < 2; leg++) {  // to the parent, then on; or straight on
             const Planes& to = leg ? pos : parent;
-            acc_move(a, net, from, to, q, ctx[q], raised, lane);
-            from = to; raised = false;
+            acc_move(a, off, net, from, to, q, ctx[q], lane);
+            from = to;
             // what is kept: the parent on the way; else the position itself, by rule 2 only when it was far from everything
             int keep = -1;
             if (!CH_PARENT) keep = rows >= NF_FAR ? NF_MAIN + (int)((head->next[q] + 1) % (NF_EXTRA ? NF_EXTRA : 1)) : ply & (NF_MAIN - 1);
             else if (!leg) keep = way >= NF_FAR ? place : (ply - 1) & (NF_MAIN - 1);
             else if (!via && rows >= NF_FAR) keep = place;
-            const bool kept = keep >= 0 && acc_save(a, acc + (keep * 2 + q) * NF_SIDE + lane);
+            const bool kept = keep >= 0 && acc_save(a, off, raised, acc + (keep * 2 + q) * NF_SIDE + lane);
             __syncwarp();  // all have read head->next
             if (kept && lane == 0) {
                 head->at[q][keep] = to;
@@ -198,7 +197,8 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
             if (CH_PACK) {
                 const int4 b0 = __ldg(net.bias + r * 64 + lane), b1 = __ldg(net.bias + r * 64 + 32 + lane);
                 const u32 b[8] = {(u32)b0.x, (u32)b0.y, (u32)b0.z, (u32)b0.w, (u32)b1.x, (u32)b1.y, (u32)b1.z, (u32)b1.w}, room = (0xffffu >> net.shift) * 0x10001u;
-                for (int w = 0; w < 8; w++) a[r][w] = add16((a[r][w] & room) << net.shift, b[w]);
+                const u32 less = both(-((off + (raised ? r < 2 ? 1024 : 512 : 0)) << net.shift));
+                for (int w = 0; w < 8; w++) a[r][w] = add16(add16((a[r][w] & room) << net.shift, less), b[w]);
             }
             xs[2 * r] = xs[2 * r + 1] = 0;
             for (int w = 0; w < 4; w++)

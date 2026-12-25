@@ -343,7 +343,12 @@ __global__ void prepare_k(u32* ctr PROF_PARAM) {
 #define NET_PARAM nf::Net net
 #define NET_PASS net
 #endif
-__global__ void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, nf::Head* heads, const u32* list, EvalPair* evals, u32 stride, u32 mask) {
+#ifdef NF_BLOCKS  // at least so many blocks of the net on a processor at once: the compiler then uses fewer registers a thread
+__global__ __launch_bounds__(NF_WARPS * 32, NF_BLOCKS)
+#else
+__global__
+#endif
+void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, nf::Head* heads, const u32* list, EvalPair* evals, u32 stride, u32 mask) {
     __shared__ u32 share[NF_WARPS][768];
     u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
     if (i >= ctr[C_SERVE]) return;
@@ -904,7 +909,7 @@ struct Player {
 int main(int argc, char** argv) {
     int lanes = 1024, depth = 40, budget = 12, rounds = 16;
     u32 nodes = 1000;
-    double seconds = 0, nettest = 0;
+    double seconds = 0, nettest = 0, warm = 0;  // --warm: seconds of --seconds that do not count
     DataRun data;
     std::vector<std::string> tune;  // --tune KEY=VALUE,...: cuda/rdtune.h
     std::string matches_path, stop_path, resume_path, scores_path, net_path, net_b_path, ref_path, starts_path, games_path;
@@ -947,7 +952,7 @@ int main(int argc, char** argv) {
         else if (a == "--used") used = std::stoul(v);
         else if (a == "--scores") scores_path = v;
         else if (a == "--tune") { std::istringstream w(v); for (std::string x; std::getline(w, x, ',');) tune.push_back(x); }
-        else if (a == "--resume") resume_path = v;  // timings: go on from random plies of these games
+        else if (a == "--warm") warm = std::stod(v); else if (a == "--resume") resume_path = v;  // timings: go on from random plies of these games
         else if (a == "--dump") games_path = v; else if (a == "--games") games = std::stoi(v);
         else if (a == "--lanes") lanes = std::stoi(v); else if (a == "--nodes") nodes = std::stoul(v);
         else if (a == "--budget") budget = std::stoi(v); else if (a == "--rounds") rounds = std::stoi(v);
@@ -1127,7 +1132,7 @@ int main(int argc, char** argv) {
     }
     if (!judge_path.empty()) return judge(dev, starts_path, judge_path, games);
     if (refs.empty()) {
-        int rc = play_games(dev, starts_path, games_path, games, seconds, nodes, resume_path, threads);
+        int rc = play_games(dev, starts_path, games_path, games, seconds, nodes, resume_path, threads, warm);
 #ifdef NF_TEST
         if (nettest) return net_test(dev, host, nettest);
 #endif
