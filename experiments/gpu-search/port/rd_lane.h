@@ -871,6 +871,9 @@ struct Mate {  // this thread's place in it
     DEV Lane* lanes;    // the warp's first
     DEV short* tables;
     u32 words, lane;  // words from one lane's tables to the next's
+#if defined(__METAL_VERSION__) && defined(RG_SAMPLE)
+    device atomic_uint* at;
+#endif
 #ifdef RG_MATCH      // two players a lane, each with tables of its own
     u32 half, side;   // words from the first player's to the second's; who searches in this lane
 #endif
@@ -976,7 +979,9 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
 #endif
     // The steps stand in the order a search usually takes them, so that in one pass a lane runs through all that
     // follow each other, and the 32 lanes of a warp meet at each step. `waiting`: an evaluation was asked for.
-#ifdef RG_PROF
+#if defined(__METAL_VERSION__) && defined(RG_SAMPLE)  // the host looks at this place again and again: where the group is
+#define RG_MARK(k) if (mate.lane == 0) atomic_store_explicit(mate.at, (uint)(k), memory_order_relaxed);
+#elif defined(RG_PROF)
 #define RG_MARK(k) if (mate.lane == 0) mate.t->mark[k] = (u32)clock();
 #else
 #define RG_MARK(k)
@@ -1952,7 +1957,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
         } while (0);
         RG_GROUP_END
     }
-    RG_MARK(RG_PROF - 1)
+    RG_MARK(26)
 #undef RG_MARK
 #undef RG_WANT_EVAL
 #undef RG_ASK

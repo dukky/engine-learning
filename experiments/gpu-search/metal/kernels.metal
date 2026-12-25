@@ -39,13 +39,17 @@ kernel void empty_k(device int4* hot [[buffer(0)]], uint id [[thread_position_in
     hot_of(hot, id).at[(HOT - 1) * 32] = int4(0, PH_COUNT, 0, 0);
 }
 kernel void step_k(device Lane* lanes [[buffer(0)]], device short* tables [[buffer(1)]], constant StepCfg& g [[buffer(2)]], constant StepArgs& a [[buffer(3)]],
-                   device atomic_uint* ctr [[buffer(4)]], device u32* list [[buffer(5)]], device Done* done [[buffer(6)]], device int4* hot [[buffer(7)]], device const int* values [[buffer(8)]],
+                   device atomic_uint* ctr [[buffer(4)]], device u32* list [[buffer(5)]], device Done* done [[buffer(6)]], device int4* hot [[buffer(7)]], device const int* values [[buffer(8)]], device atomic_uint* marks [[buffer(9)]],
                    threadgroup Team* team [[threadgroup(0)]], uint group [[threadgroup_position_in_grid]], uint at [[thread_index_in_simdgroup]]) {
     const u32 base = group * 32, id = base + at;
     device Lane* L = lanes + id;
     device short* w = tables + (size_t)(id & TEST_TABLES) * g.words;
     Mate mate;
     mate.t = team; mate.lanes = lanes + base; mate.tables = tables + (size_t)(base & TEST_TABLES) * g.words; mate.words = g.words; mate.lane = at;
+#ifdef RG_SAMPLE
+    mate.at = marks + group;
+    if (at == 0) atomic_store_explicit(mate.at, 27u, memory_order_relaxed);
+#endif
     int asked = 0;
     const int end = lane_step(L, g, (device Slot*)w, w, a.budget, a.allow, hot_of(hot, id), mate, id >= a.count, g.par, asked, values[id]);
 #ifdef TEST_WORK  // timing: this much more arithmetic a launch, to see whether arithmetic is what it waits for
@@ -65,6 +69,10 @@ kernel void step_k(device Lane* lanes [[buffer(0)]], device short* tables [[buff
         d.r = L->res; d.lane = (int)id; d.overflow = L->overflow; d.max_fp = L->max_fp; d.max_arena = L->max_arena;
         done[atomic_fetch_add_explicit(ctr + C_DONE, 1u, memory_order_relaxed) % (2 * a.count)] = d;
     } else if (end == 2) list[atomic_fetch_add_explicit(ctr + C_REQ, 1u, memory_order_relaxed)] = id | (u32)asked << 24;
+#ifdef RG_SAMPLE
+    simdgroup_barrier(mem_flags::mem_device);
+    if (at == 0) atomic_store_explicit(marks + group, 0xffu, memory_order_relaxed);
+#endif
 }
 kernel void prepare_k(device u32* ctr [[buffer(0)]]) {
     ctr[C_SERVE] = ctr[C_REQ];
