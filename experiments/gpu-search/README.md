@@ -982,7 +982,7 @@ tables, both places for tables and the shared cache in use; 40 of 40 whole games
 | 316 KB | 8,192 / 11,680 | 7.09 / 7.48 |
 
 So smaller tables make a tune 1.32 times as fast, and more than about 6,000 games add almost nothing. An earlier run (`gamemem.txt`) counted finished
-searches only and is of no use for speed; the forecast of 12.5 M was wrong. Why the speed levels off is being measured (`cuda/why.sh`).
+searches only and is of no use for speed; the forecast of 12.5 M was wrong. Why the speed levels off: "What limits the card" below.
 
 A tune with more games at once also learns later: at 8 pairs a step and 6,000 games a step's result arrives about 375 steps after its values
 were dealt. More pairs a step, or more steps, are needed to make use of the games.
@@ -1081,3 +1081,53 @@ the match program for several nets built with `-DRG_FIX_TT8`, and its check agai
 | waiting positions sorted by king block; 4 to 6 bit weights | sorting tried, -1%; rows all in the cache would give 1.19 times for the net alone | ruled out as below 1.5 times |
 | the idle player's tables in the host's memory | 700 KB a player, moved in and out once a move: about 0.7 GB/s at 12 M nodes/s and 25,000 nodes, halves the memory a game (calculated) | possible, only if more games turn out to help |
 | search steps sorted by kind over lanes; a net for quiescence | not counted | open |
+
+## What limits the card at 25,000 nodes a move (25 December)
+
+`cuda/why.sh`, f0d05c5, GTX 1080 Ti at 150 W, always 6,016 games, 2 passes a launch, one thing changed at a time:
+
+| changed | nodes a move | M nodes/s | evaluations a node | GB in use |
+|---|---|---|---|---|
+| small tables | 1,000 | 11.52 | 0.38 | 3.0 |
+| small tables | 25,000 | 8.59 | 0.73 | 3.0 |
+| 444 KB tables | 25,000 | 9.02 / 8.96 | 0.65 | 5.1 |
+| and two players | 25,000 | 8.46 | 0.65 | 7.7 |
+| and constants a game (a tune) | 25,000 | 8.38 | 0.64 | 7.7 |
+| 444 KB, hash of 16 KB / 1 MB instead | 25,000 | 9.01 / 8.95 | 0.64 / 0.65 | 3.6 / 9.6 |
+| 444 KB, evaluation cache of 16 / 256 KB instead of 64 | 25,000 | 8.27 / 9.51 | 0.76 / 0.58 | 4.8 / 6.2 |
+
+So it is the net: deep searches ask for nearly twice as many evaluations a node. Memory in use makes no difference up to 9.6 GB. Two passes a launch
+instead of six give about 13% more (measured on gpu-few-games).
+
+**The hash table in the PC's memory** (`-DRG_HOST`, `cuda/host.sh`): exact (4,300 of 4,300 searches, 200 of 200 games) but 4.43 M nodes/s against 7.17 and
+7.13 with 5,600 games, and the same 4.4 to 4.5 with 8,000 and 9,984: a fixed rate of about 6 million small reads a second on PCIe 3 x16. Not used.
+
+**Helper lanes** on one position with one hash, their own histories, 5,000 nodes a lane (laptop): two lanes +109.7 (+100.6 to +118.9) against one, but
+-109.6 against one lane with the same nodes in all; four +182.4 and -205.0. With shared histories +30.5 and +46.8. Not worth a lane.
+
+**One hash for both players of a tune** hides what is tuned: singular extensions off cost 36.0 Elo at 25,000 nodes, with a shared table the same games
+give +2.3 (-8.0 to +12.7). **Smaller still**, against the 140 KB player: 52 KB -10.1 (-14.2 to -6.1) at 1,000 nodes, -17.6 (-24.1 to -11.1) at 5,000.
+Hash entries with a 14-bit key and scores in steps of 8: -7.6 (-15.3 to 0.0) at 25,000 against full tables, where whole entries gave -3.1.
+
+## Self-play speed against a CPU (25 December)
+
+M nodes/s for training games. Card: 2 passes, single runs of 40 to 60 s from openings, times 0.93, as whole games were about 7% slower in earlier runs
+(`budgets.txt` has the raw figures and more sizes). CPU: Ryzen 5 9600X, 12 threads, `rustduck datagen` of ca0e1d1e, 50 s each, finished games only,
+which makes it a few per cent low at 50,000 nodes.
+
+| nodes a move | 1080 Ti, 2 MB, 4,320 games | 1080 Ti, 700 KB, 10,720 games | 1080 Ti, 140 KB, 38,240 games | 9600X, 16 MB / 1 MB of hash |
+|---|---|---|---|---|
+| 1,000 | - | - | 13.0 | - |
+| 5,000 | - | 10.5 | 11.1 | 23.0 / 22.1 |
+| 25,000 | 7.5 | 8.9 | - | 21.1 / 21.6 |
+| 50,000 | 7.4 | 8.4 | - | 20.4 / 20.6 |
+
+**RTX 5090, extrapolated,** except 95.6 at 5,000 and 111 at 1,000 nodes, measured with small tables and 110,000 games. Assumed: 31 GB for games; speed
+grows as games / (games + H) with H between 8,000 and 18,300 (the latter fitted to 65,536 and 110,000 games on a rented card, the former a guess); it
+falls with depth as on the 1080 Ti. Nothing is measured below 32,000 games.
+
+| nodes a move | 2 MB, 14,700 games | 700 KB, 35,400 games | 444 KB and a 256 KB evaluation cache, 38,200 games |
+|---|---|---|---|
+| 5,000 | 50 to 66 | 73 to 84 | 75 to 85 |
+| 25,000 | 42 to 57 | 63 to 71 | 64 to 72 |
+| 50,000 | 40 to 53 | 59 to 67 | 60 to 68 |

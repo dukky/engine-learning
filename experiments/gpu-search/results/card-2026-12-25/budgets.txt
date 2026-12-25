@@ -1,0 +1,20 @@
+# f0d05c5, 2026-12-25T12:09:08Z
+host memory, MB: 15561 in all, 12251 available
+mid nodes=25000: RESULT lanes=10720 nodes=25000 seconds=60.0 plies=21252 mnps=9.592 plies_s=383.7 games_done=5 evals_node=0.64 fill=0.61 host=0% overflows=0 frames=34 arena=1536
+mid nodes=50000: RESULT lanes=10720 nodes=50000 seconds=60.0 plies=5418 mnps=8.978 plies_s=179.6 games_done=5 evals_node=0.71 fill=0.65 host=0% overflows=0 frames=35 arena=1848
+full nodes=25000: RESULT lanes=4320 nodes=25000 seconds=60.0 plies=17281 mnps=8.103 plies_s=324.1 games_done=2 evals_node=0.62 fill=0.59 host=0% overflows=0 frames=35 arena=1632
+full nodes=50000: RESULT lanes=4320 nodes=50000 seconds=60.0 plies=8631 mnps=7.912 plies_s=158.2 games_done=2 evals_node=0.67 fill=0.62 host=0% overflows=0 frames=35 arena=1684
+mid nodes=5000: RESULT lanes=10720 nodes=5000 seconds=40.0 plies=85055 mnps=11.248 plies_s=2249.7 games_done=5 evals_node=0.48 fill=0.51 host=1% overflows=0 frames=30 arena=1200
+small nodes=1000: RESULT lanes=12000 nodes=1000 seconds=40.0 plies=493901 mnps=12.501 plies_s=12501.0 games_done=211 evals_node=0.39 fill=0.45 host=3% overflows=0 frames=26 arena=924
+small nodes=1000: RESULT lanes=24000 nodes=1000 seconds=40.0 plies=523879 mnps=13.411 plies_s=13410.9 games_done=77 evals_node=0.40 fill=0.46 host=3% overflows=0 frames=26 arena=664
+small nodes=1000: RESULT lanes=38240 nodes=1000 seconds=40.1 plies=540663 mnps=14.015 plies_s=14015.1 games_done=57 evals_node=0.40 fill=0.46 host=3% overflows=0 frames=26 arena=636
+least nodes=1000: RESULT lanes=24000 nodes=1000 seconds=40.0 plies=518578 mnps=13.277 plies_s=13276.8 games_done=79 evals_node=0.41 fill=0.47 host=3% overflows=0 frames=29 arena=784
+least nodes=1000: RESULT lanes=40000 nodes=1000 seconds=40.1 plies=535842 mnps=13.917 plies_s=13916.8 games_done=62 evals_node=0.41 fill=0.47 host=3% overflows=0 frames=24 arena=744
+least nodes=1000: RESULT lanes=60768 nodes=1000 seconds=40.1 plies=541452 mnps=14.304 plies_s=14303.9 games_done=71 evals_node=0.41 fill=0.47 host=3% overflows=0 frames=24 arena=724
+small nodes=5000: RESULT lanes=12000 nodes=5000 seconds=40.0 plies=82207 mnps=10.830 plies_s=2166.1 games_done=5 evals_node=0.55 fill=0.57 host=1% overflows=0 frames=29 arena=1128
+small nodes=5000: RESULT lanes=24000 nodes=5000 seconds=40.0 plies=72497 mnps=11.395 plies_s=2279.0 games_done=19 evals_node=0.56 fill=0.57 host=0% overflows=0 frames=30 arena=1076
+small nodes=5000: RESULT lanes=38240 nodes=5000 seconds=40.1 plies=76510 mnps=11.892 plies_s=2378.4 games_done=29 evals_node=0.55 fill=0.56 host=0% overflows=0 frames=28 arena=1076
+least nodes=5000: RESULT lanes=24000 nodes=5000 seconds=40.1 plies=72088 mnps=11.161 plies_s=2232.3 games_done=19 evals_node=0.58 fill=0.59 host=0% overflows=0 frames=29 arena=1080
+least nodes=5000: RESULT lanes=40000 nodes=5000 seconds=40.1 plies=80005 mnps=11.698 plies_s=2339.5 games_done=31 evals_node=0.56 fill=0.58 host=0% overflows=0 frames=28 arena=1032
+least nodes=5000: RESULT lanes=60768 nodes=5000 seconds=40.1 plies=60818 mnps=11.867 plies_s=2373.4 games_done=46 evals_node=0.56 fill=0.58 host=0% overflows=0 frames=27 arena=992
+end 12:22:13, 1015 s left

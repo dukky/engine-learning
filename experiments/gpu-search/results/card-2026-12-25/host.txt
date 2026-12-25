@@ -1,0 +1,19 @@
+# 3012b8a, 2026-12-25T11:44:05Z
+host memory available 12298 MB, locked memory limit 65536, swap in use 61 MB
+speed host games=1024 nodes=25000 : exact 2.005 M nodes/s, 102 moves/s, from 5 s to 15 s; nodes a finished search 25000; host memory available 12293 MB
+exact h5k : IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9778035 nodes in 5.11s, 0 overflows
+exact h5k near=300: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9778035 nodes in 4.75s, 0 overflows
+exact h25k : IDENTICAL 300 of 300 searches (move, score, depth, nodes); 7251123 nodes in 14.89s, 0 overflows
+games: 8768 with the table on the card, 9984 with it in the host's memory, 13728 with both (3744 on the card)
+speed card games=5600 nodes=25000 : exact 7.168 M nodes/s, 285 moves/s, from 20 s to 60 s; nodes a finished search 24987; host memory available 12295 MB
+speed host games=5600 nodes=25000 : exact 4.429 M nodes/s, 152 moves/s, from 20 s to 60 s; nodes a finished search 24969; host memory available 12254 MB
+speed host games=5600 nodes=25000 : exact 4.438 M nodes/s, 153 moves/s, from 20 s to 60 s; nodes a finished search 24969; host memory available 12254 MB
+speed card games=5600 nodes=25000 : exact 7.126 M nodes/s, 286 moves/s, from 20 s to 60 s; nodes a finished search 24987; host memory available 12255 MB
+speed card games=8768 nodes=25000 : exact 7.078 M nodes/s, 266 moves/s, from 20 s to 60 s; nodes a finished search 24982; host memory available 12254 MB
+speed host games=8000 nodes=25000 : exact 4.416 M nodes/s, 200 moves/s, from 20 s to 60 s; nodes a finished search 24977; host memory available 12427 MB
+speed host games=9984 nodes=25000 : exact 4.457 M nodes/s, 236 moves/s, from 20 s to 60 s; nodes a finished search 24980; host memory available 12433 MB
+speed host games=13728 nodes=25000 near=3744: exact 5.184 M nodes/s, 13 moves/s, from 20 s to 60 s; nodes a finished search 24657; host memory available 12259 MB
+speed host games=13728 nodes=50000 near=3744: exact 5.191 M nodes/s, 0 moves/s, from 20 s to 60 s; nodes a finished search 1516; host memory available 12253 MB
+speed card games=8768 nodes=50000 : exact 6.421 M nodes/s, 1 moves/s, from 20 s to 60 s; nodes a finished search 43843; host memory available 12256 MB
+games written: 378896 bytes
+end 11:57:50, 675 s left
