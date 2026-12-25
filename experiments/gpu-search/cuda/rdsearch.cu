@@ -211,10 +211,15 @@ typedef Cfg StepCfg;
 #endif
 #if defined(RG_DUEL)
 #define STEP_CFG unused
-#elif defined(RG_SHARE) || defined(RG_FAR)
+#elif defined(RG_SHARE) || (defined(RG_FAR) || defined(RG_HOST))
 #define STEP_CFG g_all
 #else
 #define STEP_CFG g
+#endif
+#ifdef RG_HOST
+#define RG_TABLE_OF(g, w) (g).far
+#else
+#define RG_TABLE_OF(g, w) (Slot*)(w)
 #endif
 __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, u32* ctr, u32* list, Done* done, int budget, int allow HOT_PARAM WHO_PARAM PROF_PARAM) {
 #ifdef RG_HOT
@@ -233,7 +238,7 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
     const Cfg& g = duel_cfg[side];
     const u32 half = duel_cfg[0].words, both = half + duel_cfg[1].words;
 #else
-#if defined(RG_SHARE) || defined(RG_FAR)
+#if defined(RG_SHARE) || (defined(RG_FAR) || defined(RG_HOST))
     StepCfg g = g_all;
     g.far += ((size_t)id * PLAYERS + side) * g_all.far_sets * 4;
 #endif
@@ -246,7 +251,7 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
 #endif
     short* w = tables + (size_t)id * both + side * half;
 #else
-#ifdef RG_FAR
+#if defined(RG_FAR) || defined(RG_HOST)
     StepCfg g = g_all;
     g.far += (size_t)id * g_all.far_sets * 4;
 #endif
@@ -268,7 +273,7 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
 #else
     const Mate mate = {teams + threadIdx.x / 32, lanes + base, tables + (size_t)base * g.words, g.words, at};
 #endif
-    const int end = lane_step(L, g, (Slot*)w, w, budget, allow, hot_of(hot_all, thread), mate, alone, par);
+    const int end = lane_step(L, g, RG_TABLE_OF(g, w), w, budget, allow, hot_of(hot_all, thread), mate, alone, par);
 #ifdef RG_PROFILE
     if (at == 0) {
         const u32* mark = mate.t->mark;
@@ -280,7 +285,7 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
 #else
     if (id >= count) return;
     if (L->state != 1) return;
-    const int end = lane_step(L, g, (Slot*)w, w, budget, allow);
+    const int end = lane_step(L, g, RG_TABLE_OF(g, w), w, budget, allow);
 #endif
     if (end == 1) {
         L->state = 0;
@@ -623,7 +628,7 @@ struct Device {
     }
     Device(const Cfg& cfg, const NetT& net, int count) : g(cfg), net(net), count(count) {
         lanes = (Lane*)gpu_alloc((size_t)count * sizeof(Lane));
-#ifdef RG_FAR
+#if defined(RG_FAR) || defined(RG_HOST)
         if (g.far_sets) g.far = (Slot*)pinned((size_t)count * PLAYERS * g.far_sets * 4 * sizeof(Slot));
 #else
         if (g.far_sets) { fprintf(stderr, "a second hash level needs a program built with -DRG_FAR\n"); exit(2); }

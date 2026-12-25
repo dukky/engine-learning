@@ -100,8 +100,15 @@ struct FixedCfg : CfgBase {
                g.threat == THREAT && g.tt8 == TT8 && g.singular == 1 && g.probcut == 1 && !g.lazy && !g.qcap && !g.see;
     }
 };
+// Built with -DRG_HOST the hash table (8-byte entries) is not among a lane's tables but in the host's memory, `far`: the same table, the same
+// play, and the card keeps only the histories of a game.
 INL void cfg_layout(Cfg& g) {
+#ifdef RG_HOST
+    g.far_sets = g.tt8;
+    u32 at = 0;
+#else
     u32 at = g.tt8 ? (u32)g.tt8 * 32 : (4u << g.tt_bits) * 8;  // the table first: 16 bytes an entry, or 8
+#endif
     g.o_hist = at; at += g.threat ? 4 * 8192 : 8192;
     g.o_counter = at; at += g.counter ? 8192 : 0;
     g.o_cont = at; at += g.cont_bits < 0 ? 768 * 384 : g.cont_bits ? 1u << g.cont_bits : 0;
