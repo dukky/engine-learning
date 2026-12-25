@@ -49,7 +49,15 @@ static int play_tune(D& dev, const std::vector<std::string>& words, const std::s
     int sets[2][TUNED];
     if (fixed) {
         std::ifstream in(fixed_path);
-        for (auto& s : sets) for (int& x : s) if (!(in >> x)) { fprintf(stderr, "%s: two lines of %d numbers are needed\n", fixed_path.c_str(), TUNED); return 2; }
+        for (auto& s : sets) {  // a line may end early: the constants added last then have their start values
+            std::string line;
+            std::getline(in, line);
+            std::istringstream w(line);
+            int n = 0;
+            while (n < TUNED && w >> s[n]) n++;
+            if (n < 16) { fprintf(stderr, "%s: two lines of %d numbers are needed\n", fixed_path.c_str(), TUNED); return 2; }
+            for (; n < TUNED; n++) { s[n] = TUNE[n].start; fprintf(stderr, "%s: %s taken as %d\n", fixed_path.c_str(), TUNE[n].name, s[n]); }
+        }
         iterations = pairs;  // one pair an iteration, with the same two sets
         pairs = 1;
     }

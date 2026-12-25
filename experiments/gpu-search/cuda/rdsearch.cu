@@ -977,8 +977,13 @@ int main(int argc, char** argv) {
         FILE* f = fopen(ref_path.c_str(), "rb");
         TuneRefHead h;  // of port/enginerefs.cpp: searches by the engine itself, each with one of several sets of constants
         if (!f || fread(&h, sizeof h, 1, f) != 1 || memcmp(h.magic, "RDREFS2", 8)) { fprintf(stderr, "no reference file of this version\n"); return 1; }
-        std::vector<int> values((size_t)h.sets * TP_COUNT);
-        if (fread(values.data(), sizeof(int), values.size(), f) != values.size()) return 1;
+        // files from before ca0e1d1e have one constant less: no double extension
+        fseek(f, 0, SEEK_END);
+        const long ints = (ftell(f) - (long)sizeof h - (long)h.n * (long)sizeof(Ref)) / 4 / h.sets;
+        fseek(f, sizeof h, SEEK_SET);
+        if (ints != TP_COUNT && ints != TP_COUNT - 1) { fprintf(stderr, "the reference file has %ld constants a set, not %d\n", ints, (int)TP_COUNT); return 1; }
+        std::vector<int> values((size_t)h.sets * TP_COUNT, SEDBL_OFF);
+        for (int k = 0; k < h.sets; k++) if (fread(&values[(size_t)k * TP_COUNT], sizeof(int), ints, f) != (size_t)ints) return 1;
         sets.resize(h.sets);
         for (int k = 0; k < h.sets; k++) set_params(sets[k], &values[(size_t)k * TP_COUNT]);
 #ifndef RG_TUNE

@@ -767,6 +767,22 @@ searches), all records equal on the other board, 134.8 plies and 95.3 usable pos
 9600X, 12 threads, nothing else running) makes 3,246 usable positions a second at 5,000 nodes and about 14,000 at 1,000 with
 `rustduck datagen`, more than this card's 1,350 and 9,400 in the two runs.
 
+## Which engine this search equals
+
+Since 25 December: **rustduck main ca0e1d1e** (`port/rd_lane.h`, constants `TP_VALUES`), move, score, depth and nodes, at Hash=1 and full
+histories. The two full-board terms of 1a657d23 are in the code too but off, as they are not on main. Older states of the search:
+
+| engine | what to set or check out |
+|---|---|
+| ca0e1d1e | nothing; constant `SeDoubleMargin` 48 |
+| 1a657d23, b8b47ba6 | `SeDoubleMargin` 100000 (`SEDBL_OFF`): no double extension. Reference files from before have no such value and are read that way |
+| e9f66702 | commit 998d1ba of this repository, with `port/rd_search.h`, the recursive port, which has not been brought forward |
+
+References come from the engine itself now: `build_rustduck.sh` with `FEATURES=tune`, then `port/enginerefs.cpp`; `--full 0` for an engine
+without the full-board terms. **Checked** for ca0e1d1e on the CPU stand-in with the net of 8edf725b: 300 searches at 5,000 nodes with the defaults,
+200 with the extension off, 100 at 20,000 nodes with margin 0, 600 at 4,000 with six random sets of constants, all identical. The
+set can see the change: with the extension off 6 of the first 300 differ. **Not yet run on a card**, nor in whole games.
+
 ## Three nets against each other, 24 December
 
 Nets A (engine commit 896a4da1: kings kb64-a, first small layer 16 wide, no linear output), B (8447317b: kb64-a, 32 wide) and C
