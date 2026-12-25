@@ -374,6 +374,25 @@ struct Device {
             prepare_call(e);
         });
         const int n = (int)((const u32*)ctr.contents)[C_SERVE];
+        id<MTLBuffer> sorted = list, plain = list;
+        if (getenv("RD_SORT")) {  // would requests side by side for the same king blocks share rows? 1 White's block, 2 Black's, 3 both
+            const int by = atoi(getenv("RD_SORT"));
+            sorted = gpu.filled(list.contents, (size_t)n * 4);
+            u32* l = (u32*)sorted.contents;
+            const auto* info = (const GpuNet::Info*)net.info.contents;
+            auto block = [&](u32 r, int q) {
+                const BPos& p = ((const Lane*)lanes.contents)[r & 0xffffff].P[r >> 24];
+                const int f = 3 * POPC((knights(p) | bishops(p)) & side_of(p, q ^ 1)) + 5 * POPC(rooks(p) & side_of(p, q ^ 1)) + 9 * POPC(queens(p) & side_of(p, q ^ 1));
+                return (int)info->block[info->side[(queens(p) & side_of(p, q ^ 1)) ? 1 : 0][std::min(f, 103)] + info->count[POPC(occ_of(p))]][king_of(p, q) ^ (q ? 56 : 0)];
+            };
+            std::vector<int> bins(64);
+            for (int i = 0; i < n; i++) for (int q = 0; q < 2; q++) bins[block(l[i], q)]++;
+            std::sort(bins.rbegin(), bins.rend());
+            printf("sides in the 1, 2, 4, 8, 16 commonest blocks of %d:", 2 * n);
+            for (int k = 0, sum = 0; k < 16; k++) { sum += bins[k]; if (!((k + 1) & k)) printf(" %d", sum); }
+            printf("\n");
+            std::stable_sort(l, l + n, [&](u32 a, u32 b) { return by == 3 ? std::make_pair(block(a, 0), block(a, 1)) < std::make_pair(block(b, 0), block(b, 1)) : block(a, by - 1) < block(b, by - 1); });
+        }
         id<MTLBuffer> out = gpu.buffer(acc.length, false), scores = gpu.buffer(n * 4), zeros = gpu.buffer(128 * rn::H);
         memset(zeros.contents, 0, zeros.length);
         std::vector<id<MTLComputePipelineState>> p;
@@ -386,6 +405,7 @@ struct Device {
             for (size_t k = 0; k < p.size(); k++) {
                 id<MTLCommandBuffer> c = [gpu.queue commandBuffer];
                 id<MTLComputeCommandEncoder> e = [c computeCommandEncoder];
+                list = variants[k].find("SORTED") != std::string::npos ? sorted : plain;
                 for (int i = 0; i < times; i++) net_call(e, p[k], variants[k].find("NT_ROWS") != std::string::npos ? zeros : net.ft, out, scores);
                 [e endEncoding]; [c commit]; [c waitUntilCompleted];
                 if (c.status != MTLCommandBufferStatusCompleted) fail("GPU", c.error);
@@ -397,6 +417,7 @@ struct Device {
                 for (int i = 0; i < n; i++) mean[k] += (double)((const int*)scores.contents)[i] / n;
                 for (int i = 0; i < n; i++) sum[k] = sum[k] * 31 + ((const int*)scores.contents)[i];
             }
+        list = plain;
         printf("NET ALONE %d requests of %d games\n", n, count);
         for (size_t k = 0; k < p.size(); k++) {
             std::sort(t[k].begin(), t[k].end());
@@ -460,7 +481,7 @@ int main(int argc, char** argv) {
     @autoreleasepool {
         int lanes = 1024, depth = 40, budget = 2, rounds = 4, games = 0, threads = 1, profile = 0;
         u32 nodes = 1000;
-        double seconds = 0, target = 30;
+        double seconds = 0, target = 30, warm = 0;
         std::string net_path, ref_path, starts_path, games_path, resume_path;
         std::vector<std::string> nettest;  // --nettest "DEFINES" for each variant: metal/net.h
         Player player;
@@ -473,7 +494,7 @@ int main(int argc, char** argv) {
             if (a == "--net") net_path = v; else if (a == "--ref") ref_path = v; else if (a == "--starts") starts_path = v; else if (a == "--dump") games_path = v;
             else if (a == "--resume") resume_path = v; else if (a == "--games") games = std::stoi(v); else if (a == "--lanes") lanes = std::stoi(v);
             else if (a == "--nodes") nodes = std::stoul(v); else if (a == "--budget") budget = std::stoi(v); else if (a == "--rounds") rounds = std::stoi(v);
-            else if (a == "--nettest") nettest.push_back(v); else if (a == "--profile") profile = std::stoi(v); else if (a == "--ms") target = std::stod(v);  // milliseconds a command buffer; 0: always --rounds
+            else if (a == "--warm") warm = std::stod(v); else if (a == "--nettest") nettest.push_back(v); else if (a == "--profile") profile = std::stoi(v); else if (a == "--ms") target = std::stod(v);  // milliseconds a command buffer; 0: always --rounds
             else if (a == "--threads") threads = std::stoi(v); else if (a == "--seconds") seconds = std::stod(v); else if (a == "--depth") depth = std::stoi(v);
             else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
         }
@@ -501,7 +522,7 @@ int main(int argc, char** argv) {
         Device dev(gpu, net, g, lanes);
         dev.budget = budget; dev.rounds = rounds; dev.keep = player.keep; dev.target = profile ? 0 : target / 1e3; dev.profile = profile; for (auto& t : dev.profile_s) t.reserve(profile ? 1 << 22 : 0);
         if (!refs.empty()) return compare(dev, refs);
-        const int rc = play_games(dev, starts_path, games_path, games, seconds, g.node_limit, resume_path, threads);
+        const int rc = play_games(dev, starts_path, games_path, games, seconds, g.node_limit, resume_path, threads, warm);
         printf("GPU busy %.1f%% of the time between its buffers, longest buffer %.0f ms, rounds a buffer at the end %d, %.2f GB\n",
                100 * dev.card_busy / (dev.card_busy + dev.card_idle), 1e3 * dev.longest, dev.rounds, gpu.taken / 1e9);
         if (profile) {  // the work of the n-th launch is the same in every run: launches 200 to 599 can be compared
