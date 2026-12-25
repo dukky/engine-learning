@@ -1,0 +1,9 @@
+FutilityMarginD1 20 | default wins by 300 pairs: A -27.9 Elo (95% -50.2 to -5.8), pairs 41 70 108 58 23, depth 6.01 v 6.24
+ReverseFutilityMarginD2 20 | default wins by 300 pairs: A +11.6 Elo (95% -9.3 to +32.6), pairs 24 55 131 57 33, depth 5.98 v 6.20
+ReverseFutilityMarginD3 100 | default wins by 300 pairs: A -5.2 Elo (95% -26.9 to +16.5), pairs 33 61 115 64 27, depth 6.03 v 6.13
+NmpBase1024 2048 | default wins by 300 pairs: A -5.8 Elo (95% -24.9 to +13.3), pairs 24 59 135 67 15, depth 6.03 v 6.01
+LmrTableBase -900 | default wins by 300 pairs: A +6.4 Elo (95% -14.5 to +27.3), pairs 27 60 111 79 23, depth 6.00 v 5.92
+SeeQuietMargin 6 | default wins by 300 pairs: A +9.8 Elo (95% -10.7 to +30.5), pairs 24 58 121 71 26, depth 6.01 v 6.01
+FutilityMarginD1 160 | default wins by 300 pairs: A +10.4 Elo (95% -11.3 to +32.2), pairs 27 63 105 75 30, depth 6.02 v 5.94
+LmrCutNode1024 4096 | default wins by 300 pairs: A -3.5 Elo (95% -23.6 to +16.6), pairs 26 63 121 71 19, depth 6.03 v 6.01
+FARDONE
