@@ -193,6 +193,11 @@ struct Device {
         const auto four = [](u64 a, u64 b, u64 c, u64 d) { return "ulong4(" + std::to_string(a) + "ul," + std::to_string(b) + "ul," + std::to_string(c) + "ul," + std::to_string(d) + "ul),"; };
         all += "#define RG_TABLES 1\nconstant ulong4 RG_LINES[64] = {";
         for (int k = 0; k < 64; k++) all += four(diag_mask(k), anti_mask(k), file_line(k) & ~BIT(k), rank_line(k) & ~BIT(k));
+        all += "};\nconstant ulong4 RG_RAYS[64] = {";
+        for (int k = 0; k < 64; k++) {
+            const u64 above = ~((BIT(k) << 1) - 1) & (k == 63 ? 0 : ~0ull);
+            all += four(diag_mask(k) & above, anti_mask(k) & above, file_line(k) & above, rank_line(k) & above);
+        }
         all += "};\nconstant ulong4 RG_LEAPS[64] = {";
         for (int k = 0; k < 64; k++) all += four(knight_att(BIT(k)), king_att(BIT(k)), pawn_att(BIT(k), 0), pawn_att(BIT(k), 1));
         all += "};\nconstant ulong RG_ZOBS[] = {";

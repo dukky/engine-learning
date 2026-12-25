@@ -122,10 +122,22 @@ INL u64 between(int a, int b) {
     return line & (BIT(hi) - 1) & ~((BIT(lo) << 1) - 1);
 }
 
+#ifdef RG_TABLES
+// Of the pieces of `diag` and `ortho` the nearest on the four half-lines of `ray` (RG_RAYS: towards higher squares; the others are
+// the same on the reversed board). Only additions and logic, and no line has to be reversed for it.
+INL u64 nearest_up(ulong4 ray, u64 occ, u64 diag, u64 ortho) {
+    ulong4 o = ray & occ;
+    o &= 0 - o;
+    return ((o.x | o.y) & diag) | ((o.z | o.w) & ortho);
+}
+#endif
 // Whether `sq` is attacked by side `by` when the board's occupied squares are `occ` and by's pieces `mine`.
 RG_BIG bool attacked_by(const BPos& p, int sq, int by, u64 mine, u64 occ) {
     if ((pawn_from(sq, by ^ 1) & pawns(p) & mine) | (knight_from(sq) & knights(p) & mine) | (king_from(sq) & kings(p) & mine)) return true;
     u64 d = diag_sliders(p) & mine, o = ortho_sliders(p) & mine;
+#ifdef RG_TABLES
+    return (nearest_up(RG_RAYS[sq], occ, d, o) | nearest_up(RG_RAYS[63 - sq], REV(occ), REV(d), REV(o))) != 0;
+#endif
     if ((empty_bishop(sq) & d) && (bishop_att(sq, occ) & d)) return true;
     return (empty_rook(sq) & o) && (rook_att(sq, occ) & o);
 }
@@ -381,7 +393,20 @@ INL u64 least_valuable(const BPos& p, u64 mine, int t, int& value) {
     }
     return bit;
 }
-struct Swap { u64 occ, attackers, diag, ortho; int t, value, first; };
+struct Swap {
+    u64 occ, attackers, diag, ortho;
+#ifdef RG_TABLES
+    u64 diag_r, ortho_r;  // on the reversed board
+#endif
+    int t, value, first;
+};
+INL u64 swap_sliders(const Swap& s) {  // that reach the square now
+#ifdef RG_TABLES
+    return nearest_up(RG_RAYS[s.t], s.occ, s.diag, s.ortho) | REV(nearest_up(RG_RAYS[63 - s.t], REV(s.occ), s.diag_r, s.ortho_r));
+#else
+    return (bishop_att(s.t, s.occ) & s.diag) | (rook_att(s.t, s.occ) & s.ortho);
+#endif
+}
 INL void swap_start(const BPos& p, u32 m, Swap& s) {
     int from = mfrom(m), to = mto(m), kind = mkind(m), us = p.stm;
     int pc = kind_at(p, from), cap = kind == 5 ? PAWN : kind_at(p, to), pk = promo_kind(m);
@@ -396,12 +421,15 @@ INL void swap_attackers(const BPos& p, Swap& s) {
     u64 white = ~p.blk;
     s.diag = diag_sliders(p);
     s.ortho = ortho_sliders(p);
+#ifdef RG_TABLES
+    s.diag_r = REV(s.diag); s.ortho_r = REV(s.ortho);
+#endif
     s.attackers = (pawn_from(s.t, 1) & pawns(p) & white) | (pawn_from(s.t, 0) & pawns(p) & p.blk) | (knight_from(s.t) & knights(p)) |
-                  (king_from(s.t) & kings(p)) | (bishop_att(s.t, s.occ) & s.diag) | (rook_att(s.t, s.occ) & s.ortho);
+                  (king_from(s.t) & kings(p)) | swap_sliders(s);
 }
 INL void swap_next(const BPos& p, Swap& s, u64 mine) {
     s.occ &= ~least_valuable(p, mine, s.t, s.value);
-    s.attackers |= (bishop_att(s.t, s.occ) & s.diag) | (rook_att(s.t, s.occ) & s.ortho);
+    s.attackers |= swap_sliders(s);
 }
 RG_BIG int see(const BPos& p, u32 m) {
     if (mkind(m) == 6) return 0;
