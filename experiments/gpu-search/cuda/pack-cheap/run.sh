@@ -9,13 +9,15 @@ SMI=$(command -v nvidia-smi || echo /usr/lib/wsl/lib/nvidia-smi); NET=data/net.n
 begin=$SECONDS
 left() { echo $((TOTAL - (SECONDS - begin))); }
 say() { echo "$*" | tee -a results.txt; }
-chmod +x bin/* 2>/dev/null
+chmod +x bin/* lib/ld-linux-x86-64.so.2 2>/dev/null
+# The programs want glibc 2.38; on a machine with an older one they run with the libraries in lib/, and the driver's from where they are.
+X=; bin/s5 --lanes 2>&1 | grep -q GLIBC && { D=$(dirname "$(ldconfig -p 2>/dev/null | sed -n 's/.*=> \(.*libcuda.so.1\)$/\1/p' | head -1)" 2>/dev/null); X="lib/ld-linux-x86-64.so.2 --library-path lib:${D:-/usr/lib/x86_64-linux-gnu}:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib64"; say "older glibc here: with the libraries of the pack"; }
 free=$($SMI --query-gpu=memory.free --format=csv,noheader,nounits | head -1)
 say "== $(date -u +%FT%TZ) $(cat VERSION) | $($SMI --query-gpu=name,driver_version,power.limit,memory.free,memory.total --format=csv,noheader | head -1) | $(nproc) CPU threads"
 S="tt=9 cont=0 corr=10 keep=7"; T="tt=0 tt8=4096 cont=14 corr=12 keep=7"
 fit() { echo $(((${free:-0} - 1100) * 1048576 / $1 / 64 * 64)); }  # games of so many bytes; 1,100 MB for the net, the driver and to spare
 good=1
-ref() { local l=$(timeout -k 2 20 bin/$1 --net $NET --ref data/$2.ref --lanes 2000 --budget 1 --a "$3" 2>&1 | tail -1 | cut -c1-200); say "exact $1: $l"; set -- $l; [ "$1" = IDENTICAL ] && [ "$2" = "$4" ]; }
+ref() { local l=$(timeout -k 2 20 $X bin/$1 --net $NET --ref data/$2.ref --lanes 2000 --budget 1 --a "$3" 2>&1 | tail -1 | cut -c1-200); say "exact $1: $l"; set -- $l; [ "$1" = IDENTICAL ] && [ "$2" = "$4" ]; }
 speed=0
 play() {  # program nodes games player eval counted
   local n=$3 try t w rc; speed=0
@@ -23,7 +25,7 @@ play() {  # program nodes games player eval counted
     [ $(left) -ge $((WARM + $6 + 9)) ] || { say "left out, $(left) s left: $1 nodes $2 games $n $5"; return; }
     $SMI --query-gpu=power.draw,clocks.sm,memory.used --format=csv,noheader,nounits -lms 500 > smi.tmp 2>/dev/null & w=$!
     t=$SECONDS
-    timeout -k 2 $(($(left) - 3)) bin/$1 --net $NET --starts data/starts.bin --resume data/games.$([ $2 -lt 3000 ] && echo 1000 || echo 5000) --nodes $2 --lanes $n --budget 1 --threads $THREADS --warm $WARM --seconds $((WARM + $6)) --a "$4 $5" > run.tmp 2>&1; rc=$?
+    timeout -k 2 $(($(left) - 3)) $X bin/$1 --net $NET --starts data/starts.bin --resume data/games.$([ $2 -lt 3000 ] && echo 1000 || echo 5000) --nodes $2 --lanes $n --budget 1 --threads $THREADS --warm $WARM --seconds $((WARM + $6)) --a "$4 $5" > run.tmp 2>&1; rc=$?
     kill $w 2>/dev/null; wait $w 2>/dev/null
     f() { sed -n "s/^RESULT.* $1=\([0-9.]*\).*/\1/p" run.tmp; }
     speed=$(f mnps); speed=${speed:-0}
