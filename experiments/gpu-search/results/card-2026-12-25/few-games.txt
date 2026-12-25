@@ -1,0 +1,180 @@
+# engine-learning 3252f8e; xs from the next commit (constants compile without a tune), 2026-12-25T11:10:42Z, 150.00 W, 9774 MiB
+exact xf1 d1k.ref: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 400000 nodes in 0.63s, 0 overflows
+exact xf1 s5k.ref: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 1977480 nodes in 3.24s, 0 overflows
+exact xf1 slong.ref: IDENTICAL 320 of 320 searches (move, score, depth, nodes); 934464 nodes in 1.38s, 0 overflows
+exact xf2 d1k.ref: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 400000 nodes in 0.55s, 0 overflows
+exact xf2 s5k.ref: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 1977480 nodes in 3.00s, 0 overflows
+exact xf2 slong.ref: IDENTICAL 320 of 320 searches (move, score, depth, nodes); 934464 nodes in 1.17s, 0 overflows
+exact xf3 d1k.ref: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 400000 nodes in 0.54s, 0 overflows
+exact xf3 s5k.ref: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 1977480 nodes in 2.73s, 0 overflows
+exact xf3 slong.ref: IDENTICAL 320 of 320 searches (move, score, depth, nodes); 934464 nodes in 1.12s, 0 overflows
+exact xf4 d1k.ref: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 400000 nodes in 0.49s, 0 overflows
+exact xf4 s5k.ref: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 1977480 nodes in 2.60s, 0 overflows
+exact xf4 slong.ref: IDENTICAL 320 of 320 searches (move, score, depth, nodes); 934464 nodes in 1.06s, 0 overflows
+exact xf2t d1k.ref: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 400000 nodes in 0.58s, 0 overflows
+exact xf2t s5k.ref: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 1977480 nodes in 2.84s, 0 overflows
+exact xf2t slong.ref: IDENTICAL 320 of 320 searches (move, score, depth, nodes); 934464 nodes in 1.16s, 0 overflows
+exact xm1 off5k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9792572 nodes in 3.15s, 0 overflows
+exact xm2 off5k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9792572 nodes in 2.88s, 0 overflows
+exact xm3 off5k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9792572 nodes in 2.77s, 0 overflows
+exact xm1t off5k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9792572 nodes in 3.17s, 0 overflows
+match xf2: 48 pairs, c5c796a6927a
+match xf2h: 48 pairs, c5c796a6927a
+match xf3m: 48 pairs, c5c796a6927a
+match xf2tm: 48 pairs, c5c796a6927a
+match xm1: 48 pairs, d76a8880fa53
+match xm1h: 48 pairs, d76a8880fa53
+== where the time goes
+speed ceiling, small player, 30000 games: 10.398 M nodes/s
+  xf2p 2112 budget 1: exact 5.243 M nodes/s, 0 moves/s, from 8 s to 16 s; nodes a finished search 0
+  xf2p 2112 budget 1: exact 5.140 M nodes/s, 132 moves/s, from 8 s to 24 s; nodes a finished search 50000
+  xf2p 2112 budget 1: cycles a warp and launch: 142502
+  xf2p 2112 budget 1: STEP a warp's whole time 145148 cycles, the slowest of a launch 209472, warps a launch 132; requests a round 785 of 2112 games
+  xf2p 2112 budget 1:   load             5901   4.1%
+  xf2p 2112 budget 1:   -                 444   0.3%
+  xf2p 2112 budget 1:   rootorder        1238   0.9%
+  xf2p 2112 budget 1:   evalwait         1417   1.0%
+  xf2p 2112 budget 1:   evaled          16092  11.3%
+  xf2p 2112 budget 1:   probcut          2203   1.5%
+  xf2p 2112 budget 1:   gen             24351  17.1%
+  xf2p 2112 budget 1:   list quiets      2439   1.7%
+  xf2p 2112 budget 1:   captures        10887   7.6%
+  xf2p 2112 budget 1:   return           4615   3.2%
+  xf2p 2112 budget 1:   ret              1847   1.3%
+  xf2p 2112 budget 1:   after            5805   4.1%
+  xf2p 2112 budget 1:   rootafter         293   0.2%
+  xf2p 2112 budget 1:   rootend           257   0.2%
+  xf2p 2112 budget 1:   root              261   0.2%
+  xf2p 2112 budget 1:   rootnext         1797   1.3%
+  xf2p 2112 budget 1:   -                 128   0.1%
+  xf2p 2112 budget 1:   score filter     1384   1.0%
+  xf2p 2112 budget 1:   score            4789   3.4%
+  xf2p 2112 budget 1:   next            12783   9.0%
+  xf2p 2112 budget 1:   move             2086   1.5%
+  xf2p 2112 budget 1:   futile           6463   4.5%
+  xf2p 2112 budget 1:   go              17277  12.1%
+  xf2p 2112 budget 1:   reduce           5876   4.1%
+  xf2p 2112 budget 1:   enter            6324   4.4%
+  xf2p 2112 budget 1:   body             5198   3.6%
+  xf2p 2112 budget 1:   knights           347   0.2%
+  xf2p 2112 budget 2: exact 5.498 M nodes/s, 0 moves/s, from 8 s to 16 s; nodes a finished search 0
+  xf2p 2112 budget 2: exact 5.510 M nodes/s, 132 moves/s, from 8 s to 24 s; nodes a finished search 50000
+  xf2p 2112 budget 2: cycles a warp and launch: 253462
+  xf2p 2112 budget 2: STEP a warp's whole time 254750 cycles, the slowest of a launch 347067, warps a launch 132; requests a round 1271 of 2112 games
+  xf2p 2112 budget 2:   load           144845  57.1%
+  xf2p 2112 budget 2:   -                 340   0.1%
+  xf2p 2112 budget 2:   rootorder         837   0.3%
+  xf2p 2112 budget 2:   evalwait          371   0.1%
+  xf2p 2112 budget 2:   evaled           8067   3.2%
+  xf2p 2112 budget 2:   probcut          1880   0.7%
+  xf2p 2112 budget 2:   gen             19255   7.6%
+  xf2p 2112 budget 2:   list quiets      1995   0.8%
+  xf2p 2112 budget 2:   captures         7765   3.1%
+  xf2p 2112 budget 2:   return           2367   0.9%
+  xf2p 2112 budget 2:   ret              2200   0.9%
+  xf2p 2112 budget 2:   after            7172   2.8%
+  xf2p 2112 budget 2:   rootafter         397   0.2%
+  xf2p 2112 budget 2:   rootend           360   0.1%
+  xf2p 2112 budget 2:   root              363   0.1%
+  xf2p 2112 budget 2:   rootnext         2701   1.1%
+  xf2p 2112 budget 2:   -                 134   0.1%
+  xf2p 2112 budget 2:   score filter      994   0.4%
+  xf2p 2112 budget 2:   score            4950   2.0%
+  xf2p 2112 budget 2:   next            11266   4.4%
+  xf2p 2112 budget 2:   move             2296   0.9%
+  xf2p 2112 budget 2:   futile           3764   1.5%
+  xf2p 2112 budget 2:   go              16114   6.4%
+  xf2p 2112 budget 2:   reduce           4055   1.6%
+  xf2p 2112 budget 2:   enter            4247   1.7%
+  xf2p 2112 budget 2:   body             4377   1.7%
+  xf2p 2112 budget 2:   knights           349   0.1%
+  xf2 2112 budget 2: exact 3.851 M nodes/s, 0 moves/s, from 8 s to 16 s; nodes a finished search 0
+  xf2 2112 budget 2: exact 3.785 M nodes/s, 0 moves/s, from 8 s to 24 s; nodes a finished search 0
+  xf2 2112 budget 2: kernel seconds: step 10.87, prepare 3.01, net 9.84; rounds 47024
+  xm1p 5600 budget 2: exact 7.948 M nodes/s, 0 moves/s, from 8 s to 16 s; nodes a finished search 1516
+  xm1p 5600 budget 2: exact 7.814 M nodes/s, 0 moves/s, from 8 s to 24 s; nodes a finished search 1516
+  xm1p 5600 budget 2: cycles a warp and launch: 389002
+  xm1p 5600 budget 2: STEP a warp's whole time 390559 cycles, the slowest of a launch 528195, warps a launch 175; requests a round 3395 of 5600 games
+  xm1p 5600 budget 2:   load           232466  59.8%
+  xm1p 5600 budget 2:   -                 119   0.0%
+  xm1p 5600 budget 2:   rootorder        1401   0.4%
+  xm1p 5600 budget 2:   evalwait          419   0.1%
+  xm1p 5600 budget 2:   evaled          15070   3.9%
+  xm1p 5600 budget 2:   probcut          2556   0.7%
+  xm1p 5600 budget 2:   gen             25020   6.4%
+  xm1p 5600 budget 2:   list quiets      2940   0.8%
+  xm1p 5600 budget 2:   captures        10290   2.6%
+  xm1p 5600 budget 2:   return           5990   1.5%
+  xm1p 5600 budget 2:   ret              3487   0.9%
+  xm1p 5600 budget 2:   after           11134   2.9%
+  xm1p 5600 budget 2:   rootafter         406   0.1%
+  xm1p 5600 budget 2:   rootend           348   0.1%
+  xm1p 5600 budget 2:   root              380   0.1%
+  xm1p 5600 budget 2:   rootnext         2280   0.6%
+  xm1p 5600 budget 2:   -                 197   0.1%
+  xm1p 5600 budget 2:   score filter     1590   0.4%
+  xm1p 5600 budget 2:   score            6393   1.6%
+  xm1p 5600 budget 2:   next            16968   4.4%
+  xm1p 5600 budget 2:   move             2896   0.7%
+  xm1p 5600 budget 2:   futile           5612   1.4%
+  xm1p 5600 budget 2:   go              21079   5.4%
+  xm1p 5600 budget 2:   reduce           6932   1.8%
+  xm1p 5600 budget 2:   enter            7470   1.9%
+  xm1p 5600 budget 2:   body             5213   1.3%
+  xm1p 5600 budget 2:   knights           348   0.1%
+  xm1 5600 budget 2: exact 6.489 M nodes/s, 0 moves/s, from 8 s to 16 s; nodes a finished search 1516
+  xm1 5600 budget 2: exact 6.396 M nodes/s, 0 moves/s, from 8 s to 24 s; nodes a finished search 1516
+  xm1 5600 budget 2: kernel seconds: step 10.03, prepare 1.98, net 11.80; rounds 29648
+== gaps and passes
+speed xf1 games 2112 budget 2: 5.447 M nodes/s
+speed xf2 games 2112 budget 2: 5.619 M nodes/s
+speed xf3 games 2112 budget 2: 5.461 M nodes/s
+speed xf4 games 2112 budget 2: 4.823 M nodes/s
+speed xf1 games 2112 budget 4: 5.141 M nodes/s
+speed xf2 games 2112 budget 4: 5.285 M nodes/s
+speed xf3 games 2112 budget 4: 5.051 M nodes/s
+speed xf2 games 2112 budget 1: 5.253 M nodes/s
+speed xf2 games 2112 budget 8: 4.502 M nodes/s
+speed xm1 games 5600 budget 2: 7.800 M nodes/s
+speed xm1 games 5600 budget 4: 7.372 M nodes/s
+speed xm1 games 5600 budget 6: 6.895 M nodes/s
+speed xm2 games 5600 budget 2: 6.894 M nodes/s
+speed xm2 games 5600 budget 4: 6.270 M nodes/s
+speed xm3 games 5600 budget 4: 5.568 M nodes/s
+speed xm3 games 5600 budget 4: 5.569 M nodes/s
+speed xm2 games 5600 budget 4: 6.266 M nodes/s
+speed xm2 games 5600 budget 2: 6.883 M nodes/s
+speed xm1 games 5600 budget 6: 6.894 M nodes/s
+speed xm1 games 5600 budget 4: 7.377 M nodes/s
+speed xm1 games 5600 budget 2: 7.806 M nodes/s
+speed xf2 games 2112 budget 8: 4.501 M nodes/s
+speed xf2 games 2112 budget 1: 5.257 M nodes/s
+speed xf3 games 2112 budget 4: 5.053 M nodes/s
+speed xf2 games 2112 budget 4: 5.277 M nodes/s
+speed xf1 games 2112 budget 4: 5.138 M nodes/s
+speed xf4 games 2112 budget 2: 4.824 M nodes/s
+speed xf3 games 2112 budget 2: 5.457 M nodes/s
+speed xf2 games 2112 budget 2: 5.628 M nodes/s
+speed xf1 games 2112 budget 2: 5.454 M nodes/s
+best of step 2: full xf2 2, mid xm1 2
+== changes against today's (full: xf2 2; mid: xm1 6)
+speed xf2 games 2112 budget 2: 5.625 M nodes/s
+speed xf2t games 2112 budget 2: 5.596 M nodes/s
+speed xf2h games 2112 budget 2: 5.342 M nodes/s
+speed xf2 games 2112 budget 2: 5.616 M nodes/s
+speed xf2t games 2112 budget 2: 5.593 M nodes/s
+speed xf2h games 2112 budget 2: 5.278 M nodes/s
+speed xf2 games 2112 budget 2: 5.618 M nodes/s
+speed xf2t games 2112 budget 2: 5.592 M nodes/s
+speed xf2h games 2112 budget 2: 5.273 M nodes/s
+speed xm1 games 5600 budget 6: 6.897 M nodes/s
+speed again-xm1 games 5600 budget 2: 7.799 M nodes/s
+speed xm1t games 5600 budget 6: 6.861 M nodes/s
+speed xm1h games 5600 budget 6: 7.090 M nodes/s
+speed xm1 games 5600 budget 6: 6.895 M nodes/s
+speed again-xm1 games 5600 budget 2: 7.799 M nodes/s
+speed xm1t games 5600 budget 6: 6.860 M nodes/s
+speed xm1h games 5600 budget 6: 7.087 M nodes/s
+speed ceiling, small player, 30000 games: 10.304 M nodes/s
+878 s left
+FEWDONE 2026-12-25T11:44:04Z

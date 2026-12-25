@@ -767,6 +767,27 @@ searches), all records equal on the other board, 134.8 plies and 95.3 usable pos
 9600X, 12 threads, nothing else running) makes 3,246 usable positions a second at 5,000 nodes and about 14,000 at 1,000 with
 `rustduck datagen`, more than this card's 1,350 and 9,400 in the two runs.
 
+## Few games with large tables, 25 December
+
+How much of a GTX 1080 Ti (150 W) goes unused when memory limits the games, at 50,000 nodes a move (`cuda/fewgames.sh`,
+`results/card-2026-12-25/few-games.txt`; marks fixed beforehand, unfinished searches counted, rounds within 0.2%). Attainable: 10.35 M nodes/s, the
+small player with 30,000 games.
+
+| games | player | passes a launch | M nodes/s | share |
+|---|---|---|---|---|
+| 2,112 | full tables | 2 | 5.62 | 54% |
+| 5,600 | 700 KB (`tt8=8192 cont=14 corr=12`) | 6 | 6.90 | 67% |
+| 5,600 | the same | 2 | 7.80 | 75% |
+
+- **Kept:** 2 passes instead of 6 at 5,600 games, +13.1%. At 2,112 games 1 / 2 / 4 / 8 passes give 5.26 / 5.62 / 5.28 / 4.50.
+- **Games on every n-th thread** (`RG_GAP`), 2,112 games: 5.45 / 5.62 / 5.46 / 4.82 for n = 1 to 4. At 5,600 games n = 2 costs 12%.
+- **Not kept:** two halves of the games in two streams (`--halves 1`), -5.7% at 2,112 and +2.8% at 5,600; asking for a child's table lines when its
+  move is played (`RG_OPT` 16), -0.5% at both.
+- **Evaluations ahead of need** were only counted (`results/laptop-2026-12-25/rounds-a-node.txt`): for 2 and 4 children at once 7 and 9% fewer
+  rounds a node at 2 passes, for 19 and 47% more evaluations.
+- **Where the time goes** at 2,112 games: the step's slowest thread group takes 36% longer than the mean one, and 132 of 224 places for groups are
+  filled. The net takes 209 microseconds a round for 1,271 evaluations, which on a full batch would be 120.
+
 ## A tune on the card, 25 December
 
 `cuda/rdtune.h`: SPSA by OpenBench's rules, every game's two players with constants of their own. 16 constants of the CPU tune's list,
