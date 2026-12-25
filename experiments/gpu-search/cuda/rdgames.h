@@ -357,12 +357,13 @@ static std::string elo_line(const std::vector<double>& score, int pairs) {
              elo(mean), elo(mean - err), elo(mean + err), five[0], five[1], five[2], five[3], five[4]);
     return line;
 }
-static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::string& starts_path, u32 nodes, const std::string& stop_file) {
+static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::string& starts_path, u32 nodes, const std::string& stop_file,
+                     const std::string& dump = "", int dumped = 0) {  // dump: the first `dumped` games of match k go to DUMP.k, for port/tunereplay.cpp
     auto starts = read_starts(starts_path.c_str());
     for (const MatchJob& m : list)
         if ((int)starts.size() < m.pairs + m.skip || m.pairs <= 0) { fprintf(stderr, "%s: not enough openings\n", m.name.c_str()); return 1; }
         else if (m.nodes[0] > nodes || m.nodes[1] > nodes) { fprintf(stderr, "%s: more nodes than the limit of %u\n", m.name.c_str(), nodes); return 1; }
-    struct Live { std::vector<double> score; int net[2] = {-1, -1}, left = 0; double begin = 0; unsigned long long plies = 0, depth[2] = {0, 0}, count[2] = {0, 0}, over = 0; };
+    struct Live { std::vector<double> score; int net[2] = {-1, -1}, left = 0; double begin = 0; unsigned long long plies = 0, depth[2] = {0, 0}, count[2] = {0, 0}, spent[2] = {0, 0}, over[2] = {0, 0}; FILE* dump = nullptr; };
     struct Seat { Game game; std::vector<u64> keys; int match, index; int moves[2]; };
     std::vector<Live> live(list.size());
     std::vector<Seat> seats;
@@ -381,6 +382,7 @@ static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::
         m.score.assign(list[at].pairs * 2, -1);
         m.left = list[at].pairs * 2;
         m.begin = seconds_since(begin);
+        if (!dump.empty()) m.dump = fopen((dump + "." + std::to_string(at)).c_str(), "wb");
         if (at + 1 < list.size()) for (int k = 0; k < 2; k++) store.prepare(list[at + 1].net[k]);
         return true;
     };
@@ -412,10 +414,18 @@ static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::
         }
         const Outcome o = s.game.outcome;
         if (o != Illegal) m.score[s.index] = o == WhiteWin ? !(s.index & 1) : o == BlackWin ? s.index & 1 : 0.5;
+        if (m.dump && s.index < dumped) {
+            const u32 head[4] = {(u32)(list[s.match].skip + s.index / 2), (u32)s.index & 1, (u32)s.game.trace.size(), nodes};
+            fwrite(&s.game.start, sizeof(Pos), 1, m.dump); fwrite(head, sizeof head, 1, m.dump);
+            for (int k = 0; k < 2; k++) fwrite(TP_DEFAULT, sizeof TP_DEFAULT, 1, m.dump);
+            fwrite(s.game.trace.data(), sizeof(SearchResult), s.game.trace.size(), m.dump);
+        }
         if (!--m.left) {
+            if (m.dump) fclose(m.dump);
+            m.dump = nullptr;
             const MatchJob& l = list[s.match];
-            printf("%s nodes %u v %u: MATCH %s; depth %.2f v %.2f, %.0f plies a game, %llu overflows, %.0fs from first game to last\n", l.name.c_str(), l.nodes[0] ? l.nodes[0] : nodes, l.nodes[1] ? l.nodes[1] : nodes, elo_line(m.score, l.pairs).c_str(),
-                   (double)m.depth[0] / m.count[0], (double)m.depth[1] / m.count[1], (double)m.plies / (2 * l.pairs), m.over, seconds_since(begin) - m.begin);
+            printf("%s nodes %u v %u: MATCH %s; depth %.2f v %.2f, average nodes %.0f v %.0f, %.0f plies a game, overflows %llu v %llu, %.0fs from first game to last\n", l.name.c_str(), l.nodes[0] ? l.nodes[0] : nodes, l.nodes[1] ? l.nodes[1] : nodes, elo_line(m.score, l.pairs).c_str(),
+                   (double)m.depth[0] / m.count[0], (double)m.depth[1] / m.count[1], (double)m.spent[0] / m.count[0], (double)m.spent[1] / m.count[1], (double)m.plies / (2 * l.pairs), m.over[0], m.over[1], seconds_since(begin) - m.begin);
             fflush(stdout);
             for (int k = 0; k < 2; k++) store.leave(m.net[k]);
         }
@@ -436,10 +446,11 @@ static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::
             Live& m = live[s.match];
             const int player = s.game.pos.stm ^ (s.index & 1);
             s.keys.push_back(packed(s.game.pos).key);
-            s.game.play({unpacked(s.game.pos, d.r.move), d.r.score, d.r.nodes, d.r.depth});
-            m.over += d.overflow == 1 || d.overflow == 2;
-            m.depth[player] += d.r.depth; m.count[player]++; m.plies++;
-            total += d.r.nodes - (list[s.match].nodes[player] ? nodes - list[s.match].nodes[player] : 0);
+            const u32 used = d.r.nodes - (list[s.match].nodes[player] ? nodes - list[s.match].nodes[player] : 0);
+            s.game.play({unpacked(s.game.pos, d.r.move), d.r.score, used, d.r.depth});
+            m.over[player] += d.overflow == 1 || d.overflow == 2;
+            m.depth[player] += d.r.depth; m.count[player]++; m.plies++; m.spent[player] += used;
+            total += used;
             if (submit(d.lane)) continue;
             playing--;
             free_seats.push_back(d.lane);

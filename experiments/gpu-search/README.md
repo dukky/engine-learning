@@ -1132,6 +1132,44 @@ the match program for several nets built with `-DRG_FIX_TT8`, and its check agai
 | the idle player's tables in the host's memory | 700 KB a player, moved in and out once a move: about 0.7 GB/s at 12 M nodes/s and 25,000 nodes, halves the memory a game (calculated) | possible, only if more games turn out to help |
 | search steps sorted by kind over lanes; a net for quiescence | not counted | open |
 
+## Screening recipes at 25,000 nodes (rule fixed 25 December, 22:30 UTC, before the first game)
+
+**Question.** At 1,000 nodes a move the card agreed with the CPU in only 1 of 8 comparisons of training data or recipes. Does it at 25,000? If so it can screen nets.
+
+**What is played.** The same eight comparisons, the same net files (checked by hash). CPU results: 2,000 games each at 200,000 nodes. In this order:
+
+| | A v B | CPU, Elo of A | at 1,000 nodes | hard limit | node rules |
+|---|---|---|---|---|---|
+| block 1 | len15 v l05 | +18.1 +-8.2 | +16.1 | first | second |
+| | schC v schB | +30.8 +-8.3 | +54.1 | third | fourth |
+| block 2 | sub102 v l05 | -19.5 +-8.3 | -37.3 | first | second |
+| | t80only v h1536-s1 | -27.7 +-8.6 | -178.5 | third | |
+| | schD v schA | +27.7 +-8.4 | +40.7 | fourth | |
+| block 3 | ownonly v h1536-s1 | -15.0 +-8.7 | +45.7 | first | |
+| | ws0 v l05 | -13.4 +-8.2 | -2.3 | second | fourth |
+| | mixg15 v h1536-s1 | -5.6 +-8.1 | +6.7 | third | |
+
+- **Hard limit** 25,000 nodes for both sides: the default, and the only mode the verdict counts.
+- **Node rules** (finish the depth, and the clock-like rule: `soft=25250 rule=1`, at most 87,500), which gave the same average as the hard limit before. Four comparisons, chosen by the smallest CPU errors:
+  len15, ws0, schC, sub102. mixg15 has the smallest error of all but is left out, because its CPU result does not exclude 0. Same openings as with the hard limit.
+- **3,200 games** a match, about +-8. The CPU's own +-8 is the larger part of what is uncertain: with 10,000 games the simulated chance to pass is the same 99% if the card is right. All matches of
+  10,000 games would take 14 hours instead of 5.
+- Players: search of Rustduck ca0e1d1e, 444 KB of tables and a hash table of its own for each player (`tt8=4096 cont=14 corr=12`), kept through the game. Openings used nowhere before, others for each comparison.
+- The cheaper net kernel (`NF_CHEAP`) refuses these nets: they have 16-bit rows, 32 neurons in the first small layer and a linear output. The general one is used, with the rows packed in ten bits.
+
+**Counts as agreeing:** same sign, and the difference within the combined 95% error, sqrt(CPU error squared + card error squared). **Pass: 6 or more of 8** with the hard limit.
+Also given: correlation about the origin and slope (CPU = slope x card, errors on both sides), signs right, average nodes of both sides (`cuda/screenfit.py`).
+
+**By chance** (`cuda/screenfit.py --power 8`, simulated): if the card showed only its own noise 1.0 of 8 would agree, if it showed real but unrelated differences of the CPU's size 2.1; 6 or more in 0.0% and 0.6%.
+If the card is right, 7.5 of 8 and 6 or more in 99%. If it shows two thirds of every difference, 6.3 and 77%.
+
+**What cannot decide:** mixg15: the CPU result is compatible with 0, so a wrong sign there means nothing, and pure noise "agrees" half the time. ws0 and ownonly are weak: noise near 0 agrees in a quarter and a sixth.
+Three comparisons share l05 and three h1536-s1, so their errors are not independent. The two modes can only be told apart if they differ a lot: about 11 Elo a comparison, with four of them. The CPU results
+come from an older engine at 200,000 nodes, and fixed nodes say nothing about speed.
+
+**Exactness first** (`cuda/screen.sh`): 600 searches of the engine's own with each of the 12 nets (25,000 nodes hard, long games at 5,000, node rules), 80 whole games between two nets at 1,000 nodes
+replayed by the engine, and a net against itself, exactly level. One difference and nothing is played. 24 games of every match are replayed as well while the next one runs; a match in which one differs does not count.
+
 ## A cheaper net kernel (25 December)
 
 At 25,000 nodes a move the net was about 55% of the card's kernel time. `cuda/net_cheap.h` returns the same scores with less traffic and arithmetic. **Build with

@@ -12,7 +12,9 @@
 #include "../search.h"
 int main(int argc, char** argv) {
     if (argc < 2 || !getenv("RD_BRIDGE")) return 2;
-    RustduckApi api(getenv("RD_BRIDGE"));
+    // two nets: RD_NETFILE and RD_NETFILE_B, with RD_BRIDGE_B a copy of the library under another name (a library keeps one net)
+    RustduckApi api(getenv("RD_BRIDGE")), api_b(getenv("RD_BRIDGE_B") ? getenv("RD_BRIDGE_B") : getenv("RD_BRIDGE"));
+    const std::string net_a = getenv("RD_NETFILE") ? getenv("RD_NETFILE") : "", net_b = getenv("RD_NETFILE_B") ? getenv("RD_NETFILE_B") : net_a;
     FILE* f = fopen(argv[1], "rb");
     const int limit = argc > 2 ? atoi(argv[2]) : 1 << 30;
     Pos start;
@@ -25,9 +27,11 @@ int main(int argc, char** argv) {
         std::vector<SearchResult> trace(head[2]);
         if (fread(trace.data(), sizeof(SearchResult), trace.size(), f) != trace.size()) break;
         if (argc > 6) setenv("RD_MEM", argv[3], 1);
+        if (!net_a.empty()) setenv("RD_NETFILE", net_a.c_str(), 1);
         FullRustduck a(api, 1);
         if (argc > 6) setenv("RD_MEM", argv[5], 1);
-        FullRustduck b(api, 1);
+        if (!net_b.empty()) setenv("RD_NETFILE", net_b.c_str(), 1);
+        FullRustduck b(api_b, 1);
         FullRustduck* side[2] = {&a, &b};
         for (auto* e : side) e->reset(start);
         int stm = start.stm, wrong = 0;

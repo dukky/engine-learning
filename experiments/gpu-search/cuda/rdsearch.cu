@@ -1104,7 +1104,7 @@ int main(int argc, char** argv) {
     if (match) { fprintf(stderr, "this program plays --matches FILE; two different players need the other build\n"); return 2; }
     if (!matches.empty()) {
         dev.budget = budget; dev.rounds = rounds;
-        return play_many(dev, matches, starts_path, nodes, stop_path);
+        return play_many(dev, matches, starts_path, nodes, stop_path, games_path, games);
     }
 #endif
     if (match) {

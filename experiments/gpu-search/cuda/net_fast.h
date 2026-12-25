@@ -149,7 +149,7 @@ static Net make_net(ng::HostNet& s, UP up) {
                         for (int h = 0; h < 2; h++) *out++ = src[neuron(r, t, w + 4 * half, h)];
     };
     std::vector<int16_t> one(rn::H);
-    if (s.wide && std::all_of(s.rows16.begin(), s.rows16.end(), [](int16_t w) { return w >= -512 && w <= 511; })) {
+    if (s.wide && !getenv("RG_ROWS16") && std::all_of(s.rows16.begin(), s.rows16.end(), [](int16_t w) { return w >= -512 && w <= 511; })) {
         n.wide = 2;
         std::vector<u32> out(rows * 512, 0);
         for (size_t f = 0; f < rows; f++) {
