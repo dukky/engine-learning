@@ -811,8 +811,8 @@ __device__ inline int nth_bit(u64 x, int n) {  // the square of set bit n (from 
 }
 struct Mate {  // this thread's place in it
     Team* t;
-    Lane* lanes;    // the warp's first
-    short* tables;
+    DEV Lane* lanes;    // the warp's first
+    DEV short* tables;
     u32 words, lane;  // words from one lane's tables to the next's
 #ifdef RG_MATCH      // two players a lane, each with tables of its own
     u32 half, side;   // words from the first player's to the second's; who searches in this lane
@@ -856,7 +856,7 @@ __device__ inline
 #else
 INL
 #endif
-int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
+int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
 #ifdef RG_HOT
              int allow, Hot hot, const Mate& mate, bool idle, const Params* par
 #else

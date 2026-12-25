@@ -47,6 +47,9 @@ kernel void step_k(device Lane* lanes [[buffer(0)]], device short* tables [[buff
     Mate mate;
     mate.t = team; mate.lanes = lanes + base; mate.tables = tables + (size_t)(base & TEST_TABLES) * g.words; mate.words = g.words; mate.lane = at;
     const int end = lane_step(L, g, (device Slot*)w, w, a.budget, a.allow, hot_of(hot, id), mate, id >= a.count, g.par);
+#ifdef TEST_WORK  // timing: this much more arithmetic a launch, to see whether arithmetic is what it waits for
+    { u32 x = id + 1; for (int i = 0; i < TEST_WORK; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; } if (x == 0) L->state = 7; }
+#endif
     if (end == 1) {
         L->state = 0;
         Done d;

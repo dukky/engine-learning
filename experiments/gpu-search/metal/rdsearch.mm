@@ -190,6 +190,9 @@ struct Device {
                  "#define NET_H1 %d\n#define NET_SKIP %d\n#define NET_SHIFT %d\n#define NET_LINEAR %d\n#define NET_W1_BITS %d\n",
                  g.tt_bits, g.cont_bits, g.corr_bits, g.counter, g.capture, g.threat, g.tt8, n.h1, n.skip, n.shift, (int)n.linear, n.w1_bits);
         std::string all = s;
+        all += "constant ulong RG_ZOBS[] = {";
+        for (u32 k = 0; k < 800; k++) all += std::to_string(zob(k)) + "ul,";
+        all += "};\n";
         if (const char* more = trial) {  // "A=1 B": for trials
             std::string w = more;
             for (size_t at = 0; at < w.size();) {

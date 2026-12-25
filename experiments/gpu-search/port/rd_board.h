@@ -74,6 +74,9 @@ INL int king_of(const BPos& p, int c) { return CTZ(kings(p) & side_of(p, c)); }
 
 // The n-th number (from 1) of Rustduck's key sequence; no table to fetch.
 INL u64 zob(u32 n) {
+#ifdef RG_ZOB_TABLE  // Metal, where a table is cheaper than six 64-bit multiplications; written by the host
+    return RG_ZOBS[n];
+#endif
     u64 z = 0x9e3779b97f4a7c15ul * (u64)(n + 1);
     z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ul;
     z = (z ^ (z >> 27)) * 0x94d049bb133111ebul;
