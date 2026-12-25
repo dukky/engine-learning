@@ -1160,10 +1160,10 @@ the match program for several nets built with `-DRG_FIX_TT8`, and its check agai
 **Counts as agreeing:** same sign, and the difference within the combined 95% error, sqrt(CPU error squared + card error squared). **Pass: 6 or more of 8** with the hard limit.
 Also given: correlation about the origin and slope (CPU = slope x card, errors on both sides), signs right, average nodes of both sides (`cuda/screenfit.py`).
 
-**By chance** (`cuda/screenfit.py --power 8`, simulated): if the card showed only its own noise 1.0 of 8 would agree, if it showed real but unrelated differences of the CPU's size 2.1; 6 or more in 0.0% and 0.6%.
+**By chance** (`cuda/screenfit.py --power 8`, simulated): if the card showed only its own noise 1.1 of 8 would agree, if it showed real but unrelated differences of the CPU's size 2.1; 6 or more in 0.0% and 0.5%.
 If the card is right, 7.5 of 8 and 6 or more in 99%. If it shows two thirds of every difference, 6.3 and 77%.
 
-**What cannot decide:** mixg15: the CPU result is compatible with 0, so a wrong sign there means nothing, and pure noise "agrees" half the time. ws0 and ownonly are weak: noise near 0 agrees in a quarter and a sixth.
+**What cannot decide:** mixg15: the CPU result is compatible with 0, so a wrong sign there means nothing, and pure noise "agrees" half the time. ws0 and ownonly are weak: noise near 0 agrees in a third and a fifth of cases.
 Three comparisons share l05 and three h1536-s1, so their errors are not independent. The two modes can only be told apart if they differ a lot: about 11 Elo a comparison, with four of them. The CPU results
 come from an older engine at 200,000 nodes, and fixed nodes say nothing about speed.
 
