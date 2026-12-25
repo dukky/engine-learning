@@ -1,0 +1,20 @@
+# 9dc601b, 2026-12-25T12:31:10Z
+exact h5k : IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9778035 nodes in 2.28s, 0 overflows
+exact h25k : IDENTICAL 300 of 300 searches (move, score, depth, nodes); 7251123 nodes in 6.45s, 0 overflows
+exact h50k : IDENTICAL 100 of 100 searches (move, score, depth, nodes); 4803076 nodes in 10.68s, 0 overflows
+exact n5k soft=3575 rule=1: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9984274 nodes in 3.73s, 0 overflows
+exact n25k soft=25250 rule=1: IDENTICAL 300 of 300 searches (move, score, depth, nodes); 7299169 nodes in 14.00s, 0 overflows
+speed games=6016 eval=13 nodes=25000 : exact 8.480 M nodes/s, 430 moves/s, from 14 s to 42 s; nodes a finished search 24984
+speed games=4096 eval=15 nodes=25000 : exact 8.162 M nodes/s, 304 moves/s, from 14 s to 42 s; nodes a finished search 24988
+speed games=6016 eval=15 nodes=25000 : exact 9.398 M nodes/s, 430 moves/s, from 14 s to 42 s; nodes a finished search 24984
+speed games=7552 eval=15 nodes=25000 : exact 9.030 M nodes/s, 358 moves/s, from 14 s to 42 s; nodes a finished search 24981
+speed games=4096 eval=16 nodes=25000 : exact 8.343 M nodes/s, 305 moves/s, from 14 s to 42 s; nodes a finished search 24988
+speed games=6016 eval=16 nodes=25000 : exact 9.609 M nodes/s, 430 moves/s, from 14 s to 42 s; nodes a finished search 24984
+speed games=4096 eval=17 nodes=25000 : exact 8.436 M nodes/s, 304 moves/s, from 14 s to 42 s; nodes a finished search 24989
+best so far at 25,000: 9.609 with games and cache 6016 16; again, then at 50,000 and with the rules (hard limits 3.5 times the nodes)
+speed games=6016 eval=16 nodes=25000 : exact 9.599 M nodes/s, 430 moves/s, from 14 s to 42 s; nodes a finished search 24984
+speed games=6016 eval=16 nodes=87500 soft=25250 rule=1: exact 9.111 M nodes/s, 363 moves/s, from 14 s to 42 s; nodes a finished search 20448
+speed games=6016 eval=16 nodes=50000 : exact 8.851 M nodes/s, 215 moves/s, from 14 s to 42 s; nodes a finished search 49936
+speed games=6016 eval=16 nodes=175000 soft=50500 rule=1: exact 8.892 M nodes/s, 223 moves/s, from 14 s to 42 s; nodes a finished search 32757
+speed games=6016 eval=16 nodes=25000 : exact 9.593 M nodes/s, 430 moves/s, from 14 s to 42 s; nodes a finished search 24984
+games written: 386032 bytes; end 12:42:06, 544 s left

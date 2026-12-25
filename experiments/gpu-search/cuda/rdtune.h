@@ -14,7 +14,7 @@
 #include <random>
 
 struct TuneSeat { Game game; std::vector<u64> keys; int iter, index, moves[2]; };
-struct TuneIter { int left = 0, net = 0, slot[2] = {-1, -1}, k = 0; signed char sign[TUNED]; int values[2][TUNED]; std::vector<double> score; };
+struct TuneIter { unsigned long long used[2] = {0, 0}, moved[2] = {0, 0}; int left = 0, net = 0, slot[2] = {-1, -1}, k = 0; signed char sign[TUNED]; int values[2][TUNED]; std::vector<double> score; };
 
 static int play_tune(Device& dev, const std::vector<std::string>& words, const std::string& starts_path, u32 nodes, const std::string& stop_file) {
     std::string log_path, fixed_path, dump_path;
@@ -157,7 +157,12 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
         if (!fixed) for (double x : value) fprintf(log, " %.6f", x);
         fprintf(log, " P");
         for (int i = 0; i < pairs; i++) fprintf(log, " %d", (int)(2 * (it.score[2 * i] + it.score[2 * i + 1])));
-        fprintf(log, "\n"); fflush(log);
+        fprintf(log, "\n");
+        // a remark, which going on from the log skips: with the node rules a constant can win by making its player spend more
+        fprintf(log, "# nodes %d %.1f %.1f ", it.k, (double)it.used[0] / std::max(it.moved[0], 1ull), (double)it.used[1] / std::max(it.moved[1], 1ull));
+        for (int i = 0; i < TUNED; i++) fputc(fixed ? '=' : it.sign[i] > 0 ? '+' : '-', log);  // the plus player's signs
+        fputc('\n', log);
+        fflush(log);
     };
     auto submit = [&](int lane) {
         TuneSeat& s = seats[lane];
@@ -200,6 +205,7 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
             TuneSeat& s = seats[d.lane];
             const int player = s.game.pos.stm ^ (s.index & 1);
             used[player] += d.r.nodes; moved[player]++;
+            iters[s.iter].used[player] += d.r.nodes; iters[s.iter].moved[player]++;
             s.keys.push_back(packed(s.game.pos).key);
             s.game.play({unpacked(s.game.pos, d.r.move), d.r.score, d.r.nodes, d.r.depth});
             over += d.overflow == 1 || d.overflow == 2;

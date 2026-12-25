@@ -1099,6 +1099,20 @@ the match program for several nets built with `-DRG_FIX_TT8`, and its check agai
 So it is the net: deep searches ask for nearly twice as many evaluations a node. Memory in use makes no difference up to 9.6 GB. Two passes a launch
 instead of six give about 13% more (measured on gpu-few-games).
 
+**A tune's complete new setup** (`cuda/setup.sh`, 9dc601b): 444 KB a player, one evaluation cache for both, constants a game, 2 passes. Exact with and without
+the node rules (4,700 of 4,700 searches; 200 of 200 whole games with the rules replayed by the engine). M nodes/s, searches under way counted:
+
+| games | evaluation cache, entries | rules | 25,000 nodes | 50,000 nodes |
+|---|---|---|---|---|
+| 6,016 | 8,192 | off | 8.48 | |
+| 4,096 / 6,016 / 7,552 | 32,768 | off | 8.16 / 9.40 / 9.03 | |
+| 4,096 / **6,016** | **65,536** | off | 8.34 / **9.61, 9.60, 9.59** | 8.85 |
+| 6,016 | 65,536 | on | 9.11 | 8.89 |
+| 4,096 | 131,072 | off | 8.44 | |
+
+That is 1.65 times the full tables with 2,112 games (5.80 and 5.77 at 25,000 nodes). `cuda/tune-next.sh` has the settings for the next tune and the reasons; it has not been
+run. A simulation (`cuda/spsasim.py`) says that steps which arrive 6,016 games late do no harm at the usual step size.
+
 **The hash table in the PC's memory** (`-DRG_HOST`, `cuda/host.sh`): exact (4,300 of 4,300 searches, 200 of 200 games) but 4.43 M nodes/s against 7.17 and
 7.13 with 5,600 games, and the same 4.4 to 4.5 with 8,000 and 9,984: a fixed rate of about 6 million small reads a second on PCIe 3 x16. Not used.
 
