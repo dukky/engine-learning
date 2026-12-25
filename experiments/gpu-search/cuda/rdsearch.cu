@@ -355,7 +355,17 @@ __global__ void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, nf::Hea
 #else
     const u32 block = id;
 #endif
-    int v = nf::evaluate(net, planes, p->stm, ply, acc + (size_t)id * NF_STRIDE, heads + id, share[threadIdx.x / 32], lane);
+#ifdef NF_CHEAP
+    const BPos* before = &L->P[ply ? ply - 1 : 0];
+    const int4 c = *(const int4*)&before->q0, d = *(const int4*)&before->q2;
+    nf::Planes parent;
+    parent.q0 = (u64)(u32)c.y << 32 | (u32)c.x; parent.q1 = (u64)(u32)c.w << 32 | (u32)c.z;
+    parent.q2 = (u64)(u32)d.y << 32 | (u32)d.x; parent.blk = (u64)(u32)d.w << 32 | (u32)d.z;
+#define NF_BEFORE parent, (u32)before->key,
+#else
+#define NF_BEFORE
+#endif
+    int v = nf::evaluate(net, planes, p->stm, ply, NF_BEFORE acc + (size_t)id * NF_STRIDE, heads + id, share[threadIdx.x / 32], lane);
     if (lane) return;
 #ifdef RG_DUEL  // here `evals` is where the lanes' tables begin
     const Cfg& g = duel_cfg[mine & 1];
@@ -514,7 +524,11 @@ __global__ void scores_k(const ScoreRef* in, u32 n, nf::Net net, int4* acc, nf::
     const u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
     if (i >= n) return;
     const nf::Planes p = in[i].p;
-    const int v = nf::evaluate(net, p, in[i].stm, 0, acc + (size_t)i * NF_STRIDE, heads + i, share[threadIdx.x / 32], lane);
+    const int v = nf::evaluate(net, p, in[i].stm, 0,
+#ifdef NF_CHEAP
+        p, 0,
+#endif
+        acc + (size_t)i * NF_STRIDE, heads + i, share[threadIdx.x / 32], lane);
     if (!lane) out[i] = v;
 }
 static int check_scores(const nf::Net& net, const std::string& path) {
