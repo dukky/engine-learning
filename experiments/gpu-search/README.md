@@ -1071,36 +1071,32 @@ the match program for several nets built with `-DRG_FIX_TT8`, and its check agai
 
 ## Steps and evaluations in one kernel (25 December)
 
-**State: built and exact on the CPU stand-in, compiled for the card, not run there. All speeds in this section are forecasts.**
+**State: built and exact on the CPU stand-in, compiled for the card, not run there. The gain is a forecast: 1.1 to 1.25x with 2,112 games, none with
+5,600, a loss with 30,000.**
 
-**What a round costs.** Today the whole card waits for the slowest thread group of a step, then for the last evaluation. `cuda/onekernel_model.py`
-plays this through for one GTX 1080 Ti from numbers measured before: 228,000 cycles a step and warp with 8 on a processor, 375 against 610 thousand
-cycles with 1 and 7, at most 10.9 M evaluations/s. Two values are fitted: the spread of the step times (0.4 of the mean) and an
-evaluation's 26,000 cycles alone. It then gives 0.98, 1.05, 1.01 and 0.91 of the measured speed for 4,096, 16,384 and 30,000 games
-at 1,000 nodes and 30,000 at 5,000.
+**What a round costs, measured** (1080 Ti, 50,000 nodes a move, `results/card-2026-12-25/few-games.txt`; the net and the gaps are what is left of the round):
 
-| games, nodes a move | step, us | net, us | gaps between kernels, us (guess) |
+| games, passes | round, us | step: slowest warp | step: mean warp | net and gaps, us |
+|---|---|---|---|---|
+| 2,112 full, 16 a warp, 2 | 350 | 180 | 132 | 170 |
+| 2,112 full, 16 a warp, 1 | 228 | 109 | 75 | 119 |
+| 5,600 of 700 KB, 2 | 658 | 286 | 211 | 372 |
+
+The slowest warp takes 1.4 times the mean, so waiting for it costs 34 to 48 us of a round, or 11 to 15%. The rest of a possible gain is
+the processors' free places: 132 warps on 224 places in a step.
+
+**Forecast** (`cuda/onekernel_model.py measured`: warps of a processor slow each other as measured; steps and evaluations 5 to 10% dearer in the joint kernel, which has 8
+places a processor for the net and not 12; an evaluation's own time chosen so that the model's round is the measured one):
+
+| design | 2,112 full | 5,600 | 30,000 small |
 |---|---|---|---|
-| 2,112, 50,000 (2 passes) | 287 | 106 | 15 |
-| 4,096, 1,000 | 204 | 106 | 15 |
-| 30,000, 5,000 | 732 | 943 | 15 |
+| warps switch between step and net | 1.1 to 1.25x | 0.95 to 1.1x | 0.85x (first model) |
+| a block of a processor meets after the steps and after the evaluations | 0.95 to 1.05x | 0.92 to 0.97x | 0.80x (first model) |
+| parts of the games with a stream each, kernels side by side | two halves **measured 0.94 to 0.95x** | **measured 1.03x** at 6 passes, still below 2 passes undivided | 0.98x at 24,000 (measured 23 December) |
 
-With 30,000 games four waves of warps fill the waiting; with 2,112 a processor has 2 or 3 warps for 8 places, and the step lasts as long as the slowest
-of 66, about twice the mean. Empty net blocks and the launches themselves are 1 to 4%.
-
-**Forecast against the two kernels in turn** (10% more for a step, 25% more for an evaluation, as the net then has 8 places a processor and not 12):
-
-| games | warps switch between step and net | a block meets after each phase | 4 / 8 parts with a stream each |
-|---|---|---|---|
-| 2,112 full, 50,000 nodes, 2 passes | 1.54x | 1.31x | 1.23x / 1.37x |
-| 5,600 of 700 KB, 50,000 nodes | 1.22x | 1.02x | 1.21x / 1.32x |
-| 4,096 small, 1,000 nodes | 1.53x | 1.20x | 1.25x / 1.39x |
-| 16,384 small, 1,000 nodes | 0.92x | 0.85x | - |
-| 30,000 small, 5,000 nodes | 0.85x | 0.80x | - |
-
-With spreads of 0.3 to 0.5, and once with 20% dearer steps and waiting warps that cost half a busy one, the first column gives 1.2 to 1.9 for 2,112 games,
-1.07 to 1.4 for 5,600 and 0.8 to 0.9 for 30,000. The model takes parts with a stream each to have no cost beyond 8 us a launch. Two halves measured -2% with 24,000 games.
-**Break-even:** switching pays below about 9,000 games on this card, or 10 groups of 32 a processor (forecast: 1.21x at 6,000, 1.03x at 8,000, 0.98x at 10,000); above, the net's four lost places cost more than the waiting.
+A first forecast, made before those timings, said 1.5x and 1.2x. It took the slowest warp for twice the mean. The same model gave two halves 1.1x, and they lost 5%, so the
+forecast for the one kernel may be too high as well. **Break-even:** the joint kernel must save more waiting than its costs; if it makes steps and evaluations 25% dearer, the gain at 2,112
+games is gone. Above about 5,000 games (6 warps a processor) nothing is left to gain.
 
 **Built** (`cuda/own.h`, `--one N`: N thousand clock cycles a launch; without it nothing changes): a block of 8 warps a processor with a fixed share of the games. A
 warp steps a group whose evaluations are all there, else evaluates one wanted position, else waits; the lists are in the block's shared memory. At
@@ -1111,7 +1107,7 @@ most 6 warps step at once, as a step needs 6.5 KB of the 48 a block may have. Th
 (1,000 to 5,000 nodes, three builds, 1 to 3 blocks), small matches equal line for line with two kernels, one, and parts. `port/owncheck.cpp` runs the shared lists under 8 real threads: 37 million
 evaluations, no error. What neither can show: the card's own memory order and whether 8 warps of 255 registers start (`-DOWN_WARPS=7` is the way out).
 
-**Next:** `cuda/onekernel.sh`, at most 30 minutes of the card, exactness first, rule and forecasts fixed in its header.
+**Next:** `cuda/onekernel.sh`, at most 25 minutes of the card, exactness first, rule and forecasts fixed in its header.
 
 ## Larger ideas, sorted (25 December)
 

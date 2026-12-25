@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Forecast of the card's time a round: today's two kernels in turn against other arrangements.
+"""Forecast (use `measured`; the others came before the timings of 25 December and are too high) of the card's time a round: today's two kernels in turn against other arrangements.
 Model of one processor (28 on a GTX 1080 Ti): m busy warps each run at 1/(1+b(m-1)) of their speed alone.
   step warp alone: S cycles x a lognormal factor of mean 1 and spread s; net warp alone: L cycles.
   A cap on evaluations a processor (far memory, power): 10.9 M/s for the card, measured (nettest.txt).
@@ -151,4 +151,30 @@ def blocks():
         p=P(); p.s=.4; p.S*=sc; p.mhz=mhz
         now=lanes/32/sum(sync(p,lanes,fill,40))
         print(name, f"barrier a block {barrier(p,lanes,fill)/now:.2f}x  role switching {asyn(p,lanes,fill,extra=.1,netL=1.25,ms=.06,sms=12)/now:.2f}x")
-if __name__=="__main__": {"calibrate":calibrate,"forecast":forecast,"blocks":blocks}[sys.argv[1]]()
+# With the slowest step, requests and speeds measured on 25 December (results/card-2026-12-25/few-games.txt); the columns: steps and evaluations as
+# dear as today, 5% dearer, 10% dearer. L: cycles of an evaluation alone; the right one makes the model round equal the measured.
+def go(name,warps,A,mean,slow,req,mnps,nodes,mhz):
+    games=warps*A; fill=req/games
+    res=min(8,warps/SM); 
+    for L in (28e3,32e3,36e3):
+        p=P(); p.mhz=mhz; p.L=L
+        # spread from slowest/mean, by search
+        best=None
+        for s in [x/100 for x in range(5,60,3)]:
+            rng=random.Random(1); r=sum(max(math.exp(rng.gauss(0,s)-s*s/2) for _ in range(warps)) for _ in range(300))/300
+            if best is None or abs(r-slow/mean)<best[0]: best=(abs(r-slow/mean),s)
+        p.s=best[1]; p.S=mean/(1+p.b*(res-1))
+        q=[p.L]*round(req/SM); net=drain(p,q,12,random.Random(1),True,4)/mhz
+        now=nodes/mnps/1e6   # measured time a round
+        model=slow/mhz+net+3*p.gap
+        out=[]
+        for extra,nl in ((0,1),(.05,1.05),(.1,1.1)):
+            # asyn draws 32 a group; use fill*A/32
+            r=asyn(p,warps*32,fill*A/32,extra=extra,netL=nl,ms=.06,sms=10)
+            out.append(r/warps*now)
+        print(f"{name} L={L:.0f} s={p.s}: round measured {now*1e6:.0f} us = slowest step {slow/mhz*1e6:.0f} (mean {mean/mhz*1e6:.0f}) + net model {net*1e6:.0f} + gaps; model {model*1e6:.0f}; one kernel "+" / ".join(f"{x:.2f}x" for x in out))
+def measured():
+    go("full, 2 passes",132,16,254750,347067,1271,5.55,1940,1.93e9)
+    go("full, 1 pass",132,16,145148,209472,785,5.25,785/.655,1.93e9)
+    go("mid, 2 passes",175,32,390559,528195,3395,7.9,5200,1.85e9)
+if __name__=="__main__": {"calibrate":calibrate,"forecast":forecast,"blocks":blocks,"measured":measured}[sys.argv[1]]()
