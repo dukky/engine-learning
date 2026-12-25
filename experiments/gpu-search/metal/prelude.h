@@ -11,3 +11,4 @@
 #define __popc(v) ((int)popcount((uint)(v)))
 #pragma METAL fp math_mode(safe)
 #pragma METAL fp contract(off)
+#pragma clang diagnostic ignored "-Wunused-variable"

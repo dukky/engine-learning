@@ -65,7 +65,7 @@ kernel void snap_k(device const u32* ctr [[buffer(0)]], device u32* snap [[buffe
 }
 kernel void net_k(device Lane* lanes [[buffer(0)]], device short* tables [[buffer(1)]], constant StepCfg& g [[buffer(2)]], device const u32* list [[buffer(5)]],
                   device uint4* acc [[buffer(6)]], device Head* heads [[buffer(7)]], device const uint4* ft [[buffer(8)]], device const uint4* bias [[buffer(9)]],
-                  device const uint4* out_w [[buffer(10)]], device const short4* w1 [[buffer(11)]], device const float* tail [[buffer(12)]], constant NetInfo& info [[buffer(13)]],
+                  device const uint4* out_w [[buffer(10)]], device const W1* w1 [[buffer(11)]], device const float* tail [[buffer(12)]], constant NetInfo& info [[buffer(13)]],
 #ifdef NET_TEST
                   device uint4* acc_out [[buffer(14)]], device int* scores [[buffer(15)]],
 #endif
@@ -74,12 +74,15 @@ kernel void net_k(device Lane* lanes [[buffer(0)]], device short* tables [[buffe
     device Lane* L = lanes + id;
     const int ply = L->rq_ply;
     const BPos p = L->P[ply];
+    const BPos b = L->P[max(ply - 1, 0)];
+    const ulong4 before = ulong4(b.q0, b.q1, b.q2, b.blk);
+    const uint before_key = (uint)b.key;
     const Net net = {ft, bias, out_w, w1, tail, info};
 #ifdef NET_TEST
-    const int v = net_evaluate(net, ulong4(p.q0, p.q1, p.q2, p.blk), p.stm, ply, acc + (size_t)(id & NT_ACC) * NF_STRIDE, acc_out + (size_t)(id & NT_ACC) * NF_STRIDE, L->rq_cut, p.hm, heads + id, share, lane);
+    const int v = net_evaluate(net, ulong4(p.q0, p.q1, p.q2, p.blk), p.stm, ply, acc + (size_t)(id & NT_ACC) * NF_STRIDE, acc_out + (size_t)(id & NT_ACC) * NF_STRIDE, L->rq_cut, p.hm, before, before_key, heads + id, share, lane);
     if (!lane) scores[i] = v;
 #else
-    const int v = net_evaluate(net, ulong4(p.q0, p.q1, p.q2, p.blk), p.stm, ply, acc + (size_t)id * NF_STRIDE, acc + (size_t)id * NF_STRIDE, L->rq_cut, p.hm, heads + id, share, lane);
+    const int v = net_evaluate(net, ulong4(p.q0, p.q1, p.q2, p.blk), p.stm, ply, acc + (size_t)id * NF_STRIDE, acc + (size_t)id * NF_STRIDE, L->rq_cut, p.hm, before, before_key, heads + id, share, lane);
     if (lane) return;
     eval_store((device EvalPair*)(tables + (size_t)(id & TEST_TABLES) * g.words + g.o_eval), g.eval_mask, p.key, v);
     L->rq = 0;

@@ -17,6 +17,7 @@
 #include "../rustduck_cpu.h"  // SearchResult
 #include "../search.h"
 #include "../selfplay.h"
+#include "../positions.h"
 #include "../port/rd_board.h"
 #include "../port/rd_lane.h"
 #include "../port/rd_net.h"
@@ -82,16 +83,40 @@ struct Gpu {
 // The net in the order metal/net.h wants it. Rows and biases as cuda/net_fast.h has them.
 struct GpuNet {
     id<MTLBuffer> ft, bias, out_w, w1, tail, info;
-    int h1, skip, shift;
+    int h1, skip, shift, w1_bits = getenv("RD_W1") ? atoi(getenv("RD_W1")) : 8;
     bool linear;
     struct Info { int out_b[8], scale[8]; u8 side[2][104], count[40], block[8][64]; };
-    static int neuron(int r, int lane, int w, int h) { return (r * 32 + lane) * 8 + (w & 3) * 2 + h + (w >= 4 ? rn::HALF : 0); }
+    std::vector<int> order;  // the pair of neurons (one and its partner 768 further) at each place
+    int neuron(int r, int lane, int w, int h) const { return order[(r * 32 + lane) * 8 + (w & 3) * 2 + h] + (w >= 4 ? rn::HALF : 0); }
+    // Pairs by the largest sum of rows seen in either: the smallest last, where metal/net.h has 10 bits for a sum and not 11.
+    void sort_pairs(const ng::HostNet& s) {
+        std::vector<int> most(rn::HALF, 0), sum(rn::H);
+        const u64 state = rng_s;
+        for (const Pos& p : make_positions(400))
+            for (int q = 0; q < 2; q++) {
+                const u64 opp = p.col[q ^ 1];
+                const int faced = 3 * POPC((p.bb[1] | p.bb[2]) & opp) + 5 * POPC(p.bb[3] & opp) + 9 * POPC(p.bb[4] & opp), k = CTZ(p.bb[5] & p.col[q]) ^ (q ? 56 : 0);
+                const int block = s.lay.block[s.lay.side[(p.bb[4] & opp) ? 1 : 0][std::min(faced, 103)] + s.lay.count[POPC(p.col[0] | p.col[1])]][k];
+                std::fill(sum.begin(), sum.end(), 0);
+                for (int kind = 0; kind < 6; kind++) for (int c = 0; c < 2; c++) for (u64 b = p.bb[kind] & p.col[c]; b; b &= b - 1) {
+                    const int8_t* row = &s.rows8[((size_t)block * 768 + (c == q ? 0 : 384) + kind * 64 + (CTZ(b) ^ (q ? 56 : 0) ^ ((k & 7) >= 4 ? 7 : 0))) * rn::H];
+                    for (int j = 0; j < rn::H; j++) sum[j] += row[j];
+                }
+                for (int j = 0; j < rn::H; j++) most[j % rn::HALF] = std::max(most[j % rn::HALF], std::abs(sum[j]));
+            }
+        rng_s = state;
+        for (int j = 0; j < rn::HALF; j++) order.push_back(j);
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return most[a] > most[b]; });
+        std::sort(order.begin(), order.begin() + rn::HALF / 3 * 2); std::sort(order.begin() + rn::HALF / 3 * 2, order.end());
+        if (getenv("RD_WARN")) { int w = 0, n = 0; for (int j = 0; j < rn::HALF; j++) (j < 512 ? w : n) = std::max(j < 512 ? w : n, most[order[j]]); printf("largest sums: %d, and %d of the 256 smallest pairs\n", w, n); }
+    }
     GpuNet(Gpu& g, ng::HostNet& s) {
         if (s.wide) { fprintf(stderr, "only nets with 8-bit rows\n"); exit(1); }
         skip = s.skip_from; shift = s.shift;
         h1 = 16;  // a first small layer of 16 was filled up to 32 with neurons that never fire
         for (size_t b = 0; b < rn::OUT; b++)
             for (size_t i = 16 * rn::H; i < 32 * (size_t)rn::H; i++) if (s.w1[b * 32 * rn::H + i]) h1 = 32;
+        sort_pairs(s);
         const size_t rows = (size_t)s.lay.blocks * 768;
         ft = g.buffer(rows * rn::H);
         for (size_t f = 0; f < rows; f++) {
@@ -102,7 +127,7 @@ struct GpuNet {
                     for (int w = 0; w < 8; w++)
                         for (int h = 0; h < 2; h++) to[(r * 32 + t) * 16 + (w / 2) * 4 + (w & 1) + 2 * h] = row[neuron(r, t, w, h)];
         }
-        auto wide = [](const int16_t* src, std::vector<int16_t>& out) {
+        auto wide = [&](const int16_t* src, std::vector<int16_t>& out) {
             for (int r = 0; r < 3; r++) for (int half = 0; half < 2; half++) for (int t = 0; t < 32; t++) for (int w = 0; w < 4; w++) for (int h = 0; h < 2; h++)
                 out.push_back(src[neuron(r, t, w + 4 * half, h)]);
         };
@@ -116,7 +141,8 @@ struct GpuNet {
             if (sum * 65025 >= 1ll << 31) { fprintf(stderr, "output weights too large for 32-bit sums\n"); exit(1); }
             wide(&s.out_w[i * rn::H], o);
         }
-        for (int k = 0; k < rn::OUT; k++) for (int j = 0; j < rn::H; j++) for (int i = 0; i < h1; i++) w.push_back(s.w1[(size_t)(k * rn::H1 + i) * rn::H + j]);
+        for (int k = 0; k < rn::OUT; k++) for (int j = 0; j < rn::H; j++) for (int i = 0; i < h1; i++)
+            w.push_back(s.w1[(size_t)(k * rn::H1 + i) * rn::H + j / rn::HALF * rn::HALF + order[j % rn::HALF]]);
         std::vector<float> t;
         for (int k = 0; k < rn::OUT; k++) {
             const float* from = &s.tail[(size_t)k * rn::TAIL];
@@ -128,6 +154,8 @@ struct GpuNet {
         for (int k = 0; k < rn::OUT; k++) { n.out_b[k] = s.out_b[k]; n.scale[k] = (int)std::lround(-std::log2(s.out_scale[k])); }
         memcpy(n.side, s.lay.side, sizeof n.side); memcpy(n.count, s.lay.count, sizeof n.count); memcpy(n.block, s.lay.block, sizeof n.block);
         bias = g.filled(b.data(), b.size() * 2); out_w = g.filled(o.data(), o.size() * 2); w1 = g.filled(w.data(), w.size() * 2);
+        std::vector<int8_t> narrow(w.begin(), w.end());
+        if (w1_bits == 8) w1 = g.filled(narrow.data(), narrow.size());
         tail = g.filled(t.data(), t.size() * 4); info = g.filled(&n, sizeof n);
     }
 };
@@ -159,8 +187,8 @@ struct Device {
     static std::string defines(const Cfg& g, const GpuNet& n, const char* trial = getenv("RD_DEFS")) {
         char s[600];
         snprintf(s, sizeof s, "#define P_TT %d\n#define P_CONT %d\n#define P_CORR %d\n#define P_COUNTER %d\n#define P_CAPTURE %d\n#define P_THREAT %d\n#define P_TT8 %d\n"
-                 "#define NET_H1 %d\n#define NET_SKIP %d\n#define NET_SHIFT %d\n#define NET_LINEAR %d\n",
-                 g.tt_bits, g.cont_bits, g.corr_bits, g.counter, g.capture, g.threat, g.tt8, n.h1, n.skip, n.shift, (int)n.linear);
+                 "#define NET_H1 %d\n#define NET_SKIP %d\n#define NET_SHIFT %d\n#define NET_LINEAR %d\n#define NET_W1_BITS %d\n",
+                 g.tt_bits, g.cont_bits, g.corr_bits, g.counter, g.capture, g.threat, g.tt8, n.h1, n.skip, n.shift, (int)n.linear, n.w1_bits);
         std::string all = s;
         if (const char* more = trial) {  // "A=1 B": for trials
             std::string w = more;
