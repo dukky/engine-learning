@@ -46,16 +46,25 @@ kernel void step_k(device Lane* lanes [[buffer(0)]], device short* tables [[buff
     device short* w = tables + (size_t)(id & TEST_TABLES) * g.words;
     Mate mate;
     mate.t = team; mate.lanes = lanes + base; mate.tables = tables + (size_t)(base & TEST_TABLES) * g.words; mate.words = g.words; mate.lane = at;
-    const int end = lane_step(L, g, (device Slot*)w, w, a.budget, a.allow, hot_of(hot, id), mate, id >= a.count, g.par);
+    int asked = 0;
+    const int end = lane_step(L, g, (device Slot*)w, w, a.budget, a.allow, hot_of(hot, id), mate, id >= a.count, g.par, asked);
 #ifdef TEST_WORK  // timing: this much more arithmetic a launch, to see whether arithmetic is what it waits for
     { u32 x = id + 1; for (int i = 0; i < TEST_WORK; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; } if (x == 0) L->state = 7; }
+#endif
+#ifdef TEST_LINES  // timing: this many more loads a lane, each of a line of its own; TEST_CHAIN: one after the other
+    { u32 x = id * 2654435761u + (u32)L->nodes, sum = 0;
+      for (int i = 0; i < TEST_LINES; i++) { x = x * 1664525u + 1013904223u; sum += *(device const u32*)(tables + (size_t)((x >> 4) % (a.count * (g.words / 64))) * 64);
+#ifdef TEST_CHAIN
+        x += sum & 1;
+#endif
+      } if (sum == 12345) L->state = 7; }
 #endif
     if (end == 1) {
         L->state = 0;
         Done d;
         d.r = L->res; d.lane = (int)id; d.overflow = L->overflow; d.max_fp = L->max_fp; d.max_arena = L->max_arena;
         done[atomic_fetch_add_explicit(ctr + C_DONE, 1u, memory_order_relaxed) % (2 * a.count)] = d;
-    } else if (end == 2) list[atomic_fetch_add_explicit(ctr + C_REQ, 1u, memory_order_relaxed)] = id;
+    } else if (end == 2) list[atomic_fetch_add_explicit(ctr + C_REQ, 1u, memory_order_relaxed)] = id | (u32)asked << 24;
 }
 kernel void prepare_k(device u32* ctr [[buffer(0)]]) {
     ctr[C_SERVE] = ctr[C_REQ];
@@ -73,9 +82,9 @@ kernel void net_k(device Lane* lanes [[buffer(0)]], device short* tables [[buffe
                   device uint4* acc_out [[buffer(14)]], device int* scores [[buffer(15)]],
 #endif
                   threadgroup uint* share [[threadgroup(0)]], uint i [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
-    const u32 id = list[i];
+    const u32 id = list[i] & 0xffffff;
     device Lane* L = lanes + id;
-    const int ply = L->rq_ply;
+    const int ply = (int)(list[i] >> 24);
     const BPos p = L->P[ply];
     const BPos b = L->P[max(ply - 1, 0)];
     const ulong4 before = ulong4(b.q0, b.q1, b.q2, b.blk);
@@ -88,8 +97,5 @@ kernel void net_k(device Lane* lanes [[buffer(0)]], device short* tables [[buffe
     const int v = net_evaluate(net, ulong4(p.q0, p.q1, p.q2, p.blk), p.stm, ply, acc + (size_t)id * NF_STRIDE, acc + (size_t)id * NF_STRIDE, before, before_key, heads + id, (threadgroup ushort*)(share + 192), share, lane);
     if (lane) return;
     eval_store((device EvalPair*)(tables + (size_t)(id & TEST_TABLES) * g.words + g.o_eval), g.eval_mask, p.key, v);
-#ifdef KEEP_RQ
-    L->rq = 0;
-#endif
 #endif
 }

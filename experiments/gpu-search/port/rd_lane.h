@@ -8,10 +8,7 @@
 #define RG_HOT 1
 #endif
 #if defined(__METAL_VERSION__) || defined(GPU_METAL)
-#define RG_LEAF 1
-#ifndef FAR_LAYOUT
 #define RG_CLOSE 1  // Metal: every lane's own load fetches a line of 128 bytes, and those lines are what the search waits for; so less of them
-#endif
 #endif
 namespace rg {
 RG_K constexpr int MATE = 30000, INF = 1000000, NO_EVAL = -2147483647 - 1, MAXP = 128;
@@ -205,8 +202,10 @@ INL int futility_of(const Frame& f, const BPos& p, const Params* par) { return f
 struct alignas(16) Quad { u32 a, b, c, d; };
 struct Result { u32 move; int score; u32 nodes; int depth; };
 #ifdef RG_CLOSE
+#define RG_LINE alignas(128)
 struct alignas(128) Lane {
 #else
+#define RG_LINE
 struct alignas(16) Lane {
 #endif
     BPos P[RG_PLY + 2];
@@ -228,16 +227,13 @@ struct alignas(16) Lane {
     u16 kill[RG_PLY + 2][2];
     alignas(16) u64 K[RG_GAME + RG_PLY + 2];  // keys of the game before the root, then of the line
     alignas(16) u16 KT[(RG_GAME + RG_PLY + 9) & ~7];  // the top 16 bits of each, eight to a load
-    int ngame;
+    RG_LINE int ngame;
     alignas(16) int fp, phase, ret;  // these four travel together
     u32 nodes;
     int null_idx;
     int D, wa, wb, best_score, completed;
     u32 best_move, overflow;
     int state, item, rq, rq_ply;  // rq: 1 while waiting for the evaluation of P[rq_ply]
-#ifdef RG_LEAF
-    int rq_cut;  // from this evaluation on the node probably returns at once, and nobody will need its accumulator
-#endif
     Result res;
     int max_fp, max_arena, age;
     // For soft_target: depths in a row with the same best move, the score before, and each root move's nodes over all depths
@@ -247,7 +243,6 @@ struct alignas(16) Lane {
     u16 RM[256];
 };
 
-INL int likely_margin(int depth) { return depth <= 1 ? 43 : depth == 2 ? 90 : 249 + (depth - 3) * 91; }  // about the reverse futility margin
 INL int iabs(int v) { return v < 0 ? -v : v; }
 INL int root_slot(const Lane* L, int n, u32 m) {
     for (int i = 0; i < n; i++) if (!((L->RM[i] ^ m) & 0xfff)) return i;
@@ -884,6 +879,9 @@ INL
 int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
 #ifdef RG_HOT
              int allow, Hot hot, const Mate& mate, bool idle, const Params* par
+#ifdef __METAL_VERSION__
+             , thread int& asked  // the ply whose evaluation is wanted, when 2 is returned
+#endif
 #else
              int allow = ALLOW_ALL
 #endif
@@ -911,14 +909,14 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
 #endif
     u16 buf[256];
     bool finished = false, waiting = false;
+#ifdef __METAL_VERSION__  // the caller gets the ply, and the lane's memory is left alone
+#define RG_ASK(at) asked = (at);
+#else
+#define RG_ASK(at) { L->rq = 1; L->rq_ply = (at); }
+#endif
 #define RG_WANT_EVAL(at, key, next, then)                                                  \
     if (eval_find(g, w, key) != NO_EVAL) phase = then;                                     \
-    else { L->rq = 1; L->rq_ply = (at); RG_CUT_AT(-f.alpha + likely_margin(f.depth - 2)) phase = next; waiting = true; }
-#ifdef RG_LEAF
-#define RG_CUT_AT(v) L->rq_cut = (v);
-#else
-#define RG_CUT_AT(v)
-#endif
+    else { RG_ASK(at) phase = next; waiting = true; }
 // Keeps the compiler from wiring steps directly to each other, which splits the warp and explodes the code.
 // The groups are loops that run once, which the compiler cannot know; without them it needs over 9 GB.
 #ifdef __CUDA_ARCH__
@@ -1887,10 +1885,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
             } else {
                 const int had = eval_find(g, w, cur.key);
                 if (had != NO_EVAL) { f.raw = (short)had; phase = PH_EVALED; }
-                else {
-                    L->rq = 1; L->rq_ply = ply; phase = PH_EVALWAIT; waiting = true;
-                    RG_CUT_AT(f.mode == M_QS ? beta : pv || ex || f.depth > 7 ? INF : beta + likely_margin(f.depth))
-                }
+                else { RG_ASK(ply) phase = PH_EVALWAIT; waiting = true; }
             }
         } while (0);
         RG_MEET(phase)
@@ -1905,7 +1900,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
     RG_MARK(RG_PROF - 1)
 #undef RG_MARK
 #undef RG_WANT_EVAL
-#undef RG_CUT_AT
+#undef RG_ASK
 #undef RG_MEET
 #undef RG_GROUP
 #undef RG_GROUP_END
