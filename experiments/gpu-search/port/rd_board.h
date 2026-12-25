@@ -131,6 +131,19 @@ INL u64 nearest_up(ulong4 ray, u64 occ, u64 diag, u64 ortho) {
     return ((o.x | o.y) & diag) | ((o.z | o.w) & ortho);
 }
 #endif
+// A slider's attacks: along diagonals, files and ranks or both. back: the reversed occupied squares, the same for all of a board.
+#ifdef RG_TABLES
+#define RG_REVERSED(occ) REV(occ)
+INL ulong4 rays_four(ulong4 line, u64 occ, u64 twice) { const ulong4 o = line & occ; return (o ^ (o - twice)) & line; }
+INL u64 slider_att(int sq, u64 occ, u64 back, bool diag, bool ortho) {
+    const u64 s = BIT(sq), r = BIT(63 - sq), d = diag ? ~0ul : 0, o = ortho ? ~0ul : 0;
+    const ulong4 a = rays_four(RG_LINES[sq], occ, s + s), b = rays_four(RG_LINES[63 - sq], back, r + r);
+    return ((a.x | a.y) & d) | ((a.z | a.w) & o) | REV(((b.x | b.y) & d) | ((b.z | b.w) & o));
+}
+#else
+#define RG_REVERSED(occ) 0
+INL u64 slider_att(int sq, u64 occ, u64, bool diag, bool ortho) { return (diag ? bishop_att(sq, occ) : 0) | (ortho ? rook_att(sq, occ) : 0); }
+#endif
 // Whether `sq` is attacked by side `by` when the board's occupied squares are `occ` and by's pieces `mine`.
 RG_BIG bool attacked_by(const BPos& p, int sq, int by, u64 mine, u64 occ) {
     if ((pawn_from(sq, by ^ 1) & pawns(p) & mine) | (knight_from(sq) & knights(p) & mine) | (king_from(sq) & kings(p) & mine)) return true;
@@ -219,11 +232,25 @@ RG_BIG Maps threat_maps(const BPos& p, int by) {
     u64 mine = side_of(p, by), occ = occ_of(p), b;
     m.pawn = pawn_att(pawns(p) & mine, by);
     m.minor = m.pawn | knight_att(knights(p) & mine);
+#ifdef RG_TABLES  // one loop for 32 boards that have their sliders of different kinds
+    const u64 back = RG_REVERSED(occ), dg = diag_sliders(p), ort = ortho_sliders(p);
+    u64 by_kind[3] = {0, 0, 0};  // bishops, rooks, queens
+    for (b = (dg | ort) & mine; b; b &= b - 1) {
+        const int s = CTZ(b);
+        const bool diag = bit_on(dg, s), ortho = bit_on(ort, s);
+        const u64 att = slider_att(s, occ, back, diag, ortho);
+        by_kind[0] |= !ortho ? att : 0; by_kind[1] |= !diag ? att : 0; by_kind[2] |= diag && ortho ? att : 0;
+    }
+    m.minor |= by_kind[0];
+    m.rook = m.minor | by_kind[1];
+    m.all = m.rook | by_kind[2] | king_att(kings(p) & mine);
+#else
     for (b = bishops(p) & mine; b; b &= b - 1) m.minor |= bishop_att(CTZ(b), occ);
     m.rook = m.minor;
     for (b = rooks(p) & mine; b; b &= b - 1) m.rook |= rook_att(CTZ(b), occ);
     m.all = m.rook | king_att(kings(p) & mine);
     for (b = queens(p) & mine; b; b &= b - 1) { int s = CTZ(b); m.all |= bishop_att(s, occ) | rook_att(s, occ); }
+#endif
     return m;
 }
 
@@ -324,6 +351,17 @@ INL void gen_to(const BPos& p, bool caps, u64 enemy_att, S& out) {
             if (!attacked_by(p, k, e, them & ~BIT(cap), occ2)) out.one(sq, p.ep, 5);
         }
     if (checks < 2) {
+#ifdef RG_TABLES  // knights, then sliders, in one loop, for the same reason
+        const u64 dg = diag_sliders(p) & own, ort = ortho_sliders(p) & own, back = RG_REVERSED(occ);
+        for (u64 n = knights(p) & own & ~pinned, b = dg | ort; n | b;) {
+            const bool leaps = n != 0;
+            const int sq = CTZ(leaps ? n : b);
+            if (leaps) n &= n - 1; else b &= b - 1;
+            const u64 att = leaps ? knight_from(sq) : slider_att(sq, occ, back, bit_on(dg, sq), bit_on(ort, sq));
+            RG_ALLOWED(allowed, sq)
+            out.from(sq, att & target & allowed);
+        }
+#else
         for (u64 b = knights(p) & own & ~pinned; b; b &= b - 1) {
             int sq = CTZ(b);
             out.from(sq, knight_from(sq) & target & evasion);
@@ -337,6 +375,7 @@ INL void gen_to(const BPos& p, bool caps, u64 enemy_att, S& out) {
             RG_ALLOWED(allowed, sq)
             out.from(sq, att & target & allowed);
         }
+#endif
     }
 #undef RG_ALLOWED
     u64 lifted = occ & ~king_bit, safe = king_from(k) & target;

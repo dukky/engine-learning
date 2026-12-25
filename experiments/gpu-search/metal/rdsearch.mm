@@ -171,6 +171,7 @@ struct Device {
     Cfg g;
     int count, budget = 2, rounds = 8, keep = 0;
     double target = 0.03;  // seconds a command buffer should take; 0: `rounds` stays as it is
+    const int ticks = getenv("RD_DEFS") && strstr(getenv("RD_DEFS"), "RG_TICKS") ? 1 : 0;  // one more group, the clock
     int acc_bytes = 0, head_bytes = 0, sizeof_team = 0;
     id<MTLComputePipelineState> tables_p, start_p, empty_p, step_p, prepare_p, snap_p, net_p;
     id<MTLBuffer> lanes, tables, acc, heads, hot, ctr, list, values, marks, done, snap, cfg, slots, filter, params;
@@ -240,8 +241,8 @@ struct Device {
                acc_bytes, count, a_lane * n / 1e9, (size_t)sizeof_team, (unsigned long)step_p.maxTotalThreadsPerThreadgroup, (unsigned long)net_p.maxTotalThreadsPerThreadgroup);
         if (a_lane * n > 10e9) { fprintf(stderr, "more than 10 GB\n"); exit(1); }
         lanes = gpu.buffer(n * sizeof(Lane)); tables = gpu.buffer(n * g.words * 2); acc = gpu.buffer(n * acc_bytes, false);
-        heads = gpu.buffer(n * head_bytes); hot = gpu.buffer(n * HOT_BYTES); ctr = gpu.buffer(C_COUNT * 4); list = gpu.buffer(n * 4); values = gpu.buffer(n * 4); marks = gpu.buffer(n / 8);
-        memset(marks.contents, 0xff, n / 8);
+        heads = gpu.buffer(n * head_bytes); hot = gpu.buffer(n * HOT_BYTES); ctr = gpu.buffer(C_COUNT * 4); list = gpu.buffer(n * 4); values = gpu.buffer(n * 4); marks = gpu.buffer(256);
+        memset(marks.contents, 0, 256);
         done = gpu.buffer(2 * (size_t)count * sizeof(Done)); snap = gpu.buffer(AHEAD * C_COUNT * 4);
         for (auto& j : jobs) j = gpu.buffer((size_t)count * sizeof(Job));
         memset(heads.contents, 0xff, n * head_bytes);
@@ -281,7 +282,7 @@ struct Device {
         [e setBytes:&a length:sizeof a atIndex:3];
         [e setBuffer:ctr offset:0 atIndex:4]; [e setBuffer:list offset:0 atIndex:5]; [e setBuffer:done offset:0 atIndex:6]; [e setBuffer:hot offset:0 atIndex:7]; [e setBuffer:values offset:0 atIndex:8]; [e setBuffer:marks offset:0 atIndex:9];
         [e setThreadgroupMemoryLength:(NSUInteger)(sizeof_team + 15) / 16 * 16 atIndex:0];
-        [e dispatchThreadgroups:MTLSizeMake((count + 31) / 32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+        [e dispatchThreadgroups:MTLSizeMake((count + 31) / 32 + ticks, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     }
     void prepare_call(id<MTLComputeCommandEncoder> e) {
         [e setComputePipelineState:prepare_p];
@@ -485,7 +486,7 @@ static int compare(Device& dev, const std::vector<Ref>& refs) {
 
 int main(int argc, char** argv) {
     @autoreleasepool {
-        int lanes = 1024, depth = 40, budget = 2, rounds = 4, games = 0, threads = 1, profile = 0, sample = 0;
+        int lanes = 1024, depth = 40, budget = 2, rounds = 4, games = 0, threads = 1, profile = 0;
         u32 nodes = 1000;
         double seconds = 0, target = 30, warm = 0;
         std::string net_path, ref_path, starts_path, games_path, resume_path;
@@ -500,7 +501,7 @@ int main(int argc, char** argv) {
             if (a == "--net") net_path = v; else if (a == "--ref") ref_path = v; else if (a == "--starts") starts_path = v; else if (a == "--dump") games_path = v;
             else if (a == "--resume") resume_path = v; else if (a == "--games") games = std::stoi(v); else if (a == "--lanes") lanes = std::stoi(v);
             else if (a == "--nodes") nodes = std::stoul(v); else if (a == "--budget") budget = std::stoi(v); else if (a == "--rounds") rounds = std::stoi(v);
-            else if (a == "--sample") sample = std::stoi(v); else if (a == "--warm") warm = std::stod(v); else if (a == "--nettest") nettest.push_back(v); else if (a == "--profile") profile = std::stoi(v); else if (a == "--ms") target = std::stod(v);  // milliseconds a command buffer; 0: always --rounds
+            else if (a == "--warm") warm = std::stod(v); else if (a == "--nettest") nettest.push_back(v); else if (a == "--profile") profile = std::stoi(v); else if (a == "--ms") target = std::stod(v);  // milliseconds a command buffer; 0: always --rounds
             else if (a == "--threads") threads = std::stoi(v); else if (a == "--seconds") seconds = std::stod(v); else if (a == "--depth") depth = std::stoi(v);
             else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
         }
@@ -528,24 +529,13 @@ int main(int argc, char** argv) {
         Device dev(gpu, net, g, lanes);
         dev.budget = budget; dev.rounds = rounds; dev.keep = player.keep; dev.target = profile ? 0 : target / 1e3; dev.profile = profile; for (auto& t : dev.profile_s) t.reserve(profile ? 1 << 22 : 0);
         if (!refs.empty()) return compare(dev, refs);
-        // --sample 1, with RD_DEFS=RG_SAMPLE: a thread looks where each group of the step is, over and over; the shares are shares of time.
-        std::atomic<bool> stop{false};
-        std::vector<unsigned long long> seen(28);
-        std::thread watcher([&] {
-            volatile const u32* m = (volatile const u32*)dev.marks.contents;
-            while (sample && !stop) {
-                for (int i = 0; i < (dev.count + 31) / 32; i++) { const u32 k = m[i]; if (k < 28) seen[k]++; }
-                std::this_thread::sleep_for(std::chrono::microseconds(5));
-            }
-        });
         const int rc = play_games(dev, starts_path, games_path, games, seconds, g.node_limit, resume_path, threads, warm);
-        stop = true;
-        watcher.join();
-        if (sample) {
+        if (getenv("RD_DEFS") && strstr(getenv("RD_DEFS"), "RG_TICKS")) {  // where a group of the step spends its time, by a clock that another group is (short runs, few games)
             static const char* name[28] = {"pass", "rootorder", "evalwait", "evaled", "probcut", "gen", "list quiets", "captures", "return", "ret", "after", "rootafter", "rootend", "root", "rootnext", "-", "score filter", "score", "next", "move", "futile", "go", "reduce", "enter", "body", "knights", "store", "load"};
-            unsigned long long sum = 0;
-            for (auto x : seen) sum += x;
-            for (int k = 0; k < 28; k++) if (seen[k] * 500 > sum) printf("  %-12s %5.1f%%\n", name[k], 100.0 * seen[k] / sum);
+            const u32* t = (const u32*)dev.marks.contents + 2;
+            double sum = 0;
+            for (int k = 0; k < 28; k++) sum += t[k];
+            for (int k = 0; k < 28; k++) printf("  %-12s %5.1f%%\n", name[k], 100 * t[k] / sum);
         }
         printf("GPU busy %.1f%% of the time between its buffers, longest buffer %.0f ms, rounds a buffer at the end %d, %.2f GB\n",
                100 * dev.card_busy / (dev.card_busy + dev.card_idle), 1e3 * dev.longest, dev.rounds, gpu.taken / 1e9);

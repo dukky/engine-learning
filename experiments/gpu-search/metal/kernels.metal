@@ -46,9 +46,14 @@ kernel void step_k(device Lane* lanes [[buffer(0)]], device short* tables [[buff
     device short* w = tables + (size_t)(id & TEST_TABLES) * g.words;
     Mate mate;
     mate.t = team; mate.lanes = lanes + base; mate.tables = tables + (size_t)(base & TEST_TABLES) * g.words; mate.words = g.words; mate.lane = at;
-#ifdef RG_SAMPLE
-    mate.at = marks + group;
-    if (at == 0) atomic_store_explicit(mate.at, 27u, memory_order_relaxed);
+#ifdef RG_TICKS  // marks: the clock, groups that have ended, then time by part of the step
+    if (base >= a.count) {
+        if (at == 0) while (atomic_load_explicit(marks + 1, memory_order_relaxed) < group) for (int i = 0; i < 8; i++) atomic_fetch_add_explicit(marks, 1u, memory_order_relaxed);
+        if (at == 0) atomic_store_explicit(marks + 1, 0u, memory_order_relaxed);
+        return;
+    }
+    mate.clock = marks;
+    if (at == 0) { for (int k = 0; k < 28; k++) team->ticks[k] = 0; team->at = 27; team->last = atomic_load_explicit(marks, memory_order_relaxed); }
 #endif
     int asked = 0;
     const int end = lane_step(L, g, (device Slot*)w, w, a.budget, a.allow, hot_of(hot, id), mate, id >= a.count, g.par, asked, values[id]);
@@ -69,9 +74,13 @@ kernel void step_k(device Lane* lanes [[buffer(0)]], device short* tables [[buff
         d.r = L->res; d.lane = (int)id; d.overflow = L->overflow; d.max_fp = L->max_fp; d.max_arena = L->max_arena;
         done[atomic_fetch_add_explicit(ctr + C_DONE, 1u, memory_order_relaxed) % (2 * a.count)] = d;
     } else if (end == 2) list[atomic_fetch_add_explicit(ctr + C_REQ, 1u, memory_order_relaxed)] = id | (u32)asked << 24;
-#ifdef RG_SAMPLE
-    simdgroup_barrier(mem_flags::mem_device);
-    if (at == 0) atomic_store_explicit(marks + group, 0xffu, memory_order_relaxed);
+#ifdef RG_TICKS
+    simdgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);
+    if (at == 0) {
+        team->ticks[26] += atomic_load_explicit(marks, memory_order_relaxed) - team->last;
+        for (int k = 0; k < 28; k++) atomic_fetch_add_explicit(marks + 2 + k, team->ticks[k] >> 8, memory_order_relaxed);
+        atomic_fetch_add_explicit(marks + 1, 1u, memory_order_relaxed);
+    }
 #endif
 }
 kernel void prepare_k(device u32* ctr [[buffer(0)]]) {

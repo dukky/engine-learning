@@ -806,6 +806,9 @@ struct Team {
 #ifdef RG_PROF
     u32 mark[RG_PROF];
 #endif
+#ifdef RG_TICKS
+    u32 last, at, ticks[28];
+#endif
 };
 // Takes the generated moves: captures and queen promotions to a list, quiets as sets, both without the table's move.
 struct TeamSink {
@@ -871,8 +874,8 @@ struct Mate {  // this thread's place in it
     DEV Lane* lanes;    // the warp's first
     DEV short* tables;
     u32 words, lane;  // words from one lane's tables to the next's
-#if defined(__METAL_VERSION__) && defined(RG_SAMPLE)
-    device atomic_uint* at;
+#if defined(__METAL_VERSION__) && defined(RG_TICKS)
+    device atomic_uint* clock;
 #endif
 #ifdef RG_MATCH      // two players a lane, each with tables of its own
     u32 half, side;   // words from the first player's to the second's; who searches in this lane
@@ -979,8 +982,8 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
 #endif
     // The steps stand in the order a search usually takes them, so that in one pass a lane runs through all that
     // follow each other, and the 32 lanes of a warp meet at each step. `waiting`: an evaluation was asked for.
-#if defined(__METAL_VERSION__) && defined(RG_SAMPLE)  // the host looks at this place again and again: where the group is
-#define RG_MARK(k) if (mate.lane == 0) atomic_store_explicit(mate.at, (uint)(k), memory_order_relaxed);
+#if defined(__METAL_VERSION__) && defined(RG_TICKS)  // a group of its own counts as fast as it can: the clock Metal does not offer
+#define RG_MARK(k) { __syncwarp(); if (mate.lane == 0) { const uint now_ = atomic_load_explicit(mate.clock, memory_order_relaxed); mate.t->ticks[mate.t->at] += now_ - mate.t->last; mate.t->last = now_; mate.t->at = (k); } __syncwarp(); }
 #elif defined(RG_PROF)
 #define RG_MARK(k) if (mate.lane == 0) mate.t->mark[k] = (u32)clock();
 #else
