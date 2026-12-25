@@ -3,7 +3,7 @@
 #define __host__
 #define __device__
 #define make_int4(a, b, c, d) int4(a, b, c, d)
-#define __syncwarp() simdgroup_barrier(mem_flags::mem_threadgroup)
+#define __syncwarp() simdgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device)
 #define __shfl_sync(all, v, from) simd_shuffle(v, (ushort)(from))
 #define __shfl_up_sync(all, v, off) simd_shuffle_up(v, (ushort)(off))
 #define __shfl_xor_sync(all, v, off) simd_shuffle_xor(v, (ushort)(off))

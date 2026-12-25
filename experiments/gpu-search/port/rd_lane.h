@@ -768,12 +768,39 @@ struct Own {
     u32 k01, rest;                    // killers; counter move, side to move (bit 16), kind of list (bit 17)
     int base, second, row;
 };
+// Apple's GPU runs as many groups of 32 at once as their shared memory allows, and the search is faster the more they are.
+#ifdef __METAL_VERSION__
+#ifndef RG_SEGS
+#define RG_SEGS 9
+#endif
+#ifndef RG_ITEMS
+#define RG_ITEMS 8
+#endif
+typedef u16 TeamInt;
+#define RG_TEAM threadgroup
+#else
 #define RG_SEGS 12
+#define RG_ITEMS 16
+typedef int TeamInt;
+#define RG_TEAM
+#endif
+#ifdef __METAL_VERSION__
+struct Seg { u32 lo, hi, rest; };  // the same in 12 bytes
+INL void seg_put(threadgroup Seg& s, u64 to, u32 code, int before) { const uint2 h = as_type<uint2>(to); s.lo = h.x; s.hi = h.y; s.rest = code | (u32)before << 16; }
+INL u64 seg_to(threadgroup const Seg& s) { return as_type<u64>(uint2(s.lo, s.hi)); }
+INL u32 seg_code(threadgroup const Seg& s) { return s.rest & 0x8000ffffu; }
+INL int seg_before(threadgroup const Seg& s) { return (int)(s.rest >> 16 & 0x7fff); }
+#else
 struct Seg { u64 to; u32 code; int before; };  // quiet moves to these squares: code + to * 64, or * 65 with bit 31 set
+#define seg_put(s, t, c, b) { Seg& s_ = s; s_.to = t; s_.code = c; s_.before = b; }
+#define seg_to(s) s.to
+#define seg_code(s) s.code
+#define seg_before(s) s.before
+#endif
 struct Team {
-    int begin[32], end[32], first[32], other[32];
+    TeamInt begin[32], end[32], first[32], other[32];
     union {
-        struct { Own o[32]; u32 item[512]; };
+        struct { Own o[32]; u32 item[32 * RG_ITEMS]; };
         Seg seg[32 * RG_SEGS];
     };
 #ifdef RG_PROF
@@ -783,7 +810,7 @@ struct Team {
 // Takes the generated moves: captures and queen promotions to a list, quiets as sets, both without the table's move.
 struct TeamSink {
     u16* tactic;
-    Seg* seg;
+    RG_TEAM Seg* seg;
     u32* q;        // the quiets' place, for what no longer fits the sets
     u64 them;
     u32 tt;
@@ -796,7 +823,7 @@ struct TeamSink {
         if (tt && bit_on(t, to) && add + to * mul == tt) { found = true; t ^= BIT(to); }
         if (!t) return;
         const int c = POPC(t);
-        if (ns < RG_SEGS) { Seg& s = seg[ns++]; s.to = t; s.code = code; s.before = nu; }
+        if (ns < RG_SEGS) { seg_put(seg[ns], t, code, nu); ns++; }
         else {
             int i = nu;
             for (; t; t &= t - 1, i++) if (i < room) q[i] = add + CTZ(t) * mul;
@@ -840,7 +867,7 @@ __device__ inline int nth_bit(u64 x, int n) {  // the square of set bit n (from 
     return at;
 }
 struct Mate {  // this thread's place in it
-    Team* t;
+    RG_TEAM Team* t;
     DEV Lane* lanes;    // the warp's first
     DEV short* tables;
     u32 words, lane;  // words from one lane's tables to the next's
@@ -1196,25 +1223,25 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
         RG_MEET(listed)
         RG_MARK(6)
         if (const int total = team_open(mate, listed)) {  // the quiets written out
-            Team& t = *mate.t;
+            RG_TEAM Team& t = *mate.t;
             t.first[mate.lane] = segs; t.other[mate.lane] = f.base;
             __syncwarp();
             for (int i = mate.lane; i < total; i += 32) {
                 const int own = team_owner(mate, i), k = i - t.begin[own];
-                const Seg* g0 = t.seg + own * RG_SEGS;
+                const RG_TEAM Seg* g0 = t.seg + own * RG_SEGS;
                 int a = 0, b = t.first[own];  // the last set that starts at or before k
-                while (b - a > 1) { const int mid = (a + b) >> 1; if (g0[mid].before <= k) a = mid; else b = mid; }
-                const u32 code = g0[a].code;
-                (mate.lanes + own / RG_GAP)->Q[t.other[own] + k] = (code & 0x7fffffff) + nth_bit(g0[a].to, k - g0[a].before) * (code >> 31 ? 65 : 64);
+                while (b - a > 1) { const int mid = (a + b) >> 1; if (seg_before(g0[mid]) <= k) a = mid; else b = mid; }
+                const u32 code = seg_code(g0[a]);
+                (mate.lanes + own / RG_GAP)->Q[t.other[own] + k] = (code & 0x7fffffff) + nth_bit(seg_to(g0[a]), k - seg_before(g0[a])) * (code >> 31 ? 65 : 64);
             }
             __syncwarp();
         }
         RG_MEET(captures)
         RG_MARK(7)
         for (int at = 0; __ballot_sync(RG_ALL, at < captures);) {
-            const int mine = imin(captures - at, 16);
+            const int mine = imin(captures - at, RG_ITEMS);
             const int total = team_open(mate, mine);
-            Team& t = *mate.t;
+            RG_TEAM Team& t = *mate.t;
             const int begin = t.begin[mate.lane];
             if (mine > 0) {
                 Own& o = t.o[mate.lane];
@@ -1535,7 +1562,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
         RG_MEET(quiets)
         RG_MARK(17)
         if (const int total = team_open(mate, quiets)) {
-            Team& t = *mate.t;
+            RG_TEAM Team& t = *mate.t;
             t.first[mate.lane] = t.other[mate.lane] = 0;
             __syncwarp();
             for (int r = 0; r < total; r += 32) {

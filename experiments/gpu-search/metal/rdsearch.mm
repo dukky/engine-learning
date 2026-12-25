@@ -288,7 +288,7 @@ struct Device {
         [e setBuffer:acc offset:0 atIndex:6]; [e setBuffer:heads offset:0 atIndex:7]; [e setBuffer:ft offset:0 atIndex:8]; [e setBuffer:net.bias offset:0 atIndex:9];
         [e setBuffer:net.out_w offset:0 atIndex:10]; [e setBuffer:net.w1 offset:0 atIndex:11]; [e setBuffer:net.tail offset:0 atIndex:12]; [e setBuffer:net.info offset:0 atIndex:13]; [e setBuffer:values offset:0 atIndex:16];
         if (out) { [e setBuffer:out offset:0 atIndex:14]; [e setBuffer:scores offset:0 atIndex:15]; }
-        [e setThreadgroupMemoryLength:768 * 4 atIndex:0];
+        [e setThreadgroupMemoryLength:192 * 4 + 768 * 2 atIndex:0];
         [e dispatchThreadgroupsWithIndirectBuffer:ctr indirectBufferOffset:C_ARGS * 4 threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     }
     void run(int n, std::vector<Done>& out) {
