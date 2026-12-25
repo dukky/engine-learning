@@ -2,8 +2,16 @@
 // generated moves, as its own code, in a form without tables. Compiled for the card and for the CPU, where
 // port/primcheck.cpp compares every function with Rustduck's. Include ../chess.h first (bit helpers, attacks).
 #pragma once
+#ifndef __METAL_VERSION__
 #include <utility>
 #include <vector>
+#endif
+// Metal keeps constants of a program in an address space of their own; elsewhere this says nothing.
+#ifdef __METAL_VERSION__
+#define RG_K constant
+#else
+#define RG_K
+#endif
 
 // The larger functions, kept as calls on a card when RG_CALLS is set (smaller code, fewer registers).
 #if defined(__CUDACC__) && defined(RG_CALLS)
@@ -19,7 +27,7 @@
 #endif
 
 namespace rg {
-constexpr int VAL[7] = {100, 320, 330, 500, 900, 20000, 0};
+RG_K constexpr int VAL[7] = {100, 320, 330, 500, 900, 20000, 0};
 INL int piece_value(int k) {
     return k == 0 ? 100 : k == 1 ? 320 : k == 2 ? 330 : k == 3 ? 500 : k == 4 ? 900 : k == 5 ? 20000 : 0;
 }
@@ -61,9 +69,9 @@ INL int king_of(const BPos& p, int c) { return CTZ(kings(p) & side_of(p, c)); }
 
 // The n-th number (from 1) of Rustduck's key sequence; no table to fetch.
 INL u64 zob(u32 n) {
-    u64 z = 0x9e3779b97f4a7c15ull * (u64)(n + 1);
-    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
-    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    u64 z = 0x9e3779b97f4a7c15ul * (u64)(n + 1);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ul;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebul;
     return z ^ (z >> 31);
 }
 INL u64 zob_pc(int c, int k, int sq) { return zob((u32)((c * 6 + k) * 64 + sq + 1)); }
@@ -85,7 +93,7 @@ INL u64 full_hash(const BPos& p) {
 
 // ---- lines ----
 INL u64 file_line(int sq) { return FILE_A << (sq & 7); }
-INL u64 rank_line(int sq) { return 0xFFull << (sq & 56); }
+INL u64 rank_line(int sq) { return 0xFFul << (sq & 56); }
 INL u64 empty_bishop(int sq) { return diag_mask(sq) | anti_mask(sq); }
 INL u64 empty_rook(int sq) { return (file_line(sq) | rank_line(sq)) & ~BIT(sq); }
 // Squares strictly between a and b, which share a line.
@@ -211,7 +219,7 @@ INL void gen_to(const BPos& p, bool caps, u64 enemy_att, S& out) {
     u64 king_bit = BIT(k);
     // checks and pins
     int checks = 0;
-    u64 evasion = ~0ull, pinned = 0;
+    u64 evasion = ~0ul, pinned = 0;
     u64 leapers = ((pawn_att(king_bit, us) & pawns(p)) | (knight_att(king_bit) & knights(p)) | (king_att(king_bit) & kings(p))) & them;
     for (; leapers; leapers &= leapers - 1) { checks++; evasion = checks == 1 ? leapers & (0 - leapers) : 0; }
     u64 snipers = ((empty_bishop(k) & diag_sliders(p)) | (empty_rook(k) & ortho_sliders(p))) & them;
@@ -235,7 +243,7 @@ INL void gen_to(const BPos& p, bool caps, u64 enemy_att, S& out) {
     u64 target = caps ? them : ~own;
     u64 pw = pawns(p) & own;
     int fwd = us == 0 ? 8 : -8, west = us == 0 ? 7 : -9, east = us == 0 ? 9 : -7;
-    u64 promo_rank = us == 0 ? 0xFFull << 48 : 0xFFull << 8, third = us == 0 ? 0xFFull << 16 : 0xFFull << 40;
+    u64 promo_rank = us == 0 ? 0xFFul << 48 : 0xFFul << 8, third = us == 0 ? 0xFFul << 16 : 0xFFul << 40;
     if (checks < 2) {
         u64 free = pw & ~pinned, normal = free & ~promo_rank, promo = free & promo_rank;
         if (!caps) {
@@ -307,7 +315,7 @@ INL void gen_to(const BPos& p, bool caps, u64 enemy_att, S& out) {
             u64 rk = rooks(p) & own;
             for (int side = 0; side < 2; side++) {
                 int right = kr << side, corner = side ? base : base + 7, a = side ? base + 3 : base + 5, b = side ? base + 2 : base + 6;
-                u64 gap = (side ? 0x0Eull : 0x60ull) << base;
+                u64 gap = (side ? 0x0Eul : 0x60ul) << base;
                 if (!(p.castle & right) || !(rk & BIT(corner)) || (occ & gap)) continue;
                 bool bad = enemy_att ? ((enemy_att >> a) | (enemy_att >> b)) & 1
                                      : attacked_by(p, a, e, them, lifted) || attacked_by(p, b, e, them, lifted);
@@ -466,7 +474,7 @@ RG_BIG bool gives_check(const BPos& p, const CheckInfo& c, u32 m) {
 INL bool insufficient(const BPos& p) {
     if (POPC(occ_of(p)) > 6) return false;
     if (pawns(p) | rooks(p) | queens(p)) return false;
-    u64 n = knights(p), b = bishops(p), light = 0x55AA55AA55AA55AAull;
+    u64 n = knights(p), b = bishops(p), light = 0x55AA55AA55AA55AAul;
     if (POPC(n | b) <= 1) return true;
     if (!n) return !(b & light) || !(b & ~light);
     return !b && POPC(n) == 2 && (!(n & p.blk) || !(n & ~p.blk));
@@ -474,18 +482,18 @@ INL bool insufficient(const BPos& p) {
 
 // Upcoming repetition: the reversible moves by the change they make to the key, in a two-choice hash table.
 struct Cycle { u64 delta; u32 move, pad; };  // move: piece<<12 | low square<<6 | high square; 0 empty
-constexpr int CYCLE_BITS = 13;
-struct CycleTable { const Cycle* slot; u64 mul_a, mul_b; const u32* filter; };  // filter: a bit for each delta's top 16
+RG_K constexpr int CYCLE_BITS = 13;
+struct CycleTable { const DEV Cycle* slot; u64 mul_a, mul_b; const DEV u32* filter; };  // filter: a bit for each delta's top 16
 #ifdef __CUDA_ARCH__
 #define RG_SHARED(p) __ldg(p)  // shared by all lanes, read only: through the processor's cache
 #else
 #define RG_SHARED(p) (*(p))
 #endif
-INL u32 cycle_filtered(const CycleTable& t, u64 delta) {  // 0: surely not in the table
+INL u32 cycle_filtered(const RG_K CycleTable& t, u64 delta) {  // 0: surely not in the table
     const u32 top = (u32)(delta >> 48);
     return (RG_SHARED(t.filter + (top >> 5)) >> (top & 31)) & 1;
 }
-INL u32 cycle_lookup(const CycleTable& t, u64 delta) {
+INL u32 cycle_lookup(const RG_K CycleTable& t, u64 delta) {
     const Cycle a = t.slot[(delta * t.mul_a) >> (64 - CYCLE_BITS)];
     if (a.delta == delta && a.move) return a.move;
     const Cycle b = t.slot[(delta * t.mul_b) >> (64 - CYCLE_BITS)];
@@ -504,6 +512,7 @@ INL bool cycle_playable(const BPos& p, u32 m, u32 except) {
     return !(except && mfrom(except) == from && mto(except) == to);
 }
 
+#ifndef __METAL_VERSION__  // the host's
 static inline std::vector<u32> cycle_filter(const std::vector<Cycle>& table) {
     std::vector<u32> bits(2048, 0);
     for (const Cycle& c : table) if (c.move) bits[c.delta >> 53] |= 1u << ((c.delta >> 48) & 31);
@@ -544,4 +553,5 @@ static inline std::vector<Cycle> build_cycles(u64& mul_a, u64& mul_b) {
         if (ok) return table;
     }
 }
+#endif
 }  // namespace rg

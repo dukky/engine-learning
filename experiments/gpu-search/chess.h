@@ -14,8 +14,8 @@ using namespace metal;
 #define DEV device
 #define INL inline
 typedef ulong u64; typedef uint u32; typedef ushort u16; typedef uchar u8;
-#define CTZ(x) ctz((u64)(x))
-#define POPC(x) popcount((u64)(x))
+#define CTZ(x) ((int)ctz((u64)(x)))
+#define POPC(x) ((int)popcount((u64)(x)))
 #define REV(x) reverse_bits((u64)(x))
 #elif defined(GPU_CUDA)
 #include <cstdint>

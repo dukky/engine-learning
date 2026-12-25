@@ -58,6 +58,8 @@ static cudaStream_t now_stream = 0;  // where kernels go: 0, or a Device's own (
 #include "../port/rd_board.h"
 #include "../port/rd_lane.h"
 #include "../port/rd_net.h"
+#include "../port/rd_jobs.h"
+#include "../port/lanehost.h"
 #include "gpu_mem.h"
 #ifndef GPU_EMU
 #include "net_fast.h"
@@ -99,10 +101,6 @@ __host__ __device__ inline u32 words_of_lane(const G& g) {
     return PLAYERS * g.words;
 #endif
 }
-// who: which player searches, and above bit 0 its net (matches only)
-struct Job { BPos root; u64 keys[RG_GAME]; int nkeys, lane, count, who = 0; u32 spent = 0; };  // spent: nodes of the limit used up before the start  // count: searches of this player in the game, with this one
-struct Done { Result r; int lane; u32 overflow; int max_fp, max_arena; };
-
 #ifndef RG_HOT
 #undef RG_GAP
 #define RG_GAP 1
@@ -437,60 +435,6 @@ __global__ void eval_k(Lane* lanes, const u32* ctr, rn::Net net, short* acc, con
 }
 #endif
 
-// steady_clock can run fast under WSL (2% on 24 December); the raw clock was right.
-struct RawClock {
-    typedef std::chrono::nanoseconds duration;
-    typedef duration::rep rep;
-    typedef duration::period period;
-    typedef std::chrono::time_point<RawClock> time_point;
-    static time_point now() { timespec t; clock_gettime(CLOCK_MONOTONIC_RAW, &t); return time_point(duration(t.tv_sec * 1000000000ll + t.tv_nsec)); }
-};
-static double seconds_since(RawClock::time_point t) {
-    return std::chrono::duration<double>(RawClock::now() - t).count();
-}
-
-// Threads that share a loop over the results of a chunk. What an item does may depend on the item alone.
-struct Crew {
-    std::vector<std::thread> hands;
-    std::mutex m;
-    std::condition_variable wake, ended;
-    std::function<void(int)> body;
-    std::atomic<int> next{0};
-    int total = 0, left = 0;
-    unsigned job = 0;
-    bool stop = false;
-    explicit Crew(int threads) {
-        for (int t = 1; t < threads; t++)
-            hands.emplace_back([this] {
-                for (unsigned seen = 0;;) {
-                    std::unique_lock<std::mutex> l(m);
-                    wake.wait(l, [&] { return stop || job != seen; });
-                    if (stop) return;
-                    seen = job;
-                    l.unlock();
-                    work();
-                    l.lock();
-                    if (!--left) ended.notify_one();
-                }
-            });
-    }
-    ~Crew() {
-        { std::lock_guard<std::mutex> l(m); stop = true; }
-        wake.notify_all();
-        for (auto& h : hands) h.join();
-    }
-    void work() { for (int i; (i = next.fetch_add(32)) < total;) for (int k = i; k < i + 32 && k < total; k++) body(k); }
-    template <class F>
-    void each(int n, F&& f) {
-        if (hands.empty() || n < 64) { for (int i = 0; i < n; i++) f(i); return; }
-        { std::lock_guard<std::mutex> l(m); body = std::ref(f); total = n; next = 0; left = (int)hands.size(); job++; }
-        wake.notify_all();
-        work();
-        std::unique_lock<std::mutex> l(m);
-        ended.wait(l, [&] { return !left; });
-    }
-};
-
 // With --profile 1 the kernels are timed one by one (the waits themselves cost speed).
 #if defined(NF_GENERAL) && !defined(GPU_EMU)
 // Single scores of a net, each position from nothing (--scores FILE of port/scores.cpp).
@@ -795,7 +739,6 @@ struct Device {
 #include "nettest.h"
 #endif
 
-// A player: the search's tables and features, its nodes a move and what it keeps between moves.
 #ifndef GPU_EMU
 // Two devices, each with half of the games and a stream of its own, behind the face of one: while one half's games are in the
 // step kernel, the other half's can be in the net's.
@@ -825,33 +768,6 @@ struct Halves {
     unsigned long long open_nodes() { return a.open_nodes() + b.open_nodes(); }
 };
 #endif
-struct Player {
-    Cfg g = {};
-    int keep = 0;
-    u32 nodes = 0;
-    std::string text;
-    Player() { g.eval_bits = 11; g.tt_bits = 9; g.cont_bits = 0; g.corr_bits = 10; g.counter = g.capture = g.threat = g.singular = g.probcut = 1; }
-    bool set(const std::string& spec) {
-        text += (text.empty() ? "" : " ") + spec;
-        size_t at = 0;
-        while (at < spec.size()) {
-            size_t end = std::min(spec.find(' ', at), spec.size()), eq = spec.find('=', at);
-            std::string k = spec.substr(at, end - at);
-            at = end + 1;
-            if (k == "full") { g.tt_bits = 18; g.cont_bits = -1; g.corr_bits = 14; continue; }
-            if (eq == std::string::npos || eq > end) return false;
-            int v = std::stoi(k.substr(k.find('=') + 1));
-            k = k.substr(0, k.find('='));
-            if (k == "tt") g.tt_bits = v; else if (k == "tt8") g.tt8 = v; else if (k == "eval") g.eval_bits = v; else if (k == "cont") g.cont_bits = v; else if (k == "corr") g.corr_bits = v;
-            else if (k == "counter") g.counter = v; else if (k == "capture") g.capture = v; else if (k == "threat") g.threat = v;
-            else if (k == "singular") g.singular = v; else if (k == "probcut") g.probcut = v; else if (k == "keep") keep = v;
-            else if (k == "nodes") nodes = v; else if (k == "soft") g.soft_limit = v; else if (k == "rule") g.soft_rule = v;
-            else if (k == "lazy") g.lazy = v; else if (k == "qcap") g.qcap = v; else if (k == "see") g.see = v; else return false;
-        }
-        return true;
-    }
-};
-
 int main(int argc, char** argv) {
     int lanes = 1024, depth = 40, budget = 12, rounds = 16;
     u32 nodes = 1000;

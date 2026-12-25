@@ -4,12 +4,12 @@
 // with the same table sizes (port/lanecheck.cpp). Include ../chess.h and rd_board.h first.
 #pragma once
 
-#if defined(GPU_CUDA) && (!defined(GPU_EMU) || defined(GPU_WARP))
+#if defined(__METAL_VERSION__) || (defined(GPU_CUDA) && (!defined(GPU_EMU) || defined(GPU_WARP)))
 #define RG_HOT 1
 #endif
 namespace rg {
-constexpr int MATE = 30000, INF = 1000000, NO_EVAL = -2147483647 - 1, MAXP = 128;
-constexpr int HISTORY_MAX = 16384, CORR_BOUND = MATE - 2 * MAXP - 1;
+RG_K constexpr int MATE = 30000, INF = 1000000, NO_EVAL = -2147483647 - 1, MAXP = 128;
+RG_K constexpr int HISTORY_MAX = 16384, CORR_BOUND = MATE - 2 * MAXP - 1;
 #ifndef RG_PLY
 #define RG_PLY 64        // deepest ply; a search that would go deeper stops and says so
 #endif
@@ -44,8 +44,12 @@ struct Params {
     u32 limit, soft; int rule;  // with RG_TUNE: this player's node_limit, soft_limit and soft_rule (see CfgBase)
 };
 #define TP_VALUES {21, 2240, 1040, 4608, 90, 249, 75, 17, 28, 1024, 0, 0, 1056, 1143, 1940, -260}
-constexpr int TP_DEFAULT[TP_COUNT] = TP_VALUES;
+RG_K constexpr int TP_DEFAULT[TP_COUNT] = TP_VALUES;
+#ifdef __METAL_VERSION__
+INL int tp_default(int k) { return TP_DEFAULT[k]; }
+#else
 INL constexpr int tp_default(int k) { constexpr int v[TP_COUNT] = TP_VALUES; return v[k]; }  // a card's code cannot read the array above
+#endif
 #ifdef RG_TUNE
 #ifdef __CUDA_ARCH__
 #define RG_LIMIT(a, b) __ldg(&par->a)
@@ -58,18 +62,22 @@ INL constexpr int tp_default(int k) { constexpr int v[TP_COUNT] = TP_VALUES; ret
 #define RG_LIMIT(a, b) g.b
 #define PAR(k) tp_default(k)
 #endif
-struct CfgBase {
-    u32 node_limit;
-    u32 soft_limit;  // no new depth is begun after this many nodes; 0 none
-    int soft_rule;   // that number moves as the engine's clock does (soft_target)
-    int max_depth;
-    // offsets into a lane's table block, in 16-bit words
-    u32 o_hist, o_counter, o_cont, o_cap, o_corr, o_ccorr, o_eval, words;
-    u32 eval_mask;  // sets of two entries in the evaluation cache - 1
-    CycleTable cycles;
-    const Params* par;  // one set, or with RG_TUNE one a game's player
-};
-struct Cfg : CfgBase {
+// Metal knows no derived structs, so what all settings hold is a list of members:
+//   soft_limit: no new depth is begun after this many nodes; 0 none. soft_rule: that number moves as the engine's clock does
+//   (soft_target). o_*, words: offsets into a lane's table block, in 16-bit words. eval_mask: sets of two entries in the
+//   evaluation cache - 1. par: one set, or with RG_TUNE one a game's player.
+#define RG_CFG_BASE                                                                     \
+    u32 node_limit, soft_limit;                                                         \
+    int soft_rule, max_depth;                                                           \
+    u32 o_hist, o_counter, o_cont, o_cap, o_corr, o_ccorr, o_eval, words, eval_mask;    \
+    CycleTable cycles;                                                                  \
+    const DEV Params* par;
+#ifdef __METAL_VERSION__
+#define RG_DERIVED
+#else
+struct CfgBase { RG_CFG_BASE };
+#define RG_DERIVED : CfgBase
+struct Cfg RG_DERIVED {
     int eval_bits;  // evaluation cache, 8 bytes an entry; changes no result (at least 1)
     int tt_bits, cont_bits, corr_bits;  // as rd::Options: buckets of four; cont -1 full, 0 none; corr 0 none
     int tt8;  // instead of tt_bits: this many sets of eight 8-byte entries (64 bytes a set, any number); 0 the engine's own table
@@ -82,16 +90,23 @@ struct Cfg : CfgBase {
 #ifdef RG_DUEL
 __constant__ Cfg duel_cfg[2];  // the two players' settings, for lanes used by both
 #endif
+#endif
 // The same with the choices known to the compiler: less code, and nothing to test at run time.
 template <int TT, int CONT, int CORR, int COUNTER, int CAPTURE, int THREAT, int TT8 = 0>
-struct FixedCfg : CfgBase {
-    static constexpr int tt_bits = TT, cont_bits = CONT, corr_bits = CORR, counter = COUNTER, capture = CAPTURE, threat = THREAT, tt8 = TT8;
-    static constexpr int singular = 1, probcut = 1, lazy = 0, qcap = 0, see = 0;
+struct FixedCfg RG_DERIVED {
+#ifdef __METAL_VERSION__
+    RG_CFG_BASE
+#endif
+    static RG_K constexpr int tt_bits = TT, cont_bits = CONT, corr_bits = CORR, counter = COUNTER, capture = CAPTURE, threat = THREAT, tt8 = TT8;
+    static RG_K constexpr int singular = 1, probcut = 1, lazy = 0, qcap = 0, see = 0;
+#ifndef __METAL_VERSION__
     static bool fits(const Cfg& g) {
         return g.tt_bits == TT && g.cont_bits == CONT && g.corr_bits == CORR && g.counter == COUNTER && g.capture == CAPTURE &&
                g.threat == THREAT && g.tt8 == TT8 && g.singular == 1 && g.probcut == 1 && !g.lazy && !g.qcap && !g.see;
     }
+#endif
 };
+#ifndef __METAL_VERSION__
 INL void cfg_layout(Cfg& g) {
     u32 at = g.tt8 ? (u32)g.tt8 * 32 : (4u << g.tt_bits) * 8;  // the table first: 16 bytes an entry, or 8
     g.o_hist = at; at += g.threat ? 4 * 8192 : 8192;
@@ -104,6 +119,7 @@ INL void cfg_layout(Cfg& g) {
     g.eval_mask = (1u << g.eval_bits) / 2 - 1;
     g.words = (at + 31) & ~31u;
 }
+#endif
 
 // What becomes of 16 bytes of a lane's tables (at word `at`) before the game's count-th search: kept, cleared or,
 // for the histories at every fourth search, halved, as Rustduck does. keep: 1 the table, 2 histories, 4 corrections.
@@ -171,7 +187,7 @@ struct alignas(16) Lane {
     alignas(16) Ent A[RG_TACTICS];
     u16 tried[RG_ARENA];           // moves searched: quiets from a node's base up, captures from its end down
     alignas(16) u32 R[256];        // the root's moves
-#if !defined(RG_HOT) || defined(GPU_EMU)
+#if (!defined(RG_HOT) || defined(GPU_EMU)) && !defined(GPU_METAL)
     u64 akey[RG_SLOTS];  // the position each accumulator belongs to (the plain net of the CPU stand-in)
 #endif
     int se[RG_PLY + 2];
@@ -292,7 +308,7 @@ RG_BIG void tt8_store(Slot* tt, int sets, int age, u64 key, int depth, int score
 template <class G>
 INL u64 tt_probe(const G& g, const Slot* tt, u64 key) {
     if (g.tt8) return tt8_probe(tt, g.tt8, key);
-    const Slot* b = tt + ((key & ((1ull << g.tt_bits) - 1)) << 2);
+    const Slot* b = tt + ((key & ((1ul << g.tt_bits) - 1)) << 2);
     const Bucket e = load_bucket(b);  // all of it first: a load at a time would wait four times
     for (int i = 0; i < 4; ++i)
         if ((e.s[i].key ^ e.s[i].data) == key && e_depth(e.s[i].data) >= 0) return e.s[i].data;
@@ -301,7 +317,7 @@ INL u64 tt_probe(const G& g, const Slot* tt, u64 key) {
 template <class G>
 RG_BIG void tt_store(const G& g, Slot* tt, int age, u64 key, int depth, int score, bool has_eval, int raw, int bound, u32 best, bool pv) {
     if (g.tt8) { tt8_store(tt, g.tt8, age, key, depth, score, bound, best, pv); return; }
-    Slot* b = tt + ((key & ((1ull << g.tt_bits) - 1)) << 2);
+    Slot* b = tt + ((key & ((1ul << g.tt_bits) - 1)) << 2);
     int victim = 0, value = 2147483647;
     u64 old = 0;
     bool same = false;
@@ -384,12 +400,12 @@ INL u64 corr_hash(u64 b, u64 mul) { return (b ^ (b >> 29)) * mul; }
 template <class G>
 RG_BIG void corr_index(const G& g, const BPos& p, u32 prev, CorrAt& c) {
     u64 w = side_of(p, 0), b = p.blk;
-    u64 wp = corr_hash(pawns(p) & w, 0x04ABCDAB2DBC1C77ull), bp = corr_hash(pawns(p) & b, 0x1854234621EBEA3Bull);
-    u64 wmin = corr_hash(knights(p) & w, 0x21709310D5842321ull) ^ corr_hash(bishops(p) & w, 0xEB4995A65D3437A3ull);
-    u64 bmin = corr_hash(knights(p) & b, 0x64374F030C657BB7ull) ^ corr_hash(bishops(p) & b, 0x8D6E3FF40D57462Full);
-    u64 wmaj = corr_hash(rooks(p) & w, 0xE9686BEFA32F445Full) ^ corr_hash(queens(p) & w, 0x753B4FAC0276969Bull);
-    u64 bmaj = corr_hash(rooks(p) & b, 0x99A4FA061C160B2Bull) ^ corr_hash(queens(p) & b, 0x07F4651D4E08B4EFull);
-    u64 wk = corr_hash(kings(p) & w, 0x83EEEB6E10D13959ull), bk = corr_hash(kings(p) & b, 0xE2D49E4A4CAE7BE7ull);
+    u64 wp = corr_hash(pawns(p) & w, 0x04ABCDAB2DBC1C77ul), bp = corr_hash(pawns(p) & b, 0x1854234621EBEA3Bul);
+    u64 wmin = corr_hash(knights(p) & w, 0x21709310D5842321ul) ^ corr_hash(bishops(p) & w, 0xEB4995A65D3437A3ul);
+    u64 bmin = corr_hash(knights(p) & b, 0x64374F030C657BB7ul) ^ corr_hash(bishops(p) & b, 0x8D6E3FF40D57462Ful);
+    u64 wmaj = corr_hash(rooks(p) & w, 0xE9686BEFA32F445Ful) ^ corr_hash(queens(p) & w, 0x753B4FAC0276969Bul);
+    u64 bmaj = corr_hash(rooks(p) & b, 0x99A4FA061C160B2Bul) ^ corr_hash(queens(p) & b, 0x07F4651D4E08B4EFul);
+    u64 wk = corr_hash(kings(p) & w, 0x83EEEB6E10D13959ul), bk = corr_hash(kings(p) & b, 0xE2D49E4A4CAE7BE7ul);
     int s = 64 - g.corr_bits;
     c.slot[0] = c.slot[1] = c.slot[2] = c.slot[3] = 0;
     if (g.corr_bits) {
@@ -638,7 +654,7 @@ INL void lane_start(Lane* L, const BPos& root, const u64* keys, int nkeys, int c
     for (int i = from; i < nkeys; i++) { L->K[i - from] = keys[i]; L->KT[i - from] = (u16)(keys[i] >> 48); }
     L->K[L->ngame] = root.key; L->KT[L->ngame] = (u16)(root.key >> 48);
     for (int i = 0; i < RG_PLY + 2; i++) { L->se[i] = NO_EVAL; L->kill[i][0] = L->kill[i][1] = 0; }
-#if !defined(RG_HOT) || defined(GPU_EMU)
+#if (!defined(RG_HOT) || defined(GPU_EMU)) && !defined(GPU_METAL)
     for (int i = 0; i < RG_SLOTS; i++) L->akey[i] = 0;
 #endif
     L->fp = 0; L->ret = 0; L->null_idx = 0; L->nodes = 0; L->D = 0; L->best_score = -INF; L->completed = 0;
@@ -668,7 +684,7 @@ enum { ALLOW_GEN = 1, ALLOW_LISTS = 2, ALLOW_ROOT = 4, ALLOW_ALL = 7 };
 #ifdef RG_HOT
 // What every launch loads and stores: the open frame, its position and four numbers. On a card the 32 lanes of a
 // warp keep these transposed, 16 bytes a lane at a time, so that one load is 4 memory transactions instead of 32.
-constexpr int HOT = sizeof(Frame) / 16 + 3 + 1;
+RG_K constexpr int HOT = sizeof(Frame) / 16 + 3 + 1;
 struct Hot { int4* at; };  // piece k of this lane is at[k * 32]
 __device__ inline void hot_load(const Hot& h, Frame& f, BPos& p, int& fp, int& phase, int& ret, u32& nodes) {
     u32* w = (u32*)&f;
@@ -1622,7 +1638,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                                 const u32 v = in.next(q, i), m = quiet_move(v);
                                 if (!(m == f.k0 || m == f.k1 || m == f.counter || gives_check(cur, ci, m))) continue;
                                 for (int j = 0; j < i && !tie; j++) tie = ((keep[j >> 6] >> (j & 63)) & 1) && q[j] >> 15 == v >> 15;
-                                keep[i >> 6] |= 1ull << (i & 63);
+                                keep[i >> 6] |= 1ul << (i & 63);
                             }
                             if (tie) continue;  // the list stays as it was
                             QuadOut out = quad_out(q);
@@ -1654,7 +1670,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             L->P[ply + 1] = d;
                     L->K[L->ngame + ply + 1] = d.key; L->KT[L->ngame + ply + 1] = (u16)(d.key >> 48);
             if (RG_OPT & 16) {  // on their way while the steps up to PH_BODY run; nobody waits for these loads
-                RG_TOUCH((const char*)(tt + (g.tt8 ? e8_set(d.key, g.tt8) * 4 : (u32)(d.key & ((1ull << g.tt_bits) - 1)) << 2)));
+                RG_TOUCH((const char*)(tt + (g.tt8 ? e8_set(d.key, g.tt8) * 4 : (u32)(d.key & ((1ul << g.tt_bits) - 1)) << 2)));
                 RG_TOUCH((const char*)((const EvalPair*)(w + g.o_eval) + ((u32)d.key & g.eval_mask)));
             }
             const bool gives = in_check(d);
