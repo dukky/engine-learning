@@ -11,9 +11,10 @@
 // iterations as fit on the lanes are still being played: its result is applied late, but once and in full size.
 #pragma once
 #include "../port/tune_sets.h"
+#include "../port/nodeclock.h"
 #include <random>
 
-struct TuneSeat { Game game; std::vector<u64> keys; int iter, index, moves[2]; };
+struct TuneSeat { Game game; std::vector<u64> keys; int iter, index, moves[2]; long long bank[2] = {0, 0}; u32 spent = 0; };  // bank: the players' node clocks
 struct TuneIter { unsigned long long used[2] = {0, 0}, moved[2] = {0, 0}; int left = 0, net = 0, slot[2] = {-1, -1}, k = 0; signed char sign[TUNED]; int values[2][TUNED]; std::vector<double> score; };
 
 template <class D>  // a Device or Halves
@@ -21,7 +22,7 @@ static int play_tune(D& dev, const std::vector<std::string>& words, const std::s
     std::string log_path, fixed_path, dump_path;
     int iterations = 0, pairs = 8, skip = 0, dumped = 0;
     u64 seed = 1;
-    std::string spends[2];
+    std::string spends[2], clock_words[2];
     double seconds = 0;  // stop here, for timings
     double every = 60, since = 0;  // seconds between lines on the way
     unsigned long long from = 0, from_plies = 0;
@@ -33,7 +34,7 @@ static int play_tune(D& dev, const std::vector<std::string>& words, const std::s
         const std::string k = w.substr(0, e), v = e == std::string::npos ? "" : w.substr(e + 1);
         if (k == "log") log_path = v; else if (k == "fixed") fixed_path = v; else if (k == "dump") dump_path = v;
         else if (k == "iterations") iterations = std::stoi(v); else if (k == "pairs") pairs = std::stoi(v);
-        else if (k == "skip") skip = std::stoi(v); else if (k == "seed") seed = std::stoull(v); else if (k == "dumped") dumped = std::stoi(v); else if (k == "rate") rate = std::stod(v); else if (k == "every") every = std::stod(v); else if (k == "seconds") seconds = std::stod(v); else if (k == "spendA") spends[0] = v; else if (k == "spendB") spends[1] = v;
+        else if (k == "skip") skip = std::stoi(v); else if (k == "seed") seed = std::stoull(v); else if (k == "dumped") dumped = std::stoi(v); else if (k == "rate") rate = std::stod(v); else if (k == "every") every = std::stod(v); else if (k == "seconds") seconds = std::stod(v); else if (k == "spendA") spends[0] = v; else if (k == "spendB") spends[1] = v; else if (k == "clock") clock_words[0] = clock_words[1] = v; else if (k == "clockA") clock_words[0] = v; else if (k == "clockB") clock_words[1] = v;
         else {
             bool known = false;
             for (int i = 0; i < TUNED; i++) if (k == std::string("start.") + TUNE[i].name) { value[i] = std::stod(v); known = true; }
@@ -46,6 +47,19 @@ static int play_tune(D& dev, const std::vector<std::string>& words, const std::s
     for (int p = 0; p < 2; p++)
         if (!spends[p].empty() && (!fixed || sscanf(spends[p].c_str(), "%d:%d:%d", &spend[p][0], &spend[p][1], &spend[p][2]) != 3 || spend[p][0] < 1)) { fprintf(stderr, "spendA and spendB are LIMIT:SOFT:RULE, for a match\n"); return 2; }
     unsigned long long used[2] = {0, 0}, moved[2] = {0, 0};  // nodes and moves of each player
+    // clock=BANK:INC[:BASEPCT]: every player has a clock that counts nodes (port/nodeclock.h) instead of limits a move; clockA and clockB give
+    // the two sides of a match clocks of their own. BASEPCT is the engine's TmBasePct, 120.
+    NodeClock clocks[2];
+    const bool on_clock = !clock_words[0].empty() || !clock_words[1].empty();
+    constexpr int CLOCK_TOP = 1 << 30;  // the common hard limit; a search starts with what its own clock does not allow counted as used
+    for (int p = 0; on_clock && p < 2; p++) {
+        const int got = sscanf(clock_words[p].c_str(), "%lld:%lld:%d", &clocks[p].bank, &clocks[p].inc, &clocks[p].base_pct);
+        if (got < 2 || clocks[p].bank < 1 || clocks[p].inc < 0 || clocks[p].bank > 100000000 || (!fixed && clock_words[0] != clock_words[1]) || !spends[p].empty()) {
+            fprintf(stderr, "clock=BANK:INC[:BASEPCT], both players or, in a match, clockA and clockB; not with spendA or spendB\n");
+            return 2;
+        }
+        spend[p][0] = CLOCK_TOP; spend[p][1] = 0; spend[p][2] = 0;
+    }
     int sets[2][TUNED];
     if (fixed) {
         std::ifstream in(fixed_path);
@@ -83,9 +97,10 @@ static int play_tune(D& dev, const std::vector<std::string>& words, const std::s
     FILE* dump = dump_path.empty() ? nullptr : fopen(dump_path.c_str(), "wb");
     if (!log) { fprintf(stderr, "cannot write %s\n", log_path.c_str()); return 1; }
     const double N = iterations, A = 0.1 * N;
-    fprintf(log, "# start %d of %d iterations, %d pairs each, %u nodes a move, %d games at once, openings from %d, seed %llu, rate %g\n#", applied, iterations, pairs, nodes, dev.count, skip, (unsigned long long)seed, rate);
+    fprintf(log, "# start %d of %d iterations, %d pairs each, %u nodes a move, %d games at once, openings from %d, seed %llu, rate %g\n#", applied, iterations, pairs, on_clock ? 0u : nodes, dev.count, skip, (unsigned long long)seed, rate);
     for (int i = 0; i < TUNED; i++) fprintf(log, " %s=%g", TUNE[i].name, value[i]);
     fprintf(log, "\n");
+    if (on_clock) for (int p = 0; p < 2; p++) fprintf(log, "# clock of %s: %lld nodes and %lld a move, base %d%%\n", p ? "B, or minus" : "A, or plus", clocks[p].bank, clocks[p].inc, clocks[p].base_pct);
     // places for sets on the card
     const int in_play = dev.count / (2 * pairs) + 2, slots = fixed ? 2 : 2 * (in_play + 64);
     if (slots > 32000) { fprintf(stderr, "too many sets\n"); return 2; }
@@ -128,7 +143,7 @@ static int play_tune(D& dev, const std::vector<std::string>& words, const std::s
     auto deal = [&](int lane) {
         while (at < iterations && next >= 2 * pairs) { at++; next = 0; }
         if (at >= iterations || !open()) return false;
-        TuneSeat s{Game(starts[skip + at * pairs + next / 2]), {}, at, next, {0, 0}};
+        TuneSeat s{Game(starts[skip + at * pairs + next / 2]), {}, at, next, {0, 0}, {clocks[0].bank, clocks[1].bank}};
         s.game.adjudicate = true;
         next++;
         if (lane < (int)seats.size()) seats[lane] = std::move(s); else seats.push_back(std::move(s));
@@ -188,6 +203,11 @@ static int play_tune(D& dev, const std::vector<std::string>& words, const std::s
         const int have = (int)s.keys.size(), n = std::min(have, RG_GAME);
         for (int i = 0; i < n; i++) j.keys[i] = s.keys[have - n + i];
         j.nkeys = n; j.lane = lane; j.count = ++s.moves[player]; j.spent = 0;
+        if (on_clock) {
+            const NodeClock::Limits l = clocks[player].limits(s.bank[player], s.bank[player ^ 1], clocks[player ^ 1].inc);
+            j.soft = (u32)l.soft; j.spent = (u32)(CLOCK_TOP - l.hard);
+        }
+        s.spent = j.spent;
         j.who = player | iters[s.iter].slot[player] << 16;
         jobs.push_back(j);
         return true;
@@ -213,12 +233,14 @@ static int play_tune(D& dev, const std::vector<std::string>& words, const std::s
         for (const Done& d : done) {
             TuneSeat& s = seats[d.lane];
             const int player = s.game.pos.stm ^ (s.index & 1);
-            used[player] += d.r.nodes; moved[player]++;
-            iters[s.iter].used[player] += d.r.nodes; iters[s.iter].moved[player]++;
+            const u32 n = d.r.nodes - s.spent;
+            s.bank[player] += clocks[player].inc - (long long)n;
+            used[player] += n; moved[player]++;
+            iters[s.iter].used[player] += n; iters[s.iter].moved[player]++;
             s.keys.push_back(packed(s.game.pos).key);
-            s.game.play({unpacked(s.game.pos, d.r.move), d.r.score, d.r.nodes, d.r.depth});
+            s.game.play({unpacked(s.game.pos, d.r.move), d.r.score, n, d.r.depth});
             over += d.overflow == 1 || d.overflow == 2;
-            total += d.r.nodes; depth += d.r.depth; plies++;
+            total += n; depth += d.r.depth; plies++;
             if (submit(d.lane)) continue;
             playing--;
             idle.push_back(d.lane);

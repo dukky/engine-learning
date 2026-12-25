@@ -56,6 +56,8 @@ public:
     void (*full_reset)(void*, const char*);
     void (*full_play)(void*, u16);
     SearchResult (*full_go)(void*, u32, int);
+    SearchResult (*full_clock)(void*, long long, long long, long long, long long, int) = nullptr;  // only in the library of gamemem/
+    void (*clock_limits)(unsigned long long, unsigned long long, unsigned long long, unsigned long long, unsigned long long, int, unsigned long long*) = nullptr;
     void (*full_option)(void*, const char*, int) = nullptr;  // missing in older libraries
 
     explicit RustduckApi(const char* path) : handle(dlopen(path, RTLD_NOW | RTLD_LOCAL)) {
@@ -76,6 +78,8 @@ public:
             full_play = symbol<decltype(full_play)>("rd_full_play");
             full_go = symbol<decltype(full_go)>("rd_full_go");
             full_option = reinterpret_cast<decltype(full_option)>(dlsym(handle, "rd_full_option"));
+            full_clock = reinterpret_cast<decltype(full_clock)>(dlsym(handle, "rd_full_clock"));
+            clock_limits = reinterpret_cast<decltype(clock_limits)>(dlsym(handle, "rd_clock_limits"));
         } catch (...) {
             dlclose(handle);
             throw;
@@ -120,4 +124,5 @@ public:
     void play(u16 move) { api.full_play(ctx, move); }
     void option(const char* name, int value) { api.full_option(ctx, name, value); }
     SearchResult go(u32 nodes, int depth) { return api.full_go(ctx, nodes, depth); }
+    SearchResult clock(long long own, long long inc, long long other, long long other_inc, int depth) { return api.full_clock(ctx, own, inc, other, other_inc, depth); }
 };

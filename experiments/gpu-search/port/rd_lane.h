@@ -210,7 +210,9 @@ struct alignas(16) Lane {
     int max_fp, max_arena, age;
     // For soft_target: depths in a row with the same best move, the score before, and each root move's nodes over all depths
     // (by its two squares, as the engine counts them; RM is the order of generation).
-    int stable, before, plain;  // plain: this search takes the hard limit only (one that starts with nodes used up)
+    int stable, before, plain;  // plain: 1, this search takes the hard limit only (one that starts with nodes used up); 2, it has limits of its own
+    // from a node clock (port/nodeclock.h): `own_soft`, with the engine's rules, and the hard one by starting the counter at `spent`
+    u32 spent, own_soft;
     u32 root_from, RN[256];
     u16 RM[256];
 };
@@ -674,7 +676,7 @@ INL void lane_start(Lane* L, const BPos& root, const u64* keys, int nkeys, int c
     u16 buf[256];
     int n = gen(root, false, 0, buf);
     for (int i = 0; i < n; i++) { L->R[i] = buf[i]; L->RM[i] = buf[i]; L->RN[i] = 0; }
-    L->stable = 0; L->before = -INF; L->root_from = 0; L->plain = 0;
+    L->stable = 0; L->before = -INF; L->root_from = 0; L->plain = 0; L->spent = L->own_soft = 0;
     f.n = (short)n;
     f.known = in_check(root);
     L->phase = PH_ROOT;
@@ -683,7 +685,7 @@ INL void lane_start(Lane* L, const BPos& root, const u64* keys, int nkeys, int c
 // A search and its known result, in the files that carry the CPU's answers to the card.
 struct RefHead { u32 nodes; int depth, tt, cont, corr, counter, capture, threat, singular, probcut, n, pad; };
 struct TuneRefHead { char magic[8]; u32 nodes; int depth, sets, n; };  // then the sets (TP_COUNT ints each), then Refs
-struct Ref { BPos root; Result want; int set, pad[3]; };
+struct Ref { BPos root; Result want; int set, soft, hard, pad; };  // soft, hard: the limits a node clock gave this search, else 0
 
 // Runs a search on, for at most `budget` passes over the steps. Returns 1 when it is finished (L->res), 0 or 2 otherwise;
 // 2, and L->rq is 1, when the evaluation of L->P[L->rq_ply] is wanted (into the lane's evaluation cache).
@@ -1359,7 +1361,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
         RG_MEET(phase)
         RG_MARK(11)
         if (phase == PH_ROOTAFTER) do {
-            if (RG_LIMIT(rule, soft_rule)) L->RN[root_slot(L, f.n, f.cur)] += nodes - L->root_from;
+            if (RG_LIMIT(rule, soft_rule) || L->plain == 2) L->RN[root_slot(L, f.n, f.cur)] += nodes - L->root_from;
             if (ret > f.best) { f.best = ret; f.best_move = f.cur; }
             if (ret > f.alpha) f.alpha = ret;
             f.idx++;
@@ -1395,7 +1397,8 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 break;
             }
             if (L->D == L->completed) {
-                if (L->D >= g.max_depth || (L->D && !L->plain && over_soft(L, RG_LIMIT(soft, soft_limit), RG_LIMIT(rule, soft_rule), f.n, nodes))) { finished = true; break; }
+                if (L->D >= g.max_depth || (L->D && L->plain != 1 && (L->plain ? f.n == 1 || over_soft(L, L->own_soft, 1, f.n, nodes - L->spent)  // a forced move gets one depth
+                                                                         : over_soft(L, RG_LIMIT(soft, soft_limit), RG_LIMIT(rule, soft_rule), f.n, nodes)))) { finished = true; break; }
                 L->D++;
                 L->wa = -INF; L->wb = INF;
                 if (L->D >= 4 && L->best_score > -INF) { L->wa = L->best_score - PAR(TP_ASP); L->wb = L->best_score + PAR(TP_ASP); }

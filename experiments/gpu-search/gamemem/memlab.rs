@@ -28,13 +28,15 @@ pub(crate) struct Mem {
     pub coarse: i32, // step of stored scores
     pub l2: i32,     // entries of a second level, asked and written from depth l2k on
     pub l2k: i32,
+    pub bank: i32, // node clock: thousands of nodes for the game
+    pub inc: i32,  // and nodes more after every move
     pub soft_abs: i32,
     pub soft: i32, // stop after an iteration beyond this many thousandths of the nodes
     pub tm: i32,   // 1 stability, 2 score drop, 4 share of the best move: the clock's rules on `soft`
 }
 impl Default for Mem {
     fn default() -> Self {
-        Mem { memlab: 0, cont: -1, cont8: 0, hist8: 0, cap8: 0, counter: 1, threat: 1, corr: 14, corr8: 0, tt_bits: 18, tt8: 0, ways: 4, age: 10, qs: 0, decay: 1, nodes: 0, off: 0, helpers: 0, hshare: 1, tag: 21, coarse: 0, l2: 0, l2k: 3, soft_abs: 0, soft: 0, tm: 0 }
+        Mem { memlab: 0, cont: -1, cont8: 0, hist8: 0, cap8: 0, counter: 1, threat: 1, corr: 14, corr8: 0, tt_bits: 18, tt8: 0, ways: 4, age: 10, qs: 0, decay: 1, nodes: 0, off: 0, helpers: 0, hshare: 1, tag: 21, coarse: 0, l2: 0, l2k: 3, bank: 0, inc: 0, soft_abs: 0, soft: 0, tm: 0 }
     }
 }
 impl Mem {
@@ -51,7 +53,7 @@ impl Mem {
             match k {
                 "cont" => m.cont = v, "cont8" => m.cont8 = v, "hist8" => m.hist8 = v, "cap8" => m.cap8 = v, "counter" => m.counter = v,
                 "threat" => m.threat = v, "corr" => m.corr = v, "corr8" => m.corr8 = v, "tt" => m.tt_bits = v, "tt8" => m.tt8 = v,
-                "ways" => m.ways = v, "age" => m.age = v, "qs" => m.qs = v, "nodes" => m.nodes = v, "off" => m.off = v, "tag" => m.tag = v, "coarse" => m.coarse = v, "l2" => m.l2 = v, "l2k" => m.l2k = v, "helpers" => m.helpers = v, "hshare" => m.hshare = v, "soft" => m.soft = v, "tm" => m.tm = v,
+                "ways" => m.ways = v, "age" => m.age = v, "qs" => m.qs = v, "nodes" => m.nodes = v, "off" => m.off = v, "tag" => m.tag = v, "coarse" => m.coarse = v, "l2" => m.l2 = v, "l2k" => m.l2k = v, "bank" => m.bank = v, "inc" => m.inc = v, "helpers" => m.helpers = v, "hshare" => m.hshare = v, "soft" => m.soft = v, "tm" => m.tm = v,
                 _ => panic!("{k}?"),
             }
         }
@@ -202,7 +204,7 @@ impl Player {
         self.e.position_history.push(k);
     }
     /// move, score, depth, nodes
-    fn go(&mut self, b: &mut Board, cache: &mut evalcache::EvalCache, nodes: u64) -> (Option<Move>, i32, i32, u64) {
+    fn go(&mut self, b: &mut Board, cache: &mut evalcache::EvalCache, nodes: u64, clocks: [i64; 2]) -> (Option<Move>, i32, i32, u64) {
         std::mem::swap(&mut self.e.eval_cache, cache);
         self.e.last_search_nodes = 0;
         search::LAST_SEARCH_DEPTH.with(|d| d.set(0));
@@ -217,7 +219,13 @@ impl Player {
             self.now = self.set.clone();
             self.low = self.set.iter().map(|(k, v)| (k.to_ascii_lowercase(), *v)).collect();
         }
-        let best = search::handle_go(&format!("go nodes {n} depth 40"), b, &mut self.e);
+        self.e.node_clock = self.e.mem.bank > 0;
+        let command = if self.e.node_clock {
+            let (own, other) = (clocks[0].max(1), clocks[1].max(1));
+            let (w, bl) = if b.side_to_move == Color::White { (own, other) } else { (other, own) };
+            format!("go wtime {w} btime {bl} winc {0} binc {0} depth 40", self.e.mem.inc)
+        } else { format!("go nodes {n} depth 40") };
+        let best = search::handle_go(&command, b, &mut self.e);
         std::mem::swap(&mut self.e.eval_cache, cache);
         let depth = search::LAST_SEARCH_DEPTH.with(|d| d.get());
         let score = if depth > 0 { search::LAST_SEARCH_SCORE.with(|s| s.get()) } else { 0 };
@@ -244,7 +252,7 @@ fn opening(seed: u64, i: usize) -> Board {
 }
 fn level(b: &mut Board, p: &mut Player, cache: &mut evalcache::EvalCache) -> bool {
     p.start(b);
-    let s = p.go(b, cache, 2000).1.abs();
+    let s = p.go(b, cache, 2000, [0, 0]).1.abs();
     s >= LOW.load(Relaxed) && s <= HIGH.load(Relaxed)
 }
 /// Openings are taken when the score's size is within these.
@@ -272,13 +280,15 @@ fn game(start: &Board, p: &mut [Player; 2], white: usize, cache: &mut evalcache:
     let mut keys = vec![tt::board_hash(&b, &p[0].e.zobrist)];
     let (mut high, mut low, mut flat) = (0, 0, 0);
     let mut played = Vec::new();
+    let mut bank = [p[0].e.mem.bank as i64 * 1000, p[1].e.mem.bank as i64 * 1000];
     loop {
         if let Some(r) = ended(&mut b, &keys) { return (r, played); }
         if played.len() >= 400 { return (1, played); }
         let stm = color_index(b.side_to_move);
         let who = stm ^ white;
         if let Some(s) = &mut cache.sim { s.who = who; }
-        let (mv, score, depth, n) = p[who].go(&mut b, cache, nodes);
+        let (mv, score, depth, n) = p[who].go(&mut b, cache, nodes, [bank[who], bank[1 - who]]);
+        bank[who] += p[who].e.mem.inc as i64 - n as i64;
         log(who, score, depth, n);
         let mv = mv.expect("a move");
         let s = if stm == 0 { score } else { -score };
@@ -420,7 +430,7 @@ pub(crate) fn run() {
                         if ply % every == 0 || !cold {
                             let q = &mut p[ply & 1];
                             if cold { let h = q.e.position_history.clone(); q.e.clear_for_new_game(); q.e.position_history = h; }
-                            let (m, s, d, n) = q.go(&mut b, &mut cache, nodes);
+                            let (m, s, d, n) = q.go(&mut b, &mut cache, nodes, [0, 0]);
                             total.fetch_add(n, Relaxed);
                             rows.lock().unwrap().push((g, ply, m.map_or(0, |m| m.raw()), s, d, n));
                         }

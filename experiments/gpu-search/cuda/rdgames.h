@@ -294,6 +294,7 @@ struct MatchJob {
     int pairs, skip;
     u32 nodes[2] = {0, 0};  // a move, for each player; at most the program's limit (0: that)
 };
+#ifndef GPU_EMU
 struct NetStore {  // the nets on the card; `prepare` reads the next ones in the background
     struct Slot { std::string spec; int users = 0; nf::Net net; std::vector<void*> memory; };
     Device& dev;
@@ -345,6 +346,7 @@ struct NetStore {  // the nets on the card; `prepare` reads the next ones in the
         }
     }
 };
+#endif
 static std::string elo_line(const std::vector<double>& score, int pairs) {
     double sum = 0, squares = 0;
     int n = 0, five[5] = {0, 0, 0, 0, 0};  // pairs by A's points: 0, 1/2, 1, 3/2, 2
@@ -357,6 +359,7 @@ static std::string elo_line(const std::vector<double>& score, int pairs) {
              elo(mean), elo(mean - err), elo(mean + err), five[0], five[1], five[2], five[3], five[4]);
     return line;
 }
+#ifndef GPU_EMU
 static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::string& starts_path, u32 nodes, const std::string& stop_file) {
     auto starts = read_starts(starts_path.c_str());
     for (const MatchJob& m : list)
@@ -464,6 +467,7 @@ static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::
     printf("ALL %zu matches: %llu nodes in %.0fs, %.3f M nodes/s; every lane busy for the first %.0fs\n", list.size(), total, took, total / took / 1e6, busy);
     return 0;
 }
+#endif
 #endif
 
 // The judge of search_main.mm on the card: every position of the first `limit` games searched afresh by `dev`'s player.
