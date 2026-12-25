@@ -1,0 +1,15 @@
+100 pairs: A +3.5 Elo (95% -29.6 to +36.6), pairs 8 17 45 25 5, depth 6.02 v 6.17
+200 pairs: A -0.0 Elo (95% -24.1 to +24.1), pairs 19 30 96 42 13, depth 6.01 v 6.16
+300 pairs: A +3.5 Elo (95% -17.0 to +24.0), pairs 30 46 136 64 24, depth 6.03 v 6.17
+400 pairs: A +4.3 Elo (95% -13.6 to +22.3), pairs 40 64 175 88 33, depth 6.01 v 6.14
+500 pairs: A +6.3 Elo (95% -9.9 to +22.4), pairs 46 89 210 111 44, depth 6.02 v 6.14
+600 pairs: A +2.6 Elo (95% -12.3 to +17.5), pairs 57 114 246 129 54, depth 6.02 v 6.14
+700 pairs: A +2.2 Elo (95% -11.5 to +16.0), pairs 65 139 280 154 62, depth 6.02 v 6.14
+800 pairs: A +1.1 Elo (95% -11.8 to +14.0), pairs 73 165 318 172 72, depth 6.02 v 6.14
+900 pairs: A -0.4 Elo (95% -12.7 to +11.9), pairs 86 186 355 190 83, depth 6.02 v 6.14
+1000 pairs: A +0.2 Elo (95% -11.5 to +11.9), pairs 97 204 396 207 96, depth 6.01 v 6.13
+1100 pairs: A +0.3 Elo (95% -10.8 to +11.5), pairs 107 221 440 227 105, depth 6.02 v 6.14
+1200 pairs: A +0.6 Elo (95% -10.1 to +11.2), pairs 114 244 480 248 114, depth 6.02 v 6.13
+1300 pairs: A +1.1 Elo (95% -9.1 to +11.2), pairs 120 266 524 266 124, depth 6.02 v 6.13
+1400 pairs: A -0.1 Elo (95% -9.9 to +9.7), pairs 131 286 568 283 132, depth 6.02 v 6.13
+1500 pairs: A +1.7 Elo (95% -7.7 to +11.2), pairs 138 301 611 308 142, depth 6.02 v 6.14
