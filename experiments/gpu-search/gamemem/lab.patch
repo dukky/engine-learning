@@ -241,7 +241,7 @@
              }
 -            if nodes >= SOFT_NODE_LIMIT.with(|s| s.get()) {
 -                break;
-+            let soft_nodes = SOFT_NODE_LIMIT.with(|s| s.get());
++            let soft_nodes = if engine.mem.soft_abs > 0 { engine.mem.soft_abs as u64 } else { SOFT_NODE_LIMIT.with(|s| s.get()) };
 +            if soft_nodes != u64::MAX {
 +                // the clock's rules, with nodes for time
 +                let mut target = soft_nodes;

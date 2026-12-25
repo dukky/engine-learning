@@ -20,8 +20,10 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
     std::string log_path, fixed_path, dump_path;
     int iterations = 0, pairs = 8, skip = 0, dumped = 0;
     u64 seed = 1;
+    std::string spends[2];
+    double seconds = 0;  // stop here, for timings
     double every = 60, since = 0;  // seconds between lines on the way
-    unsigned long long from = 0;
+    unsigned long long from = 0, from_plies = 0;
     double rate = 1;  // times r_end: for quick checks of the machinery only
     double value[TUNED];
     for (int i = 0; i < TUNED; i++) value[i] = TUNE[i].start;
@@ -30,7 +32,7 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
         const std::string k = w.substr(0, e), v = e == std::string::npos ? "" : w.substr(e + 1);
         if (k == "log") log_path = v; else if (k == "fixed") fixed_path = v; else if (k == "dump") dump_path = v;
         else if (k == "iterations") iterations = std::stoi(v); else if (k == "pairs") pairs = std::stoi(v);
-        else if (k == "skip") skip = std::stoi(v); else if (k == "seed") seed = std::stoull(v); else if (k == "dumped") dumped = std::stoi(v); else if (k == "rate") rate = std::stod(v); else if (k == "every") every = std::stod(v);
+        else if (k == "skip") skip = std::stoi(v); else if (k == "seed") seed = std::stoull(v); else if (k == "dumped") dumped = std::stoi(v); else if (k == "rate") rate = std::stod(v); else if (k == "every") every = std::stod(v); else if (k == "seconds") seconds = std::stod(v); else if (k == "spendA") spends[0] = v; else if (k == "spendB") spends[1] = v;
         else {
             bool known = false;
             for (int i = 0; i < TUNED; i++) if (k == std::string("start.") + TUNE[i].name) { value[i] = std::stod(v); known = true; }
@@ -38,6 +40,11 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
         }
     }
     const bool fixed = !fixed_path.empty();
+    // Node limits of each player: hard limit, soft limit, rule (CfgBase). spendA=17500:3575:1,spendB=5000:0:0 in a match; else both as --a.
+    int spend[2][3] = {{(int)dev.g.node_limit, (int)dev.g.soft_limit, dev.g.soft_rule}, {(int)dev.g.node_limit, (int)dev.g.soft_limit, dev.g.soft_rule}};
+    for (int p = 0; p < 2; p++)
+        if (!spends[p].empty() && (!fixed || sscanf(spends[p].c_str(), "%d:%d:%d", &spend[p][0], &spend[p][1], &spend[p][2]) != 3 || spend[p][0] < 1)) { fprintf(stderr, "spendA and spendB are LIMIT:SOFT:RULE, for a match\n"); return 2; }
+    unsigned long long used[2] = {0, 0}, moved[2] = {0, 0};  // nodes and moves of each player
     int sets[2][TUNED];
     if (fixed) {
         std::ifstream in(fixed_path);
@@ -78,8 +85,9 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
     std::vector<int> free_slots;
     for (int i = slots; i--;) free_slots.push_back(i);
     dev.g.par = card;
-    auto put = [&](int slot, const int* v) {  // in the kernels' own order: searches started from now on read it
+    auto put = [&](int slot, const int* v, int player) {  // in the kernels' own order: searches started from now on read it
         set_params(mine[slot], v);
+        mine[slot].limit = spend[player][0]; mine[slot].soft = spend[player][1]; mine[slot].rule = spend[player][2];
         cudaMemcpyAsync(card + slot, mine + slot, sizeof(Params), cudaMemcpyHostToDevice);
     };
     std::vector<TuneIter> iters(iterations);
@@ -103,8 +111,8 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
                 it.values[p][i] = fixed ? sets[p][i] : std::min(std::max(draw(value[i] + (p ? -1 : 1) * it.sign[i] * c * TUNE[i].c_end, rng), TUNE[i].low), TUNE[i].high);
         }
         for (int p = 0; p < 2; p++) {
-            if (fixed) { it.slot[p] = p; if (!at) put(p, it.values[p]); }
-            else { it.slot[p] = free_slots.back(); free_slots.pop_back(); put(it.slot[p], it.values[p]); }
+            if (fixed) { it.slot[p] = p; if (!at) put(p, it.values[p], p); }
+            else { it.slot[p] = free_slots.back(); free_slots.pop_back(); put(it.slot[p], it.values[p], p); }
         }
         return true;
     };
@@ -190,6 +198,8 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
         jobs.clear();
         for (const Done& d : done) {
             TuneSeat& s = seats[d.lane];
+            const int player = s.game.pos.stm ^ (s.index & 1);
+            used[player] += d.r.nodes; moved[player]++;
             s.keys.push_back(packed(s.game.pos).key);
             s.game.play({unpacked(s.game.pos, d.r.move), d.r.score, d.r.nodes, d.r.depth});
             over += d.overflow == 1 || d.overflow == 2;
@@ -205,10 +215,12 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
             // search a game, and the games are many
             const unsigned long long open = dev.open_nodes();
             const double at_open = seconds_since(begin);
-            if (since == 0) { since = at_open; from = total + open; }
-            else fprintf(stderr, "exact %.3f M nodes/s from %.0f s to %.0f s\n", (total + open - from) / (at_open - since) / 1e6, since, at_open);
+            if (since == 0) { since = at_open; from = total + open; from_plies = plies; }
+            else fprintf(stderr, "exact %.3f M nodes/s, %.0f moves/s, from %.0f s to %.0f s; nodes a finished search %.0f\n", (total + open - from) / (at_open - since) / 1e6,
+                         (plies - from_plies) / (at_open - since), since, at_open, (double)total / std::max(plies, 1ull));
             fprintf(stderr, "%.0fs: %.3f M nodes/s, %d games running, %d done, iterations %d dealt, %d applied, mean depth %.2f, %.0f plies a game, overflows %llu\n", now, (total + open) / now / 1e6, playing, done_games,
                     at + (next > 0), applied, (double)depth / std::max(plies, 1ull), done_games ? (double)plies / (done_games + playing * 0.5) : 0.0, over);
+            if (seconds && now > seconds) { stopped = true; break; }
             if (!stop_file.empty()) if (FILE* f = fopen(stop_file.c_str(), "r")) { fclose(f); stopped = true; break; }
         }
     }
@@ -218,6 +230,7 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
     if (fixed) {
         std::vector<double> score;
         for (TuneIter& it : iters) if (it.score.size() == 2) { score.push_back(it.score[0]); score.push_back(it.score[1]); }
+        printf("average nodes a move: A %.0f, B %.0f\n", (double)used[0] / std::max(moved[0], 1ull), (double)used[1] / std::max(moved[1], 1ull));
         printf("MATCH %s\n", elo_line(score, (int)score.size() / 2).c_str());
     } else {
         for (int i = 0; i < TUNED; i++) printf("%-24s %6d -> %.3f\n", TUNE[i].name, TUNE[i].start, value[i]);

@@ -163,6 +163,7 @@ __global__ void start_k(const Job* jobs, int njobs, Lane* lanes HOT_PARAM) {
     Lane* L = lanes + jobs[j].lane;
     lane_start(L, jobs[j].root, jobs[j].keys, jobs[j].nkeys, jobs[j].count);
     L->nodes = jobs[j].spent;
+    L->plain = jobs[j].spent != 0;
     L->state = 1;
 #ifdef RG_MATCH
     who[jobs[j].lane] = (u32)jobs[j].who;
@@ -917,8 +918,9 @@ int main(int argc, char** argv) {
         lanes = std::min(lanes, h.n);
     }
     g.node_limit = nodes + used; g.max_depth = depth;
-    g.par = (const Params*)upload(sets.data(), sets.size() * sizeof(Params));
     if (a_side.nodes) g.node_limit = nodes = a_side.nodes;
+    for (Params& p : sets) { p.limit = g.node_limit; p.soft = g.soft_limit; p.rule = g.soft_rule; }
+    g.par = (const Params*)upload(sets.data(), sets.size() * sizeof(Params));
     cfg_layout(g);
 #ifdef RG_DUEL
     {

@@ -22,12 +22,13 @@ pub(crate) struct Mem {
     pub decay: i32,
     pub nodes: i32,
     pub off: i32, // 1 null move, 2 reverse futility, 4 reductions
+    pub soft_abs: i32,
     pub soft: i32, // stop after an iteration beyond this many thousandths of the nodes
     pub tm: i32,   // 1 stability, 2 score drop, 4 share of the best move: the clock's rules on `soft`
 }
 impl Default for Mem {
     fn default() -> Self {
-        Mem { memlab: 0, cont: -1, cont8: 0, hist8: 0, cap8: 0, counter: 1, threat: 1, corr: 14, corr8: 0, tt_bits: 18, tt8: 0, ways: 4, age: 10, qs: 0, decay: 1, nodes: 0, off: 0, soft: 0, tm: 0 }
+        Mem { memlab: 0, cont: -1, cont8: 0, hist8: 0, cap8: 0, counter: 1, threat: 1, corr: 14, corr8: 0, tt_bits: 18, tt8: 0, ways: 4, age: 10, qs: 0, decay: 1, nodes: 0, off: 0, soft_abs: 0, soft: 0, tm: 0 }
     }
 }
 impl Mem {
@@ -150,7 +151,7 @@ pub(crate) fn apply(e: &mut EngineState, m: Mem) {
 }
 /// For the bridge: RD_MEM=tt8=16384,cont=...
 pub(crate) fn from_env(e: &mut EngineState) { if let Ok(t) = std::env::var("RD_MEM") { let mut m = Mem::parse(&t); m.memlab = 0;
-    if m.soft > 0 { search::SOFT_NODE_LIMIT.with(|s| s.set(m.soft as u64)); } apply(e, m); } }
+    /* here soft= is a number of nodes */ m.soft_abs = m.soft; apply(e, m); } }
 
 struct Player { e: hugebox::HugeBox<EngineState>, set: Vec<(String, i32)>, now: Vec<(String, i32)>, low: Vec<(String, i32)> }
 impl Player {
