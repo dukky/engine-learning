@@ -1131,3 +1131,59 @@ the match program for several nets built with `-DRG_FIX_TT8`, and its check agai
 | waiting positions sorted by king block; 4 to 6 bit weights | sorting tried, -1%; rows all in the cache would give 1.19 times for the net alone | ruled out as below 1.5 times |
 | the idle player's tables in the host's memory | 700 KB a player, moved in and out once a move: about 0.7 GB/s at 12 M nodes/s and 25,000 nodes, halves the memory a game (calculated) | possible, only if more games turn out to help |
 | search steps sorted by kind over lanes; a net for quiescence | not counted | open |
+
+## A cheaper net kernel (25 December)
+
+At 25,000 nodes a move the net is about 55% of the card's kernel time. `cuda/net_cheap.h` (built in with `-DNF_CHEAP=15`) returns the same scores
+with less traffic and arithmetic. **Not timed on the card yet**: `cuda/cheap.sh` does that, part by part, with its rules fixed beforehand.
+
+### What helped on Apple's GPU, and here
+
+| change | Metal, time of the net kernel | on the card |
+|---|---|---|
+| only what the shipped net has: 16 neurons in the first small layer, no linear output | had it from the start | **part 1.** The kernel still fetched 6 KB of output weights that are all zero, and twice the first layer's weights: 2,700 instructions become 1,950 |
+| a node does not keep its accumulator; the parent's is kept when a second child asks; far positions by king block | -14 and -4% | **part 2** |
+| accumulators in 11, 11 and 10 bits | -11% | **part 4.** Costs arithmetic, of which the card, at its power limit, has less to spare than the Mac |
+| the list of non-zero inputs from a mask | +7% speed of the kernel with all memory traffic taken away | **part 8** |
+| no arrays that end in memory | -5% | does not apply: nvcc keeps them in registers |
+
+New here: the kernel uses 162 registers, so 12 warps fit a processor at once. The new one uses about 135, and `-DNF_BLOCKS=5` or 6 makes the compiler stay at 96 or 80 at the price
+of some spilling (20 or 24 warps). Which is best only the card can say.
+
+### Counted
+
+`port/netcount.cpp` on 2.2 million evaluations that the Metal program asked for (96 games, 25,000 nodes a move, the 444 KB player, 64 KB of evaluation cache; first 20,000 a game
+left out). An evaluation, both sides together:
+
+| rule | rows | sides written | KB of rows, read, written | all, KB | all with 11 bits |
+|---|---|---|---|---|---|
+| every accumulator kept, 4 + 2 places (today) | 7.76 | 2.00 | 11.6, 5.2, 6.0 | 22.9 | 19.1 |
+| the same, 4 + 8 places by king block | 6.96 | 2.00 | 10.4, 5.5, 6.0 | 22.0 | 18.1 |
+| the CPU's guess (kept if the last one at this ply was of use), 4 + 8 | 7.96 | 0.70 | 11.9, 5.4, 2.1 | 19.4 | 16.9 |
+| **parent kept for the second child, 4 + 8** | 7.72 | 0.50 | 11.6, 5.4, 1.5 | 18.4 | **16.2** |
+| guess and parent together, 4 + 8 | 7.10 | 0.83 | 10.7, 5.5, 2.5 | 18.6 | 16.0 |
+
+So 29% fewer bytes, nearly all of it writes. The guess alone saves less; with the parent rule it adds nothing worth its code. The output weights (6 KB) and half of the first layer's, which mostly came
+from the caches, are saved on top.
+
+- **Evaluation cache**, evaluations a node at 25,000 nodes on the Mac: 0.52 with 64 KB a game, 0.44 with 256 KB, 0.41 with 1 MB. The last step costs 768 KB a game for 7%.
+- **The same position asked for by two games at once**: none in 2.2 million (96 games). A run of 4,096 games showed 0.8%, about what games that were dealt the same starting point explain. Nothing to gain.
+- What evaluations are for: 48% quiescence, 32% main search, 20% the decision how far to reduce a move.
+
+### Exactness
+
+`port/netwarp.cpp` runs the card's kernel on the CPU, 32 coroutines a warp, on evaluations of a real run with every game's accumulators kept as on the card, and compares each score with a plain
+sum: 120,000 of 120,000 equal for all four parts, 60,000 of 60,000 for each of the smaller sets. On the card `cheap.sh` checks searches and whole games before it times anything.
+
+### What another net could save on a GPU (rough, nothing built)
+
+Taken at 55% of the time for the net; strength is another matter and would need matches.
+
+| net | what gets cheaper | speed of the whole, guessed |
+|---|---|---|
+| a small second net for quiescence (say 256 wide, own accumulators) | 48% of evaluations at perhaps a quarter of the cost | +20 to 25% |
+| 1,024 wide instead of 1,536 | rows and accumulators by a third | +15 to 20% (measured earlier with another program: 1.22 times, and -32 Elo at equal nodes) |
+| 512 wide | by two thirds | +35% at most (1.35 times measured then) |
+| half as many non-zero inputs after the first layer (83 of 768 a side now) | the first small layer's weights, which come from the caches | +2 to 4% |
+| fewer king blocks or bands (fewer sides built from nothing, 1.6 of 7.7 rows) | rows | +3 to 5% |
+| rows that fit 6 bits | rows by a quarter, more arithmetic | 0 to +5% |
