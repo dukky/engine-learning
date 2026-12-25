@@ -79,10 +79,10 @@ kernel void net_k(device Lane* lanes [[buffer(0)]], device short* tables [[buffe
     const uint before_key = (uint)b.key;
     const Net net = {ft, bias, out_w, w1, tail, info};
 #ifdef NET_TEST
-    const int v = net_evaluate(net, ulong4(p.q0, p.q1, p.q2, p.blk), p.stm, ply, acc + (size_t)(id & NT_ACC) * NF_STRIDE, acc_out + (size_t)(id & NT_ACC) * NF_STRIDE, L->rq_cut, p.hm, before, before_key, heads + id, share, lane);
+    const int v = net_evaluate(net, ulong4(p.q0, p.q1, p.q2, p.blk), p.stm, ply, acc + (size_t)(id & NT_ACC) * NF_STRIDE, acc_out + (size_t)(id & NT_ACC) * NF_STRIDE, before, before_key, heads + id, (threadgroup ushort*)(share + 192), share, lane);
     if (!lane) scores[i] = v;
 #else
-    const int v = net_evaluate(net, ulong4(p.q0, p.q1, p.q2, p.blk), p.stm, ply, acc + (size_t)id * NF_STRIDE, acc + (size_t)id * NF_STRIDE, L->rq_cut, p.hm, before, before_key, heads + id, share, lane);
+    const int v = net_evaluate(net, ulong4(p.q0, p.q1, p.q2, p.blk), p.stm, ply, acc + (size_t)id * NF_STRIDE, acc + (size_t)id * NF_STRIDE, before, before_key, heads + id, (threadgroup ushort*)(share + 192), share, lane);
     if (lane) return;
     eval_store((device EvalPair*)(tables + (size_t)(id & TEST_TABLES) * g.words + g.o_eval), g.eval_mask, p.key, v);
     L->rq = 0;
