@@ -173,7 +173,7 @@ struct Device {
     double target = 0.03;  // seconds a command buffer should take; 0: `rounds` stays as it is
     int acc_bytes = 0, head_bytes = 0, sizeof_team = 0;
     id<MTLComputePipelineState> tables_p, start_p, empty_p, step_p, prepare_p, snap_p, net_p;
-    id<MTLBuffer> lanes, tables, acc, heads, hot, ctr, list, done, snap, cfg, slots, filter, params;
+    id<MTLBuffer> lanes, tables, acc, heads, hot, ctr, list, values, done, snap, cfg, slots, filter, params;
     id<MTLBuffer> jobs[AHEAD + 1];
     id<MTLCommandBuffer> running[AHEAD];
     int rounds_of[AHEAD] = {};
@@ -235,7 +235,7 @@ struct Device {
                acc_bytes, count, a_lane * n / 1e9, (size_t)sizeof_team, (unsigned long)step_p.maxTotalThreadsPerThreadgroup, (unsigned long)net_p.maxTotalThreadsPerThreadgroup);
         if (a_lane * n > 10e9) { fprintf(stderr, "more than 10 GB\n"); exit(1); }
         lanes = gpu.buffer(n * sizeof(Lane)); tables = gpu.buffer(n * g.words * 2); acc = gpu.buffer(n * acc_bytes, false);
-        heads = gpu.buffer(n * head_bytes); hot = gpu.buffer(n * HOT_BYTES); ctr = gpu.buffer(C_COUNT * 4); list = gpu.buffer(n * 4);
+        heads = gpu.buffer(n * head_bytes); hot = gpu.buffer(n * HOT_BYTES); ctr = gpu.buffer(C_COUNT * 4); list = gpu.buffer(n * 4); values = gpu.buffer(n * 4);
         done = gpu.buffer(2 * (size_t)count * sizeof(Done)); snap = gpu.buffer(AHEAD * C_COUNT * 4);
         for (auto& j : jobs) j = gpu.buffer((size_t)count * sizeof(Job));
         memset(heads.contents, 0xff, n * head_bytes);
@@ -273,7 +273,7 @@ struct Device {
         [e setComputePipelineState:step_p];
         [e setBuffer:lanes offset:0 atIndex:0]; [e setBuffer:tables offset:0 atIndex:1]; [e setBuffer:cfg offset:0 atIndex:2];
         [e setBytes:&a length:sizeof a atIndex:3];
-        [e setBuffer:ctr offset:0 atIndex:4]; [e setBuffer:list offset:0 atIndex:5]; [e setBuffer:done offset:0 atIndex:6]; [e setBuffer:hot offset:0 atIndex:7];
+        [e setBuffer:ctr offset:0 atIndex:4]; [e setBuffer:list offset:0 atIndex:5]; [e setBuffer:done offset:0 atIndex:6]; [e setBuffer:hot offset:0 atIndex:7]; [e setBuffer:values offset:0 atIndex:8];
         [e setThreadgroupMemoryLength:(NSUInteger)(sizeof_team + 15) / 16 * 16 atIndex:0];
         [e dispatchThreadgroups:MTLSizeMake((count + 31) / 32, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     }
@@ -286,7 +286,7 @@ struct Device {
         [e setComputePipelineState:p];
         [e setBuffer:lanes offset:0 atIndex:0]; [e setBuffer:tables offset:0 atIndex:1]; [e setBuffer:cfg offset:0 atIndex:2]; [e setBuffer:list offset:0 atIndex:5];
         [e setBuffer:acc offset:0 atIndex:6]; [e setBuffer:heads offset:0 atIndex:7]; [e setBuffer:ft offset:0 atIndex:8]; [e setBuffer:net.bias offset:0 atIndex:9];
-        [e setBuffer:net.out_w offset:0 atIndex:10]; [e setBuffer:net.w1 offset:0 atIndex:11]; [e setBuffer:net.tail offset:0 atIndex:12]; [e setBuffer:net.info offset:0 atIndex:13];
+        [e setBuffer:net.out_w offset:0 atIndex:10]; [e setBuffer:net.w1 offset:0 atIndex:11]; [e setBuffer:net.tail offset:0 atIndex:12]; [e setBuffer:net.info offset:0 atIndex:13]; [e setBuffer:values offset:0 atIndex:16];
         if (out) { [e setBuffer:out offset:0 atIndex:14]; [e setBuffer:scores offset:0 atIndex:15]; }
         [e setThreadgroupMemoryLength:768 * 4 atIndex:0];
         [e dispatchThreadgroupsWithIndirectBuffer:ctr indirectBufferOffset:C_ARGS * 4 threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];

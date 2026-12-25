@@ -39,7 +39,7 @@ kernel void empty_k(device int4* hot [[buffer(0)]], uint id [[thread_position_in
     hot_of(hot, id).at[(HOT - 1) * 32] = int4(0, PH_COUNT, 0, 0);
 }
 kernel void step_k(device Lane* lanes [[buffer(0)]], device short* tables [[buffer(1)]], constant StepCfg& g [[buffer(2)]], constant StepArgs& a [[buffer(3)]],
-                   device atomic_uint* ctr [[buffer(4)]], device u32* list [[buffer(5)]], device Done* done [[buffer(6)]], device int4* hot [[buffer(7)]],
+                   device atomic_uint* ctr [[buffer(4)]], device u32* list [[buffer(5)]], device Done* done [[buffer(6)]], device int4* hot [[buffer(7)]], device const int* values [[buffer(8)]],
                    threadgroup Team* team [[threadgroup(0)]], uint group [[threadgroup_position_in_grid]], uint at [[thread_index_in_simdgroup]]) {
     const u32 base = group * 32, id = base + at;
     device Lane* L = lanes + id;
@@ -47,7 +47,7 @@ kernel void step_k(device Lane* lanes [[buffer(0)]], device short* tables [[buff
     Mate mate;
     mate.t = team; mate.lanes = lanes + base; mate.tables = tables + (size_t)(base & TEST_TABLES) * g.words; mate.words = g.words; mate.lane = at;
     int asked = 0;
-    const int end = lane_step(L, g, (device Slot*)w, w, a.budget, a.allow, hot_of(hot, id), mate, id >= a.count, g.par, asked);
+    const int end = lane_step(L, g, (device Slot*)w, w, a.budget, a.allow, hot_of(hot, id), mate, id >= a.count, g.par, asked, values[id]);
 #ifdef TEST_WORK  // timing: this much more arithmetic a launch, to see whether arithmetic is what it waits for
     { u32 x = id + 1; for (int i = 0; i < TEST_WORK; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; } if (x == 0) L->state = 7; }
 #endif
@@ -77,7 +77,7 @@ kernel void snap_k(device const u32* ctr [[buffer(0)]], device u32* snap [[buffe
 }
 kernel void net_k(device Lane* lanes [[buffer(0)]], device short* tables [[buffer(1)]], constant StepCfg& g [[buffer(2)]], device const u32* list [[buffer(5)]],
                   device uint4* acc [[buffer(6)]], device Head* heads [[buffer(7)]], device const uint4* ft [[buffer(8)]], device const uint4* bias [[buffer(9)]],
-                  device const uint4* out_w [[buffer(10)]], device const W1* w1 [[buffer(11)]], device const float* tail [[buffer(12)]], constant NetInfo& info [[buffer(13)]],
+                  device const uint4* out_w [[buffer(10)]], device const W1* w1 [[buffer(11)]], device const float* tail [[buffer(12)]], constant NetInfo& info [[buffer(13)]], device int* values [[buffer(16)]],
 #ifdef NET_TEST
                   device uint4* acc_out [[buffer(14)]], device int* scores [[buffer(15)]],
 #endif
@@ -95,7 +95,6 @@ kernel void net_k(device Lane* lanes [[buffer(0)]], device short* tables [[buffe
     if (!lane) scores[i] = v;
 #else
     const int v = net_evaluate(net, ulong4(p.q0, p.q1, p.q2, p.blk), p.stm, ply, acc + (size_t)id * NF_STRIDE, acc + (size_t)id * NF_STRIDE, before, before_key, heads + id, (threadgroup ushort*)(share + 192), share, lane);
-    if (lane) return;
-    eval_store((device EvalPair*)(tables + (size_t)(id & TEST_TABLES) * g.words + g.o_eval), g.eval_mask, p.key, v);
+    if (!lane) values[id] = v;
 #endif
 }

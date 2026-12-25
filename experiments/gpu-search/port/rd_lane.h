@@ -402,6 +402,16 @@ INL int eval_find(const G& g, const short* w, u64 key) {  // NO_EVAL when it is 
     return e.a_key == hi && !((e.a ^ lo) >> 16) ? (int)(short)e.a : e.b_key == hi && !((e.b ^ lo) >> 16) ? (int)(short)e.b : NO_EVAL;
 }
 
+#ifdef __METAL_VERSION__
+// The net leaves its value in a list, 32 lanes to a line, and the search itself keeps it: a write of its own line, where the net would
+// read and write it and the search read it once more. So the place is given by the key and not by age.
+INL void eval_keep(DEV EvalPair* sets, u32 mask, u64 key, int value) {
+    ((DEV uint2*)(sets + ((u32)key & mask)))[(u32)key >> 15 & 1] = uint2(((u32)key & 0xffff0000u) | (u16)(short)value, (u32)(key >> 32));
+}
+#define RG_ARRIVED(key) (eval_keep((DEV EvalPair*)(w + g.o_eval), g.eval_mask, key, arrived), arrived)
+#else
+#define RG_ARRIVED(key) eval_find(g, w, key)
+#endif
 #ifdef __CUDA_ARCH__
 #define RG_TOUCH(at) { u32 gone_; asm volatile("ld.volatile.global.u32 %0, [%1];" : "=r"(gone_) : "l"(at)); }
 #else
@@ -880,7 +890,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
 #ifdef RG_HOT
              int allow, Hot hot, const Mate& mate, bool idle, const Params* par
 #ifdef __METAL_VERSION__
-             , thread int& asked  // the ply whose evaluation is wanted, when 2 is returned
+             , thread int& asked, int arrived  // the ply whose evaluation is wanted, when 2 is returned; the one that came
 #endif
 #else
              int allow = ALLOW_ALL
@@ -901,6 +911,9 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
     BPos cur;
     hot_load(hot, f, cur, fp, phase, ret, nodes);
     idle |= phase == PH_COUNT;
+#ifdef __METAL_VERSION__
+    bool asked_child = phase == PH_REDUCE;  // stopped there for the evaluation of the position after its move
+#endif
 #else
     int fp = L->fp, phase = L->phase, ret = L->ret;
     u32 nodes = L->nodes;
@@ -955,7 +968,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
         RG_MARK(1)
         if ((allow & ALLOW_ROOT) && phase == PH_ROOTORDER) do {  // the root's evaluation has arrived
             if (!f.check) {
-                if (!f.passed) f.raw = (short)eval_find(g, w, cur.key);
+                if (!f.passed) f.raw = (short)RG_ARRIVED(cur.key);
                 L->se[0] = refine(f.tt, corr_apply(g, w, RG_CORR, cur.stm, scale_eval(f.raw, cur.hm)), 0);
             }
             Maps mp = threat_maps(cur, cur.stm ^ 1);
@@ -993,7 +1006,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
         RG_MARK(2)
         if (phase == PH_EVALWAIT) do {
             const int ply = f.ply;
-            f.raw = (short)eval_find(g, w, cur.key);
+            f.raw = (short)RG_ARRIVED(cur.key);
             phase = PH_EVALED;
             // fall through
         } while (0);
@@ -1455,7 +1468,16 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
                 RG_CORR = c;
             }
             if (f.tt && e_eval(f.tt) != -32768) { f.raw = (short)e_eval(f.tt); f.passed = 1; }
+#ifdef __METAL_VERSION__
+            else {  // `passed` says that the value is here; else it is the next to arrive
+                const int had = eval_find(g, w, cur.key);
+                f.passed = had != NO_EVAL;
+                if (f.passed) f.raw = (short)had;
+                else { RG_ASK(0) waiting = true; }
+            }
+#else
             else { f.passed = 0; RG_WANT_EVAL(0, cur.key, PH_ROOTORDER, PH_ROOTORDER) }
+#endif
         } while (0);
         RG_MEET(phase)
         RG_MARK(14)
@@ -1758,6 +1780,12 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
             const bool gives = f.gives, pv = f.beta - f.alpha0 > 1;
             int red = 0;
             if (f.quiet && !f.check && depth >= 3 && idx >= 3) {
+#ifdef __METAL_VERSION__
+                const int child = gives ? 0 : asked_child ? RG_ARRIVED(L->P[ply + 1].key) : eval_find(g, w, L->P[ply + 1].key);
+                asked_child = false;
+#else
+                const int child = gives ? 0 : eval_find(g, w, L->P[ply + 1].key);
+#endif
                 int r = RG_LMR(imin(depth, 63) * 64 + imin(idx, 63));
                 if (PAR(TP_FULL)) r += PAR(TP_FULL) * fullness(cur) / 22;
                 if (depth >= 5 && idx >= 7) r += PAR(TP_EXTRA);
@@ -1774,7 +1802,7 @@ int lane_step(DEV Lane* L, const G& g, DEV Slot* tt, DEV short* w, int budget,
                 if (f.cut) r += PAR(TP_CUT);
                 if (f.tt_pv && !pv) r -= PAR(TP_TTPV);
                 if (!f.improving) r += 304;
-                if (!gives && -eval_find(g, w, L->P[ply + 1].key) > f.alpha - 13) r -= PAR(TP_CHILD);
+                if (!gives && -child > f.alpha - 13) r -= PAR(TP_CHILD);
                 r += 512;
                 r = r >= 0 ? r / 1024 : -((-r + 1023) / 1024);
                 red = iclamp(r, 0, imax(depth - 2, 0));
