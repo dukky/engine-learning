@@ -16,7 +16,7 @@ say() { echo "$*" | tee -a $O; }
 run() { local s=$1 l=$(left); shift; [ $s -gt $l ] && s=$l; [ $s -lt 5 ] && return 1; timeout -k 5 $s $RUN "$@"; }
 say "# $(cat COMMIT 2>/dev/null), $(date -u +%FT%TZ)"
 B="-arch=sm_61 -w -std=c++17 -O3 -DNETW=0 --fmad=false -DNF_GENERAL"
-build() { local out=$1; shift; rm -f bin/$out; (ulimit -v 6000000; run 300 ${NVCC:-nvcc} $B "$@" cuda/rdsearch.cu -o bin/$out >> build.err 2>&1); [ -x bin/$out ] || say "BUILD FAILED $out"; }
+build() { local out=$1; shift; [ -x bin/$out ] || (ulimit -v 6000000; run 300 ${NVCC:-nvcc} $B "$@" cuda/rdsearch.cu -o bin/$out >> build.err 2>&1); [ -x bin/$out ] || say "BUILD FAILED $out"; }
 X="-DRG_FIX_TT=0 -DRG_FIX_CONT=14 -DRG_FIX_CORR=12"
 build small -DRG_SMALL; build plain $X -DRG_FIX_TT8=4096; build match $X -DRG_FIX_TT8=4096 -DRG_MATCH -DRG_SHARE; build tune $X -DRG_FIX_TT8=4096 -DRG_MATCH -DRG_SHARE -DRG_TUNE
 build tiny $X -DRG_FIX_TT8=256; build large $X -DRG_FIX_TT8=16384
