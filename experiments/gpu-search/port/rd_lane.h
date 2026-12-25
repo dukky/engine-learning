@@ -43,7 +43,9 @@ struct Params {
     short lmr[4096];  // [depth][move], 1/1024 ply: from TP_DIV and TP_BASE (lmr_fill)
     u32 limit, soft; int rule;  // with RG_TUNE: this player's node_limit, soft_limit and soft_rule (see CfgBase)
 };
-constexpr int TP_DEFAULT[TP_COUNT] = {21, 2240, 1040, 4608, 90, 249, 75, 17, 28, 1024, 0, 0, 1056, 1143, 1940, -260};
+#define TP_VALUES {21, 2240, 1040, 4608, 90, 249, 75, 17, 28, 1024, 0, 0, 1056, 1143, 1940, -260}
+constexpr int TP_DEFAULT[TP_COUNT] = TP_VALUES;
+INL constexpr int tp_default(int k) { constexpr int v[TP_COUNT] = TP_VALUES; return v[k]; }  // a card's code cannot read the array above
 #ifdef RG_TUNE
 #ifdef __CUDA_ARCH__
 #define RG_LIMIT(a, b) __ldg(&par->a)
@@ -54,7 +56,7 @@ constexpr int TP_DEFAULT[TP_COUNT] = {21, 2240, 1040, 4608, 90, 249, 75, 17, 28,
 #endif
 #else
 #define RG_LIMIT(a, b) g.b
-#define PAR(k) TP_DEFAULT[k]
+#define PAR(k) tp_default(k)
 #endif
 struct CfgBase {
     u32 node_limit;
