@@ -57,7 +57,7 @@ int main(int argc, char** argv) {
         auto main = std::make_unique<rd::Search>(prim, full), probe = std::make_unique<rd::Search>(prim2, small);
         dg::GameWriter w;
         w.f = fopen(argv[2], "wb");
-        dg::FileHead h = {{'R', 'D', 'G', 'A', 'M', 'E', 'S', '1'}, seed, 0, nodes, 8, 2048, 18, (u32)-1, 14, {0, 0, 0, 0}};
+        dg::FileHead h = {{'R', 'D', 'G', 'A', 'M', 'E', 'S', '1'}, seed, 0, nodes, 8, 2048, 18, (u32)-1, 14, 0, 0, 0, 0};
         fwrite(&h, sizeof h, 1, w.f);
         for (u32 i = 0; i < games; i++) { dg::DataGame g(seed, i, 8); finish(g, *main, *probe, nodes); w.add(g); }
         w.flush();
