@@ -7,6 +7,7 @@ static void* gpu_alloc(size_t n) {
     cudaMemset(p, 0, n);
     return p;
 }
+static void gpu_fill(void* d, int v, size_t n) { cudaMemset(d, v, n); }
 static void gpu_up(void* d, const void* s, size_t n) { cudaMemcpy(d, s, n, cudaMemcpyHostToDevice); }
 static void gpu_down(void* d, const void* s, size_t n) { cudaMemcpy(d, s, n, cudaMemcpyDeviceToHost); }
 static void gpu_sync() {

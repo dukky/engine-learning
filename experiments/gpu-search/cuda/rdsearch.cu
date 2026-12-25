@@ -59,18 +59,19 @@ static cudaStream_t now_stream = 0;  // where kernels go: 0, or a Device's own (
 #include "../port/rd_lane.h"
 #include "../port/rd_net.h"
 #include "gpu_mem.h"
-#ifndef GPU_EMU
+#if !defined(GPU_EMU) || defined(GPU_WARP)  // the stand-in with real warps runs the card's net kernel too
+#define RG_FASTNET
 #include "net_fast.h"
 #endif
 
 using namespace rg;
 constexpr int NW = rn::H, SLOT_WORDS = 2 * NW, ACC_WORDS = RG_SLOTS * SLOT_WORDS;
-#ifdef GPU_EMU
+#ifndef RG_FASTNET
 constexpr size_t ACC_BYTES = ACC_WORDS * 2;
 #else
 constexpr size_t ACC_BYTES = NF_STRIDE * 16 + sizeof(nf::Head);
 #endif
-enum { C_REQ, C_SERVE, C_DONE, C_SPLIT, C_COUNT };  // counters
+enum { C_REQ, C_SERVE, C_DONE, C_SPLIT, C_STEPS, C_COUNT };  // counters; C_STEPS: steps of a group in own_k
 
 #ifdef RG_MATCH  // net against net: a game has one lane, and in it tables for each player and the number of each net
 constexpr u32 PLAYERS = 2, MAX_NETS = 8;
@@ -149,9 +150,11 @@ __device__ inline Hot hot_of(int4* all, u32 id) {  // id: a thread of the step k
 #define HOT_ARG , hot_of(hot_all, id)
 #define HOT_PASS , hot
 #define HOT_PARAM , int4* hot_all
+#define HOT_PASS2 , hot_all
 #else
 #define HOT_ARG
 #define HOT_PASS
+#define HOT_PASS2
 #define HOT_PARAM
 #endif
 #ifdef RG_MATCH
@@ -218,15 +221,20 @@ typedef Cfg StepCfg;
 #else
 #define STEP_CFG g
 #endif
-__global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, u32* ctr, u32* list, Done* done, int budget, int allow HOT_PARAM WHO_PARAM PROF_PARAM) {
+#ifndef RG_HOT
+struct Team {};
+#endif
+// One step of the games of a warp (`thread`: its place among all games, `room`: the warp's shared memory). Returns what
+// lane_step does, and the game in `id`.
+__device__ inline int step_games(Lane* lanes, u32 count, short* tables, const StepCfg& STEP_CFG, int budget, int allow, u32 thread, Team* room, u32& id HOT_PARAM WHO_PARAM PROF_PARAM) {
 #ifdef RG_HOT
-    const u32 thread = blockIdx.x * blockDim.x + threadIdx.x, base = thread / 32 * A_WARP;
-    if (base >= count) return;  // whole warps only
-    // a thread between two games stands by the first of them, without one of its own
-    const u32 id = base + thread % 32 / RG_GAP;
+    const u32 base = thread / 32 * A_WARP;
+        // a thread between two games stands by the first of them, without one of its own
+    id = base + thread % 32 / RG_GAP;
     const bool alone = thread % 32 % RG_GAP || thread % 32 / RG_GAP >= A_WARP || id >= count;
 #else
-    u32 id = blockIdx.x * blockDim.x + threadIdx.x;
+    id = thread;
+    if (id >= count || lanes[id].state != 1) return 0;
 #endif
     Lane* L = lanes + id;
 #ifdef RG_MATCH
@@ -255,7 +263,6 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
     short* w = tables + (size_t)id * g.words;
 #endif
 #ifdef RG_HOT
-    __shared__ Team teams[STEP_BLOCK / 32];
 #if defined(RG_TUNE) && defined(RG_MATCH)
     const Params* par = g.par + (id < count ? who[id] >> 16 : 0);
 #else
@@ -266,9 +273,9 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
     const u32 t0 = (u32)clock();
 #endif
 #ifdef RG_MATCH
-    const Mate mate = {teams + threadIdx.x / 32, lanes + base, tables + (size_t)base * both, both, at, half, side};
+    const Mate mate = {room, lanes + base, tables + (size_t)base * both, both, at, half, side};
 #else
-    const Mate mate = {teams + threadIdx.x / 32, lanes + base, tables + (size_t)base * g.words, g.words, at};
+    const Mate mate = {room, lanes + base, tables + (size_t)base * g.words, g.words, at};
 #endif
     const int end = lane_step(L, g, (Slot*)w, w, budget, allow, hot_of(hot_all, thread), mate, alone, par);
 #ifdef RG_PROFILE
@@ -283,16 +290,28 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
     }
 #endif
 #else
-    if (id >= count) return;
-    if (L->state != 1) return;
     const int end = lane_step(L, g, (Slot*)w, w, budget, allow);
 #endif
-    if (end == 1) {
-        L->state = 0;
-        Done d;
-        d.r = L->res; d.lane = (int)id; d.overflow = L->overflow; d.max_fp = L->max_fp; d.max_arena = L->max_arena;
-        done[atomicAdd(&ctr[C_DONE], 1u) % (2 * count)] = d;
-    } else if (end == 2) list[atomicAdd(&ctr[C_REQ], 1u)] = id;
+    return end;
+}
+__device__ inline void step_done(Lane* L, u32 id, u32 count, u32* ctr, Done* done) {
+    L->state = 0;
+    Done d;
+    d.r = L->res; d.lane = (int)id; d.overflow = L->overflow; d.max_fp = L->max_fp; d.max_arena = L->max_arena;
+    done[atomicAdd(&ctr[C_DONE], 1u) % (2 * count)] = d;
+}
+__global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg g, u32* ctr, u32* list, Done* done, int budget, int allow HOT_PARAM WHO_PARAM PROF_PARAM) {
+    const u32 thread = blockIdx.x * blockDim.x + threadIdx.x;
+    u32 id;
+#ifdef RG_HOT
+    if (thread / 32 * A_WARP >= count) return;  // whole warps only
+    __shared__ Team teams[STEP_BLOCK / 32];
+    const int end = step_games(lanes, count, tables, g, budget, allow, thread, teams + threadIdx.x / 32, id HOT_PASS2 WHO_PASS PROF_PASS);
+#else
+    const int end = step_games(lanes, count, tables, g, budget, allow, thread, nullptr, id);
+#endif
+    if (end == 1) step_done(lanes + id, id, count, ctr, done);
+    else if (end == 2) list[atomicAdd(&ctr[C_REQ], 1u)] = id;
 }
 #ifdef RG_HOT
 // Lanes without a search have nothing to do: the step goes by the phase alone, and memory full of zeros would be a phase.
@@ -324,19 +343,22 @@ __global__ void prepare_k(u32* ctr PROF_PARAM) {
     ctr[C_REQ] = 0;
 }
 
-#ifndef GPU_EMU
+#ifdef RG_FASTNET
 #ifdef RG_MATCH
+#define NETS_PARAM Nets nets
+#define NETS_PASS nets
+#define NETS_REF const Nets& nets, const u32* who
 #define NET_PARAM Nets nets, const u32* who
 #define NET_PASS nets, who
 #else
+#define NETS_PARAM nf::Net net
+#define NETS_PASS net
+#define NETS_REF const nf::Net& net
 #define NET_PARAM nf::Net net
 #define NET_PASS net
 #endif
-__global__ void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, nf::Head* heads, const u32* list, EvalPair* evals, u32 stride, u32 mask) {
-    __shared__ u32 share[NF_WARPS][768];
-    u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
-    if (i >= ctr[C_SERVE]) return;
-    const u32 id = list[i];
+// The evaluation that game `id` asked for, by the 32 threads of a warp.
+__device__ inline void serve_one(Lane* lanes, u32 id, NETS_REF, int4* acc, nf::Head* heads, EvalPair* evals, u32 stride, u32 mask, u32* share, u32 lane) {
     Lane* L = lanes + id;
     const int ply = L->rq_ply;
     const BPos* p = &L->P[ply];
@@ -350,11 +372,11 @@ __global__ void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, nf::Hea
 #else
     const u32 mine = who[id], block = id * 2 + (mine & 1);
 #endif
-    const nf::Net net = nets.n[mine >> 1 & (MAX_NETS - 1)];
+    const nf::Net& net = nets.n[mine >> 1 & (MAX_NETS - 1)];
 #else
     const u32 block = id;
 #endif
-    int v = nf::evaluate(net, planes, p->stm, ply, acc + (size_t)id * NF_STRIDE, heads + id, share[threadIdx.x / 32], lane);
+    int v = nf::evaluate(net, planes, p->stm, ply, acc + (size_t)id * NF_STRIDE, heads + id, share, lane);
     if (lane) return;
 #ifdef RG_DUEL  // here `evals` is where the lanes' tables begin
     const Cfg& g = duel_cfg[mine & 1];
@@ -365,6 +387,13 @@ __global__ void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, nf::Hea
 #endif
     L->rq = 0;
 }
+__global__ void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, nf::Head* heads, const u32* list, EvalPair* evals, u32 stride, u32 mask) {
+    __shared__ u32 share[NF_WARPS][768];
+    const u32 i = blockIdx.x * NF_WARPS + threadIdx.x / 32;
+    if (i >= ctr[C_SERVE]) return;
+    serve_one(lanes, list[i], NET_PASS, acc, heads, evals, stride, mask, share[threadIdx.x / 32], threadIdx.x % 32);
+}
+#include "own.h"
 #else  // the plain net of the CPU stand-in
 __device__ inline u32 net_context(const BPos& p, int persp) {
     u64 opp = side_of(p, persp ^ 1);
@@ -505,7 +534,7 @@ struct Crew {
 };
 
 // With --profile 1 the kernels are timed one by one (the waits themselves cost speed).
-#if defined(NF_GENERAL) && !defined(GPU_EMU)
+#if defined(NF_GENERAL) && defined(RG_FASTNET)
 // Single scores of a net, each position from nothing (--scores FILE of port/scores.cpp).
 struct ScoreRef { nf::Planes p; int stm, want, pad[2]; };
 __global__ void scores_k(const ScoreRef* in, u32 n, nf::Net net, int4* acc, nf::Head* heads, int* out) {
@@ -528,9 +557,9 @@ static int check_scores(const nf::Net& net, const std::string& path) {
     gpu_up(in, refs.data(), n * sizeof(ScoreRef));
     int4* acc = (int4*)gpu_alloc((size_t)n * NF_STRIDE * 16);
     nf::Head* heads = (nf::Head*)gpu_alloc(n * sizeof(nf::Head));
-    cudaMemset(heads, 0xff, n * sizeof(nf::Head));
+    gpu_fill(heads, 0xff, n * sizeof(nf::Head));
     int* out = (int*)gpu_alloc(n * 4);
-    scores_k<<<(n + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(in, n, net, acc, heads, out);
+    LAUNCH_BY(NF_WARPS * 32, scores_k, n * 32, in, n, net, acc, heads, out);
     gpu_sync();
     std::vector<int> got(n);
     gpu_down(got.data(), out, n * 4);
@@ -607,7 +636,7 @@ struct Device {
     }
 #endif
     Cfg g;
-#ifdef GPU_EMU
+#ifndef RG_FASTNET
     rn::Net net;
     typedef rn::Net NetT;
 #else
@@ -618,12 +647,14 @@ struct Device {
     int count, budget = 12, rounds = 16, keep = 0;
     int every_gen = 1, every_list = 1, every_root = 1;  // these steps run in every n-th round only
     unsigned turn = 0;
+    int one = 0, one_blocks = 0;        // --one N: own_k (cuda/own.h) for N thousand clock cycles a launch; its blocks, 0: a processor each
     bool profile = false;
     double t_step = 0, t_prep = 0, t_net = 0;
     bool gaps = false;
     double t_launch = 0, t_wait = 0, t_fetch = 0;  // of the host in run(): giving orders, waiting for the card, results
     double card_idle = 0, card_busy = 0;           // with --gaps 1, by the card's own clock
     unsigned long long served = 0, launched = 0;
+    u32 steps_seen = 0;
     StepCfg step_cfg() const {
 #ifdef RG_FIXED
         if (!StepCfg::fits(g)) { fprintf(stderr, "this program is built for another player\n"); exit(2); }
@@ -642,12 +673,12 @@ struct Device {
         if (g.far_sets) { fprintf(stderr, "a second hash level needs a program built with -DRG_FAR\n"); exit(2); }
 #endif
         tables = (short*)gpu_alloc((size_t)count * words_a_lane(g) * 2);
-#ifdef GPU_EMU
+#ifndef RG_FASTNET
         acc = (short*)gpu_alloc((size_t)count * ACC_BYTES);
 #else
         acc = (short*)gpu_alloc((size_t)count * NF_STRIDE * 16);
         heads = (nf::Head*)gpu_alloc((size_t)count * sizeof(nf::Head));
-        cudaMemset(heads, 0xff, (size_t)count * sizeof(nf::Head));  // no accumulator yet
+        gpu_fill(heads, 0xff, (size_t)count * sizeof(nf::Head));  // no accumulator yet
 #endif
         ctr = (u32*)gpu_alloc(C_COUNT * 4);
         list = (u32*)gpu_alloc((size_t)count * 4);
@@ -698,6 +729,41 @@ struct Device {
 #endif
         return n;
     }
+#ifdef RG_FASTNET
+    // Steps and evaluations in one kernel, a block a processor. The same games as the two kernels in turn.
+    void launch_own(const StepCfg& cfg) {
+        const u32 groups = (u32)(count + A_WARP - 1) / A_WARP;
+        u32 cards = (u32)one_blocks;
+#ifndef GPU_EMU
+        if (!cards) {
+            static int units = 0;
+            if (!units) { cudaDeviceProp prop; cudaGetDeviceProperties(&prop, 0); units = prop.multiProcessorCount; }
+            cards = (u32)units;
+        }
+#endif
+        if (!cards) cards = 1;
+        const u32 turns = (groups + cards * OWN_GROUPS - 1) / (cards * OWN_GROUPS), blocks = turns * cards;  // more games than fit wait for a second set of blocks
+        LAUNCH_BY(OWN_WARPS * 32, own_k, blocks * OWN_WARPS * 32, lanes, (u32)count, tables, cfg, ctr, done, budget HOT_PASS WHO_PASS, NETS_PASS,
+                  (int4*)acc, heads, (EvalPair*)(tables + EVALS_AT), EVALS_STRIDE, g.eval_mask, blocks, (u32)one * 1000u / turns);
+#ifndef GPU_EMU
+        if (const cudaError_t e = cudaGetLastError()) { fprintf(stderr, "own_k does not start: %s\n", cudaGetErrorString(e)); exit(1); }
+#endif
+    }
+#endif
+    void print_own() {
+#ifdef OWN_COUNT
+        unsigned long long t[6];
+        gpu_sync();
+#ifdef GPU_EMU
+        memcpy(t, own_time, sizeof t);
+#else
+        cudaMemcpyFromSymbol(t, own_time, sizeof t);
+#endif
+        const double all = std::max(1.0, (double)(t[0] + t[1] + t[2] + t[3]));
+        printf("OWN of the warps' time: steps %.1f%%, evaluations %.1f%%, waiting %.1f%%, waiting at the end of a launch %.1f%%; cycles a step %.0f, an evaluation %.0f; evaluations a step %.2f\n", 100 * t[0] / all,
+               100 * t[1] / all, 100 * t[2] / all, 100 * t[3] / all, (double)t[0] / std::max(t[4], 1ull), (double)t[1] / std::max(t[5], 1ull), (double)t[5] / std::max(t[4], 1ull));
+#endif
+    }
     unsigned long long open_nodes() {
 #ifndef GPU_EMU
         now_stream = stream;
@@ -744,6 +810,10 @@ struct Device {
 #endif
         }
         const StepCfg fixed = step_cfg();
+#ifdef RG_FASTNET
+        if (one) launch_own(fixed);
+        else
+#endif
         for (int r = 0; r < rounds; r++) {
             Clock c(profile);
             LAUNCH_BY(STEP_BLOCK, step_k, (count + A_WARP - 1) / A_WARP * 32, lanes, (u32)count, tables, fixed, ctr, list, done, budget,
@@ -751,12 +821,12 @@ struct Device {
             turn++;
             c.lap(t_step);
             LAUNCH(prepare_k, 1, ctr PROF_PASS);
-#ifdef GPU_EMU
+#ifndef RG_FASTNET
             LAUNCH(update_k, count * 32, lanes, ctr, net, acc, list);
             LAUNCH(eval_k, count * 32, lanes, ctr, net, acc, list, (EvalPair*)(tables + g.o_eval), g.words / 8, g.eval_mask);
 #else
             c.lap(t_prep);
-            net_k<<<(count + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32, 0, now_stream>>>(lanes, ctr, NET_PASS, (int4*)acc, heads, list, (EvalPair*)(tables + EVALS_AT), EVALS_STRIDE, g.eval_mask);
+            LAUNCH_BY(NF_WARPS * 32, net_k, count * 32, lanes, ctr, NET_PASS, (int4*)acc, heads, list, (EvalPair*)(tables + EVALS_AT), EVALS_STRIDE, g.eval_mask);
 #endif
             c.lap(t_net);
         }
@@ -791,6 +861,7 @@ struct Device {
         lap(t_wait);
         const u32* c = snap + waited % AHEAD * C_COUNT;
         const u32 finished = c[C_DONE];
+        steps_seen = c[C_STEPS];
         served += c[C_SPLIT] - split_seen;
         split_seen = c[C_SPLIT];
         waited++;
@@ -814,33 +885,44 @@ struct Device {
 #endif
 
 // A player: the search's tables and features, its nodes a move and what it keeps between moves.
-#ifndef GPU_EMU
-// Two devices, each with half of the games and a stream of its own, behind the face of one: while one half's games are in the
-// step kernel, the other half's can be in the net's.
+#ifdef RG_FASTNET
+// Several devices, each with a share of the games and a stream of its own, behind the face of one: while one's games are in the
+// step kernel, another's can be in the net's.
 struct Halves {
-    Device a, b;
+    std::vector<int> from;  // first game of each part; before `d`, which fills it
+    std::vector<std::unique_ptr<Device>> d;
     Cfg& g;
     int count, budget = 2, rounds = 16, keep = 0;
-    std::vector<Job> part[2];
+    std::vector<std::vector<Job>> part;
     std::vector<Done> got;
-    static int first(int count) { return count / 2 / (int)(A_WARP * 2) * (int)(A_WARP * 2); }
-    Halves(const Cfg& cfg, const nf::Net& net, int count) : a(cfg, net, first(count)), b(cfg, net, count - first(count)), g(a.g), count(count) {
-        cudaStreamCreateWithFlags(&a.stream, cudaStreamNonBlocking);
-        cudaStreamCreateWithFlags(&b.stream, cudaStreamNonBlocking);
+    static std::vector<std::unique_ptr<Device>> make(const Cfg& cfg, const nf::Net& net, int count, int parts, std::vector<int>& from) {
+        std::vector<std::unique_ptr<Device>> d;
+        for (int k = 0; k <= parts; k++) from.push_back(k == parts ? count : (int)((long)count * k / parts) / (int)A_WARP * (int)A_WARP);
+        for (int k = 0; k < parts; k++) if (from[k + 1] <= from[k]) { fprintf(stderr, "too few games for %d parts\n", parts); exit(2); }
+        for (int k = 0; k < parts; k++) d.push_back(std::make_unique<Device>(cfg, net, from[k + 1] - from[k]));
+        return d;
+    }
+    Halves(const Cfg& cfg, const nf::Net& net, int count, int parts) : d(make(cfg, net, count, parts, from)), g(d[0]->g), count(count), part(parts) {
+#ifndef GPU_EMU
+        for (auto& x : d) cudaStreamCreateWithFlags(&x->stream, cudaStreamNonBlocking);
+#endif
     }
     void run(const std::vector<Job>& next, std::vector<Done>& out) {
         for (auto& p : part) p.clear();
-        for (Job j : next) { const bool second = j.lane >= a.count; if (second) j.lane -= a.count; part[second].push_back(j); }
-        b.g.par = a.g.par;
+        for (Job j : next) {
+            const int k = (int)(std::upper_bound(from.begin(), from.end(), j.lane) - from.begin()) - 1;
+            j.lane -= from[k];
+            part[k].push_back(j);
+        }
         out.clear();
-        for (int k = 0; k < 2; k++) {
-            Device& d = k ? b : a;
-            d.budget = budget; d.rounds = rounds; d.keep = keep;
-            d.run(part[k], got);
-            for (Done x : got) { if (k) x.lane += a.count; out.push_back(x); }
+        for (size_t k = 0; k < d.size(); k++) {
+            Device& x = *d[k];
+            x.g.par = g.par; x.budget = budget; x.rounds = rounds; x.keep = keep;
+            x.run(part[k], got);
+            for (Done y : got) { y.lane += from[k]; out.push_back(y); }
         }
     }
-    unsigned long long open_nodes() { return a.open_nodes() + b.open_nodes(); }
+    unsigned long long open_nodes() { unsigned long long n = 0; for (auto& x : d) n += x->open_nodes(); return n; }
 };
 #endif
 struct Player {
@@ -877,8 +959,8 @@ int main(int argc, char** argv) {
     DataRun data;
     std::vector<std::string> tune;  // --tune KEY=VALUE,...: cuda/rdtune.h
     std::string matches_path, stop_path, resume_path, scores_path, net_path, net_b_path, ref_path, starts_path, games_path;
-    int games = 0, threads = 1;
-    bool halves = false;  // --halves 1: a tune's games in two halves with a stream each
+    int games = 0, threads = 1, one = 0, one_blocks = 0;
+    int halves = 0;  // --halves N: a tune's games in N parts with a stream each (1: two)
     u32 used = 0;  // --used N: reference searches with a limit N higher that start with N nodes used up; same results expected
     bool profile = false, gaps = false;
     int every_gen = 1, every_list = 1, every_root = 1, skip = 0;
@@ -912,6 +994,7 @@ int main(int argc, char** argv) {
         else if (a == "--halt") data.halt = std::stod(v); else if (a == "--windows") data.windows = v;
         else if (a == "--drop") data.drop = std::stoi(v);
         else if (a == "--halves") halves = std::stoi(v);
+        else if (a == "--one") one = std::stoi(v); else if (a == "--one-blocks") one_blocks = std::stoi(v);
         else if (a == "--used") used = std::stoul(v);
         else if (a == "--scores") scores_path = v;
         else if (a == "--tune") { std::istringstream w(v); for (std::string x; std::getline(w, x, ',');) tune.push_back(x); }
@@ -932,7 +1015,7 @@ int main(int argc, char** argv) {
     rn::HostNet host(net_path.c_str());
 #endif
     auto upload = [](const void* data, size_t bytes) { void* d = gpu_alloc(bytes); gpu_up(d, data, bytes); return d; };
-#ifdef GPU_EMU
+#ifndef RG_FASTNET
     rn::Net net = host.net;
 #elif defined(NF_GENERAL)  // --net FILE:LAYOUT, and --net-b FILE:LAYOUT for player B
     auto load = [&](const std::string& spec) {
@@ -1035,13 +1118,14 @@ int main(int argc, char** argv) {
 #endif
 #if defined(RG_TUNE) && defined(RG_MATCH)
     std::unique_ptr<Halves> both_halves;
-    if (halves) { both_halves = std::make_unique<Halves>(g, net, lanes); both_halves->budget = budget; both_halves->rounds = rounds; both_halves->keep = a_side.keep; lanes = 64; }
+    if (halves) { both_halves = std::make_unique<Halves>(g, net, lanes, halves == 1 ? 2 : halves); both_halves->budget = budget; both_halves->rounds = rounds; both_halves->keep = a_side.keep; lanes = 64; }
 #endif
     Device dev(g, net, lanes);
 #ifndef GPU_EMU
     spare(0);
 #endif
     dev.keep = a_side.keep;
+    dev.one = one; dev.one_blocks = one_blocks;
 #if defined(RG_TUNE) && defined(RG_MATCH)
     if (!tune.empty() && halves) return play_tune(*both_halves, tune, starts_path, nodes, stop_path);
     if (!tune.empty()) {
@@ -1050,6 +1134,7 @@ int main(int argc, char** argv) {
 #ifdef RG_PROFILE
         dev.print_cycles();
 #endif
+        dev.print_own();
         if (profile) printf("kernel seconds: step %.2f, prepare %.2f, net %.2f; rounds %llu\n", dev.t_step, dev.t_prep, dev.t_net, dev.launched);
         return rc;
     }
@@ -1094,6 +1179,7 @@ int main(int argc, char** argv) {
     if (!judge_path.empty()) return judge(dev, starts_path, judge_path, games);
     if (refs.empty()) {
         int rc = play_games(dev, starts_path, games_path, games, seconds, nodes, resume_path, threads);
+        dev.print_own();
 #ifdef NF_TEST
         if (nettest) return net_test(dev, host, nettest);
 #endif

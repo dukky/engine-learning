@@ -21,59 +21,113 @@ static inline unsigned long long atomicAdd(unsigned long long* p, unsigned long 
         kernel(__VA_ARGS__);                                                          \
     }
 #ifdef GPU_WARP
-// Real warps for the step kernel: 32 coroutines that meet at every exchange between threads (cuda/build.sh warp rds).
+// Real warps for the step kernel, the net and own_k: a coroutine a thread, meeting at every exchange between threads (cuda/build.sh warp
+// rds). The warps of a block run side by side, each to its next exchange, in an order that a random generator changes all the time.
+#ifdef __aarch64__  // the system's own switch asks the kernel each time, 100 times slower
+struct Context { void* sp; };
+__asm__(".text\n.p2align 2\n.globl _shim_switch\n_shim_switch:\n.globl shim_switch\nshim_switch:\n"
+        "sub sp, sp, #160\nstp x19, x20, [sp]\nstp x21, x22, [sp, #16]\nstp x23, x24, [sp, #32]\nstp x25, x26, [sp, #48]\nstp x27, x28, [sp, #64]\n"
+        "stp x29, x30, [sp, #80]\nstp d8, d9, [sp, #96]\nstp d10, d11, [sp, #112]\nstp d12, d13, [sp, #128]\nstp d14, d15, [sp, #144]\n"
+        "mov x9, sp\nstr x9, [x0]\nldr x9, [x1]\nmov sp, x9\n"
+        "ldp x19, x20, [sp]\nldp x21, x22, [sp, #16]\nldp x23, x24, [sp, #32]\nldp x25, x26, [sp, #48]\nldp x27, x28, [sp, #64]\n"
+        "ldp x29, x30, [sp, #80]\nldp d8, d9, [sp, #96]\nldp d10, d11, [sp, #112]\nldp d12, d13, [sp, #128]\nldp d14, d15, [sp, #144]\n"
+        "add sp, sp, #160\nret\n");
+extern "C" void shim_switch(Context* from, Context* to);
+static inline void context_make(Context& c, char* stack, size_t size, void (*entry)()) {
+    void** at = (void**)(((size_t)(stack + size) & ~(size_t)15) - 160);
+    memset(at, 0, 160);
+    at[11] = (void*)entry;
+    c.sp = at;
+}
+#else
 #include <ucontext.h>
+typedef ucontext_t Context;
+static inline void shim_switch(Context* from, Context* to) { swapcontext(from, to); }
+static inline void context_make(Context& c, char* stack, size_t size, void (*entry)()) {
+    getcontext(&c);
+    c.uc_stack.ss_sp = stack; c.uc_stack.ss_size = size; c.uc_link = nullptr;
+    makecontext(&c, entry, 0);
+}
+#endif
 #define __shared__ static
-struct Warp {
-    ucontext_t home, at[32];
-    char* stack = (char*)malloc(32 * 262144);
-    bool over[32];
-    unsigned slot[2][32], met[32], lane;
+struct Block {
+    enum { MOST = 256, STACK = 262144 };
+    Context home, at[MOST];
+    char* stack = (char*)malloc((size_t)MOST * STACK);
+    bool over[MOST];
+    unsigned slot[MOST / 32][2][32], met[MOST], now, size, arrived, chance = 1, ticks = 0;
     void (*body)(void*);
     void* arg;
-    static Warp& get() { static Warp w; return w; }
-    static void entry() { Warp& w = get(); w.body(w.arg); w.over[w.lane] = true; swapcontext(&w.at[w.lane], &w.home); }
-    void run(unsigned first, void (*b)(void*), void* a) {
-        body = b; arg = a;
-        for (lane = 0; lane < 32; lane++) {
-            getcontext(&at[lane]);
-            at[lane].uc_stack.ss_sp = stack + lane * 262144; at[lane].uc_stack.ss_size = 262144; at[lane].uc_link = &home;
-            over[lane] = false; met[lane] = 0;
-            makecontext(&at[lane], entry, 0);
+    static Block& get() { static Block b; return b; }
+    static void entry() { Block& b = get(); b.body(b.arg); b.over[b.now] = true; shim_switch(&b.at[b.now], &b.home); }
+    unsigned random() { chance ^= chance << 13; chance ^= chance >> 17; chance ^= chance << 5; return chance; }
+    void run(unsigned threads, void (*b)(void*), void* a) {
+        if (threads > MOST) { fprintf(stderr, "block too large for the stand-in\n"); abort(); }
+        body = b; arg = a; size = threads; arrived = 0;
+        for (unsigned t = 0; t < size; t++) {
+            context_make(at[t], stack + (size_t)t * STACK, STACK, entry);
+            over[t] = false; met[t] = 0;
         }
-        for (unsigned left = 32; left;) {
-            unsigned ended = 0;
-            for (lane = 0; lane < 32; lane++) {
-                if (over[lane]) continue;
-                threadIdx.x = first + lane;
-                swapcontext(&home, &at[lane]);
-                ended += over[lane];
+        const unsigned warps = size / 32;
+        for (unsigned left = warps; left;) {
+            const unsigned w = random() % warps;
+            if (over[w * 32]) continue;
+            for (unsigned times = 1 + random() % 40; times && !over[w * 32]; times--) {
+                unsigned ended = 0;
+                for (unsigned l = 0; l < 32; l++) {
+                    now = w * 32 + l;
+                    threadIdx.x = now;
+                    shim_switch(&home, &at[now]);
+                    ended += over[now];
+                }
+                if (ended && ended != 32) { fprintf(stderr, "a warp's threads did not meet\n"); abort(); }
+                left -= ended != 0;
             }
-            if (ended && ended != left) { fprintf(stderr, "a warp's threads did not meet\n"); abort(); }
-            left -= ended;
         }
     }
     const unsigned* meet(unsigned v) {
-        const unsigned me = lane, k = met[me]++ & 1;
-        slot[k][me] = v;
-        swapcontext(&at[me], &home);
-        return slot[k];
+        const unsigned me = now, k = met[me]++ & 1;
+        slot[me / 32][k][me % 32] = v;
+        shim_switch(&at[me], &home);
+        return slot[me / 32][k];
+    }
+    void meet_all() {
+        arrived++;
+        for (;;) { const unsigned* s = meet(arrived >= size); bool all = true; for (int i = 0; i < 32; i++) all &= s[i] != 0; if (all) return; }
     }
 };
-static inline unsigned __ballot_sync(unsigned, bool v) { const unsigned* s = Warp::get().meet(v); unsigned r = 0; for (int i = 0; i < 32; i++) r |= (unsigned)(s[i] != 0) << i; return r; }
-static inline unsigned __shfl_sync(unsigned, unsigned v, int from) { return Warp::get().meet(v)[from]; }
-static inline unsigned __shfl_up_sync(unsigned, unsigned v, int off) { const int me = Warp::get().lane; const unsigned* s = Warp::get().meet(v); return me >= off ? s[me - off] : v; }
-static inline void __syncwarp() { Warp::get().meet(0); }
+template <class T> static inline unsigned to_word(T v) { static_assert(sizeof(T) == 4, ""); unsigned u; memcpy(&u, &v, 4); return u; }
+template <class T> static inline T from_word(unsigned u) { T v; memcpy(&v, &u, 4); return v; }
+static inline unsigned __ballot_sync(unsigned, bool v) { const unsigned* s = Block::get().meet(v); unsigned r = 0; for (int i = 0; i < 32; i++) r |= (unsigned)(s[i] != 0) << i; return r; }
+template <class T> static inline T __shfl_sync(unsigned, T v, int from) { return from_word<T>(Block::get().meet(to_word(v))[from & 31]); }
+template <class T> static inline T __shfl_xor_sync(unsigned, T v, int x) { const unsigned me = Block::get().now % 32; return from_word<T>(Block::get().meet(to_word(v))[me ^ x]); }
+template <class T> static inline T __shfl_up_sync(unsigned, T v, int off) { const int me = Block::get().now % 32; const unsigned* s = Block::get().meet(to_word(v)); return me >= off ? from_word<T>(s[me - off]) : v; }
+static inline void __syncwarp() { Block::get().meet(0); }
+static inline void __syncthreads() { Block::get().meet_all(); }  // once a kernel is all the stand-in can do
+static inline void __threadfence_block() {}
+static inline unsigned atomicAnd(unsigned* p, unsigned v) { unsigned old = *p; *p &= v; return old; }
+static inline unsigned atomicOr(unsigned* p, unsigned v) { unsigned old = *p; *p |= v; return old; }
+static inline unsigned atomicSub(unsigned* p, unsigned v) { unsigned old = *p; *p -= v; return old; }
+static inline unsigned stand_in_clock() { return Block::get().ticks += 100; }  // no time, only something that grows
+template <class T> static inline T __ldg(const T* p) { return *p; }
 static inline int __popc(unsigned v) { return __builtin_popcount(v); }
 static inline int4 make_int4(int x, int y, int z, int w) { return int4{x, y, z, w}; }
+template <class T> static inline T min(T a, T b) { return b < a ? b : a; }
+template <class T> static inline T max(T a, T b) { return a < b ? b : a; }
 #define LAUNCH_WARPS(block, kernel, threads, ...)                                                        \
-    for (unsigned t_ = 0; t_ < ((unsigned)(threads) + (block) - 1) / (block) * (block); t_ += 32) {       \
-        blockDim.x = (block); blockIdx.x = t_ / (block);                                                 \
+    for (unsigned t_ = 0; t_ < ((unsigned)(threads) + (block) - 1) / (block); t_++) {                    \
+        blockDim.x = (block); blockIdx.x = t_;                                                           \
         auto body_ = [&] { kernel(__VA_ARGS__); };                                                       \
-        Warp::get().run(t_ % (block), [](void* b) { (*(decltype(body_)*)b)(); }, &body_);                 \
+        Block::get().run(block, [](void* b) { (*(decltype(body_)*)b)(); }, &body_);                      \
     }
 #endif
 static inline void* gpu_alloc(size_t n) { return calloc(n, 1); }
 static inline void gpu_up(void* d, const void* s, size_t n) { memcpy(d, s, n); }
 static inline void gpu_down(void* d, const void* s, size_t n) { memcpy(d, s, n); }
 static inline void gpu_sync() {}
+static inline void gpu_fill(void* d, int v, size_t n) { memset(d, v, n); }
+enum { cudaSuccess, cudaMemcpyHostToDevice };
+static inline int cudaMalloc(void** d, size_t n) { *d = calloc(n, 1); return cudaSuccess; }
+static inline void cudaFree(void* d) { free(d); }
+static inline void cudaMemcpy(void* d, const void* s, size_t n, int) { memcpy(d, s, n); }
+static inline void cudaMemcpyAsync(void* d, const void* s, size_t n, int, int = 0) { memcpy(d, s, n); }

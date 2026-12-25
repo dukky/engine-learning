@@ -11,7 +11,9 @@
 //   position of the lane will do, so nothing is kept in step with the search, and nothing needs clearing.
 // - Every load of a warp is one contiguous stretch.
 #pragma once
+#ifndef GPU_EMU
 #include <cuda_runtime.h>
+#endif
 #include <algorithm>
 #include <vector>
 #include "../port/rd_net.h"
@@ -309,6 +311,9 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
             }
         }
         const int keep = rows >= NF_FAR && NF_EXTRA ? NF_MAIN + (head->next[q] + 1) % (NF_EXTRA ? NF_EXTRA : 1) : ply & (NF_MAIN - 1);
+#ifdef GPU_EMU  // on a card the warp has read head->next together before thread 0 writes it below
+        __syncwarp();
+#endif
         int4* dst = acc + (keep * 2 + q) * NF_SIDE;
 #ifdef NF_TEST
         dst += net.acc_out;
