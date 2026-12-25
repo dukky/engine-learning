@@ -1,0 +1,86 @@
+# engine-learning 55413cc, constants and search of rustduck 1a657d23; 2026-12-24T23:09:35Z
+d1k: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 400000 nodes in 0.60s, 0 overflows
+s5k: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 1977480 nodes in 3.18s, 0 overflows
+slong: IDENTICAL 320 of 320 searches (move, score, depth, nodes); 934464 nodes in 1.36s, 0 overflows
+s50k: IDENTICAL 128 of 128 searches (move, score, depth, nodes); 6351103 nodes in 12.27s, 0 overflows
+speed: t2g1 eval=11 budget 2 games 2240: 4.669 M nodes/s
+speed: t2g1 eval=14 budget 2 games 2112: 5.230 M nodes/s
+speed: t2g1 eval=15 budget 2 games 1984: 4.962 M nodes/s
+speed: t2g2 eval=14 budget 2 games 2112: 5.275 M nodes/s
+speed: t2g4 eval=14 budget 2 games 2112: 4.404 M nodes/s
+speed: t2g1 eval=14 budget 4 games 2112: 4.811 M nodes/s
+chosen: t2g2 eval=14 budget 2 games 2112
+== check of the machinery: LmrTableBase starts at 400 instead of -260; 2,000 nodes, 800 iterations, rate 4. Passed if it has come down by 200 or more; 23:16:18
+bytes a lane: 4333764 (search 41648, tables 2125824, accumulators 37312)
+card memory: 10127 MB of 11263 free at the start
+card memory: 1128 MB of 11263 free with the games in place
+TUNE OVER: 12800 games in 687s, 4.664 M nodes/s, mean depth 6.22, 0 overflows
+AspirationWindow             21 -> 33.035
+LmrCutNode1024             2240 -> 2199.158
+LmrPriority1024            1040 -> 1428.001
+NmpBase1024                4608 -> 5276.062
+ReverseFutilityMarginD2      90 -> 97.725
+ReverseFutilityMarginD3     249 -> 150.051
+FutilityMarginD1             75 -> 43.623
+SeeQuietMargin               17 -> 10.692
+SeMarginPerDepth16           28 -> 28.851
+TtPvLmr1024                1024 -> 961.381
+LmrFull1024                   0 -> 70.406
+MarginFullPct                 0 -> -26.578
+LmrChildEval1024           1056 -> 968.604
+LmrExtra1024               1143 -> 1275.707
+LmrTableDiv                1940 -> 2390.568
+LmrTableBase               -260 -> 341.930
+check: LmrTableBase 400 -> 341.930
+CHECK NOT PASSED: no tune
+# engine-learning 55413cc, constants and search of rustduck 1a657d23; 2026-12-25T01:53:39Z
+d1k: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 400000 nodes in 0.63s, 0 overflows
+s5k: IDENTICAL 400 of 400 searches (move, score, depth, nodes); 1977480 nodes in 3.15s, 0 overflows
+slong: IDENTICAL 320 of 320 searches (move, score, depth, nodes); 934464 nodes in 1.31s, 0 overflows
+s50k: IDENTICAL 128 of 128 searches (move, score, depth, nodes); 6351103 nodes in 12.20s, 0 overflows
+as timed last night: t2g2 eval=14 budget 2 games 2112
+== second check: FutilityMarginD1 starts at 160; 2,000 nodes, 1,200 iterations, rate 4. Passed if it has come down by 45 or more; 01:53:57
+bytes a lane: 4333764 (search 41648, tables 2125824, accumulators 37312)
+card memory: 10127 MB of 11263 free at the start
+card memory: 1128 MB of 11263 free with the games in place
+TUNE OVER: 19200 games in 985s, 4.838 M nodes/s, mean depth 6.08, 0 overflows
+AspirationWindow             21 -> 41.482
+LmrCutNode1024             2240 -> 2397.581
+LmrPriority1024            1040 -> 1030.101
+NmpBase1024                4608 -> 5073.958
+ReverseFutilityMarginD2      90 -> 94.712
+ReverseFutilityMarginD3     249 -> 158.959
+FutilityMarginD1             75 -> 109.469
+SeeQuietMargin               17 -> 14.841
+SeMarginPerDepth16           28 -> 38.283
+TtPvLmr1024                1024 -> 905.555
+LmrFull1024                   0 -> -235.658
+MarginFullPct                 0 -> -11.600
+LmrChildEval1024           1056 -> 1141.649
+LmrExtra1024               1143 -> 856.847
+LmrTableDiv                1940 -> 1483.876
+LmrTableBase               -260 -> -194.831
+check: FutilityMarginD1 160 -> 109.469
+== tune, start 2026-12-25T02:10:23Z
+bytes a lane: 4333764 (search 41648, tables 2125824, accumulators 37312)
+card memory: 10127 MB of 11263 free at the start
+card memory: 1128 MB of 11263 free with the games in place
+TUNE OVER: 24000 games in 30719s, 4.858 M nodes/s, mean depth 12.52, 143 overflows
+AspirationWindow             21 -> 22.070
+LmrCutNode1024             2240 -> 2244.554
+LmrPriority1024            1040 -> 923.866
+NmpBase1024                4608 -> 4772.334
+ReverseFutilityMarginD2      90 -> 92.691
+ReverseFutilityMarginD3     249 -> 250.490
+FutilityMarginD1             75 -> 74.235
+SeeQuietMargin               17 -> 15.803
+SeMarginPerDepth16           28 -> 29.239
+TtPvLmr1024                1024 -> 1088.249
+LmrFull1024                   0 -> 5.196
+MarginFullPct                 0 -> -6.240
+LmrChildEval1024           1056 -> 1212.487
+LmrExtra1024               1143 -> 1111.610
+LmrTableDiv                1940 -> 1991.689
+LmrTableBase               -260 -> -242.478
+== tune, end 2026-12-25T10:42:22Z
+TUNEDONE

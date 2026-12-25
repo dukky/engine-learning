@@ -16,7 +16,8 @@
 struct TuneSeat { Game game; std::vector<u64> keys; int iter, index, moves[2]; };
 struct TuneIter { int left = 0, net = 0, slot[2] = {-1, -1}, k = 0; signed char sign[TUNED]; int values[2][TUNED]; std::vector<double> score; };
 
-static int play_tune(Device& dev, const std::vector<std::string>& words, const std::string& starts_path, u32 nodes, const std::string& stop_file) {
+template <class D>  // a Device or Halves
+static int play_tune(D& dev, const std::vector<std::string>& words, const std::string& starts_path, u32 nodes, const std::string& stop_file) {
     std::string log_path, fixed_path, dump_path;
     int iterations = 0, pairs = 8, skip = 0, dumped = 0;
     u64 seed = 1;
@@ -48,7 +49,15 @@ static int play_tune(Device& dev, const std::vector<std::string>& words, const s
     int sets[2][TUNED];
     if (fixed) {
         std::ifstream in(fixed_path);
-        for (auto& s : sets) for (int& x : s) if (!(in >> x)) { fprintf(stderr, "%s: two lines of %d numbers are needed\n", fixed_path.c_str(), TUNED); return 2; }
+        for (auto& s : sets) {  // a line may end early: the constants added last then have their start values
+            std::string line;
+            std::getline(in, line);
+            std::istringstream w(line);
+            int n = 0;
+            while (n < TUNED && w >> s[n]) n++;
+            if (n < 16) { fprintf(stderr, "%s: two lines of %d numbers are needed\n", fixed_path.c_str(), TUNED); return 2; }
+            for (; n < TUNED; n++) { s[n] = TUNE[n].start; fprintf(stderr, "%s: %s taken as %d\n", fixed_path.c_str(), TUNE[n].name, s[n]); }
+        }
         iterations = pairs;  // one pair an iteration, with the same two sets
         pairs = 1;
     }
