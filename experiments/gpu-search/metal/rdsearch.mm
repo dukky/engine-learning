@@ -240,7 +240,7 @@ struct Device {
         printf("bytes a lane: %zu (search %zu, tables %u, accumulators %d); %d lanes, %.2f GB; step: %zu bytes of group memory, up to %lu threads a group; net: %lu\n", a_lane, sizeof(Lane), g.words * 2,
                acc_bytes, count, a_lane * n / 1e9, (size_t)sizeof_team, (unsigned long)step_p.maxTotalThreadsPerThreadgroup, (unsigned long)net_p.maxTotalThreadsPerThreadgroup);
         if (a_lane * n > 10e9) { fprintf(stderr, "more than 10 GB\n"); exit(1); }
-        lanes = gpu.buffer(n * sizeof(Lane)); tables = gpu.buffer(n * g.words * 2); acc = gpu.buffer(n * acc_bytes, false);
+        lanes = gpu.buffer(n * sizeof(Lane)); tables = gpu.buffer(n * g.words * 2, false); acc = gpu.buffer(n * acc_bytes, false);
         heads = gpu.buffer(n * head_bytes); hot = gpu.buffer(n * HOT_BYTES); ctr = gpu.buffer(C_COUNT * 4); list = gpu.buffer(n * 4); values = gpu.buffer(n * 4); marks = gpu.buffer(256);
         memset(marks.contents, 0, 256);
         done = gpu.buffer(2 * (size_t)count * sizeof(Done)); snap = gpu.buffer(AHEAD * C_COUNT * 4);
