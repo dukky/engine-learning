@@ -11,7 +11,9 @@
 //   position of the lane will do, so nothing is kept in step with the search, and nothing needs clearing.
 // - Every load of a warp is one contiguous stretch.
 #pragma once
+#ifndef GPU_EMU
 #include <cuda_runtime.h>
+#endif
 #include <algorithm>
 #include <vector>
 #include "../port/rd_net.h"
@@ -20,6 +22,10 @@
 #endif
 
 namespace nf {
+#if defined(NF_CHEAP) && (NF_CHEAP & 2)  // net_cheap.h
+#define NF_EXTRA 8
+#define NF_FAR 6
+#endif
 #ifndef NF_MAIN
 #define NF_MAIN 4   // accumulators a side by ply (power of two)
 #endif
@@ -33,7 +39,11 @@ namespace nf {
 #ifndef NF_WARPS
 #define NF_WARPS 4  // warps a block
 #endif
+#if defined(NF_CHEAP) && (NF_CHEAP & 4)
+#define NF_SIDE 128
+#else
 #define NF_SIDE 192                         // int4s in one side's accumulator
+#endif
 #define NF_STRIDE (NF_SLOTS * 2 * NF_SIDE)  // int4s a lane
 
 struct alignas(16) Planes { u64 q0, q1, q2, blk; };
@@ -41,6 +51,9 @@ struct alignas(16) Head {       // what a lane's accumulators hold; set all byte
     Planes at[2][NF_SLOTS];
     u32 ctx[2][NF_SLOTS];
     u32 next[2], pad[2];
+#ifdef NF_CHEAP
+    u32 seen[8];  // by ply: the last position that had a child evaluated
+#endif
 };
 struct Net {
     const int4* ft;    // [BLOCKS * 768][3][32]: 16 neurons a thread
@@ -112,9 +125,16 @@ static Net make_net(const rn::Net& s, UP up) {
 }
 
 #ifdef NF_GENERAL
+#ifdef NF_CHEAP
+template <class UP>
+static Net make_cheap(ng::HostNet& s, UP up);
+#endif
 // A net of any layout in netgen.h. The rows are reordered in place of a second copy to save host memory.
 template <class UP>
 static Net make_net(ng::HostNet& s, UP up) {
+#ifdef NF_CHEAP
+    return make_cheap(s, up);
+#endif
     Net n;
     n.shift = s.shift;
     n.wide = s.wide;
@@ -341,6 +361,7 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
 #else
         Head* const to = head;
 #endif
+        __syncwarp();  // all have read head->next
         if (lane == 0) {
             to->at[q][keep] = pos;
             to->ctx[q][keep] = ctx[q];
@@ -428,3 +449,6 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
     return (int)r / 2;
 }
 }  // namespace nf
+#ifdef NF_CHEAP
+#include "net_cheap.h"
+#endif

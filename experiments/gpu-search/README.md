@@ -1197,3 +1197,91 @@ falls with depth as on the 1080 Ti. Nothing is measured below 32,000 games.
 | 5,000 | 50 to 66 | 73 to 84 | 75 to 85 |
 | 25,000 | 42 to 57 | 63 to 71 | 64 to 72 |
 | 50,000 | 40 to 53 | 59 to 67 | 60 to 68 |
+
+## A cheaper net kernel (25 December)
+
+At 25,000 nodes a move the net was about 55% of the card's kernel time. `cuda/net_cheap.h` returns the same scores with less traffic and arithmetic. **Build with
+`-DNF_CHEAP=5`** (parts 1 and 4 below): 10.72 against 9.10 M nodes/s at 25,000 nodes a move, and training games at 5,000 nodes, with a larger evaluation cache as well, 15.05 against 11.37.
+
+### On the card (GTX 1080 Ti, 150 W, 25 December)
+
+All programs repeated every reference search (3,000 of this player, 1,728 of the engine's own with full tables) and 512 whole games exactly. `cuda/cheap.sh` and `cuda/cheap2.sh`, rules fixed beforehand,
+`results/card-2026-12-25/`. 6,016 games at 25,000 nodes a move, 444 KB player, M nodes/s, two rounds:
+
+| parts | M nodes/s | |
+|---|---|---|
+| none (before) | 9.17 / 9.11 | |
+| 1: only what the net has | 10.37 / 10.32 | +13% |
+| **1 and 4: packed too** | **10.76 / 10.71** | +17%; three times in turn later: 10.72, 10.73, 10.73 against 9.10 each, **+17.8%** |
+| 1, 2 and 4: and the parent's accumulator instead of every node's | 10.21 / 10.18 | |
+| all four | 9.96 / 9.95 | |
+| all, at least 20 warps on a processor | 8.94 / 8.93 | |
+| all, at least 24 | 7.83 / 7.83 | |
+
+The parent rule was the largest gain on the Mac and loses 5% here, although it writes a quarter as many accumulators: this card is held back less by memory traffic, and the rule costs it instructions. More warps
+at the price of spilled registers lose clearly. The time of the net's kernel fell from 11.5 to 9.5 s in runs of equal length in which more nodes were done.
+
+**Training games**, small player, whole games (`--resume`), 5,000 nodes a move; screened once each, M nodes/s:
+
+| evaluation cache a game | games | 2 passes | 1 pass |
+|---|---|---|---|
+| 64 KB | 30,016 | 14.19 | 14.72 |
+| **128 KB** | 27,520 | 14.62 | **14.99** |
+| 256 KB | 20,000 | 14.41 | 14.51 |
+
+The best against the program before (16 KB, 30,016 games, 1 pass), three times in turn: **15.05, 15.05, 15.04 against 11.38, 11.37, 11.37, +32%**. Evaluations a node fall from 0.50 to 0.39. About 1 GB of the card stays free. The
+12.4 to 12.6 published for the old program were not reached today; the search and the net have changed since, and the timing here begins after 16 s. At 1,000 nodes the same setting gave 16.3 (one run of 12 s;
+the old program 13.7 with 2 passes in the other script).
+
+**A tune's program**, with 512 KB of evaluation cache for both players and 5,504 games: 9.93 at 25,000 nodes a move and 9.61 at 50,000 (one run each), against 8.49 at 25,000 for the old one with 64 KB and 6,016 games.
+
+### What helped on Apple's GPU, and here
+
+| change | Metal, time of the net kernel | on the card |
+|---|---|---|
+| only what the shipped net has: 16 neurons in the first small layer, no linear output | had it from the start | **part 1.** The kernel still fetched 6 KB of output weights that are all zero, and twice the first layer's weights: 2,700 instructions become 1,950 |
+| a node does not keep its accumulator; the parent's is kept when a second child asks; far positions by king block | -14 and -4% | **part 2** |
+| accumulators in 11, 11 and 10 bits | -11% | **part 4.** Costs arithmetic, of which the card, at its power limit, has less to spare than the Mac |
+| the list of non-zero inputs from a mask | +7% speed of the kernel with all memory traffic taken away | **part 8** |
+| no arrays that end in memory | -5% | does not apply: nvcc keeps them in registers |
+
+New here: the kernel uses 162 registers, so 12 warps fit a processor at once. The new one uses about 135, and `-DNF_BLOCKS=5` or 6 makes the compiler stay at 96 or 80 at the price
+of some spilling (20 or 24 warps). The card says no to that (above).
+
+### Counted
+
+`port/netcount.cpp` on 2.2 million evaluations that the Metal program asked for (96 games, 25,000 nodes a move, the 444 KB player, 64 KB of evaluation cache; first 20,000 a game
+left out). An evaluation, both sides together:
+
+| rule | rows | sides written | KB of rows, read, written | all, KB | all with 11 bits |
+|---|---|---|---|---|---|
+| every accumulator kept, 4 + 2 places (today) | 7.76 | 2.00 | 11.6, 5.2, 6.0 | 22.9 | 19.1 |
+| the same, 4 + 8 places by king block | 6.96 | 2.00 | 10.4, 5.5, 6.0 | 22.0 | 18.1 |
+| the CPU's guess (kept if the last one at this ply was of use), 4 + 8 | 7.96 | 0.70 | 11.9, 5.4, 2.1 | 19.4 | 16.9 |
+| **parent kept for the second child, 4 + 8** | 7.72 | 0.50 | 11.6, 5.4, 1.5 | 18.4 | **16.2** |
+| guess and parent together, 4 + 8 | 7.10 | 0.83 | 10.7, 5.5, 2.5 | 18.6 | 16.0 |
+
+So 29% fewer bytes, nearly all of it writes. The guess alone saves less; with the parent rule it adds nothing worth its code. The output weights (6 KB) and half of the first layer's, which mostly came
+from the caches, are saved on top.
+
+- **Evaluation cache**, evaluations a node at 25,000 nodes on the Mac: 0.52 with 64 KB a game, 0.44 with 256 KB, 0.41 with 1 MB. The last step costs 768 KB a game for 7%.
+- **The same position asked for by two games at once**: none in 2.2 million (96 games). A run of 4,096 games showed 0.8%, about what games that were dealt the same starting point explain. Nothing to gain.
+- What evaluations are for: 48% quiescence, 32% main search, 20% the decision how far to reduce a move.
+
+### Exactness
+
+`port/netwarp.cpp` runs the card's kernel on the CPU, 32 coroutines a warp, on evaluations of a real run with every game's accumulators kept as on the card, and compares each score with a plain
+sum: 120,000 of 120,000 equal for all four parts, 60,000 of 60,000 for each of the smaller sets. The searches and games repeated on the card are listed above.
+
+### What another net could save on a GPU (rough, nothing built)
+
+Taken at 55% of the time for the net; strength is another matter and would need matches.
+
+| net | what gets cheaper | speed of the whole, guessed |
+|---|---|---|
+| a small second net for quiescence (say 256 wide, own accumulators) | 48% of evaluations at perhaps a quarter of the cost | +20 to 25% |
+| 1,024 wide instead of 1,536 | rows and accumulators by a third | +15 to 20% (measured earlier with another program: 1.22 times, and -32 Elo at equal nodes) |
+| 512 wide | by two thirds | +35% at most (1.35 times measured then) |
+| half as many non-zero inputs after the first layer (83 of 768 a side now) | the first small layer's weights, which come from the caches | +2 to 4% |
+| fewer king blocks or bands (fewer sides built from nothing, 1.6 of 7.7 rows) | rows | +3 to 5% |
+| rows that fit 6 bits | rows by a quarter, more arithmetic | 0 to +5% |

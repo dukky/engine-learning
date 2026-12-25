@@ -43,7 +43,7 @@ static std::vector<LaneGame> resumed(const std::string& path, const std::vector<
 }
 
 static int play_games(Device& dev, const std::string& starts_path, const std::string& dump, int limit, double seconds, u32 nodes,
-                      const std::string& resume = "", int threads = 1) {
+                      const std::string& resume = "", int threads = 1, double warm = 0) {  // warm: seconds before the timing begins
     auto starts = read_starts(starts_path.c_str());
     if (starts.empty()) { fprintf(stderr, "--ref or --starts is needed\n"); return 1; }
     std::vector<LaneGame> games;
@@ -84,7 +84,13 @@ static int play_games(Device& dev, const std::string& starts_path, const std::st
     std::vector<char> goes_on;
     auto begin = RawClock::now();
     double host = 0, t_each = 0;
+    unsigned long long before = 0, served = 0, launched = 0;  // of the time that does not count
     while (playing && (!seconds || seconds_since(begin) < seconds)) {
+        if (warm && seconds_since(begin) >= warm) {
+            before = total + dev.open_nodes(); served = dev.served; launched = dev.launched;
+            warm = host = t_each = 0; plies = 0;
+            begin = RawClock::now();
+        }
         dev.run(queued, done);
         auto t = RawClock::now();
         Job* jobs = dev.next_jobs();
@@ -116,11 +122,11 @@ static int play_games(Device& dev, const std::string& starts_path, const std::st
             if (!goes_on[ended[k]]) { if (ended[k] != --queued) jobs[ended[k]] = jobs[queued]; }
         host += seconds_since(t);
     }
-    total += dev.open_nodes();  // waits for all that is queued
+    total += dev.open_nodes() - before;  // waits for all that is queued
     double took = seconds_since(begin);
     printf("RESULT lanes=%d nodes=%u seconds=%.1f plies=%llu mnps=%.3f plies_s=%.1f games_done=%zu evals_node=%.2f fill=%.2f host=%.0f%% "
            "overflows=%llu frames=%d arena=%d\n", dev.count, nodes, took, plies, total / took / 1e6, total / took / nodes, finished,
-           (double)dev.served / std::max(total, 1ull), (double)dev.served / dev.launched / dev.count, 100 * host / took, over, max_fp, max_arena);
+           (double)(dev.served - served) / std::max(total, 1ull), (double)(dev.served - served) / (dev.launched - launched) / dev.count, 100 * host / took, over, max_fp, max_arena);
     printf("HOST threads=%d of the time: games %.1f%% (%.1f%% in the shared loop, %.2f us a move), orders to the card %.1f%%, results %.1f%%, waiting for the card %.1f%%",
            threads, 100 * host / took, 100 * t_each / took, 1e6 * host / std::max(plies, 1ull), 100 * dev.t_launch / took, 100 * dev.t_fetch / took, 100 * dev.t_wait / took);
     if (dev.gaps) printf("; the card stood still between chunks for %.2f%% of the time, %.1f ms a chunk", 100 * dev.card_idle / (dev.card_idle + dev.card_busy), 1e3 * dev.card_busy / std::max(dev.waited - 1, 1u));

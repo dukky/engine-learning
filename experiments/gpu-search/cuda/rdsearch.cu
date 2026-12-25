@@ -343,7 +343,12 @@ __global__ void prepare_k(u32* ctr PROF_PARAM) {
 #define NET_PARAM nf::Net net
 #define NET_PASS net
 #endif
-__global__ void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, nf::Head* heads, const u32* list, EvalPair* evals, u32 stride, u32 mask) {
+#ifdef NF_BLOCKS  // at least so many blocks of the net on a processor at once: the compiler then uses fewer registers a thread
+__global__ __launch_bounds__(NF_WARPS * 32, NF_BLOCKS)
+#else
+__global__
+#endif
+void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, nf::Head* heads, const u32* list, EvalPair* evals, u32 stride, u32 mask) {
     __shared__ u32 share[NF_WARPS][768];
     u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
     if (i >= ctr[C_SERVE]) return;
@@ -365,7 +370,17 @@ __global__ void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, nf::Hea
 #else
     const u32 block = id;
 #endif
-    int v = nf::evaluate(net, planes, p->stm, ply, acc + (size_t)id * NF_STRIDE, heads + id, share[threadIdx.x / 32], lane);
+#ifdef NF_CHEAP
+    const BPos* before = &L->P[ply ? ply - 1 : 0];
+    const int4 c = *(const int4*)&before->q0, d = *(const int4*)&before->q2;
+    nf::Planes parent;
+    parent.q0 = (u64)(u32)c.y << 32 | (u32)c.x; parent.q1 = (u64)(u32)c.w << 32 | (u32)c.z;
+    parent.q2 = (u64)(u32)d.y << 32 | (u32)d.x; parent.blk = (u64)(u32)d.w << 32 | (u32)d.z;
+#define NF_BEFORE parent, (u32)before->key,
+#else
+#define NF_BEFORE
+#endif
+    int v = nf::evaluate(net, planes, p->stm, ply, NF_BEFORE acc + (size_t)id * NF_STRIDE, heads + id, share[threadIdx.x / 32], lane);
     if (lane) return;
 #ifdef RG_DUEL  // here `evals` is where the lanes' tables begin
     const Cfg& g = duel_cfg[mine & 1];
@@ -524,7 +539,11 @@ __global__ void scores_k(const ScoreRef* in, u32 n, nf::Net net, int4* acc, nf::
     const u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
     if (i >= n) return;
     const nf::Planes p = in[i].p;
-    const int v = nf::evaluate(net, p, in[i].stm, 0, acc + (size_t)i * NF_STRIDE, heads + i, share[threadIdx.x / 32], lane);
+    const int v = nf::evaluate(net, p, in[i].stm, 0,
+#ifdef NF_CHEAP
+        p, 0,
+#endif
+        acc + (size_t)i * NF_STRIDE, heads + i, share[threadIdx.x / 32], lane);
     if (!lane) out[i] = v;
 }
 static int check_scores(const nf::Net& net, const std::string& path) {
@@ -890,7 +909,7 @@ struct Player {
 int main(int argc, char** argv) {
     int lanes = 1024, depth = 40, budget = 12, rounds = 16;
     u32 nodes = 1000;
-    double seconds = 0, nettest = 0;
+    double seconds = 0, nettest = 0, warm = 0;  // --warm: seconds of --seconds that do not count
     DataRun data;
     std::vector<std::string> tune;  // --tune KEY=VALUE,...: cuda/rdtune.h
     std::string matches_path, stop_path, resume_path, scores_path, net_path, net_b_path, ref_path, starts_path, games_path;
@@ -933,7 +952,7 @@ int main(int argc, char** argv) {
         else if (a == "--used") used = std::stoul(v);
         else if (a == "--scores") scores_path = v;
         else if (a == "--tune") { std::istringstream w(v); for (std::string x; std::getline(w, x, ',');) tune.push_back(x); }
-        else if (a == "--resume") resume_path = v;  // timings: go on from random plies of these games
+        else if (a == "--warm") warm = std::stod(v); else if (a == "--resume") resume_path = v;  // timings: go on from random plies of these games
         else if (a == "--dump") games_path = v; else if (a == "--games") games = std::stoi(v);
         else if (a == "--lanes") lanes = std::stoi(v); else if (a == "--nodes") nodes = std::stoul(v);
         else if (a == "--budget") budget = std::stoi(v); else if (a == "--rounds") rounds = std::stoi(v);
@@ -1113,7 +1132,7 @@ int main(int argc, char** argv) {
     }
     if (!judge_path.empty()) return judge(dev, starts_path, judge_path, games);
     if (refs.empty()) {
-        int rc = play_games(dev, starts_path, games_path, games, seconds, nodes, resume_path, threads);
+        int rc = play_games(dev, starts_path, games_path, games, seconds, nodes, resume_path, threads, warm);
 #ifdef NF_TEST
         if (nettest) return net_test(dev, host, nettest);
 #endif

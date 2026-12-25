@@ -1,0 +1,22 @@
+# 79f199f, 2026-12-25T15:43:10Z, 150.00 W, 10026 MiB
+exact s5 h5k tt=9 cont=0 corr=10 keep=7 eval=11: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9926001 nodes in 2.80s, 0 overflows
+exact s5 h5k tt=9 cont=0 corr=10 keep=7 eval=14: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9926001 nodes in 2.73s, 0 overflows
+exact t5 g5k tt=0 tt8=4096 cont=14 corr=12 keep=7 eval=16: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9926001 nodes in 2.96s, 0 overflows
+exact t5 g2k tt=0 tt8=4096 cont=14 corr=12 keep=7 eval=13: IDENTICAL 1000 of 1000 searches (move, score, depth, nodes); 1987270 nodes in 0.66s, 0 overflows
+screen s5 nodes 5000 eval 13 games 30016 passes 2 : 14.190 M nodes/s, 0.42 evaluations a node, 0 overflows, 2043 MB of the card left
+screen s5 nodes 5000 eval 14 games 27520 passes 2 : 14.618 M nodes/s, 0.40 evaluations a node, 0 overflows, 993 MB of the card left
+screen s5 nodes 5000 eval 15 games 20000 passes 2 : 14.414 M nodes/s, 0.39 evaluations a node, 0 overflows, 971 MB of the card left
+screen s5 nodes 5000 eval 13 games 30016 passes 1 : 14.721 M nodes/s, 0.42 evaluations a node, 0 overflows, 2043 MB of the card left
+screen s5 nodes 5000 eval 14 games 27520 passes 1 : 14.988 M nodes/s, 0.40 evaluations a node, 0 overflows, 993 MB of the card left
+screen s5 nodes 5000 eval 15 games 20000 passes 1 : 14.505 M nodes/s, 0.40 evaluations a node, 0 overflows, 971 MB of the card left
+best setting: eval=14, 27520 games, 1 passes
+result s0 nodes 5000 eval 11 games 30016 passes 1 : 11.377 M nodes/s, 0.50 evaluations a node, 0 overflows, 3155 MB of the card left
+result s5 nodes 5000 eval 14 games 27520 passes 1 : 15.049 M nodes/s, 0.39 evaluations a node, 0 overflows, 993 MB of the card left
+result s0 nodes 5000 eval 11 games 30016 passes 1 : 11.374 M nodes/s, 0.50 evaluations a node, 0 overflows, 3155 MB of the card left
+result s5 nodes 5000 eval 14 games 27520 passes 1 : 15.046 M nodes/s, 0.39 evaluations a node, 0 overflows, 993 MB of the card left
+result s0 nodes 5000 eval 11 games 30016 passes 1 : 11.369 M nodes/s, 0.50 evaluations a node, 0 overflows, 3155 MB of the card left
+result s5 nodes 5000 eval 14 games 27520 passes 1 : 15.043 M nodes/s, 0.39 evaluations a node, 0 overflows, 993 MB of the card left
+thousand s5 nodes 1000 eval 14 games 27520 passes 1 : 16.306 M nodes/s, 0.34 evaluations a node, 0 overflows, 993 MB of the card left
+tune t5 nodes 25000 eval 16 games 5504 passes 2 : 9.926 M nodes/s, 0.46 evaluations a node, 0 overflows, 2163 MB of the card left
+tune t5 nodes 50000 eval 16 games 5504 passes 2 : 9.611 M nodes/s, 0.49 evaluations a node, 0 overflows, 2163 MB of the card left
+end 15:53:05, 5 s left
