@@ -161,7 +161,7 @@ INL int net_evaluate(thread const Net& net, ulong4 pos, int stm, int ply, device
     int4 z[NET_H1 / 4];
     NT_FULL
     for (int k = 0; k < NET_H1 / 4; k++) z[k] = 0;
-    int lin = 0, rows_all = 0;
+    int lin = 0, rows_all = 0, vias = 0, each[2];
     const bool child = ply > 0;
     const uint before[2] = {child ? net_context(net.info, parent, 0) : ~0u, child ? net_context(net.info, parent, 1) : ~0u};
     const int step = child ? net_rows(parent, pos) : 0;
@@ -204,6 +204,7 @@ INL int net_evaluate(thread const Net& net, ulong4 pos, int stm, int ply, device
 #endif
         }
         rows_all += rows;
+        vias += via; each[q] = rows;
         const int p = q ^ stm;  // 0: the side to move
         uint mask = 0;  // which of this thread's 24 pairs are not zero
         NT_FULL
@@ -269,8 +270,8 @@ INL int net_evaluate(thread const Net& net, ulong4 pos, int stm, int ply, device
 #ifndef NET_TEST
     if (child && !lane && !again) head->seen[(ply - 1) & 7] = parent_key;
 #endif
-#ifdef NT_COUNT  // instead of the value: 1 rows added, 2 sides built from nothing, n: sides with n rows or more that are not from nothing
-    return NT_COUNT == 1 ? rows_all : NT_COUNT == 2 ? (bests[0] >> 8 == 255) + (bests[1] >> 8 == 255) : (int)(bests[0] >> 8 != 255 && (bests[0] >> 8) >= NT_COUNT) + (int)(bests[1] >> 8 != 255 && (bests[1] >> 8) >= NT_COUNT);
+#ifdef NT_COUNT  // instead of the value: how many sides took NT_COUNT rows, 100: rows in all, 200: through the parent, 300: from nothing
+    return NT_COUNT == 100 ? rows_all : NT_COUNT == 200 ? vias : NT_COUNT == 300 ? (bests[0] >> 8 == 255) + (bests[1] >> 8 == 255) : (each[0] == NT_COUNT) + (each[1] == NT_COUNT);
 #endif
     return value;
 }
