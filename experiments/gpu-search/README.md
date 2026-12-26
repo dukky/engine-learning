@@ -1262,25 +1262,30 @@ falls with depth as on the 1080 Ti. Nothing is measured below 32,000 games.
 
 Four changes outside the search. None alters a search's result.
 
-### Ending games earlier: `--end WIN:PLIES:DRAW:PLIES:FROM`
+### Ending games earlier: `--end WIN:PLIES:DRAW:PLIES:FROM[:CAP:VALUE]`
 
-A game is won when both players' last PLIES scores agree on WIN or more, drawn when the last PLIES are all within DRAW, not before FROM plies after the opening
-(`EndRule` in `selfplay.h`). Without the option a tune keeps 1200:8:20:16:80 and matches of nets 1200:8 without draws. `--end-study RULE,RULE...` only counts what bolder rules
-would have changed in the games being played; every match can pay for its own check that way.
+A game is won when both players' last PLIES scores agree on WIN or more, drawn when the last PLIES are all within DRAW, not before FROM plies after the opening. One that reaches CAP plies ends there,
+won at VALUE or more, else drawn (`EndRule` in `selfplay.h`). Without the option a tune keeps 1200:8:20:16:80 and matches of nets 1200:8 without draws. `--end-study RULE,RULE...` only counts what bolder
+rules would have changed in the games being played.
 
-Finished games replayed (results as the games really ended; the 45,665 games at 5,000 nodes had ended at 1,000 for 4 plies or as draws within 10 for 10 plies):
+**Use `--end 600:8:20:16:80` at 25,000 nodes a move and more, with limits a move: 16% fewer plies, so 19% more games an hour.** Not at 5,000 nodes and not with a node clock: there the old rule stays.
+Limit set beforehand: at most 30 of 10,000 results changed. Whole matches of 26 December replayed (played under the old rule; all tables in `results/laptop-2026-12-26/`); results changed in 10,000 games:
 
-| rule | 5,000 nodes: plies kept | results changed in 10,000 | 25,000 and 50,000 nodes, 888 games: plies kept | changed |
-|---|---|---|---|---|
-| win 600 for 8 | 88.1% | 26 | 82.7% | 0 |
-| win 600 for 4 | 85.6% | 30 | 80.5% | 0 |
-| win 500 for 8 | 83.8% | 43 | 80.8% | 0 |
-| win 400 for 8 | 77.8% | 122 | 78.4% | 0 |
-| draw 20 for 16 from 80 | 98.4% | 4 | 97.7% | 0 |
-| draw 20 for 16 from 60 | 97.5% | 9 | 96.7% | 0 |
-| draw 20 for 8 from 60 | 93.1% | 53 | 93.9% | 11 |
+| rule | plies kept | finish v hard, 3,000 | settled v finish, 3,000 | clock v settled, 3,000 | worse constants, clock, 2,000 | all 11,000 | 5,000 nodes, 16,000 games |
+|---|---|---|---|---|---|---|---|
+| 800:8:20:16:80 | 88.6% | 13 | 7 | 33 | 35 | 21 | - |
+| **600:8:20:16:80** | **84.0%** | **17** | **10** | 47 | 45 | **28** | 175 |
+| 500:8:20:16:80 | 80.8% | 23 | 20 | 70 | 60 | 42 | 224 |
+| 400:8:20:16:80 | 77.2% | 67 | 47 | 120 | 75 | 77 | 359 |
+| 1200:8:20:16:60 | 98.1% | 7 | 20 | 27 | 20 | 18 | 26 |
+| 600:8:20:16:80:220:250 | 82.0% | 23 | 13 | 63 | 40 | 35 | - |
+| 600:8:20:16:80:200:250 | 80.9% | 43 | 17 | 87 | 35 | 46 | - |
 
-600 of the 888 are the games that ended first in their matches, so too short; **the choice waits for the 25,000-node games of 26 December.** At most 30 of 10,000 results may change.
+28 is 31 games of 11,000 (95%: 19 to 40), chosen on these same games, so just inside the limit and not proven to be. The changes favour one side by 0.3 Elo in the first two matches, 1.4 with a clock on one side:
+a player that has saved time wins back lost games. Tests of the clock or of play in lost positions should keep the old rule.
+
+**The cap is for the end of a match.** By a simple model of the speed with fewer and fewer games, 4,000 games at 25,000 nodes last 34 minutes under the old rule, 32 under the new one and 25 with a cap at 200: the last games to
+finish are those of 300 plies, which the other rules do not touch. A list that goes on (`--follow`) makes this unnecessary; use the cap for a match that stands alone.
 
 ### Openings: `port/openings.cpp --search 20000 LOW HIGH`
 
