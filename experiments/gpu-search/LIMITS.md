@@ -22,7 +22,7 @@ b and c stop dead at 3.5 N. "Equal" means average nodes a search within 1.5%; a 
 
 At 5,000 nodes b is thus about 60% of c's gain. Missing: the same split at 25,000, and d against c at either.
 
-## Runs, all on the CPU
+## Runs
 
 **1. Labels.** 300 self-play games of a and 300 of c, by the rules of `src/datagen.rs` (seed 771001; 5,000 nodes). Each way searches every position of all 600
 games in order, keeping its tables from move to move as datagen does, while the games' own moves are played: same positions, same past. Reference: 1,000,000
@@ -40,8 +40,11 @@ every position is searched to 100,000 nodes; a move is a blunder if it gives awa
 result against reference: the other half of the training target.
 - *Cleaner games* means fewer blunders for each 100 moves than a, interval clear of 0. Length and draws are described, not judged.
 
-**3. Strength,** players with the card's 444 KB tables, constants of today: b against a, c against b, d against c, at 5,000 nodes (2,000 pairs each) and at 25,000 (1,000
-pairs each). Fresh openings. Main question: is b already most of c's gain? *Yes* if (b against a) is at least two thirds of the sum of both steps at that number of nodes.
+**3. Strength,** on the card (moved there on 26 December before any match; the CPU was needed elsewhere): players with 444 KB tables, constants of today, all matches in one run (`matches=` in `cuda/rdtune.h`): b against
+a, c against b, d against c, at 25,000 nodes (1,500 pairs each) and at 5,000 (2,000 pairs each). Same openings for the three matches of one size. First the references, afterwards the engine replays 24 whole games of each match; any difference
+voids the run. A match that is cut off has no result. The limits are set on the CPU beforehand so that averages agree; outside 1.5% a match is reported with the difference and what it is worth at 2.2 Elo a per cent (5,000) and 1.5 (25,000), an estimate.
+Main question: is b already most of c's gain? *Yes* if (b against a) is at least two thirds of the sum of both steps at that number of nodes, *no* if it is less; with the interval, by resampling pairs.
+A player without a clock counts for a clocked opponent as having the same clock (the engine's rules look at both).
 
 **What these runs cannot say:** whether a net gets stronger. In this project loss and label quality have predicted games badly when the target changed. A better label or
 cleaner game is a reason for the decisive test, not a substitute.

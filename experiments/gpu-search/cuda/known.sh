@@ -13,7 +13,7 @@ run() { local s=$1; shift; timeout -k 5 $s $RUN "$@"; }
 B="-arch=sm_61 -w -std=c++17 -O3 -DNETW=0 --fmad=false -DNF_GENERAL"
 build() { local out=$1; shift; [ -x bin/$out ] || (ulimit -v 6000000; run 300 ${NVCC:-nvcc} $B "$@" cuda/rdsearch.cu -o bin/$out >> build.err 2>&1); [ -x bin/$out ] || { say "BUILD FAILED $out"; exit 1; }; }
 build tune -DNF_CHEAP=5 -DRG_TUNE -DRG_MATCH -DRG_SHARE -DRG_FIX_TT=0 -DRG_FIX_CONT=14 -DRG_FIX_CORR=12 -DRG_FIX_TT8=4096
-. cuda/known.conf   # TODAY, START (17 values each, by name in STARTWORDS), GAMES, PAIRS, RATE, MATCH, LANES
+. ${CONF:-cuda/known.conf}   # TODAY, START (17 values each, by name in STARTWORDS), GAMES, PAIRS, RATE, MATCH, LANES
 T="tt=0 tt8=4096 cont=14 corr=12 keep=7 eval=16 nodes=25000"
 if [ $MODE = clock ]; then W=",clock=1000000:10000"; S=$STARTS2; SEED=2027; else W=""; S=$STARTS; SEED=2026; fi
 if [ -z "$HELD" ]; then  # HELD: known-all.sh holds the lock for all stages of a mode

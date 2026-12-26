@@ -280,7 +280,9 @@ fn game(start: &Board, p: &mut [Player; 2], white: usize, cache: &mut evalcache:
     let mut keys = vec![tt::board_hash(&b, &p[0].e.zobrist)];
     let (mut high, mut low, mut flat) = (0, 0, 0);
     let mut played = Vec::new();
-    let mut bank = [p[0].e.mem.bank as i64 * 1000, p[1].e.mem.bank as i64 * 1000];
+    // a player without a clock counts as having the other's, for the rule that looks at both
+    let of = |k: usize| if p[k].e.mem.bank > 0 { (p[k].e.mem.bank as i64 * 1000, p[k].e.mem.inc as i64) } else { (p[1 - k].e.mem.bank as i64 * 1000, p[1 - k].e.mem.inc as i64) };
+    let (mut bank, inc) = ([of(0).0, of(1).0], [of(0).1, of(1).1]);
     loop {
         if let Some(r) = ended(&mut b, &keys) { return (r, played); }
         if played.len() >= 400 { return (1, played); }
@@ -288,7 +290,7 @@ fn game(start: &Board, p: &mut [Player; 2], white: usize, cache: &mut evalcache:
         let who = stm ^ white;
         if let Some(s) = &mut cache.sim { s.who = who; }
         let (mv, score, depth, n) = p[who].go(&mut b, cache, nodes, [bank[who], bank[1 - who]]);
-        bank[who] += p[who].e.mem.inc as i64 - n as i64;
+        bank[who] += inc[who] - n as i64;
         log(who, score, depth, n);
         let mv = mv.expect("a move");
         let s = if stm == 0 { score } else { -score };
