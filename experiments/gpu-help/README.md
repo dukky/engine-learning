@@ -84,5 +84,8 @@ the nodes; the same factor is 33 to 41 Elo here. An arm that has +20 but less th
 **Mark.** Worth a match only if the ideal chooser with the MCTS gains clearly more than with the control (95% interval of the difference above zero), or if the least-squares weight of the MCTS's
 opinion beside the search's own score is above zero with its whole interval.
 
-**Changed 26 December, 09:55 UTC, while `leaf` was running and stood at -64 [-87, -40] after 239 pairs.** The Mac is shared and games take twice as long as planned. From here every arm is
-read at 250 pairs; it goes on to 500 only if the upper end of its interval is +10 or more. `leaf` was stopped by that rule. The controls come last.
+**Changed 26 December, 09:55 UTC, while `leaf` was running and stood at -64 [-87, -40] after 199 pairs.** The Mac is shared and games take twice as long as planned. From here every arm is
+read at 250 pairs; it goes on to 500 only if the upper end of its interval is +10 or more. `leaf` was stopped. The controls come last.
+
+**10:10 UTC: that `leaf` result is void.** A fault: a node's correction stayed in place for its siblings and added up. Mended in the engine branch; `leaf` is played again, and with 20%
+instead of 50% (`leaf20`, new). The other arms do not use this correction and are not affected.
