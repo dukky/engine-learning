@@ -19,7 +19,8 @@ match size 1000 38000 c1000000:10000 c1000000:10000 worse today
 match dc5 2000 30000 $D5 n17500:$C5:1 today today
 match cb5 2000 30000 n17500:$C5:1 n17500:$B5:0 today today
 match ba5 2000 30000 n17500:$B5:0 $A5 today today
+match level5 2000 32000 n8750:2500:1 $A5 today today
 L
 rm -f $OUT/limits.log
-$RUN bin/tune --net $NET --starts $STARTS --lanes 5504 --budget 2 --a "$T nodes=25000" --tune "log=$OUT/limits.log,matches=$OUT/limits.list,seconds=${SECONDS_MAX:-6900},dump=$OUT/limits.dump,dumped=24" >> "$O" 2>> "$OUT/limits.err" || say "ended badly"
+$RUN bin/tune --net $NET --starts $STARTS --lanes 5504 --budget 2 --a "$T nodes=25000" --tune "log=$OUT/limits.log,matches=$OUT/limits.list,seconds=${SECONDS_MAX:-6900},dump=$OUT/limits.dump,dumped=100000" >> "$O" 2>> "$OUT/limits.err" || say "ended badly"
 say "== end limits, $(date -u +%FT%TZ)"

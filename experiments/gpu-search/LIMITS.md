@@ -89,3 +89,7 @@ At 1/10 scale (2.17 billion positions a side) the data alone would take a rented
 
 CPU, average nodes against the hard limit's, 444 KB player: finish 2,715 at 5,000 nodes (+0.8%, 200 pairs) and 14,375 at 25,000 (between 14,250 at -1.2% and 14,500 at +1.7%); settled 3,500 (+0.1%) and 25,250 (+0.5%); clock 202,000 and
 2,020 a move (between 200,000 at -2.1% and 205,000 at +3.6%) and 1,000,000 and 10,000 (-0.3%). In self-play, where both sides share the tables, the same average needs lower limits: finish 2,200, settled 3,400, clock 190,000 and 1,900.
+
+**Added before the start, at the request of another agent: `level5`.** How many nodes does *settled* save at equal strength? Settled with a limit of 2,500 (hard stop 8,750, about 0.70 of the average) against hard at 5,000, 2,000 pairs, openings 32,000 to 33,999,
+played last. If the interval contains 0: 30% fewer nodes play as well, within that error. Settled clearly ahead: 0.6 is worth a try; clearly behind: 0.8. Averages are reported and the result corrected for the difference from 0.70. All games are kept with moves
+and scores (`limits.dump.NAME`), for a study of ending games earlier.
