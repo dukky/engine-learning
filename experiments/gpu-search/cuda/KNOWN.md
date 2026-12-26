@@ -65,3 +65,12 @@ after a pass here. If the set is better on the clock, tuning at 25,000 nodes poi
 | all | 4.3 to 5.7 h | 4.1 to 5.5 h |
 
 The clock's speed on the card is not measured; `check` measures it.
+
+---
+
+## Results, added as they come (the text above is unchanged since 25 December, b027408)
+
+- **CPU, the exact set at 25,000 nodes a move,** hard limit, 1,500 pairs, fresh openings: -13.9 (-21.6 to -6.3), 24,808 against 24,810 nodes a move.
+- **Timed games,** OpenBench 165, 8,002 games at 10+0.1, no time losses: **-7.7 (-11.7 to -3.8)**. The interval lies below 0, so by the rule above: what the card
+  calls worse is worse on the clock too. The loss is about half of that at 25,000 nodes.
+- Seen on the way: two steps off in the same direction lose 13.7 (5.0 to 22.5) on the node clock, 1,000 pairs.
