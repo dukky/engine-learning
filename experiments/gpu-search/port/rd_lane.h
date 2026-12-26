@@ -193,6 +193,9 @@ struct alignas(16) Lane {
     Threats T[RG_FRAMES];
     alignas(16) u32 Q[RG_ARENA];   // quiets, packed
     alignas(16) Ent A[RG_TACTICS];
+#ifdef RG_WARPGAME
+    int scratch[256];  // values to sort by
+#endif
     u16 tried[RG_ARENA];           // moves searched: quiets from a node's base up, captures from its end down
     alignas(16) u32 R[256];        // the root's moves
 #if !defined(RG_HOT) || defined(GPU_EMU)

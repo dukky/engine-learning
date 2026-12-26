@@ -40,6 +40,7 @@ static struct WBusyEnd { ~WBusyEnd() { for (auto& b : w_busy) if (b.times) fprin
 // N: threads a game has, 32 or, when several games share a warp, 16 or 8 neighbours. What follows is among those; games of a warp that are in
 // different steps take turns, and a thread never looks at one of another game.
 template <int N> __device__ inline u32 w_base() { return N == 32 ? 0 : threadIdx.x & 31 & ~(u32)(N - 1); }
+template <int N> __host__ __device__ constexpr u32 w_all() { return N == 32 ? W_ALL : (1u << (N & 31)) - 1; }
 template <int N> __device__ inline u32 w_mask() { return N == 32 ? W_ALL : ((1u << (N & 31)) - 1) << w_base<N>(); }  // must name just the threads that come
 template <int N> __device__ inline u32 w_ballot(bool v) { const u32 b = __ballot_sync(w_mask<N>(), v); return N == 32 ? b : b >> w_base<N>() & ((1u << (N & 31)) - 1); }
 template <int N> __device__ inline u32 w_from(u32 v, int t) { return __shfl_sync(w_mask<N>(), v, (int)w_base<N>() + t); }
@@ -83,6 +84,9 @@ struct Room {
     int ngame, null_idx, age, max_fp, max_arena, evals;
     int se2;         // the evaluation two plies before (NO_EVAL: none), from PH_BODY to PH_EVALED
 };
+#ifndef W_MGROUPS
+#define W_MGROUPS 1  // and on those that make the moves: 1, 2 or 4
+#endif
 #ifndef W_GROUPS
 #define W_GROUPS 1  // games a warp on the processors that walk the trees: 1, 2 or 4
 #endif
@@ -91,13 +95,15 @@ struct Desk {  // a warp's shared memory
     u32 sub[32];
 #endif
     struct ForNet { u32 share[NW_LIST]; };                                   // the net's list of inputs
-    struct ForMoves { u16 mv[W_LIST]; int val[W_LIST]; };                    // moves being made or sorted
+    struct ForMoves { u16 mv[W_LIST]; };                                     // a game's moves being made or sorted
     union {
 #ifndef GPU_EMU  // in the stand-in each thread has a Room of its own
         Room walkers[W_GROUPS];
-        struct { Room room; nf::Kept kept; union { ForNet net; ForMoves moves; }; };  // kept: what a game's accumulators hold
+        struct { Room room[W_MGROUPS]; ForMoves moves[W_MGROUPS]; } movers;
+        struct { Room room; nf::Kept kept; union { ForNet net; ForMoves moves[W_MGROUPS]; }; };  // kept: what a game's accumulators hold
 #else
-        struct { nf::Kept kept; union { ForNet net; ForMoves moves; }; };
+        struct { ForMoves moves[W_MGROUPS]; } movers;
+        struct { nf::Kept kept; union { ForNet net; ForMoves moves[W_MGROUPS]; }; };
 #endif
     };
 };
@@ -168,12 +174,15 @@ __device__ inline WMaps w_threats(const BPos& p, int by, u64 occ, u32 lane) {
     const u32 n = POPC(pieces);
     WMaps m;
     m.pawn = pawn_att(pawns(p) & mine, by);
-    u64 r = 0;
-    int k = KING;
-    if (lane < n) { const int s = w_nth(pieces, lane); k = kind_at(p, s); r = w_reach(k, s, occ); }
-    m.minor = m.pawn | w_or64<N>(k <= BISHOP ? r : 0);
-    m.rook = m.minor | w_or64<N>(k == ROOK ? r : 0);
-    m.all = m.rook | w_or64<N>(k >= QUEEN ? r : 0);
+    u64 minor = 0, rook = 0, more = 0;
+    for (u32 t = lane; t < n; t += N) {
+        const int s = w_nth(pieces, t), k = kind_at(p, s);
+        const u64 r = w_reach(k, s, occ);
+        if (k <= BISHOP) minor |= r; else if (k == ROOK) rook |= r; else more |= r;
+    }
+    m.minor = m.pawn | w_or64<N>(minor);
+    m.rook = m.minor | w_or64<N>(rook);
+    m.all = m.rook | w_or64<N>(more);
     return m;
 }
 
@@ -412,7 +421,7 @@ __device__ inline void w_gravity(short* w, u32 at, bool on, int delta, int n, u3
 struct WMoves { int nt, nu; bool found; };  // tactical moves (in Desk::mv) and quiet ones (at q), both without the table's move; was that there?
 // Each thread adds the moves code + to * mul, for every square `to` of its set, behind those of the threads before it.
 template <int N>
-__device__ inline void w_emit(WMoves& o, Desk* D, u32* q, int room, u64 them, u32 ttm, u64 set, u32 code, u32 mul, bool force, u32 lane) {
+__device__ inline void w_emit(WMoves& o, u16* list, u32* q, int room, u64 them, u32 ttm, u64 set, u32 code, u32 mul, bool force, u32 lane) {
     bool hit = false;
     if (ttm && ((set >> mto(ttm)) & 1) && code + mto(ttm) * mul == ttm) { hit = true; set ^= BIT(mto(ttm)); }
     if (w_ballot<N>(hit)) o.found = true;
@@ -421,7 +430,7 @@ __device__ inline void w_emit(WMoves& o, Desk* D, u32* q, int room, u64 them, u3
     u32 total;
     const u32 at = w_before<N>((u32)POPC(c) | (u32)POPC(u) << 16, lane, total);
     int i = o.nt + (int)(at & 0xffff), j = o.nu + (int)(at >> 16);
-    for (; c; c &= c - 1) D->moves.mv[i++] = (u16)(code + (u32)CTZ(c) * mul);
+    for (; c; c &= c - 1) list[i++] = (u16)(code + (u32)CTZ(c) * mul);
     for (; u; u &= u - 1, j++) if (j < room) q[j] = code + (u32)CTZ(u) * mul;
     o.nt += total & 0xffff; o.nu += total >> 16;
 }
@@ -433,7 +442,7 @@ __device__ inline void w_emit(WMoves& o, Desk* D, u32* q, int room, u64 them, u3
 struct WGen { u64 occ, them, evasion, pinned; int k, checks; };
 // Promotions, pawns that are pinned, and en passant: seldom there, so in plain order.
 template <int N>
-W_RARE void w_pawns_rare(WMoves& o, const BPos& p, const WGen& a, bool caps, u32 ttm, Desk* D, u32* q, int room, u32 lane) {
+W_RARE void w_pawns_rare(WMoves& o, const BPos& p, const WGen& a, bool caps, u32 ttm, u16* list, u32* q, int room, u32 lane) {
     const int us = p.stm, e = us ^ 1, fwd = us == 0 ? 8 : -8;
     const u64 empty = ~a.occ, pw = pawns(p) & a.occ & ~a.them, promo_rank = us == 0 ? 0xFFull << 48 : 0xFFull << 8, third = us == 0 ? 0xFFull << 16 : 0xFFull << 40;
     if (a.checks < 2) {
@@ -447,12 +456,14 @@ W_RARE void w_pawns_rare(WMoves& o, const BPos& p, const WGen& a, bool caps, u32
             if (one & promo_rank) {
                 for (int d = 0; d < 3; d++) {  // a thread a move: squares in order, queen first
                     const u64 t = d == 0 ? push & allowed : d == 1 ? west : east;
-                    const int delta = d == 0 ? fwd : d == 1 ? (us == 0 ? 7 : -9) : us == 0 ? 9 : -7, i = lane >> 2, piece = 4 - (lane & 3);
-                    if (!t) continue;
-                    u64 set = 0;
-                    u32 code = 0;
-                    if (i < (int)POPC(t) && (piece == 4 || d || !caps)) { const int to = w_nth(t, i); set = BIT(to); code = mv_make(to - delta, 0, piece); }
-                    w_emit<N>(o, D, q, room, a.them, ttm, set, code, 64, piece == 4, lane);
+                    const int delta = d == 0 ? fwd : d == 1 ? (us == 0 ? 7 : -9) : us == 0 ? 9 : -7, n = POPC(t);
+                    for (int r = 0; r < 4 * n; r += N) {
+                        const int i = (r + (int)lane) >> 2, piece = 4 - (lane & 3);
+                        u64 set = 0;
+                        u32 code = 0;
+                        if (i < n && (piece == 4 || d || !caps)) { const int to = w_nth(t, i); set = BIT(to); code = mv_make(to - delta, 0, piece); }
+                        w_emit<N>(o, list, q, room, a.them, ttm, set, code, 64, piece == 4, lane);
+                    }
                 }
             } else {
                 u64 set = 0;
@@ -461,7 +472,7 @@ W_RARE void w_pawns_rare(WMoves& o, const BPos& p, const WGen& a, bool caps, u32
                 if (lane == 2) set = west;
                 if (lane == 3) set = east;
                 const int delta = lane == 0 ? fwd : lane == 1 ? 2 * fwd : lane == 2 ? (us == 0 ? 7 : -9) : us == 0 ? 9 : -7;
-                w_emit<N>(o, D, q, room, a.them, ttm, set, 0x8000u - delta, 65, false, lane);
+                w_emit<N>(o, list, q, room, a.them, ttm, set, 0x8000u - delta, 65, false, lane);
             }
         }
     }
@@ -469,106 +480,108 @@ W_RARE void w_pawns_rare(WMoves& o, const BPos& p, const WGen& a, bool caps, u32
         for (u64 from = pawn_att(BIT(p.ep), e) & pw; from; from &= from - 1) {
             const int sq = CTZ(from), cap = us == 0 ? p.ep - 8 : p.ep + 8;
             const u64 occ2 = (a.occ & ~BIT(sq) & ~BIT(cap)) | BIT(p.ep);
-            if (!attacked_by(p, a.k, e, a.them & ~BIT(cap), occ2)) w_emit<N>(o, D, q, room, a.them, ttm, lane ? 0 : BIT(p.ep), mv_make(sq, 0, 5), 64, true, lane);
+            if (!attacked_by(p, a.k, e, a.them & ~BIT(cap), occ2)) w_emit<N>(o, list, q, room, a.them, ttm, lane ? 0 : BIT(p.ep), mv_make(sq, 0, 5), 64, true, lane);
         }
 }
-// The moves of gen_to(p, caps), split into tactical and quiet; `threats` (if wanted) as threat_maps of the opponent.
+// The moves of gen_to(p, caps), split into tactical and quiet; `threats` (if wanted) as threat_maps of the opponent. A thread a piece, in turns if
+// there are more pieces than threads: first the opponent's, then ours.
 template <int N>
-__device__ inline WMoves w_gen(const BPos& p, bool caps, u32 ttm, Desk* D, u32* q, int room, WMaps* threats, u32 lane) {
+__device__ inline WMoves w_gen(const BPos& p, bool caps, u32 ttm, Desk* D, u16* list, u32* q, int room, WMaps* threats, u32 lane) {
     const int us = p.stm, e = us ^ 1;
     WGen a;
     a.occ = occ_of(p); a.them = side_of(p, e);
     const u64 own = a.occ & ~a.them, empty = ~a.occ, pw = pawns(p) & own;
     const int k = a.k = CTZ(kings(p) & own);
-    const u64 kb = BIT(k);
-    // A thread a piece: 0-3 the free pawns' four sets, then our knights, sliders and king, then castling; from 31 down the opponent's pieces.
-    const u64 kn = knights(p) & own, sl = (diag_sliders(p) | ortho_sliders(p)) & own, foes = a.them & ~pawns(p);
-    const int nk = POPC(kn), ns = POPC(sl), ne = POPC(foes), mine = lane - 4, theirs = 31 - lane, king_at = nk + ns;
-    int s = 64, f = 64;  // our piece's square, the opponent's
-    if (mine >= 0 && mine <= king_at) s = mine == king_at ? k : mine < nk ? w_nth(kn, mine) : w_nth(sl, mine - nk);
-    if (theirs < ne) f = w_nth(foes, theirs);
-    W_AT_WORK(0, s < 64 || f < 64 || lane < 4)
-    const bool both = 4 + king_at + 3 + ne > 32;  // some thread has two pieces: hardly ever
-    u64 reach = 0, foe = 0;
-    int fk = NOPIECE;
-    for (int pass = 0; pass <= (both ? 1 : 0); pass++) {
-        const bool ours = both ? pass : s < 64;
-        const int sq = ours ? s : f;
-        if (sq < 64) {
-            const int kind = kind_at(p, sq);
-            const u64 r = w_reach(kind, sq, a.occ);
-            if (ours) reach = r; else { foe = r; fk = kind; }
+    const u64 kb = BIT(k), foes = a.them & ~pawns(p);
+    const int ne = POPC(foes);
+    // what the opponent attacks, by the least of its pieces; checks and pins
+    u64 minor = 0, rook = 0, more = 0, way = 0, pin = 0;
+    int checks = 0;
+    for (int t = lane; t < ne; t += N) {
+        const int f = w_nth(foes, t), fk = kind_at(p, f);
+        const u64 r = w_reach(fk, f, a.occ);
+        W_AT_WORK(0, true)
+        if (fk <= BISHOP) minor |= r; else if (fk == ROOK) rook |= r; else more |= r;
+        const u64 to_king = fk >= BISHOP && fk <= QUEEN ? ((fk != ROOK ? empty_bishop(f) : 0) | (fk != BISHOP ? empty_rook(f) : 0)) & kb : 0;
+        u64 line = 0;
+        if (to_king) {
+            line = between(k, f);
+            const u64 b = line & a.occ;
+            if (b && !(b & (b - 1))) pin |= b & own;
+            line |= kb;
         }
+        if (r & kb) { checks++; way |= line | BIT(f); }
     }
     W_SUBD(12)
-    // checks and pins
-    u64 way = 0, pin = 0;
-    if (f < 64) {
-        way = BIT(f);
-        if (fk >= BISHOP && fk <= QUEEN) {
-            const u64 to_king = (fk != ROOK ? empty_bishop(f) : 0) | (fk != BISHOP ? empty_rook(f) : 0);
-            if (to_king & kb) {
-                const u64 line = between(k, f), b = line & a.occ;
-                way |= line | kb;
-                if (b && !(b & (b - 1))) pin = b & own;
-            }
-        }
-    }
-    const u32 checkers = w_ballot<N>((foe & kb) != 0);
     const u64 pawn_checks = pawn_att(kb, us) & pawns(p) & a.them;
-    a.checks = __popc(checkers) + POPC(pawn_checks);
+    const bool pieces_check = w_ballot<N>(checks != 0) != 0;
+    a.checks = POPC(pawn_checks) + (pieces_check ? w_sum<N>(checks) : 0);
     a.pinned = w_ballot<N>(pin != 0) ? w_or64<N>(pin) : 0;
-    a.evasion = a.checks == 0 ? ~0ull : a.checks > 1 ? 0 : pawn_checks ? pawn_checks : w_from64<N>(way, __ffs((int)checkers) - 1);
+    a.evasion = a.checks == 0 ? ~0ull : a.checks > 1 ? 0 : pawn_checks ? pawn_checks : w_or64<N>(way);
     W_SUBD(13)
-    // what the opponent attacks
     const u64 pawn_map = pawn_att(pawns(p) & a.them, e);
     u64 all;
     if (threats) {
         threats->pawn = pawn_map;
-        threats->minor = pawn_map | w_or64<N>(fk <= BISHOP ? foe : 0);
-        threats->rook = threats->minor | w_or64<N>(fk == ROOK ? foe : 0);
-        threats->all = all = threats->rook | w_or64<N>(fk >= QUEEN ? foe : 0);
-    } else all = pawn_map | w_or64<N>(foe);
+        threats->minor = pawn_map | w_or64<N>(minor);
+        threats->rook = threats->minor | w_or64<N>(rook);
+        threats->all = all = threats->rook | w_or64<N>(more);
+    } else all = pawn_map | w_or64<N>(minor | rook | more);
     u64 unsafe = all;
     if (a.checks) {  // through where the king stands
-        if (fk >= BISHOP && fk <= QUEEN) foe = w_reach(fk, f, a.occ & ~kb);
-        unsafe = pawn_map | w_or64<N>(foe);
+        u64 through = 0;
+        for (int t = lane; t < ne; t += N) { const int f = w_nth(foes, t); through |= w_reach(kind_at(p, f), f, a.occ & ~kb); }
+        unsafe = pawn_map | w_or64<N>(through);
     }
     W_SUBD(14)
-    // each thread's set of target squares
+    // Our side: 0-3 the free pawns' four sets, then knights, sliders and king, then castling, in the generator's order.
+    const u64 kn = knights(p) & own, sl = (diag_sliders(p) | ortho_sliders(p)) & own;
+    const int nk = POPC(kn), king_at = 4 + nk + POPC(sl), kr = us == 0 ? 1 : 4, base = us == 0 ? 0 : 56;
+    const bool castles = !caps && !a.checks && (p.castle & (kr * 3)) && k == base + 4;
+    const int items = king_at + (castles ? 3 : 1);
     const u64 target = caps ? a.them : ~own, promo_rank = us == 0 ? 0xFFull << 48 : 0xFFull << 8;
-    u64 set = 0;
-    u32 code = 0x8000u | (u32)s, mul = 64;
-    if (lane < 4) {
-        const u64 normal = pw & ~a.pinned & ~promo_rank, third = us == 0 ? 0xFFull << 16 : 0xFFull << 40;
-        const u64 single = up(normal, us, 8, 8) & empty;
-        const int fwd = us == 0 ? 8 : -8;
-        int delta = fwd;
-        if (lane == 0) set = caps ? 0 : single;
-        if (lane == 1) { set = caps ? 0 : up(single & third, us, 8, 8) & empty; delta = 2 * fwd; }
-        if (lane == 2) { set = up(normal & ~FILE_A, us, 7, 9) & a.them; delta = us == 0 ? 7 : -9; }
-        if (lane == 3) { set = up(normal & ~FILE_H, us, 9, 7) & a.them; delta = us == 0 ? 9 : -7; }
-        set &= a.evasion;
-        code = 0x8000u - (u32)delta; mul = 65;
-    } else if (mine < king_at) {
-        set = reach & target & a.evasion;
-        if (a.pinned & BIT(s)) set &= w_whole_line(k, s);
-    } else if (mine == king_at) set = reach & target & ~unsafe;
-    else if (mine <= king_at + 2 && !caps && !a.checks) {
-        const int side = mine - king_at - 1, base = us == 0 ? 0 : 56, right = (us == 0 ? 1 : 4) << side, corner = side ? base : base + 7;
-        const int x = side ? base + 3 : base + 5, y = side ? base + 2 : base + 6;
-        const u64 gap = (side ? 0x0Eull : 0x60ull) << base;
-        if ((p.castle & right) && k == base + 4 && (rooks(p) & own & BIT(corner)) && !(a.occ & gap) && !((all >> x | all >> y) & 1)) set = BIT(y);
-        code = 0x8000u | (u32)k | 6u << 12;
-    }
-    W_SUBD(15)
     WMoves o;
     o.nt = o.nu = 0; o.found = false;
     const bool rare = (pw & (promo_rank | a.pinned)) || p.ep < 64;
     for (int part = rare ? 0 : 1; part < 2; part++) {  // the pawns' sets, the seldom ones, the pieces; or all at once
-        const bool on = !rare || (part ? lane >= 4 : lane < 4);
-        w_emit<N>(o, D, q, room, a.them, ttm, on ? set : 0, code, mul, false, lane);
-        if (!part) w_pawns_rare<N>(o, p, a, caps, ttm, D, q, room, lane);
+        for (int r = 0; r < (part ? items : 4); r += N) {
+            const int t = r + (int)lane;
+            u64 set = 0;
+            u32 code = 0, mul = 64;
+            if (t < 4) {
+                if (!rare || !part) {
+                    const u64 normal = pw & ~a.pinned & ~promo_rank, third = us == 0 ? 0xFFull << 16 : 0xFFull << 40;
+                    const u64 single = up(normal, us, 8, 8) & empty;
+                    const int fwd = us == 0 ? 8 : -8;
+                    int delta = fwd;
+                    if (t == 0) set = caps ? 0 : single;
+                    if (t == 1) { set = caps ? 0 : up(single & third, us, 8, 8) & empty; delta = 2 * fwd; }
+                    if (t == 2) { set = up(normal & ~FILE_A, us, 7, 9) & a.them; delta = us == 0 ? 7 : -9; }
+                    if (t == 3) { set = up(normal & ~FILE_H, us, 9, 7) & a.them; delta = us == 0 ? 9 : -7; }
+                    set &= a.evasion;
+                    code = 0x8000u - (u32)delta; mul = 65;
+                }
+            } else if (part && t <= king_at) {
+                const int s = t == king_at ? k : t - 4 < nk ? w_nth(kn, t - 4) : w_nth(sl, t - 4 - nk);
+                W_AT_WORK(0, true)
+                set = w_reach(kind_at(p, s), s, a.occ) & target;
+                if (t == king_at) set &= ~unsafe;
+                else {
+                    set &= a.evasion;
+                    if (a.pinned & BIT(s)) set &= w_whole_line(k, s);
+                }
+                code = 0x8000u | (u32)s;
+            } else if (part && t < items) {
+                const int side = t - king_at - 1, right = kr << side, corner = side ? base : base + 7;
+                const int x = side ? base + 3 : base + 5, y = side ? base + 2 : base + 6;
+                const u64 gap = (side ? 0x0Eull : 0x60ull) << base;
+                if ((p.castle & right) && (rooks(p) & own & BIT(corner)) && !(a.occ & gap) && !((all >> x | all >> y) & 1)) set = BIT(y);
+                code = 0x8000u | (u32)k | 6u << 12;
+            }
+            w_emit<N>(o, list, q, room, a.them, ttm, set, code, mul, false, lane);
+        }
+        W_SUBD(15)
+        if (!part) w_pawns_rare<N>(o, p, a, caps, ttm, list, q, room, lane);
     }
     w_sync();
     W_SUBD(16)
@@ -703,8 +716,9 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 #ifdef GPU_EMU
     Room room = {};
 #else
-    Room& room = PART == W_WALK ? D->walkers[group] : D->room;
+    Room& room = PART == W_WALK ? D->walkers[group] : PART == W_MOVES ? D->movers.room[group] : D->room;
 #endif
+    u16* const moves = PART == W_MOVES ? D->movers.moves[group].mv : D->moves[0].mv;
     constexpr u32 ROOM = sizeof(Room) / 4;
     Frame& f = room.f;
     BPos& cur = room.cur;
@@ -1390,7 +1404,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             const WMaps mp = w_threats<N>(cur, cur.stm ^ 1, occ_of(cur), lane);
             const int n = f.n;
             w_sync();
-            for (int i = lane; i < n; i += 32) {
+            for (int i = lane; i < n; i += N) {
                 const u32 m = L->R[i];
                 const int from = mfrom(m), pk = promo_kind(m), k = kind_at(cur, from);
                 int s;
@@ -1401,17 +1415,17 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                     const u64 lesser = k == KNIGHT || k == BISHOP ? mp.pawn : k == ROOK ? mp.minor : k == QUEEN ? mp.rook : 0;
                     if (((lesser >> from) & 1) && !((lesser >> mto(m)) & 1)) s += 8085;
                 }
-                D->moves.mv[i] = (u16)m;
-                D->moves.val[i] = (s + 40000) << 8 | (255 - i);  // the old order decides between equals
+                moves[i] = (u16)m;
+                ((int*)L->scratch)[i] = (s + 40000) << 8 | (255 - i);  // the old order decides between equals
             }
             w_sync();
             u32 top = 0;
-            for (int i = lane; i < n; i += 32) {
-                const int key = D->moves.val[i];
+            for (int i = lane; i < n; i += N) {
+                const int key = ((int*)L->scratch)[i];
                 int at = 0;
-                for (int j = 0; j < n; j++) at += D->moves.val[j] > key;
-                L->R[at] = D->moves.mv[i];
-                if (!at) top = D->moves.mv[i];
+                for (int j = 0; j < n; j++) at += ((int*)L->scratch)[j] > key;
+                L->R[at] = moves[i];
+                if (!at) top = moves[i];
             }
             top = w_or<N>(top);
             if (!L->best_move) W_PUT(L->best_move, top)
@@ -1429,7 +1443,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             const BPos p = cur;
             u64 lost[3] = {0, 0, 0};  // squares where a minor piece, a rook, a queen would surely be lost
             WMaps m;
-            const WMoves o = w_gen<N>(p, caps, list ? f.tt_move : 0, D, L->Q + base, list ? RG_ARENA - base : 0, list && !caps ? &m : nullptr, lane);
+            const WMoves o = w_gen<N>(p, caps, list ? f.tt_move : 0, D, moves, L->Q + base, list ? RG_ARENA - base : 0, list && !caps ? &m : nullptr, lane);
             const int n = o.nt + o.nu + o.found;
             if (!list) {  // PH_FIFTY in check: mated or a draw; PH_STALE: `ret` stands unless it is stalemate
                 if (phase == PH_FIFTY) ret = n ? 0 : -MATE + ply;
@@ -1466,14 +1480,14 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             const int tactical = o.nt, nu = o.nu;
             int ng = 0, nb = 0;
             W_SUBD(17)
-            for (int r = 0; r < tactical; r += 32) {  // the captures' exchange values
+            for (int r = 0; r < tactical; r += N) {  // the captures' exchange values
                 const int i = r + lane;
                 W_AT_WORK(1, i < tactical)
                 int what = 0;  // 1 good, 2 bad, 0 left out
                 Ent e;
                 e.sc = 0; e.mv = 0;
                 if (i < tactical) {
-                    const u32 mv = D->moves.mv[i];
+                    const u32 mv = moves[i];
                     const int mover = kind_at(p, mfrom(mv)), to = mto(mv);
                     const u64 gone = !caps ? 0 : mover == KNIGHT || mover == BISHOP ? lost[0] : mover == ROOK ? lost[1] : mover == QUEEN ? lost[2] : 0;
                     if (!((gone >> to) & 1)) {
@@ -1523,7 +1537,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             if (main && f.futile && f.idx > 0) {
                 const CheckInfo ci = check_info(p);
                 bool special = false;
-                for (int i = lane; i < count; i += 32) {
+                for (int i = lane; i < count; i += N) {
                     const u32 m = list[base + i];
                     special |= m == f.k0 || m == f.k1 || m == f.counter || m == f.ex || gives_check(p, ci, m);
                 }
@@ -1536,7 +1550,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             const u64 all = g.threat ? f.thr_all : 0;
             const int row = main && g.cont_bits ? cont_row(p, f.prev) : -1;
             int np = 0, nq = 0;
-            for (int r = 0; r < count; r += 32) {
+            for (int r = 0; r < count; r += N) {
                 const int i = r + lane;
                 bool good = false;
                 u32 out = 0;
@@ -1554,7 +1568,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                     good = k0 || k1 || ctr || h > 0 || ch > 0;
                     out = pack_quiet((good ? score : imax(score, h)) + esc, m);
                 }
-                const u32 goods = w_ballot<N>(good), here = count - r >= 32 ? W_ALL : (1u << (count - r)) - 1, below = (1u << lane) - 1;
+                const u32 goods = w_ballot<N>(good), here = count - r >= N ? w_all<N>() : (1u << (count - r)) - 1, below = (1u << lane) - 1;
                 if (i < count) list[good ? base + np + __popc(goods & below) : second + nq + __popc(~goods & below)] = out;
                 np += __popc(goods); nq += __popc(here & ~goods);
                 w_sync();
@@ -1576,23 +1590,23 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 const int n = l ? f.nq : f.np;
                 int kept = 0;
                 w_sync();
-                for (int r = 0; r < n; r += 32) {
+                for (int r = 0; r < n; r += N) {
                     const int i = r + lane;
                     bool keep = false;
                     u32 v = 0;
                     if (i < n) { v = q[i]; const u32 m = quiet_move(v); keep = m == f.k0 || m == f.k1 || m == f.counter || gives_check(p, ci, m); }
                     const u32 kept_here = w_ballot<N>(keep);
-                    if (keep) D->moves.val[kept + __popc(kept_here & ((1u << lane) - 1))] = (int)v;
+                    if (keep) ((int*)L->scratch)[kept + __popc(kept_here & ((1u << lane) - 1))] = (int)v;
                     kept += __popc(kept_here);
                 }
                 w_sync();
                 bool tie = false;  // two of one score: the list stays as it was
                 if (kept > 1) {
-                    for (int i = lane; i < kept; i += 32) for (int j = 0; j < i; j++) tie |= (u32)D->moves.val[j] >> 15 == (u32)D->moves.val[i] >> 15;
+                    for (int i = lane; i < kept; i += N) for (int j = 0; j < i; j++) tie |= (u32)((int*)L->scratch)[j] >> 15 == (u32)((int*)L->scratch)[i] >> 15;
                     tie = w_ballot<N>(tie) != 0;
                 }
                 if (tie) continue;
-                for (int i = lane; i < kept; i += 32) q[i] = (u32)D->moves.val[i];
+                for (int i = lane; i < kept; i += N) q[i] = (u32)((int*)L->scratch)[i];
                 if (l) f.nq = (u8)kept; else f.np = (u8)kept;
             }
             w_sync();
@@ -1601,7 +1615,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
         if (W_ON(PH_KNIGHTS)) do {
             W_PASS(phase)
             w_sync();
-            if (lane == 0) ret = two_knights(cur, f.ply, D->moves.mv);
+            if (lane == 0) ret = two_knights(cur, f.ply, moves);
             ret = (int)w_from<N>((u32)ret, 0);
             phase = PH_RETURN;
         } while (0);

@@ -66,7 +66,7 @@ void warp_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, u32* ctr, D
     if (!for_net) { warp_play<-1, 32>(lanes, count, tables, STEP_CFG, ctr, done, budget, W_ALL_OF_IT, 0, lane W_PROF_PASS); return; }
 #endif
     if (at < for_net) warp_net(count, STEP_CFG, ctr, budget, W_ALL_OF_IT, lane W_PROF_PASS);
-    else if (at < for_net + for_moves) warp_play<W_MOVES, 32>(lanes, count, tables, STEP_CFG, ctr, done, budget, W_ALL_OF_IT, 0, lane W_PROF_PASS);
+    else if (at < for_net + for_moves) warp_play<W_MOVES, 32 / W_MGROUPS>(lanes, count, tables, STEP_CFG, ctr, done, budget, W_ALL_OF_IT, lane / (32 / W_MGROUPS), lane % (32 / W_MGROUPS) W_PROF_PASS);
     else warp_play<W_WALK, 32 / W_GROUPS>(lanes, count, tables, STEP_CFG, ctr, done, budget, W_ALL_OF_IT, lane / (32 / W_GROUPS), lane % (32 / W_GROUPS) W_PROF_PASS);
 #undef W_ALL_OF_IT
 }
