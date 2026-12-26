@@ -2,7 +2,7 @@ import sys,math,os
 elo=lambda s:-400*math.log10(1/min(max(s,.002),.998)-1)
 D=sys.argv[1]
 r={}
-for n in ('mdouble','mquick','msmall','mshuf'):
+for n in ('mdouble','mquick','msmall','mshuf','mlight'):
     p=f'{D}/{n}.txt'
     if not os.path.exists(p): continue
     r[n]={int(w[1]):(int(w[2])+int(w[3]))/4 for w in map(str.split,open(p)) if w[0]=='m'};v=list(r[n].values());k=len(v)

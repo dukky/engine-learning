@@ -92,3 +92,11 @@ move with two or three moves within 25 cp, free work: the scores of the other mo
 A plays the move with the highest 0.0015 x cp + 0.1 x value (0.0015 points a cp is the slope of the logistic; 0.1 is what the least squares against the 10-second search give, 0.08 to 0.2). One setting each, no
 tuning. `mdouble` 300 pairs; the other two in turns of 60 pairs until 04:15 UTC, read at the end. Pass: interval above zero.
 The scale favours the helper: a quick game of 100 nodes a move knows more beside a search of 50,000 nodes than beside one of 2.75 M.
+
+### First look, 26 December, 00:35 UTC: stopped, one lighter setting instead
+
+The first look came after two rounds. `mdouble` +94 Elo [+79, +109]: the matches see strength. `mquick` -51 [-76, -26], `msmall` -45 [-72, -19] (120 pairs each), `mshuf` -95 [-133, -59] (60 pairs). The
+helper changed 20 to 25% of all moves: at 0.1 it speaks far too loudly. Values dealt at random cost more than the real ones, so quick games know something. **Stopped early because both were clearly behind**, not at the planned time.
+
+If the harm grows with the square of the weight and the use in proportion to it, these figures put the best weight at 0.023 and its worth at about +5 Elo, a guess from few games. So one more match, `mlight`, fixed
+before its first game: as `mquick`, weight 0.025, candidates within 10 cp (others could hardly win), openings from number 1000 on, until 04:10 UTC, read once at the end.
