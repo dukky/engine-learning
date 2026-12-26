@@ -1,0 +1,18 @@
+150.00 W
+== limits, 6e7415c, 2026-12-26T13:00:00Z
+exact k5k: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9685577 nodes in 1.86s, 0 overflows
+exact k25k: IDENTICAL 300 of 300 searches (move, score, depth, nodes); 7071800 nodes in 6.23s, 0 overflows
+exact kclock: IDENTICAL 300 of 300 searches (move, score, depth, nodes); 12128745 nodes in 29.26s, 0 overflows
+bytes a lane: 1504844 (search 43200, tables 978944, accumulators 25056)
+card memory: 10127 MB of 11263 free at the start
+card memory: 2167 MB of 11263 free with the games in place
+BOUT dc5 nodes 5024 4969 A scores 0.4594 over 2000 pairs, Elo -28.29 (95% -35.64 to -20.97); pairs 161 540 844 373 82; plies a game 129.8
+BOUT dc25 nodes 24425 25899 A scores 0.4783 over 1500 pairs, Elo -15.06 (95% -22.17 to -7.97); pairs 51 371 769 275 34; plies a game 130.3
+BOUT cb5 nodes 4971 4946 A scores 0.5487 over 2000 pairs, Elo +33.98 (95% +26.79 to +41.21); pairs 70 345 877 541 167; plies a game 128.3
+BOUT ba5 nodes 4950 4968 A scores 0.5826 over 2000 pairs, Elo +57.95 (95% +50.44 to +65.50); pairs 58 296 806 607 233; plies a game 126.6
+BOUT level5 nodes 3529 4967 A scores 0.4674 over 2000 pairs, Elo -22.70 (95% -30.04 to -15.39); pairs 157 505 869 380 89; plies a game 129.0
+BOUT size nodes 24900 24825 A scores 0.4380 over 1000 pairs, Elo -43.30 (95% -52.33 to -34.33); pairs 61 300 475 154 10; plies a game 127.7
+BOUT cb25 nodes 25839 24755 A scores 0.5560 over 1500 pairs, Elo +39.08 (95% +32.06 to +46.12); pairs 16 223 736 459 66; plies a game 128.1
+BOUT ba25 nodes 24769 24822 A scores 0.5710 over 1500 pairs, Elo +49.67 (95% +42.61 to +56.77); pairs 9 204 722 482 83; plies a game 125.4
+MATCH OVER: 27000 games in 4921s, 9.161 M nodes/s, mean depth 8.98, 22 overflows
+== end limits, 2026-12-26T14:22:39Z

@@ -1,0 +1,8 @@
+the engine repeats ba5: 24 of 24 games identical, 971 searches
+the engine repeats cb5: 24 of 24 games identical, 1024 searches
+the engine repeats dc5: 24 of 24 games identical, 1381 searches
+the engine repeats ba25: 24 of 24 games identical, 718 searches
+the engine repeats cb25: 24 of 24 games identical, 604 searches
+the engine repeats dc25: 24 of 24 games identical, 542 searches
+the engine repeats level5: 24 of 24 games identical, 699 searches
+the engine repeats size: 24 of 24 games identical, 669 searches

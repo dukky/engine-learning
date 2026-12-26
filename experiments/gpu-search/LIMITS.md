@@ -96,3 +96,31 @@ and scores (`limits.dump.NAME`), for a study of ending games earlier.
 
 **Labels, a correction made before any error was looked at (26 December, 11:10 UTC).** Walking fixed games, b, c and d spend fewer nodes than in games of their own (4,490, 4,875 and 4,835 against 4,995): the limits levelled in self-play are not level here. By the
 rule on equal averages the main comparison is therefore made with limits raised until the averages over a's games agree within 1%. The first set, with self-play limits, is reported beside it.
+
+## Results
+
+**Strength** (GTX 1080 Ti, 26 December 13:00 to 14:22 UTC, 27,000 games, 444 KB player; `results/limits-2026-12-26/`):
+
+| match | nodes a move | average nodes, first / second | Elo for the first (95%) | pairs |
+|---|---|---|---|---|
+| finish against hard | 5,000 | 4,950 / 4,968 | **+58.0** (+50.4 to +65.5) | 2,000 |
+| settled against finish | 5,000 | 4,971 / 4,946 | **+34.0** (+26.8 to +41.2) | 2,000 |
+| clock against settled | 5,000 | 5,024 / 4,969 | **-28.3** (-35.6 to -21.0) | 2,000 |
+| finish against hard | 25,000 | 24,769 / 24,822 | **+49.7** (+42.6 to +56.8) | 1,500 |
+| settled against finish | 25,000 | 25,839 / 24,755 | +39.1 (+32.1 to +46.1), with 4.4% more nodes: about **+32** at equal ones | 1,500 |
+| clock against settled | 25,000 | 24,425 / 25,899 | -15.1 (-22.2 to -8.0), with 5.7% fewer nodes: about **-7** at equal ones | 1,500 |
+| settled at 0.71 of the nodes against hard | 5,000 | 3,529 / 4,967 | **-22.7** (-30.0 to -15.4) | 2,000 |
+
+The corrections use the 1.5 Elo a per cent fixed beforehand, itself an estimate. The two matches at 25,000 with settled miss the 1.5% rule: the CPU's 20 to 40 pairs were too few to set that limit.
+
+**Is finish already most of settled's gain?** It is more than half, but by the rule (two thirds) *no*: 63% (57 to 69) at 5,000 nodes, 56% (50 to 62) at 25,000, or 60% (54 to 66) after the correction. Both steps are clearly real at both sizes.
+**Level match:** 0.71 is too few at 5,000 nodes; by the rule 0.8 is the next to try.
+
+**Exactness:** 2,600 single searches before the start; afterwards the engine repeated the first 24 finished games of all eight matches, 192 of 192 identical. 22 of about 3.4 million searches ran over their fixed memory and are not the engine's; at most 22 of 27,000 games are touched.
+
+**Labels** at equal average nodes, squared error against a 1,000,000-node search, relative to hard, on 4,464 positions all four ways keep: finish +3.9% (-4.5 to +13.2), settled +5.7% (-2.4 to +14.0), clock +8.4% (+0.1 to +17.2). None is better by the rule.
+For scale, hard with twice the nodes has 14% less. Share of positions kept 75% for all. With the limits levelled in self-play instead, finish spent 12% fewer nodes and had 8.8% more error.
+So the 58 Elo of finish come from better moves, not from visibly better scores: when the depth is cut off, the score of the last whole depth is about as good, but the move played is worse. That reading is a guess, not tested.
+
+**Games** in self-play, 2,000 each, same openings: length 125.0, 126.1, 129.0, 127.3 searched moves; draws 42.9, 43.7, 44.0, 46.1%; mean depth 8.05, 8.35, 8.40, 7.71 (hard, finish, settled, clock; the clock spent 3.6% fewer nodes). Against hard only the clock's draws
+(+3.1 +-3.0 points) and settled's length (+4.0 +-3.7) reach beyond the error, barely. Blunders: being counted.

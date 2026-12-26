@@ -30,3 +30,19 @@ believable without a match, and a small gain found there still needs a timed mat
 
 **Card time:** loss about 1.1 h (measured: 5,000 pairs took 62 minutes), tune 2.2 to 2.7 h, back 1.1 h: 4.5 to 5 h, in turns if need be. A gate that fails costs 1.1 h.
 The hard limit is tested the same way another day, with a loss match of its own.
+
+**The start set, chosen on 26 December by the rule above.** K = 5 lost 43.3 (34.3 to 52.3) over 1,000 pairs on the node clock, 24,900 against 24,825 nodes a move: inside 25 to 45, so K = 5 stays. Two of its values stand at the
+edge of the tuner's ranges (null move 7000, second reverse futility margin 450), a third exactly on it (200).
+
+| constant | today | start of test 2 |
+|---|---|---|
+| NmpBase1024 | 4608 | 7000 |
+| ReverseFutilityMarginD2 | 90 | 200 |
+| ReverseFutilityMarginD3 | 249 | 450 |
+| FutilityMarginD1 | 75 | 150 |
+| SeeQuietMargin | 17 | 37 |
+| LmrTableBase | -260 | -660 |
+
+**Is the node clock still the right limit, now that it plays 28 Elo weaker than *settled* at 5,000 nodes and about 7 at 25,000? Yes, looked at before the first game (26 December, 14:30 UTC).** Both sides of a tune have the same limit, so how strongly
+that limit plays does not decide. What decides is whether a constant can win without being better. Under *finish* and *settled* it can, by spending more: a greedy setting gained 69 Elo with 22% more nodes, and on the clock the same setting lost 60 at equal nodes
+(`LIMITS.md`, README). Only *hard* and the clock are proof against that. Of those two the clock is the one that resembles a real game, plays about 64 Elo better than *hard* at 5,000 nodes and about 74 at 25,000 (sums of the matches in `LIMITS.md`), and the start set was sized on it. *Hard* follows another day.
