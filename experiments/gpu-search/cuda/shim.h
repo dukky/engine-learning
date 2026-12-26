@@ -71,17 +71,19 @@ struct Block {
         const unsigned warps = size / 32;
         for (unsigned left = warps; left;) {
             const unsigned w = random() % warps;
-            if (over[w * 32]) continue;
-            for (unsigned times = 1 + random() % 40; times && !over[w * 32]; times--) {
-                unsigned ended = 0;
-                for (unsigned l = 0; l < 32; l++) {
+            { bool all = true; for (unsigned l = 0; l < 32; l++) all &= over[w * 32 + l]; if (all) continue; }
+            for (unsigned times = 1 + random() % 40; times; times--) {
+                unsigned ended = 0, gone = 0;
+                for (unsigned l = 0; l < 32; l++) {  // neighbours that share a game meet each other only, and may end before the rest
                     now = w * 32 + l;
+                    if (over[now]) { gone++; continue; }
                     threadIdx.x = now;
                     shim_switch(&home, &at[now]);
-                    ended += over[now];
+                    if (over[now]) gone++;
                 }
-                if (ended && ended != 32) { fprintf(stderr, "a warp's threads did not meet\n"); abort(); }
+                ended = gone == 32 ? 32 : 0;
                 left -= ended != 0;
+                if (ended) times = 1;
                 if (ended) { live -= 32; if (arrived && arrived == live) { arrived = 0; gate++; } }  // who has left is not waited for
             }
         }

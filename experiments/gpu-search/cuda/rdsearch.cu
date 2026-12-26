@@ -900,6 +900,16 @@ struct Device {
                   (EvalPair*)(tables + EVALS_AT), EVALS_STRIDE, g.eval_mask W_PROF_PASS);
         LAUNCH(ring_rest_k, w_ring(count) * W_PARTS, ids, row, rings, (u32)count); LAUNCH(ring_ends_k, W_PARTS, rings); LAUNCH(ring_clear_k, w_ring(count) * W_PARTS, ids, (u32)count);
         std::swap(ids, row);
+        if (const char* tell = getenv("RG_TELL"); tell && queued < (u32)atoi(tell)) {  // where the games stand after each launch
+            gpu_sync();
+            Rings now; u32 c[C_COUNT]; std::vector<Room> all(count);
+            gpu_down(&now, rings, sizeof now); gpu_down(c, ctr, sizeof c); gpu_down(all.data(), rooms, count * sizeof(Room));
+            int at[PH_COUNT + 1] = {0}, unborn = 0; unsigned long long nodes = 0;
+            for (auto& r : all) { if (!r.live) unborn++; else at[std::min(std::max(r.phase, 0), (int)PH_COUNT)]++; nodes += r.nodes; }
+            printf("launch %u: waiting walk %u net %u moves %u, done %u, evaluations %u, nodes %llu, not begun %d, phases", queued, now.of[0].tail - now.of[0].head, now.of[1].tail - now.of[1].head, now.of[2].tail - now.of[2].head, c[C_DONE], c[C_SPLIT], nodes, unborn);
+            for (int k = 0; k <= PH_COUNT; k++) if (at[k]) printf(" %d:%d", k, at[k]);
+            printf("\n"); fflush(stdout);
+        }
 #else
         const StepCfg fixed = step_cfg();
         for (int r = 0; r < rounds; r++) {
