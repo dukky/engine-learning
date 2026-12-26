@@ -173,6 +173,7 @@ pub struct ResultRow {
 #[no_mangle]
 pub extern "C" fn rd_full_new(hash_mb: u32) -> *mut Full {
     let mut engine = EngineState::new();
+    engine.nnue_net = Some(net()); // RD_NETFILE, if set
     if hash_mb != engine.hash_mb as u32 {
         engine.set_hash(hash_mb as usize);
     }

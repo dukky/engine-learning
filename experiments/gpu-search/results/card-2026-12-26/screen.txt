@@ -1,0 +1,77 @@
+# engine-learning dbfce5c, 2026-12-26T02:58:04Z, 150.00 W, 10020 MiB
+exact l05 h: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 17389514 nodes in 6.29s, 0 overflows
+exact l05 l: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 966926 nodes in 1.19s, 0 overflows
+exact l05 r: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 4841662 nodes in 13.23s, 0 overflows
+exact h1536-s1 h: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 17389232 nodes in 6.31s, 0 overflows
+exact h1536-s1 l: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 968093 nodes in 1.20s, 0 overflows
+exact h1536-s1 r: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 4525019 nodes in 11.97s, 0 overflows
+exact len15 h: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 17389565 nodes in 6.20s, 0 overflows
+exact len15 l: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 966750 nodes in 1.24s, 0 overflows
+exact len15 r: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 4494788 nodes in 12.74s, 0 overflows
+exact schC h: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 17389315 nodes in 6.29s, 0 overflows
+exact schC l: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 969606 nodes in 1.24s, 0 overflows
+exact schC r: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 4348628 nodes in 12.32s, 0 overflows
+exact schB h: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 17389396 nodes in 6.14s, 0 overflows
+exact schB l: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 969421 nodes in 1.25s, 0 overflows
+exact schB r: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 4496513 nodes in 11.84s, 0 overflows
+exact sub102 h: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 17389346 nodes in 6.20s, 0 overflows
+exact sub102 l: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 968157 nodes in 1.16s, 0 overflows
+exact sub102 r: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 4527110 nodes in 12.19s, 0 overflows
+exact t80only h: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 17389341 nodes in 6.18s, 0 overflows
+exact t80only l: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 964947 nodes in 1.13s, 0 overflows
+exact t80only r: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 5006149 nodes in 13.44s, 0 overflows
+exact schD h: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 17389311 nodes in 6.21s, 0 overflows
+exact schD l: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 969691 nodes in 1.18s, 0 overflows
+exact schD r: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 4424215 nodes in 12.71s, 0 overflows
+exact schA h: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 17389340 nodes in 6.24s, 0 overflows
+exact schA l: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 969668 nodes in 1.20s, 0 overflows
+exact schA r: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 4619575 nodes in 12.69s, 0 overflows
+exact ownonly h: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 17389344 nodes in 6.24s, 0 overflows
+exact ownonly l: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 966645 nodes in 1.28s, 0 overflows
+exact ownonly r: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 4537349 nodes in 12.78s, 0 overflows
+exact ws0 h: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 17389495 nodes in 6.31s, 0 overflows
+exact ws0 l: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 966522 nodes in 1.22s, 0 overflows
+exact ws0 r: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 4524781 nodes in 13.46s, 0 overflows
+exact mixg15 h: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 17389221 nodes in 6.47s, 0 overflows
+exact mixg15 l: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 969820 nodes in 1.18s, 0 overflows
+exact mixg15 r: IDENTICAL 200 of 200 searches (move, score, depth, nodes); 4552164 nodes in 12.93s, 0 overflows
+gate len15 v l05 nodes 1000 v 1000: MATCH A scores 0.5375 over 100 pairs, Elo +26.11 (95% -12.47 to +65.34); pairs 7 20 40 17 16; depth 4.55 v 4.52, average nodes 997 v 997, 123 plies a game, overflows 0 v 0, 58s from first game to last
+gate len15 v len15 nodes 1000 v 1000: MATCH A scores 0.5000 over 100 pairs, Elo -0.00 (95% -0.00 to -0.00); pairs 0 0 100 0 0; depth 4.58 v 4.58, average nodes 997 v 997, 122 plies a game, overflows 0 v 0, 59s from first game to last
+gate schC v schB nodes 3500 v 3500: MATCH A scores 0.6050 over 100 pairs, Elo +74.06 (95% +37.15 to +112.70); pairs 2 16 41 20 21; depth 5.38 v 5.38, average nodes 1465 v 1498, 133 plies a game, overflows 0 v 0, 78s from first game to last
+gate schC v schC nodes 3500 v 3500: MATCH A scores 0.5000 over 100 pairs, Elo -0.00 (95% -0.00 to -0.00); pairs 0 0 100 0 0; depth 5.36 v 5.36, average nodes 1500 v 1500, 137 plies a game, overflows 0 v 0, 79s from first game to last
+engine replays gate.1 len15 v l05: 40 of 40 games identical, 5189 searches
+engine replays gate.3 schC v schB: 40 of 40 games identical, 5404 searches
+== block 1: len15:H len15:R schC:H schC:R, 03:04:16
+len15 v l05 nodes 25000 v 25000: MATCH A scores 0.5125 over 1600 pairs, Elo +8.69 (95% +1.41 to +15.97); pairs 43 348 764 376 69; depth 10.89 v 10.88, average nodes 24841 v 24841, 132 plies a game, overflows 0 v 0, 5118s from first game to last
+len15 v l05 nodes 87500 v 87500: MATCH A scores 0.5150 over 1600 pairs, Elo +10.43 (95% +3.42 to +17.44); pairs 42 307 827 361 63; depth 11.16 v 11.17, average nodes 26149 v 26263, 138 plies a game, overflows 3 v 7, 5825s from first game to last
+schC v schB nodes 25000 v 25000: MATCH A scores 0.5394 over 1600 pairs, Elo +27.42 (95% +19.40 to +35.47); pairs 61 294 697 428 120; depth 10.79 v 10.74, average nodes 24839 v 24839, 132 plies a game, overflows 1 v 1, 4682s from first game to last
+schC v schB nodes 87500 v 87500: MATCH A scores 0.5569 over 1600 pairs, Elo +39.69 (95% +32.39 to +47.03); pairs 33 239 757 473 98; depth 11.07 v 11.05, average nodes 26153 v 26869, 138 plies a game, overflows 12 v 14, 3763s from first game to last
+ALL 4 matches: 44211602009 nodes in 6319s, 6.997 M nodes/s; every lane busy for the first 3887s
+== block 1 over, 04:49:36, code 0
+== block 2: sub102:H sub102:R t80only:H schD:H, 04:49:36
+engine replays b1.0 len15 v l05: 24 of 24 games identical, 3075 searches
+engine replays b1.1 len15 v l05: 24 of 24 games identical, 3015 searches
+engine replays b1.2 schC v schB: 24 of 24 games identical, 3398 searches
+engine replays b1.3 schC v schB: 24 of 24 games identical, 2810 searches
+sub102 v l05 nodes 25000 v 25000: MATCH A scores 0.4577 over 1600 pairs, Elo -29.49 (95% -37.11 to -21.91); pairs 97 457 704 304 38; depth 10.80 v 10.85, average nodes 24838 v 24840, 132 plies a game, overflows 1 v 1, 5057s from first game to last
+t80only v h1536-s1 nodes 25000 v 25000: MATCH A scores 0.3937 over 1600 pairs, Elo -74.97 (95% -82.82 to -67.20); pairs 179 542 678 182 19; depth 10.68 v 10.94, average nodes 24793 v 24804, 138 plies a game, overflows 7 v 8, 4503s from first game to last
+sub102 v l05 nodes 87500 v 87500: MATCH A scores 0.4669 over 1600 pairs, Elo -23.05 (95% -29.99 to -16.13); pairs 53 449 792 269 37; depth 11.11 v 11.14, average nodes 26532 v 26126, 137 plies a game, overflows 2 v 4, 5772s from first game to last
+schD v schA nodes 25000 v 25000: MATCH A scores 0.5417 over 1600 pairs, Elo +29.06 (95% +21.25 to +36.90); pairs 50 287 727 418 118; depth 10.79 v 10.76, average nodes 24831 v 24835, 131 plies a game, overflows 10 v 7, 3331s from first game to last
+ALL 4 matches: 43351981556 nodes in 5874s, 7.380 M nodes/s; every lane busy for the first 3816s
+== block 2 over, 06:27:31, code 0
+== block 3: ownonly:H ws0:H mixg15:H ws0:R, 06:27:31
+engine replays b2.0 sub102 v l05: 24 of 24 games identical, 2807 searches
+engine replays b2.1 sub102 v l05: 24 of 24 games identical, 3685 searches
+engine replays b2.2 t80only v h1536-s1: 24 of 24 games identical, 3385 searches
+engine replays b2.3 schD v schA: 24 of 24 games identical, 2940 searches
+ownonly v h1536-s1 nodes 25000 v 25000: MATCH A scores 0.5081 over 1600 pairs, Elo +5.65 (95% -2.09 to +13.39); pairs 73 345 711 399 72; depth 10.98 v 10.89, average nodes 24836 v 24831, 134 plies a game, overflows 5 v 2, 5091s from first game to last
+ws0 v l05 nodes 25000 v 25000: MATCH A scores 0.4944 over 1600 pairs, Elo -3.91 (95% -11.18 to +3.36); pairs 69 346 785 352 48; depth 10.85 v 10.92, average nodes 24836 v 24833, 137 plies a game, overflows 1 v 2, 5380s from first game to last
+mixg15 v h1536-s1 nodes 25000 v 25000: MATCH A scores 0.4959 over 1600 pairs, Elo -2.82 (95% -10.27 to +4.62); pairs 70 352 775 340 63; depth 10.88 v 10.89, average nodes 24836 v 24830, 134 plies a game, overflows 3 v 5, 4676s from first game to last
+ws0 v l05 nodes 87500 v 87500: MATCH A scores 0.4925 over 1600 pairs, Elo -5.21 (95% -12.41 to +1.98); pairs 62 357 801 327 53; depth 11.16 v 11.19, average nodes 26178 v 26087, 137 plies a game, overflows 10 v 8, 3762s from first game to last
+ALL 4 matches: 43688355153 nodes in 6245s, 6.995 M nodes/s; every lane busy for the first 3857s
+== block 3 over, 08:11:37, code 0
+engine replays b3.0 ownonly v h1536-s1: 24 of 24 games identical, 2711 searches
+engine replays b3.1 ws0 v l05: 24 of 24 games identical, 3239 searches
+engine replays b3.2 mixg15 v h1536-s1: 24 of 24 games identical, 3173 searches
+engine replays b3.3 ws0 v l05: 24 of 24 games identical, 3096 searches
+SCREENDONE 2026-12-26T08:14:35Z
