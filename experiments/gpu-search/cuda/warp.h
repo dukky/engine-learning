@@ -25,12 +25,14 @@ __global__ void ring_end_k(int njobs, Ring* ring) {
 
 __global__ void warp_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, u32* ctr, Done* done, u32 budget, Ring* ring, u32* ids, int* hand, u32 slots WHO_PARAM,
                        NETS_PARAM, int4* acc, nf::Head* heads, EvalPair* evals, u32 stride, u32 mask W_PROF_PARAM) {
-    __shared__ Desk desk;
+    __shared__ Desk desks[W_TEAM];
+    Desk& desk = desks[threadIdx.x / 32];
+    int turn = 0;
 #ifdef GPU_EMU  // the compiler must not think that only this thread knows of it
-    asm volatile("" : : "r"(&desk) : "memory");
+    asm volatile("" : : "r"(desks) : "memory");
 #endif
-    const u32 slot = blockIdx.x, lane = threadIdx.x;
-    if (slot >= slots) return;
+    const u32 slot = blockIdx.x * W_TEAM + threadIdx.x / 32, lane = threadIdx.x % 32;
+    if (blockIdx.x * W_TEAM >= slots) return;  // whole blocks
     const u32 begun = W_NOW();
     int id = hand[slot];
     for (;;) {
@@ -74,7 +76,7 @@ __global__ void warp_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
         const nf::Net& net = nets.n[mine >> 1 & (MAX_NETS - 1)];
 #endif
         Lane* L = lanes + id;
-        if (!warp_run(L, g, (Slot*)w, w, par, &desk, net, acc + (size_t)id * NF_STRIDE, heads + id, cache, mask, budget - used, &ctr[C_SPLIT], lane W_PROF_PASS)) break;
+        if (!warp_run(L, g, (Slot*)w, w, par, &desk, net, acc + (size_t)id * NF_STRIDE, heads + id, cache, mask, budget - used, &ctr[C_SPLIT], lane, turn W_PROF_PASS)) break;
         if (lane == 0) {
             L->state = 0;
             Done d;

@@ -63,7 +63,7 @@ struct Block {
     unsigned random() { chance ^= chance << 13; chance ^= chance >> 17; chance ^= chance << 5; return chance; }
     void run(unsigned threads, void (*b)(void*), void* a) {
         if (threads > MOST) { fprintf(stderr, "block too large for the stand-in\n"); abort(); }
-        body = b; arg = a; size = threads; arrived = 0;
+        body = b; arg = a; size = live = threads; arrived = 0;
         for (unsigned t = 0; t < size; t++) {
             context_make(at[t], stack + (size_t)t * STACK, STACK, entry);
             over[t] = false; met[t] = 0;
@@ -82,6 +82,7 @@ struct Block {
                 }
                 if (ended && ended != 32) { fprintf(stderr, "a warp's threads did not meet\n"); abort(); }
                 left -= ended != 0;
+                if (ended) { live -= 32; if (arrived && arrived == live) { arrived = 0; gate++; } }  // who has left is not waited for
             }
         }
     }
@@ -101,9 +102,11 @@ struct Block {
         shim_switch(&at[me], &home);
         return slot[me / 32][k];
     }
-    void meet_all() {
-        arrived++;
-        for (;;) { const unsigned* s = meet(arrived >= size); bool all = true; for (int i = 0; i < 32; i++) all &= s[i] != 0; if (all) return; }
+    unsigned gate = 0, live = 0;
+    void meet_all() {  // every thread of the block
+        const unsigned mine = gate;
+        if (++arrived == live) { arrived = 0; gate++; }
+        for (;;) { const unsigned* s = meet(gate != mine); bool all = true; for (int i = 0; i < 32; i++) all &= s[i] != 0; if (all) return; }
     }
 };
 template <class T> static inline unsigned to_word(T v) { static_assert(sizeof(T) == 4, ""); unsigned u; memcpy(&u, &v, 4); return u; }
@@ -113,7 +116,7 @@ template <class T> static inline T __shfl_sync(unsigned, T v, int from) { return
 template <class T> static inline T __shfl_xor_sync(unsigned, T v, int x) { const unsigned me = Block::get().now % 32; return from_word<T>(Block::get().meet(to_word(v))[me ^ x]); }
 template <class T> static inline T __shfl_up_sync(unsigned, T v, int off) { const int me = Block::get().now % 32; const unsigned* s = Block::get().meet(to_word(v)); return me >= off ? from_word<T>(s[me - off]) : v; }
 static inline void __syncwarp() { Block::get().meet(0); }
-static inline void __syncthreads() { Block::get().meet_all(); }  // once a kernel is all the stand-in can do
+static inline void __syncthreads() { Block::get().meet_all(); }
 static inline void __threadfence_block() {}
 static inline unsigned atomicAnd(unsigned* p, unsigned v) { unsigned old = *p; *p &= v; return old; }
 static inline unsigned atomicOr(unsigned* p, unsigned v) { unsigned old = *p; *p |= v; return old; }

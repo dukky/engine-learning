@@ -494,10 +494,19 @@ W_RARE int w_see(const BPos& p, u32 m) { return see(p, m); }
 #else
 #define W_NOW() (u32)clock()
 #endif
+// Warps of a processor that go through the phases in one order, all in the same one at a time (cuda/warp.h): what a warp executes, the others
+// need not fetch again. W_TEAM: warps a block that do so; 1, every warp for itself.
+#ifndef W_TEAM
+#define W_TEAM 1
+#endif
+W_CONST u8 w_order[] = {PH_EVALWAIT, PH_ROOTORDER, PH_REDUCE, PH_EVALED, PH_PROBCUT, PH_GEN, PH_STALE, PH_RETURN, PH_RET, PH_AFTER, PH_ROOTAFTER, PH_ROOTEND, PH_ROOT, PH_ROOTNEXT, PH_NEXT, PH_SCORE,
+                        PH_NEXT, PH_MOVE, PH_FUTILE, PH_MOVE, PH_GO, PH_REDUCE, PH_ENTER, PH_KNIGHTS, PH_FIFTY, PH_BODY};
+constexpr int W_TURNS = sizeof w_order;
+
 // Runs a search on until it is finished (returns 1, L->res) or `budget` clock cycles have passed (0).
 template <class G>
 __device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Params* par, Desk* D, const nf::Net& net, int4* acc, nf::Head* head, EvalPair* evals,
-                               u32 eval_mask, u32 budget, u32* served, u32 lane W_PROF_PARAM) {
+                               u32 eval_mask, u32 budget, u32* served, u32 lane, int& turn W_PROF_PARAM) {
     const u32 begun = W_NOW();
 #ifdef GPU_EMU
     Room room = {};
@@ -543,6 +552,14 @@ __device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Pa
             }
             w_sync();
             last = phase;
+        }
+#endif
+#if W_TEAM > 1
+        {
+            __syncthreads();
+            const int now = w_order[turn];
+            if (++turn == W_TURNS) turn = 0;
+            if (phase != now) continue;
         }
 #endif
         switch (phase) {

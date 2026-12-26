@@ -834,7 +834,7 @@ struct Device {
 #ifdef RG_WARPGAME
         if (n) { LAUNCH(ring_k, n, jobs[queued % (AHEAD + 1)], n, ring, ids, (u32)count); LAUNCH(ring_end_k, 1, n, ring); }
         rounds = 1;
-        LAUNCH_BY(32, warp_k, slots * 32, lanes, (u32)count, tables, step_cfg(), ctr, done, (u32)slice * 1000u, ring, ids, hand, (u32)slots WHO_PASS, NETS_PASS, (int4*)acc, heads,
+        LAUNCH_BY(32 * W_TEAM, warp_k, slots * 32, lanes, (u32)count, tables, step_cfg(), ctr, done, (u32)slice * 1000u, ring, ids, hand, (u32)slots WHO_PASS, NETS_PASS, (int4*)acc, heads,
                   (EvalPair*)(tables + EVALS_AT), EVALS_STRIDE, g.eval_mask W_PROF_PASS);
 #else
         const StepCfg fixed = step_cfg();
@@ -1213,6 +1213,7 @@ int main(int argc, char** argv) {
         return rc;
     }
 
+    if (getenv("RG_SAME")) for (auto& r : refs) r = refs[std::stoul(getenv("RG_SAME"))];  // TIMING: every game the same one
     std::vector<Job> jobs;
     std::vector<int> owner(lanes, -1);
     size_t next = 0;
@@ -1258,6 +1259,9 @@ int main(int argc, char** argv) {
         }
     }
     double took = seconds_since(begin);
+#ifdef RG_WPROF
+    dev.print_prof();
+#endif
     printf("IDENTICAL %d of %zu searches (move, score, depth, nodes); %llu nodes in %.2fs, %d overflows\n", same, refs.size(), total, took, over);
     return same != (int)refs.size();
 }
