@@ -19,7 +19,7 @@ new() { [[ $1 == parts* ]]; }
 how() { new $1 && echo "--parts auto" || { [ $1 = s5 ] && echo "--budget 1" || echo "--budget 2"; }; }
 ref() { local l=$(timeout -k 2 25 $X bin/$1 --net $NET --ref data/$2.ref --lanes 2000 $(how $1) --a "$3" 2>&1 | grep -E "IDENTICAL|rror|emory|DIFF" | tail -1 | cut -c1-160); say "exact $1 $2: ${l:-no answer}"; set -- $l; [ "$1" = IDENTICAL ] && [ "$2" = "$4" ]; }
 # the memory of a game, told by the program, and with it how many fit (700 MB left for the net and the driver); as many a warp, if they fit
-fits() { local each=$(timeout 20 $X bin/$1 --net $NET --ref data/g2k.ref --lanes 64 $(how $1) --a "$2" 2>&1 | sed -n 's/^bytes a lane: \([0-9]*\).*/\1/p' | head -1); echo $(((${free:-0} - 1000) * 1048576 / ${each:-99999999} / 64 * 64)); }
+fits() { local spare=${3:-1000} each=$(timeout 20 $X bin/$1 --net $NET --ref data/g2k.ref --lanes 64 $(how $1) --a "$2" 2>&1 | sed -n 's/^bytes a lane: \([0-9]*\).*/\1/p' | head -1); echo $(((${free:-0} - spare) * 1048576 / ${each:-99999999} / 64 * 64)); }
 games() { local n=$((warps * $1 / 64 * 64)); [ $n -lt $2 ] && echo $n || echo $2; }
 speed=0
 play() {  # LABEL program nodes games player eval warm counted: M nodes/s in $speed; 0 when it failed
@@ -39,7 +39,7 @@ play() {  # LABEL program nodes games player eval warm counted: M nodes/s in $sp
   say "$lab $p nodes $k eval=$e games $n : $speed M nodes/s, $(tail -$((2 * count - 4)) smi.tmp | awk -F, -v v=$speed '{p+=$1;c+=$2;if($3>m)m=$3}END{if(NR)printf "%.0f W, %.0f MHz, %.0f thousand nodes a joule, %d MB", p/NR, c/NR, v*1000/(p/NR), m}'), $(sed -n 's/^SPLIT \(.*\) of .*/split \1, /p' run.tmp)$(left) s left"
 }
 best() { local p=$1 k=$2 a=$3 e=$4 top=0 g; shift 4; won=$1; for g in $(echo $* | tr ' ' '\n' | sort -nu); do play look $p $k $g "$a" $e ${LOOK:-6} 5; awk "BEGIN{exit !($speed > $top)}" && { top=$speed; won=$g; }; done; at=$top; }
-whole() { awk "BEGIN{t = $1 * $2 / ($3 > 0 ? $3 : 50) / 1e6; if (t < 8) t = 8; if (t > 45) t = 45; printf \"%d\", t + 1}"; }  # seconds in which every game gets a whole move: games, nodes, speed
+whole() { awk "BEGIN{t = $1 * $2 / ($3 > 0 ? $3 : 50) / 1e6; if (t < 8) t = $2 < 10000 ? 14 : 8; if (t > 45) t = 45; printf \"%d\", t + 1}"; }  # seconds in which every game gets a whole move: games, nodes, speed
 pair() {  # nodes, then for today's and the new one: program player eval games speed; and rounds
   local k=$1 i; for i in $(seq ${12}); do
     play RESULT $2 $k $5 "$3" $4 $(whole $5 $k $6) $(whole $5 $k $6); play RESULT $7 $k ${10} "$8" $9 $(whole ${10} $k ${11}) $(whole ${10} $k ${11}); done; }
@@ -56,9 +56,9 @@ best t5 25000 "$T" 15 $((mt * 7 / 10 / 64 * 64)) $mt; g0=$won v0=$at
 best partst 25000 "$T" 15 $(games 10 $mn) $(games 14 $mn); g1=$won v1=$at
 pair 25000 t5 "$T" 15 $g0 $v0 partst "$T" 15 $g1 $v1 $ROUNDS
 pair 50000 t5 "$T" 15 $g0 $v0 partst "$T" 15 $g1 $v1 1
-ms=$(fits s5 "$S eval=13"); mp=$(fits partss "$S eval=13")
-best partss 5000 "$S" 13 $(games 14 $mp) $(games 22 $mp); g3=$won v3=$at
-pair 5000 s5 "$S" 13 $ms 120 partss "$S" 13 $g3 $v3 1
-mc=$(fits c5 "$T eval=15"); mo=$(fits parts "$T eval=15")
+ms=$(fits s5 "$S eval=13"); mp=$(fits partss "$S eval=14")
+best partss 5000 "$S" 14 $(games 14 $mp) $(games 22 $mp); g3=$won v3=$at
+pair 5000 s5 "$S" 13 $ms 120 partss "$S" 14 $g3 $v3 1
+mc=$(fits c5 "$T eval=15" 1500); mo=$(fits parts "$T eval=15")
 pair 25000 c5 "$T" 15 $mc $v0 parts "$T" 15 $(games 14 $mo) $v1 1
 rm -f *.tmp; say "== end after $((SECONDS - begin)) s"

@@ -668,11 +668,11 @@ W_RARE int w_see(const BPos& p, u32 m) { return see(p, m); }
 // moves, or only evaluate, need not fetch it again and again. A game whose next phase belongs to another part goes to that part's ring.
 enum Part { W_WALK, W_NET, W_MOVES, W_PARTS };
 #ifndef W_ROOTS
-#define W_ROOTS W_MOVES  // TIMING: or W_WALK
+#define W_ROOTS W_WALK  // who takes the root's steps; W_MOVES cost 6% with searches of 5,000 nodes and gave nothing at 25,000
 #endif
 W_CONST u8 w_part[PH_COUNT] = {
     /* ENTER BODY EVALWAIT EVALED PROBCUT NEXT MOVE REDUCE AFTER RETURN */ W_WALK, W_WALK, W_NET, W_WALK, W_WALK, W_WALK, W_WALK, W_WALK, W_WALK, W_WALK,
-    /* RET ROOT ROOTNEXT ROOTAFTER ROOTEND GO */ W_WALK, W_ROOTS, W_ROOTS, W_ROOTS, W_ROOTS, W_WALK,  // the root's steps are seldom taken: not in the walkers' code
+    /* RET ROOT ROOTNEXT ROOTAFTER ROOTEND GO */ W_WALK, W_ROOTS, W_ROOTS, W_ROOTS, W_ROOTS, W_WALK,
     /* GEN SCORE FUTILE FIFTY KNIGHTS STALE ROOTORDER */ W_MOVES, W_MOVES, W_MOVES, W_MOVES, W_MOVES, W_MOVES, W_MOVES, /* STORE */ W_WALK};
 // Games waiting for a part, by number + 1. Who gives and who takes each draw a number and meet at that place of the ring; a warp that finds its
 // place still empty waits there. When a launch ends, ring_rest_k puts the games left into a row again, so numbers drawn in vain do no harm.
