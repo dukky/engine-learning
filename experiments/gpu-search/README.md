@@ -1418,10 +1418,12 @@ Taken at 55% of the time for the net; strength is another matter and would need 
 
 ## Processors with parts, several games a warp (26 December)
 
-**Answer.** A second engine for the card, begun as one game a warp, now beats the program above at its best number of games: 13.8 against 11.4 M nodes/s at 25,000 nodes a move (444 KB player, three
-rounds in turn: 13.93, 13.77, 13.71 against 11.47, 11.39, 11.36), at the same 150 W. Training games of the small player at 5,000 nodes are level. Same searches and whole games, exactly.
+**Answer.** A second engine for the card, begun as one game a warp, does 13.85 M nodes/s at 25,000 nodes a move (444 KB player, 6,144 games) against 12.68 of the program above at its best (12,288 games, 256 KB of evaluation
+cache), 9% more at the same 150 W. With 2 MB tables it does 11.6 against 7.1 at 2,112 games. Training games of the small player at 5,000 nodes are level. Same searches and whole games, exactly. (A first
+report said 21%: it compared with 5,504 games, where the older program does 11.4. And a window must be as long as a move of every game, 24 s at 12,288 games: the start of a search is cheaper, and shorter windows gave
+the older program 13.1.)
 
-**How it works** (`port/rd_warp.h`, `cuda/warp.h`, `cuda/net_warp.h`, built with `-DRG_WARPGAME -DNF_CHEAP=1 -DW_GROUPS=16 -DW_MGROUPS=8`, run with `--parts 13:5`)
+**How it works** (`port/rd_warp.h`, `cuda/warp.h`, `cuda/net_warp.h`, built with `-DRG_WARPGAME -DNF_CHEAP=1 -DW_GROUPS=16 -DW_MGROUPS=8`, run with `--parts 13:5` or `--parts auto`)
 
 - One kernel of 15 million clock cycles instead of rounds of a step kernel and a net kernel. There are more games than places; games wait in rings.
 - A processor has a part: 13 of 28 only run the net (32 threads an evaluation), 5 only make move lists, exchange values and quiet scores (4 threads a game), 10 walk the trees (2 threads a game). A game whose next step
@@ -1458,10 +1460,28 @@ let one fetched instruction serve more of them.
 | the key's numbers from a table | +0.5%; line masks from a table: nothing |
 | all six biases of the net asked for at once, the card's saturating conversion | nothing where the net was not the limit |
 | this net evaluation in the older program | 0 to +0.5% at 5,504 games, 0 to +0.8% at 1,024 |
+| accumulators packed to 11 and 10 bits | -8% (12.53 against 13.58 / 13.60) |
+| three or four rows of the net a wait instead of two | -3 to -4% |
+| the root's steps on the move side, out of the walkers' code | nothing (13.45 against 13.53) |
+
+**Small changes can cost much.** A counter behind the walkers' loop took the engine from 13.5 to 10.5 M nodes/s together with a changed net loop; each alone was hard to see in the compiled code. A game that found no work went round the loop
+by itself, and the compiler decides whether it then meets the others again. Now all games of a warp make one common round (`warp_play`). Time every change by itself, against the build before it, at a fixed split.
+
+### The split, and few games
+
+`--parts auto` starts at 13:5 of 28 and moves a processor from the part that waits to the one that is short. For few games, fewer games a warp are better; 2 MB tables, 25,000 nodes, M nodes/s, single runs:
+
+| games | games a warp: 16 and 8 | 8 and 4 | 4 and 2 | 2 and 1 | 1, no parts | older program |
+|---|---|---|---|---|---|---|
+| 512 | 5.15 | 5.64 | 6.21 | 6.82 | **7.16** | 2.28 |
+| 1,024 | 6.98 | 7.55 | **8.48** | 7.67 | 7.21 | 4.09 |
+| 2,112 | 10.13 | **11.58** | 9.69 | 7.67 | 7.35 | 7.09 |
+
+(walkers and makers of moves; `W_GROUPS` and `W_MGROUPS`). The column without parts is an earlier build.
 
 ### Energy
 
-At 150 W the card lowers its clock (1,620 to 1,650 MHz here, 1,820 to 1,860 with the older program, 1,940 at most), so the winner is who spends least a node: about 93,000 nodes a joule against 76,000. Measured with
+At 150 W the card lowers its clock (1,620 to 1,650 MHz here, 1,820 to 1,860 with the older program, 1,940 at most), so the winner is who spends least a node: about 93,000 nodes a joule against 85,000. Measured with
 `cuda/warp-tests/power2.cu`: an instruction costs about 0.23 nJ with one thread and 0.4 with 32, a byte from far memory 0.14, from level 2 0.06.
 
 ### What it does not do
@@ -1475,7 +1495,7 @@ steps. A changed constant or table is one change. A changed rule is written in b
 
 | job | state in the new engine |
 |---|---|
-| tune, match of two sets of constants | exact: 2,600 searches and 256 whole games; 14.0 / 12.8 / 11.6 M nodes/s at 25,000 / 50,000 / 100,000 nodes against 10.7 / 9.9 / 9.4 |
+| tune, match of two sets of constants | exact: 2,600 searches and 256 whole games; 14.0 / 12.8 / 11.6 M nodes/s at 25,000 / 50,000 / 100,000 nodes against 10.7 / 9.9 / 9.4, both with 5,504 games; the older program's best number is not known |
 | games of one player, `--games`, `--resume` | exact: 512 whole games |
 | training games, `--datagen` | the same loop; being measured |
 | net against net, `--matches` | nets of different king layouts are read, not yet tested |

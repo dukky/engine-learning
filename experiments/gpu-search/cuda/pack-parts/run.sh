@@ -40,10 +40,12 @@ if [ -z "${bad[parts]}" ]; then  # 512 whole games as the CPU-checked program pl
   timeout -k 2 40 $X bin/parts --net $NET --starts data/whole.bin --nodes 1000 --lanes 512 --games 512 --dump whole.tmp --parts auto --a "$T eval=13" > run.tmp 2>&1
   cmp -s whole.tmp data/whole.games && say "exact parts: 512 whole games" || { say "WHOLE GAMES DIFFER"; bad[parts]=1; bad[partss]=1; }
 fi
-mt=$(fit 860000); mu=$(fit 790000)  # 444 KB player with 256 KB of evaluation cache: the new one's games, today's
-best parts 25000 "$T" eval=15 $(least 26000 $mt) $(least 36000 $mt); a=$won
+mt=$(fit 860000); mu=$(fit 790000); ms=$(fit 340000)  # 444 KB player with 256 KB of evaluation cache: the new one's games, today's; the small player
+warps=$(timeout 25 $X bin/parts --net $NET --ref data/g2k.ref --lanes 64 --parts auto --a "$T eval=13" 2>/dev/null | sed -n 's/^warps: \([0-9]*\),.*/\1/p'); warps=${warps:-2720}; say "warps at once: $warps"
+games() { least $((warps * $1 / 64 * 64)) $2; }  # so many a warp, if they fit
+best parts 25000 "$T" eval=15 $(games 10 $mt) $(games 14 $mt); a=$won
 for i in 1 2; do play c5 25000 $mu "$T" eval=15 $COUNT; play parts 25000 $a "$T" eval=15 $COUNT; done
-best partss 5000 "$S" eval=13 36000 60000; b=$won
+best partss 5000 "$S" eval=13 $(games 14 $ms) $(games 22 $ms); b=$won
 for i in 1 2; do play s5 5000 $(least 116000 $(fit 280100)) "$S" eval=13 $COUNT; play partss 5000 $b "$S" eval=13 $COUNT; done
 play c5 50000 $mu "$T" eval=15 $COUNT; play parts 50000 $a "$T" eval=15 $COUNT
 play parts 5000 $a "$T" eval=15 $COUNT
