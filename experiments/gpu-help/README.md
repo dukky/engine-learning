@@ -196,8 +196,11 @@ suggests how much it would gain: knowing every wrong reduction at these nodes, w
   between the search's own scores, for free.
 - Not proven: the judge is Rustduck and shares its blind spots, which favours Rustduck's move.
 
-### A last check at the real size of a search, fixed 26 December, 17:15 UTC, before its run
+### A last check at the real size of a search, fixed 26 December, 17:07 UTC, before its run
 
 All ceiling games were short searches. How much sooner does a search of 2.75 M nodes (1 s) reach its depth when a helper's answers are hash cutoffs? 40 positions (numbers 2400 to 2439), nodes to the deepest iteration both finish, geometric mean:
 `all1000` every node with 6 or more plies left, 1,000 nodes, at once; `all10000` 10 or more plies left, 10,000 nodes, at once; `card` as a 1080 Ti could do it: 1,000 nodes, one answer every 278 nodes of the CPU, 1.1 M nodes (0.4 s) late, asked again when not deep enough.
 The first two are far more than the card can do (about 30 and 55 times the CPU's nodes). **Below 1.15x in `card`: the hash route is closed at this size too.**
+
+First run (17:32 UTC): `all1000` 1.03x [0.90, 1.16], `all10000` 1.04x [0.91, 1.18]. `card` gave 1.00x [0.98, 1.01] but used only 39 of 13,831 answers: my model let questions wait up to 0.4 s before their own 0.4 s. A real program would drop them.
+So `card` is run again with at most 64 waiting, and added at 10 s (27.5 M nodes, `card10`, the same positions). Same rule: below 1.15x is closed.
