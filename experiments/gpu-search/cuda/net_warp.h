@@ -15,21 +15,33 @@ namespace nf {
 constexpr u32 SUM_UP = 0x2000;           // 32 rows of -128..127 stay within
 struct Kept { Planes at[NW_SLOTS]; u32 ctx[2][NW_SLOTS]; int early[16]; };  // ctx ~0: none
 #ifdef GPU_EMU
-static u8 nw_side[208], nw_count[40], nw_block[512];
+static u8 nw_layouts[8][760];
 #else
-__constant__ u8 nw_side[208], nw_count[40], nw_block[512];  // ng::Layout of the only layout a program plays with
+__constant__ u8 nw_layouts[8][760];  // the king layouts of the nets in use (ng::Layout): 208 bytes `side`, 40 `count`, 512 `block`; Net::skip has the number
 #endif
 
 template <class UP>
 static Net make_warp(ng::HostNet& s, UP up) {
     if (!cheap_fits(s)) { fprintf(stderr, "this program is built for nets like the shipped one (net_warp.h)\n"); exit(1); }
+    static std::vector<std::vector<u8>> known;
+    std::vector<u8> mine((const u8*)s.lay.side, (const u8*)s.lay.side + 208);
+    mine.insert(mine.end(), (const u8*)s.lay.count, (const u8*)s.lay.count + 40);
+    mine.insert(mine.end(), (const u8*)s.lay.block, (const u8*)s.lay.block + 512);
+    size_t which = 0;
+    while (which < known.size() && known[which] != mine) which++;
+    if (which == known.size()) {
+        if (which == 8) { fprintf(stderr, "more than 8 king layouts in one run\n"); exit(1); }
+        known.push_back(mine);
 #ifdef GPU_EMU
-    memcpy(nw_side, s.lay.side, 208); memcpy(nw_count, s.lay.count, 40); memcpy(nw_block, s.lay.block, 512);
+        memcpy(nw_layouts[which], mine.data(), 760);
 #else
-    cudaMemcpyToSymbol(nw_side, s.lay.side, 208); cudaMemcpyToSymbol(nw_count, s.lay.count, 40); cudaMemcpyToSymbol(nw_block, s.lay.block, 512);
+        cudaMemcpyToSymbol(nw_layouts, mine.data(), 760, which * 760);
 #endif
+    }
     for (int16_t& b : s.ft_b) b = (int16_t)(b - (int)(SUM_UP << s.shift));  // takes SUM_UP off again
-    return make_cheap(s, up);
+    Net n = make_cheap(s, up);
+    n.skip = (int)which;  // make_cheap takes only nets whose neuron 15 goes straight to the result, so this place is free
+    return n;
 }
 #ifndef NW_CLIP
 #define NW_CLIP 0  // TIMING
@@ -43,13 +55,13 @@ __device__ inline int nw_clip(short v) {
     return clamp255(v);
 #endif
 }
-__device__ inline u32 nw_context(const Planes& p, int persp) {
+__device__ inline u32 nw_context(const Planes& p, int persp, int layout) {
     const u64 occ = p.q0 | p.q1 | p.q2, mine = persp ? p.blk : occ & ~p.blk, opp = occ & ~mine;
     const u64 minor = p.q1 & ~p.q2, rook = p.q2 & ~(p.q0 | p.q1), queen = p.q0 & p.q2, king = p.q1 & p.q2;
     const u32 faced = 3 * POPC(minor & opp) + 5 * POPC(rook & opp) + 9 * POPC(queen & opp);
     const int s = CTZ(king & mine) ^ (persp ? 56 : 0);
-    const int sel = nw_side[((queen & opp) ? 104 : 0) + (faced < 103 ? faced : 103)] + nw_count[POPC(occ)];
-    return nw_block[sel * 64 + s] | ((s & 7) >= 4 ? 256u : 0u);
+    const int sel = nw_layouts[layout][((queen & opp) ? 104 : 0) + (faced < 103 ? faced : 103)] + nw_layouts[layout][208 + POPC(occ)];
+    return nw_layouts[layout][248 + sel * 64 + s] | ((s & 7) >= 4 ? 256u : 0u);
 }
 #ifdef GPU_EMU
 #define NW_ONCE
@@ -77,7 +89,7 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
     const int count = POPC(occ), bucket = min(count < 2 ? 0 : (count - 2) * rn::OUT / 32, rn::OUT - 1), here = ply & (NW_SLOTS - 1);
     // threads 0-15 look for White's nearest accumulator, 16-31 for Black's
     const int side = lane >> 4, s = lane & 15;
-    const u32 my_ctx = nw_context(pos, side);
+    const u32 my_ctx = nw_context(pos, side, net.skip);
     u32 best = 0xff00;
     if (s < NW_SLOTS && kept->ctx[side][s] == my_ctx) {
         const u32 rows = rows_between(pos, kept->at[s]);

@@ -1,0 +1,9 @@
+vt: 16 s; 128 registers, used 0 barriers, 256 bytes cumulative stack size, 4864 bytes smem, 1992 bytes cmem[0], 224 byte
+vt k5k IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9685577 nodes in 1.36s, 0 overflows
+vt k25k IDENTICAL 300 of 300 searches (move, score, depth, nodes); 7071800 nodes in 2.48s, 0 overflows
+vt kclock IDENTICAL 300 of 300 searches (move, score, depth, nodes); 12128745 nodes in 13.54s, 0 overflows
+MATCH OVER: 256 games in 62s, 1.448 M nodes/s, mean depth 6.66, 0 overflows
+MATCH A scores 0.4688 over 128 pairs, Elo -21.74 (95% -49.81 to +6.04); pairs 9 31 60 23 5
+whole games the same: 256 of 256 (256), 29957 moves
+tune vt games=5504 nodes=25000 --parts 13:5: exact 14.030 M nodes/s, 615 moves/s, from 10 s to 30 s; nodes a finished search 24985
+tune vt games=5504 nodes=50000 --parts 13:5: exact 12.844 M nodes/s, 275 moves/s, from 10 s to 30 s; nodes a finished search 49930

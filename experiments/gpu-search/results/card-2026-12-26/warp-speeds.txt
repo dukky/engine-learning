@@ -1,0 +1,251 @@
+c nodes=25000 eval=16 games=1024 --slots 224 : 5.456 M nodes/s, 0.53 evals a node, 0 overflows; 9099 MB left; 148 W 1949 MHz
+c nodes=25000 eval=16 games=1024 --slots 448 : 6.451 M nodes/s, 0.53 evals a node, 0 overflows; 9099 MB left; 152 W 1886 MHz
+c nodes=25000 eval=16 games=1024 --slots 672 : 6.025 M nodes/s, 0.53 evals a node, 0 overflows; 9099 MB left; 152 W 1904 MHz
+c5 nodes=25000 eval=16 games=1024 --budget 2 : 4.132 M nodes/s, 0.53 evals a node, 0 overflows; 9101 MB left; 119 W 1936 MHz
+c5 nodes=25000 eval=16 games=5504 --budget 2 : 11.267 M nodes/s, 0.56 evals a node, 0 overflows; 4607 MB left; 150 W 1834 MHz
+c nodes=5000 eval=16 games=1024 --slots 448 : 6.949 M nodes/s, 0.43 evals a node, 0 overflows; 9099 MB left; 153 W 1876 MHz
+cp nodes=25000 eval=16 games=1024 --slots 448 : 6.209 M nodes/s, 0.53 evals a node, 0 overflows; 9099 MB left; 152 W 1874 MHz
+cp nodes=25000 eval=16 games=1024 --slots 28 : 1.021 M nodes/s, 0.60 evals a node, 0 overflows; 9099 MB left; 100 W 1936 MHz
+cp nodes=25000 eval=16 games=1024 --slots 112 : 3.788 M nodes/s, 0.56 evals a node, 0 overflows; 9099 MB left; 133 W 1936 MHz
+cp nodes=25000 eval=16 games=1024 --slots 448 : 6.298 M nodes/s, 0.54 evals a node, 0 overflows; 9099 MB left; 151 W 1908 MHz
+p1 nodes=25000 eval=16 games=1024 --slots 448 : 5.191 M nodes/s, 0.54 evals a node, 0 overflows; 9087 MB left; 146 W 1941 MHz
+p1m8 nodes=25000 eval=16 games=1024 --slots 448 : 5.274 M nodes/s, 0.54 evals a node, 0 overflows; 9027 MB left; 146 W 1936 MHz
+p3 nodes=25000 eval=16 games=1024 --slots 448 : 5.015 M nodes/s, 0.54 evals a node, 0 overflows; 9051 MB left; 146 W 1936 MHz
+t4 nodes=25000 eval=16 games=1024 --slots 448 : 5.882 M nodes/s, 0.54 evals a node, 0 overflows; 9099 MB left; 149 W 1942 MHz
+t8 nodes=25000 eval=16 games=1024 --slots 448 : 5.124 M nodes/s, 0.55 evals a node, 0 overflows; 9099 MB left; 140 W 1949 MHz
+t8p nodes=25000 eval=16 games=1024 --slots 448 : 2.551 M nodes/s, 0.58 evals a node, 0 overflows; 9099 MB left; 117 W 1946 MHz
+nP nodes=25000 eval=16 games=1024 --slots 28 : 1.226 M nodes/s, 0.60 evals a node, 0 overflows; 9073 MB left; 97 W 1961 MHz
+nP nodes=25000 eval=16 games=1024 --slots 448 : 5.393 M nodes/s, 0.54 evals a node, 0 overflows; 9073 MB left; 144 W 1949 MHz
+sP nodes=25000 eval=16 games=1024 --slots 28 : FAILED taskset: failed to execute bin/sP: No such file or directory;  MB left; 
+sP nodes=25000 eval=16 games=1024 --slots 336 : FAILED taskset: failed to execute bin/sP: No such file or directory;  MB left; 
+r nodes=25000 eval=16 games=1536 --slots 364 : 3.939 M nodes/s, 0.55 evals a node, 0 overflows; 8547 MB left; 128 W 1961 MHz
+r nodes=25000 eval=16 games=1536 --slots 364 --parts 6:0 : 3.572 M nodes/s, 0.57 evals a node, 0 overflows; 8547 MB left; 126 W 1961 MHz
+r nodes=25000 eval=16 games=1536 --slots 364 --parts 8:0 : 3.439 M nodes/s, 0.58 evals a node, 0 overflows; 8547 MB left; 122 W 1958 MHz
+r nodes=25000 eval=16 games=1536 --slots 364 --parts 10:0 : 3.323 M nodes/s, 0.58 evals a node, 0 overflows; 8547 MB left; 124 W 1949 MHz
+r nodes=25000 eval=16 games=1536 --slots 364 --parts 12:0 : 3.248 M nodes/s, 0.59 evals a node, 0 overflows; 8547 MB left; 123 W 1949 MHz
+r nodes=25000 eval=16 games=1536 --slots 364 --parts 8:6 : 2.087 M nodes/s, 0.61 evals a node, 0 overflows; 8547 MB left; 117 W 1939 MHz
+r nodes=25000 eval=16 games=1536 --slots 364 --parts 9:4 : 1.993 M nodes/s, 0.61 evals a node, 0 overflows; 8547 MB left; 116 W 1936 MHz
+r nodes=25000 eval=16 games=1536 --slots 364 --parts 10:6 : 2.150 M nodes/s, 0.61 evals a node, 0 overflows; 8547 MB left; 118 W 1936 MHz
+rP nodes=25000 eval=16 games=1536 --slots 364 --parts 8:6 : 2.067 M nodes/s, 0.61 evals a node, 0 overflows; 8547 MB left; 119 W 1936 MHz
+r nodes=25000 eval=16 games=1536 --slots 448 : 6.964 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 153 W 1909 MHz
+r nodes=25000 eval=16 games=1536 --slots 448 --parts 5:0 : 3.289 M nodes/s, 0.58 evals a node, 0 overflows; 8547 MB left; 150 W 1925 MHz
+r nodes=25000 eval=16 games=1536 --slots 448 --parts 7:0 : 2.439 M nodes/s, 0.60 evals a node, 0 overflows; 8547 MB left; 151 W 1926 MHz
+r nodes=25000 eval=16 games=1536 --slots 448 --parts 9:0 : 2.002 M nodes/s, 0.60 evals a node, 0 overflows; 8547 MB left; 150 W 1923 MHz
+r nodes=25000 eval=16 games=1536 --slots 448 --parts 7:4 : 7.177 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 150 W 1833 MHz
+r nodes=25000 eval=16 games=1536 --slots 448 --parts 8:6 : 7.162 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 151 W 1836 MHz
+r nodes=25000 eval=16 games=1536 --slots 448 --parts 10:7 : 6.815 M nodes/s, 0.54 evals a node, 0 overflows; 8547 MB left; 152 W 1843 MHz
+rP nodes=25000 eval=16 games=1536 --slots 448 --parts 8:6 : 4.688 M nodes/s, 0.55 evals a node, 0 overflows; 8547 MB left; 151 W 1925 MHz
+r nodes=25000 eval=16 games=1536 --slots 448 : 5.442 M nodes/s, 0.56 evals a node, 0 overflows; 8547 MB left; 144 W 1960 MHz
+r nodes=25000 eval=16 games=1536 --slots 448 --parts 7:0 : 2.782 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 133 W 1949 MHz
+r nodes=25000 eval=16 games=1536 --slots 448 --parts 9:0 : 2.702 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 131 W 1949 MHz
+r nodes=25000 eval=16 games=1536 --slots 448 --parts 11:0 : 2.618 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 131 W 1936 MHz
+r nodes=25000 eval=16 games=1536 --slots 448 --parts 7:4 : 3.648 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 136 W 1936 MHz
+r nodes=25000 eval=16 games=1536 --slots 448 --parts 8:5 : 2.775 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 136 W 1936 MHz
+r nodes=25000 eval=16 games=1536 --slots 448 --parts 9:5 : 2.907 M nodes/s, 0.52 evals a node, 0 overflows; 8547 MB left; 133 W 1936 MHz
+rP nodes=25000 eval=16 games=1536 --slots 420 --parts 8:5 : 3.113 M nodes/s, 0.52 evals a node, 0 overflows; 8547 MB left; 135 W 1936 MHz
+r nodes=25000 eval=16 games=1536  : 7.117 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 152 W 1899 MHz
+r nodes=25000 eval=16 games=1536 --parts 7:0 : 6.897 M nodes/s, 0.54 evals a node, 0 overflows; 8547 MB left; 152 W 1852 MHz
+r nodes=25000 eval=16 games=1536 --parts 10:0 : 6.828 M nodes/s, 0.54 evals a node, 0 overflows; 8547 MB left; 149 W 1842 MHz
+r nodes=25000 eval=16 games=1536 --parts 7:4 : 6.965 M nodes/s, 0.54 evals a node, 0 overflows; 8547 MB left; 152 W 1838 MHz
+r nodes=25000 eval=16 games=1536 --parts 8:5 : 7.270 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 151 W 1823 MHz
+r nodes=25000 eval=16 games=1536 --parts 9:6 : 6.443 M nodes/s, 0.55 evals a node, 0 overflows; 8547 MB left; 151 W 1825 MHz
+r nodes=25000 eval=16 games=3000 --parts 8:5 : 7.192 M nodes/s, 0.56 evals a node, 0 overflows; 7043 MB left; 150 W 1812 MHz
+rP nodes=25000 eval=16 games=1536 --parts 8:5 : 6.805 M nodes/s, 0.54 evals a node, 0 overflows; 8547 MB left; 151 W 1811 MHz
+s1 nodes=25000 eval=16 games=1536  : 7.555 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 152 W 1896 MHz
+s1 nodes=25000 eval=16 games=1536 --parts 8:5 : 7.771 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 152 W 1835 MHz
+s1 nodes=25000 eval=16 games=1536 --parts 9:4 : 7.720 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 150 W 1825 MHz
+r nodes=25000 eval=16 games=1536 --parts 8:5 : 7.280 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 152 W 1832 MHz
+s1P nodes=25000 eval=16 games=1536 --parts 8:5 : 6.846 M nodes/s, 0.54 evals a node, 0 overflows; 8547 MB left; 152 W 1833 MHz
+s1 nodes=25000 eval=16 games=1536 --parts 8:5 --slots 112 : 2.992 M nodes/s, 0.60 evals a node, 0 overflows; 8547 MB left; 130 W 1936 MHz
+s1 nodes=25000 eval=16 games=1536 --parts 8:5 --slots 224 : 5.365 M nodes/s, 0.55 evals a node, 0 overflows; 8547 MB left; 153 W 1922 MHz
+s1 nodes=25000 eval=16 games=1536 --parts 8:5 --slots 336 : 6.627 M nodes/s, 0.55 evals a node, 0 overflows; 8547 MB left; 152 W 1861 MHz
+s1sP nodes=25000 eval=16 games=1536 --parts 8:5 --slots 112 : 2.652 M nodes/s, 0.61 evals a node, 0 overflows; 8547 MB left; 133 W 1936 MHz
+s1sP nodes=25000 eval=16 games=1536 --parts 8:5 : 6.260 M nodes/s, 0.55 evals a node, 0 overflows; 8547 MB left; 151 W 1830 MHz
+s2 nodes=25000 eval=16 games=1536  : 7.221 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 151 W 1881 MHz
+s2 nodes=25000 eval=16 games=1536 --parts 8:5 : 6.867 M nodes/s, 0.54 evals a node, 0 overflows; 8547 MB left; 152 W 1836 MHz
+s2 nodes=25000 eval=16 games=1536 --parts 7:5 : 6.055 M nodes/s, 0.56 evals a node, 0 overflows; 8547 MB left; 150 W 1828 MHz
+s2 nodes=25000 eval=16 games=1536 --parts 7:6 : 6.043 M nodes/s, 0.56 evals a node, 0 overflows; 8547 MB left; 153 W 1835 MHz
+s1 nodes=25000 eval=16 games=1536 --parts 8:5 : 7.709 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 152 W 1809 MHz
+s2sP nodes=25000 eval=16 games=1536 --parts 8:5 --slots 112 : 2.721 M nodes/s, 0.61 evals a node, 0 overflows; 8547 MB left; 134 W 1936 MHz
+o0 nodes=25000 eval=16 games=1536 --parts 8:5 : 7.453 M nodes/s, 0.54 evals a node, 0 overflows; 8547 MB left; 151 W 1838 MHz
+o1 nodes=25000 eval=16 games=1536 --parts 8:5 : 6.686 M nodes/s, 0.55 evals a node, 0 overflows; 8547 MB left; 149 W 1828 MHz
+o2 nodes=25000 eval=16 games=1536 --parts 8:5 : 7.542 M nodes/s, 0.54 evals a node, 0 overflows; 8547 MB left; 152 W 1828 MHz
+o4 nodes=25000 eval=16 games=1536 --parts 8:5 : 7.475 M nodes/s, 0.54 evals a node, 0 overflows; 8547 MB left; 151 W 1817 MHz
+o8 nodes=25000 eval=16 games=1536 --parts 8:5 : 7.466 M nodes/s, 0.54 evals a node, 0 overflows; 8547 MB left; 151 W 1816 MHz
+s1 nodes=25000 eval=16 games=1536 --parts 8:5 : 7.670 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 152 W 1816 MHz
+o0 nodes=25000 eval=16 games=1536 --parts 8:5 : 7.360 M nodes/s, 0.54 evals a node, 0 overflows; 8547 MB left; 151 W 1817 MHz
+o1 nodes=25000 eval=16 games=1536 --parts 8:5 : 6.618 M nodes/s, 0.55 evals a node, 0 overflows; 8547 MB left; 151 W 1819 MHz
+o2 nodes=25000 eval=16 games=1536 --parts 8:5 : 7.461 M nodes/s, 0.54 evals a node, 0 overflows; 8547 MB left; 151 W 1809 MHz
+o4 nodes=25000 eval=16 games=1536 --parts 8:5 : 7.419 M nodes/s, 0.54 evals a node, 0 overflows; 8547 MB left; 139 W 1767 MHz
+o8 nodes=25000 eval=16 games=1536 --parts 8:5 : 7.353 M nodes/s, 0.54 evals a node, 0 overflows; 8547 MB left; 152 W 1802 MHz
+s1 nodes=25000 eval=16 games=1536 --parts 8:5 : 7.589 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 152 W 1797 MHz
+n5 nodes=25000 eval=16 games=5504 --budget 2 : 11.419 M nodes/s, 0.55 evals a node, 0 overflows; 4607 MB left; 151 W 1867 MHz
+nw4 nodes=25000 eval=16 games=5504 --budget 2 : 11.418 M nodes/s, 0.55 evals a node, 0 overflows; 4607 MB left; 151 W 1862 MHz
+nw8 nodes=25000 eval=16 games=5504 --budget 2 : 11.438 M nodes/s, 0.55 evals a node, 0 overflows; 4477 MB left; 153 W 1863 MHz
+n5 nodes=25000 eval=16 games=5504 --budget 2 : 11.342 M nodes/s, 0.55 evals a node, 0 overflows; 4607 MB left; 150 W 1839 MHz
+nw4 nodes=25000 eval=16 games=5504 --budget 2 : 11.408 M nodes/s, 0.55 evals a node, 0 overflows; 4607 MB left; 151 W 1841 MHz
+nw8 nodes=25000 eval=16 games=5504 --budget 2 : 11.403 M nodes/s, 0.55 evals a node, 0 overflows; 4477 MB left; 150 W 1840 MHz
+n5 nodes=25000 eval=16 games=5504 --budget 2 : 11.306 M nodes/s, 0.55 evals a node, 0 overflows; 4607 MB left; 150 W 1838 MHz
+nw4 nodes=25000 eval=16 games=5504 --budget 2 : 11.356 M nodes/s, 0.55 evals a node, 0 overflows; 4607 MB left; 149 W 1835 MHz
+nw8 nodes=25000 eval=16 games=5504 --budget 2 : 11.391 M nodes/s, 0.55 evals a node, 0 overflows; 4477 MB left; 149 W 1820 MHz
+n5 nodes=25000 eval=16 games=5504 --budget 2 : 10.977 M nodes/s, 0.59 evals a node, 0 overflows; 4607 MB left; 152 W 1850 MHz
+n5l nodes=25000 eval=16 games=5504 --budget 2 : 10.977 M nodes/s, 0.59 evals a node, 0 overflows; 4607 MB left; 151 W 1850 MHz
+n5 nodes=25000 eval=16 games=5504 --budget 2 : 10.933 M nodes/s, 0.59 evals a node, 0 overflows; 4607 MB left; 152 W 1842 MHz
+n5l nodes=25000 eval=16 games=5504 --budget 2 : 10.980 M nodes/s, 0.59 evals a node, 0 overflows; 4607 MB left; 150 W 1832 MHz
+n5 nodes=25000 eval=16 games=1024 --budget 2 : 4.074 M nodes/s, 0.56 evals a node, 0 overflows; 9101 MB left; 121 W 1936 MHz
+n5 nodes=25000 eval=16 games=2112 --budget 2 : 7.038 M nodes/s, 0.55 evals a node, 0 overflows; 8011 MB left; 142 W 1936 MHz
+nw8 nodes=25000 eval=16 games=1024 --budget 2 : 4.096 M nodes/s, 0.56 evals a node, 0 overflows; 9075 MB left; 120 W 1936 MHz
+nw8 nodes=25000 eval=16 games=2112 --budget 2 : 7.022 M nodes/s, 0.55 evals a node, 0 overflows; 7959 MB left; 141 W 1936 MHz
+n5 nodes=25000 eval=16 games=1024 --budget 2 : 4.065 M nodes/s, 0.56 evals a node, 0 overflows; 9101 MB left; 121 W 1936 MHz
+n5 nodes=25000 eval=16 games=2112 --budget 2 : 7.036 M nodes/s, 0.55 evals a node, 0 overflows; 8011 MB left; 142 W 1936 MHz
+nw8 nodes=25000 eval=16 games=1024 --budget 2 : 4.096 M nodes/s, 0.56 evals a node, 0 overflows; 9075 MB left; 121 W 1936 MHz
+nw8 nodes=25000 eval=16 games=2112 --budget 2 : 7.018 M nodes/s, 0.55 evals a node, 0 overflows; 7959 MB left; 141 W 1936 MHz
+nf nodes=25000 eval=16 games=512 --budget 2 : 2.279 M nodes/s, 0.52 evals a node, 0 overflows; 8861 MB left; 104 W 1949 MHz
+sf nodes=25000 eval=16 games=512  : 7.161 M nodes/s, 0.52 evals a node, 0 overflows; 8847 MB left; 151 W 1880 MHz
+nf nodes=25000 eval=16 games=1024 --budget 2 : 4.087 M nodes/s, 0.53 evals a node, 0 overflows; 7597 MB left; 117 W 1936 MHz
+sf nodes=25000 eval=16 games=1024  : 7.210 M nodes/s, 0.52 evals a node, 0 overflows; 7569 MB left; 150 W 1865 MHz
+sf nodes=25000 eval=16 games=1024 --parts 8:5 : 7.595 M nodes/s, 0.52 evals a node, 0 overflows; 7569 MB left; 149 W 1808 MHz
+nf nodes=25000 eval=16 games=2112 --budget 2 : 7.066 M nodes/s, 0.52 evals a node, 0 overflows; 4909 MB left; 141 W 1936 MHz
+sf nodes=25000 eval=16 games=2112  : 7.346 M nodes/s, 0.52 evals a node, 0 overflows; 4855 MB left; 148 W 1849 MHz
+sf nodes=25000 eval=16 games=2112 --parts 8:5 : 7.692 M nodes/s, 0.52 evals a node, 0 overflows; 4855 MB left; 151 W 1798 MHz
+nf nodes=50000 eval=16 games=512 --budget 2 : 2.259 M nodes/s, 0.57 evals a node, 0 overflows; 8861 MB left; 109 W 1936 MHz
+sf nodes=50000 eval=16 games=512  : 7.016 M nodes/s, 0.57 evals a node, 0 overflows; 8847 MB left; 151 W 1847 MHz
+nf nodes=50000 eval=16 games=1024 --budget 2 : 4.023 M nodes/s, 0.57 evals a node, 0 overflows; 7597 MB left; 123 W 1936 MHz
+sf nodes=50000 eval=16 games=1024  : 7.149 M nodes/s, 0.55 evals a node, 0 overflows; 7569 MB left; 151 W 1848 MHz
+sf nodes=50000 eval=16 games=1024 --parts 8:5 : 7.372 M nodes/s, 0.56 evals a node, 0 overflows; 7569 MB left; 151 W 1792 MHz
+nf nodes=50000 eval=16 games=2112 --budget 2 : 6.880 M nodes/s, 0.58 evals a node, 0 overflows; 4909 MB left; 146 W 1936 MHz
+sf nodes=50000 eval=16 games=2112  : 7.062 M nodes/s, 0.58 evals a node, 0 overflows; 4855 MB left; 149 W 1830 MHz
+sf nodes=50000 eval=16 games=2112 --parts 8:5 : 7.239 M nodes/s, 0.57 evals a node, 0 overflows; 4855 MB left; 149 W 1773 MHz
+g1 nodes=25000 eval=16 games=1536 --parts 8:5 : FAILED taskset: failed to execute bin/g1: No such file or directory;  MB left; 
+g2 nodes=25000 eval=16 games=1536 --parts 8:5 : FAILED taskset: failed to execute bin/g2: No such file or directory;  MB left; 
+g4 nodes=25000 eval=16 games=1536 --parts 8:5 : FAILED taskset: failed to execute bin/g4: No such file or directory;  MB left; 
+g1 nodes=25000 eval=16 games=1536 --parts 8:5 : 7.496 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 153 W 1831 MHz
+g2 nodes=25000 eval=16 games=1536 --parts 8:5 : FAILED card memory: 8547 MB of 11263 free with the games in place
+warps: 448, with 128 registers; 8547 MB left; 
+g4 nodes=25000 eval=16 games=1536 --parts 8:5 : FAILED card memory: 8547 MB of 11263 free with the games in place
+warps: 448, with 128 registers; 8547 MB left; 
+g1 nodes=25000 eval=16 games=1536  : 6.788 M nodes/s, 0.54 evals a node, 0 overflows; 8547 MB left; 151 W 1867 MHz
+g1 nodes=25000 eval=16 games=3000 --parts 8:5 : 7.368 M nodes/s, 0.55 evals a node, 0 overflows; 7041 MB left; 151 W 1807 MHz
+g2 nodes=25000 eval=16 games=3000 --parts 8:5 : FAILED card memory: 7041 MB of 11263 free with the games in place
+warps: 448, with 128 registers; 7041 MB left; 
+g4 nodes=25000 eval=16 games=3000 --parts 8:5 : FAILED card memory: 7041 MB of 11263 free with the games in place
+warps: 448, with 128 registers; 7041 MB left; 
+g2 nodes=25000 eval=16 games=3000 --parts 11:7 : FAILED card memory: 7041 MB of 11263 free with the games in place
+warps: 448, with 128 registers; 7041 MB left; 
+g4 nodes=25000 eval=16 games=3000 --parts 11:7 : FAILED card memory: 7041 MB of 11263 free with the games in place
+warps: 448, with 128 registers; 7041 MB left; 
+g1 nodes=25000 eval=16 games=1536 --parts 8:5 : 7.688 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 148 W 1811 MHz
+g2 nodes=25000 eval=16 games=1536 --parts 8:5 : 9.044 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 152 W 1802 MHz
+g4 nodes=25000 eval=16 games=1536 --parts 8:5 : 9.061 M nodes/s, 0.53 evals a node, 0 overflows; 8547 MB left; 151 W 1782 MHz
+g2 nodes=25000 eval=16 games=3072 --parts 8:5 : 8.718 M nodes/s, 0.56 evals a node, 0 overflows; 6967 MB left; 151 W 1784 MHz
+g2 nodes=25000 eval=16 games=3072 --parts 10:6 : 7.519 M nodes/s, 0.60 evals a node, 0 overflows; 6967 MB left; 152 W 1801 MHz
+g4 nodes=25000 eval=16 games=3072 --parts 10:6 : 9.449 M nodes/s, 0.55 evals a node, 0 overflows; 6967 MB left; 149 W 1744 MHz
+g4 nodes=25000 eval=16 games=3072 --parts 12:7 : 7.285 M nodes/s, 0.61 evals a node, 0 overflows; 6967 MB left; 151 W 1770 MHz
+g4 nodes=25000 eval=16 games=3072 --parts 14:7 : 6.311 M nodes/s, 0.61 evals a node, 0 overflows; 6967 MB left; 150 W 1775 MHz
+g4 nodes=25000 eval=16 games=5504 --parts 11:7 : 7.732 M nodes/s, 0.61 evals a node, 0 overflows; 4473 MB left; 149 W 1748 MHz
+g4 nodes=25000 eval=16 games=5504 --parts 13:8 : 6.404 M nodes/s, 0.60 evals a node, 0 overflows; 4473 MB left; 146 W 1744 MHz
+g4 nodes=25000 eval=16 games=5504 --parts 14:6 : 6.882 M nodes/s, 0.60 evals a node, 0 overflows; 4473 MB left; 149 W 1750 MHz
+g2 nodes=25000 eval=16 games=5504 --parts 10:6 : 7.472 M nodes/s, 0.61 evals a node, 0 overflows; 4473 MB left; 150 W 1759 MHz
+g4 nodes=25000 eval=16 games=3072 --parts 8:4 : 7.478 M nodes/s, 0.56 evals a node, 0 overflows; 6967 MB left; 151 W 1814 MHz
+g4 nodes=25000 eval=16 games=3072 --parts 8:5 : 8.787 M nodes/s, 0.55 evals a node, 0 overflows; 6967 MB left; 152 W 1778 MHz
+g4 nodes=25000 eval=16 games=3072 --parts 9:5 : 8.986 M nodes/s, 0.55 evals a node, 0 overflows; 6967 MB left; 151 W 1764 MHz
+g4 nodes=25000 eval=16 games=3072 --parts 9:6 : 9.555 M nodes/s, 0.55 evals a node, 0 overflows; 6967 MB left; 151 W 1750 MHz
+g4P nodes=25000 eval=16 games=3072 --parts 9:5 : 8.608 M nodes/s, 0.55 evals a node, 0 overflows; 6967 MB left; 151 W 1762 MHz
+g2 nodes=25000 eval=16 games=2048 --parts 8:4 : 7.341 M nodes/s, 0.56 evals a node, 0 overflows; 8023 MB left; 152 W 1802 MHz
+g2 nodes=25000 eval=16 games=2048 --parts 9:5 : 8.653 M nodes/s, 0.55 evals a node, 0 overflows; 8023 MB left; 150 W 1755 MHz
+g4 nodes=25000 eval=16 games=2048 --parts 9:5 : 8.985 M nodes/s, 0.54 evals a node, 0 overflows; 8023 MB left; 150 W 1755 MHz
+g2P nodes=25000 eval=16 games=2048 --parts 8:5 : 8.154 M nodes/s, 0.56 evals a node, 0 overflows; 8023 MB left; 148 W 1756 MHz
+h4 nodes=25000 eval=16 games=3072 --parts 9:6 : 9.704 M nodes/s, 0.55 evals a node, 0 overflows; 6967 MB left; 150 W 1754 MHz
+g4 nodes=25000 eval=16 games=3072 --parts 9:6 : 9.611 M nodes/s, 0.55 evals a node, 0 overflows; 6967 MB left; 150 W 1750 MHz
+h4 nodes=25000 eval=16 games=3072 --parts 10:6 : 9.877 M nodes/s, 0.55 evals a node, 0 overflows; 6967 MB left; 149 W 1733 MHz
+h4 nodes=25000 eval=16 games=3072 --parts 10:7 : 9.107 M nodes/s, 0.55 evals a node, 0 overflows; 6967 MB left; 149 W 1742 MHz
+h2 nodes=25000 eval=16 games=2048 --parts 9:5 : 8.773 M nodes/s, 0.54 evals a node, 0 overflows; 8023 MB left; 150 W 1764 MHz
+g2 nodes=25000 eval=16 games=2048 --parts 9:5 : 8.683 M nodes/s, 0.55 evals a node, 0 overflows; 8023 MB left; 149 W 1757 MHz
+h1 nodes=25000 eval=16 games=2048 --parts 8:5 : 7.439 M nodes/s, 0.56 evals a node, 0 overflows; 8023 MB left; 153 W 1794 MHz
+s5 nodes=5000 eval=14 games=27520 --budget 1 : 16.284 M nodes/s, 0.44 evals a node, 0 overflows; 997 MB left; 148 W 1753 MHz
+sm4 nodes=5000 eval=14 games=3072 --parts 9:6 : 11.806 M nodes/s, 0.43 evals a node, 0 overflows; 9031 MB left; 149 W 1737 MHz
+sm4 nodes=5000 eval=14 games=3072 --parts 10:6 : 11.027 M nodes/s, 0.43 evals a node, 0 overflows; 9031 MB left; 150 W 1746 MHz
+sm4 nodes=5000 eval=14 games=6144 --parts 9:6 : 11.509 M nodes/s, 0.44 evals a node, 0 overflows; 7947 MB left; 150 W 1731 MHz
+sm4 nodes=5000 eval=14 games=6144 --parts 10:6 : 10.992 M nodes/s, 0.44 evals a node, 0 overflows; 7947 MB left; 150 W 1739 MHz
+sm4 nodes=5000 eval=16 games=3072 --parts 10:6 : 10.991 M nodes/s, 0.41 evals a node, 0 overflows; 7879 MB left; 149 W 1741 MHz
+sm2 nodes=5000 eval=14 games=3072 --parts 9:6 : 9.441 M nodes/s, 0.43 evals a node, 0 overflows; 9031 MB left; 148 W 1756 MHz
+h4 nodes=25000 eval=16 games=3072 --parts 10:6 : 9.756 M nodes/s, 0.55 evals a node, 0 overflows; 6967 MB left; 148 W 1697 MHz
+h4s nodes=25000 eval=16 games=3072 --parts 10:6 : 9.567 M nodes/s, 0.55 evals a node, 0 overflows; 6821 MB left; 148 W 1709 MHz
+h4 nodes=25000 eval=16 games=3072 --parts 10:6 : 9.749 M nodes/s, 0.55 evals a node, 0 overflows; 6967 MB left; 150 W 1707 MHz
+h4s nodes=25000 eval=16 games=3072 --parts 10:6 : 9.573 M nodes/s, 0.55 evals a node, 0 overflows; 6821 MB left; 149 W 1708 MHz
+h4 nodes=25000 eval=16 games=3072 --parts 10:6 : 9.937 M nodes/s, 0.55 evals a node, 0 overflows; 6967 MB left; 149 W 1733 MHz
+h18 nodes=25000 eval=16 games=3072 --parts 10:6 : 3.305 M nodes/s, 0.53 evals a node, 0 overflows; 6967 MB left; 145 W 1936 MHz
+h14 nodes=25000 eval=16 games=3072 --parts 10:6 : 9.893 M nodes/s, 0.55 evals a node, 0 overflows; 6967 MB left; 148 W 1722 MHz
+h4 nodes=25000 eval=16 games=3072 --parts 10:6 --slice 40000 : 9.977 M nodes/s, 0.55 evals a node, 0 overflows; 6967 MB left; 149 W 1718 MHz
+h4 nodes=25000 eval=16 games=3072 --parts 10:6 --slice 6000 : 9.694 M nodes/s, 0.55 evals a node, 0 overflows; 6967 MB left; 151 W 1748 MHz
+h4 nodes=25000 eval=16 games=3072 --parts 9:7 : 9.482 M nodes/s, 0.55 evals a node, 0 overflows; 6967 MB left; 149 W 1722 MHz
+h4 nodes=25000 eval=16 games=2560 --parts 10:6 : 9.781 M nodes/s, 0.55 evals a node, 0 overflows; 7495 MB left; 148 W 1706 MHz
+h4 nodes=25000 eval=16 games=4096 --parts 10:6 : 9.670 M nodes/s, 0.58 evals a node, 0 overflows; 5921 MB left; 150 W 1713 MHz
+h4P nodes=25000 eval=16 games=3072 --parts 10:6 : 8.669 M nodes/s, 0.55 evals a node, 0 overflows; 6967 MB left; 150 W 1776 MHz
+k4 nodes=25000 eval=16 games=3072 --parts 10:6 : 10.238 M nodes/s, 0.55 evals a node, 0 overflows; 6971 MB left; 150 W 1770 MHz
+k8 nodes=25000 eval=16 games=3072 --parts 10:6 : 10.918 M nodes/s, 0.55 evals a node, 0 overflows; 6971 MB left; 149 W 1743 MHz
+k8 nodes=25000 eval=16 games=3072 --parts 11:7 : 10.569 M nodes/s, 0.55 evals a node, 0 overflows; 6971 MB left; 151 W 1744 MHz
+k8 nodes=25000 eval=16 games=4608 --parts 11:7 : 10.202 M nodes/s, 0.60 evals a node, 0 overflows; 5393 MB left; 149 W 1721 MHz
+k8 nodes=25000 eval=16 games=4608 --parts 12:7 : 9.388 M nodes/s, 0.61 evals a node, 0 overflows; 5393 MB left; 150 W 1728 MHz
+k8 nodes=25000 eval=16 games=4608 --parts 12:8 : 8.758 M nodes/s, 0.61 evals a node, 0 overflows; 5393 MB left; 150 W 1740 MHz
+k8 nodes=25000 eval=16 games=6144 --parts 12:7 : 9.442 M nodes/s, 0.61 evals a node, 0 overflows; 3823 MB left; 148 W 1711 MHz
+k8 nodes=25000 eval=16 games=3072 --parts 9:6 : 10.266 M nodes/s, 0.53 evals a node, 0 overflows; 6971 MB left; 150 W 1743 MHz
+k8 nodes=25000 eval=16 games=3072 --parts 10:6 : 10.984 M nodes/s, 0.53 evals a node, 0 overflows; 6971 MB left; 149 W 1705 MHz
+k8 nodes=25000 eval=16 games=4096 --parts 10:6 : 11.232 M nodes/s, 0.52 evals a node, 0 overflows; 5925 MB left; 149 W 1704 MHz
+k8 nodes=25000 eval=16 games=4096 --parts 10:7 : 11.026 M nodes/s, 0.52 evals a node, 0 overflows; 5925 MB left; 145 W 1711 MHz
+k8 nodes=25000 eval=16 games=4096 --parts 11:6 : 11.351 M nodes/s, 0.51 evals a node, 0 overflows; 5925 MB left; 149 W 1685 MHz
+k8 nodes=25000 eval=16 games=5504 --parts 10:6 : 10.705 M nodes/s, 0.55 evals a node, 0 overflows; 4475 MB left; 148 W 1687 MHz
+n5 nodes=25000 eval=16 games=5504 --budget 2 : 11.244 M nodes/s, 0.55 evals a node, 0 overflows; 4607 MB left; 150 W 1822 MHz
+n5 nodes=25000 eval=16 games=4096 --budget 2 --slice 15000 : 9.954 M nodes/s, 0.54 evals a node, 0 overflows; 6023 MB left; 152 W 1876 MHz
+k8 nodes=25000 eval=16 games=4096 --parts 11:6 : 11.063 M nodes/s, 0.55 evals a node, 0 overflows; 5925 MB left; 150 W 1683 MHz
+c1 nodes=25000 eval=16 games=4096 --parts 11:6 : 11.067 M nodes/s, 0.55 evals a node, 0 overflows; 5925 MB left; 150 W 1685 MHz
+c2 nodes=25000 eval=16 games=4096 --parts 11:6 : 11.076 M nodes/s, 0.55 evals a node, 0 overflows; 5925 MB left; 146 W 1678 MHz
+c3 nodes=25000 eval=16 games=4096 --parts 11:6 : 11.066 M nodes/s, 0.55 evals a node, 0 overflows; 5925 MB left; 150 W 1681 MHz
+k8 nodes=25000 eval=16 games=4096 --parts 11:6 : 11.061 M nodes/s, 0.55 evals a node, 0 overflows; 5925 MB left; 149 W 1678 MHz
+c1 nodes=25000 eval=16 games=4096 --parts 11:6 : 11.058 M nodes/s, 0.55 evals a node, 0 overflows; 5925 MB left; 150 W 1682 MHz
+c2 nodes=25000 eval=16 games=4096 --parts 11:6 : 11.064 M nodes/s, 0.55 evals a node, 0 overflows; 5925 MB left; 149 W 1681 MHz
+c3 nodes=25000 eval=16 games=4096 --parts 11:6 : 11.072 M nodes/s, 0.55 evals a node, 0 overflows; 5925 MB left; 149 W 1683 MHz
+c0sP nodes=25000 eval=16 games=4096 --parts 11:6 : 6.913 M nodes/s, 0.59 evals a node, 0 overflows; 5925 MB left; 151 W 1765 MHz
+k8P nodes=25000 eval=16 games=4096 --parts 11:6 : 10.280 M nodes/s, 0.54 evals a node, 0 overflows; 5925 MB left; 149 W 1724 MHz
+k8P nodes=25000 eval=16 games=4096 --parts 10:6 : 10.377 M nodes/s, 0.54 evals a node, 0 overflows; 5925 MB left; 150 W 1722 MHz
+m8 nodes=25000 eval=16 games=4096 --parts 11:6 : 10.832 M nodes/s, 0.55 evals a node, 0 overflows; 5925 MB left; 151 W 1751 MHz
+k8 nodes=25000 eval=16 games=4096 --parts 11:6 : 11.208 M nodes/s, 0.55 evals a node, 0 overflows; 5925 MB left; 150 W 1714 MHz
+m8 nodes=25000 eval=16 games=4096 --parts 12:7 : 9.224 M nodes/s, 0.54 evals a node, 0 overflows; 5925 MB left; 150 W 1751 MHz
+m4 nodes=25000 eval=16 games=4096 --parts 11:6 : 8.556 M nodes/s, 0.54 evals a node, 0 overflows; 5925 MB left; 149 W 1764 MHz
+m8P nodes=25000 eval=16 games=4096 --parts 12:7 : 8.142 M nodes/s, 0.54 evals a node, 0 overflows; 5925 MB left; 148 W 1752 MHz
+k16 nodes=25000 eval=16 games=6144 --parts 12:7 : 12.366 M nodes/s, 0.54 evals a node, 0 overflows; 3823 MB left; 149 W 1652 MHz
+k16 nodes=25000 eval=16 games=6144 --parts 12:8 : 11.628 M nodes/s, 0.54 evals a node, 0 overflows; 3823 MB left; 149 W 1669 MHz
+k16 nodes=25000 eval=16 games=6144 --parts 13:7 : 11.611 M nodes/s, 0.54 evals a node, 0 overflows; 3823 MB left; 149 W 1666 MHz
+k16 nodes=25000 eval=16 games=6144 --parts 13:8 : 10.661 M nodes/s, 0.54 evals a node, 0 overflows; 3823 MB left; 148 W 1675 MHz
+k16 nodes=25000 eval=16 games=8192 --parts 12:7 : 12.018 M nodes/s, 0.58 evals a node, 0 overflows; 1723 MB left; 150 W 1648 MHz
+k16 nodes=25000 eval=16 games=8192 --parts 13:7 : 11.118 M nodes/s, 0.60 evals a node, 0 overflows; 1723 MB left; 150 W 1653 MHz
+k16 nodes=25000 eval=16 games=5120 --parts 12:7 : 12.283 M nodes/s, 0.55 evals a node, 0 overflows; 4871 MB left; 149 W 1635 MHz
+k16 nodes=25000 eval=16 games=6144 --parts 12:7 : 12.456 M nodes/s, 0.54 evals a node, 0 overflows; 3823 MB left; 149 W 1662 MHz
+k16 nodes=25000 eval=16 games=6144 --parts 12:6 : 11.870 M nodes/s, 0.54 evals a node, 0 overflows; 3823 MB left; 150 W 1672 MHz
+k16 nodes=25000 eval=16 games=6144 --parts 11:7 : 11.865 M nodes/s, 0.54 evals a node, 0 overflows; 3823 MB left; 149 W 1664 MHz
+k16 nodes=25000 eval=16 games=6144 --parts 11:6 : 11.634 M nodes/s, 0.54 evals a node, 0 overflows; 3823 MB left; 149 W 1666 MHz
+k16 nodes=25000 eval=16 games=6144 --parts 12:7 : 12.356 M nodes/s, 0.54 evals a node, 0 overflows; 3823 MB left; 149 W 1638 MHz
+k16 nodes=25000 eval=16 games=6144 --parts 12:6 : 11.748 M nodes/s, 0.54 evals a node, 0 overflows; 3823 MB left; 150 W 1666 MHz
+k16 nodes=25000 eval=16 games=6144 --parts 11:7 : 11.819 M nodes/s, 0.54 evals a node, 0 overflows; 3823 MB left; 148 W 1659 MHz
+k16 nodes=25000 eval=16 games=6144 --parts 11:6 : 11.580 M nodes/s, 0.54 evals a node, 0 overflows; 3823 MB left; 149 W 1661 MHz
+q1 nodes=25000 eval=16 games=6144 --parts 12:7 : 11.507 M nodes/s, 0.56 evals a node, 0 overflows; 3817 MB left; 149 W 1662 MHz
+q2 nodes=25000 eval=16 games=6144 --parts 12:7 : 12.369 M nodes/s, 0.55 evals a node, 0 overflows; 3817 MB left; 149 W 1651 MHz
+q2 nodes=25000 eval=16 games=6144 --parts 13:6 : 12.354 M nodes/s, 0.55 evals a node, 0 overflows; 3817 MB left; 149 W 1645 MHz
+q2 nodes=25000 eval=16 games=6144 --parts 13:5 : 10.272 M nodes/s, 0.59 evals a node, 0 overflows; 3817 MB left; 149 W 1682 MHz
+q4 nodes=25000 eval=16 games=6144 --parts 13:5 : 13.194 M nodes/s, 0.54 evals a node, 0 overflows; 3817 MB left; 149 W 1625 MHz
+q4 nodes=25000 eval=16 games=6144 --parts 14:4 : 10.956 M nodes/s, 0.57 evals a node, 0 overflows; 3817 MB left; 150 W 1673 MHz
+q4 nodes=25000 eval=16 games=6144 --parts 13:4 : 10.329 M nodes/s, 0.59 evals a node, 0 overflows; 3817 MB left; 149 W 1675 MHz
+q8 nodes=25000 eval=16 games=6144 --parts 13:5 : 13.797 M nodes/s, 0.54 evals a node, 0 overflows; 3813 MB left; 149 W 1653 MHz
+q8 nodes=25000 eval=16 games=6144 --parts 14:4 : 13.100 M nodes/s, 0.54 evals a node, 0 overflows; 3813 MB left; 149 W 1661 MHz
+q8 nodes=25000 eval=16 games=6144 --parts 14:5 : 13.725 M nodes/s, 0.54 evals a node, 0 overflows; 3813 MB left; 150 W 1639 MHz
+q4 nodes=25000 eval=16 games=6144 --parts 14:5 : 13.229 M nodes/s, 0.54 evals a node, 0 overflows; 3813 MB left; 150 W 1646 MHz
+n5 nodes=25000 eval=16 games=5504 --budget 2 : 11.472 M nodes/s, 0.53 evals a node, 0 overflows; 4607 MB left; 149 W 1864 MHz
+v5 nodes=25000 eval=16 games=6144 --parts 13:5 : 13.927 M nodes/s, 0.53 evals a node, 0 overflows; 3813 MB left; 149 W 1648 MHz
+n5 nodes=25000 eval=16 games=5504 --budget 2 : 11.394 M nodes/s, 0.53 evals a node, 0 overflows; 4607 MB left; 150 W 1835 MHz
+v5 nodes=25000 eval=16 games=6144 --parts 13:5 : 13.768 M nodes/s, 0.53 evals a node, 0 overflows; 3813 MB left; 149 W 1625 MHz
+n5 nodes=25000 eval=16 games=5504 --budget 2 : 11.363 M nodes/s, 0.53 evals a node, 0 overflows; 4607 MB left; 149 W 1821 MHz
+v5 nodes=25000 eval=16 games=6144 --parts 13:5 : 13.714 M nodes/s, 0.53 evals a node, 0 overflows; 3813 MB left; 147 W 1624 MHz
+v5s nodes=5000 eval=14 games=6144 --parts 13:5 : 16.410 M nodes/s, 0.43 evals a node, 0 overflows; 7941 MB left; 149 W 1613 MHz
+v5s nodes=5000 eval=14 games=6144 --parts 12:5 : 15.672 M nodes/s, 0.43 evals a node, 0 overflows; 7941 MB left; 149 W 1631 MHz
+v5s nodes=5000 eval=14 games=6144 --parts 12:6 : 15.526 M nodes/s, 0.43 evals a node, 0 overflows; 7941 MB left; 149 W 1631 MHz
+v5s nodes=5000 eval=14 games=10240 --parts 13:5 : 16.391 M nodes/s, 0.43 evals a node, 0 overflows; 6489 MB left; 149 W 1615 MHz
