@@ -72,7 +72,16 @@ a control: with the old ring half the warps were exact and all of them crashed. 
 - Threads of a warp may run apart, so a step reads the shared state, waits (`w_apart`), and only then changes it. The CPU stand-in tests this with `-DW_APART`: one
   state a game and threads in random order. The old code crashed in it; the new one is exact in 1,000 of 1,000 searches.
 
-What the repairs cost on the 1080 Ti is not measured yet. The packs' script is `cuda/pack-parts2/run.sh`.
+**On the GTX 1080 Ti the repairs cost nothing that can be seen** (26 December, 22:05 UTC; one player, 25,000 nodes, 6,144 games, 149 to 150 W, three rounds in turn): before
+13.91, 13.77, 13.70 M nodes/s, after 13.83, 13.74, 13.69, which is 0.3% less. The repaired program always ran second while the speed was falling, so even that may be drift.
+Exact in 1,000 and 2,000 searches.
+
+**In the same turn, with programs built before the repairs:**
+- Matches between two different nets: 600 of 600 games the same as today's program plays. Two matches of 2,000 pairs in a row, 2,500 nodes, 6,144 games at once: 244 s against
+  330 s, the same results. One run each; today's program was not tried at its own best number of games for this job.
+- The split found by itself (`--parts auto`), one run each: 13.43 against 13.62 with 13:5 at 25,000 nodes; 15.95 against 15.89 with the small player at 5,000, where it had lost 7%.
+
+The packs' script is `cuda/pack-parts2/run.sh`.
 
 ## Where it stands, 26 December, 13:05 UTC, and what is next
 
