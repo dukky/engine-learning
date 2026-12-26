@@ -1170,6 +1170,28 @@ come from an older engine at 200,000 nodes, and fixed nodes say nothing about sp
 **Exactness first** (`cuda/screen.sh`): 600 searches of the engine's own with each of the 12 nets (25,000 nodes hard, long games at 5,000, node rules), 80 whole games between two nets at 1,000 nodes
 replayed by the engine, and a net against itself, exactly level. One difference and nothing is played. 24 games of every match are replayed as well while the next one runs; a match in which one differs does not count.
 
+### Result (26 December, 02:58 to 08:15 UTC)
+
+**6 of 8 agree with the hard limit: passed, exactly at the mark.** 7 of 8 signs are right (at 1,000 nodes 1 of 8 agreed). 3,200 games a match, `results/card-2026-12-26/screen.txt`.
+
+| A v B | CPU | hard limit | node rules | agrees |
+|---|---|---|---|---|
+| len15 v l05 | +18.1 +-8.2 | +8.7 +-7.3 | +10.4 +-7.0 | yes, both |
+| schC v schB | +30.8 +-8.3 | +27.4 +-8.0 | +39.7 +-7.3 | yes, both |
+| sub102 v l05 | -19.5 +-8.3 | -29.5 +-7.6 | -23.1 +-6.9 | yes, both |
+| schD v schA | +27.7 +-8.4 | +29.1 +-7.8 | | yes |
+| ws0 v l05 | -13.4 +-8.2 | -3.9 +-7.3 | -5.2 +-7.2 | yes, both (the card does not exclude 0) |
+| mixg15 v h1536-s1 | -5.6 +-8.1 | -2.8 +-7.4 | | yes, but neither excludes 0: no evidence |
+| t80only v h1536-s1 | -27.7 +-8.6 | **-75.0 +-7.8** | | **no**: right sign, far too large |
+| ownonly v h1536-s1 | -15.0 +-8.7 | **+5.6 +-7.7** | | **no**: wrong sign, not significant |
+
+- Hard limit: correlation +0.81, CPU = 0.60 x card (0.50 to 0.71). Node rules: 4 of 4, +0.95, 0.88 (0.68 to 1.11). The hard limit agrees on the same four too, so this does not show that the rules are better.
+- **Both misses are nets trained on other sources of data, the only two such pairs with a clear CPU result.** The five others that were clear all agree. That split was seen afterwards, not foretold.
+  Both misses move towards the CPU with more nodes (t80only -178, -75, CPU -28; ownonly +46, +6, CPU -15), so more nodes might mend them; not tested.
+- Average nodes: hard limit 24,793 to 24,841, sides within 0.05%. Node rules 26,087 to 26,869, 5 to 8% more than the hard limit, sides up to 2.7% apart (schC 26,153 v 26,869, and it won): the averages asked for were not quite met.
+- Exact: 7,200 searches, 80 whole games before the matches and 24 of each match (288), all identical to the engine. At most 26 overflows a match of 3,200 games.
+- 7.0 to 7.4 M nodes/s, 26 minutes a match, four at a time.
+
 ## A cheaper net kernel (25 December)
 
 At 25,000 nodes a move the net was about 55% of the card's kernel time. `cuda/net_cheap.h` returns the same scores with less traffic and arithmetic. **Build with
