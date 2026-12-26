@@ -84,3 +84,8 @@ data has to be argued for anew. A win allows the same comparison at 1/10 scale o
 | 5,400 pairs | GTX 1080 Ti at 25,000 nodes, 8.8 M nodes/s | about 1.1 h |
 
 At 1/10 scale (2.17 billion positions a side) the data alone would take a rented 5090 about 50 h a side: not a test, a decision to make data.
+
+## Settings, fixed before the matches (26 December, 10:30 UTC)
+
+CPU, average nodes against the hard limit's, 444 KB player: finish 2,715 at 5,000 nodes (+0.8%, 200 pairs) and 14,375 at 25,000 (between 14,250 at -1.2% and 14,500 at +1.7%); settled 3,500 (+0.1%) and 25,250 (+0.5%); clock 202,000 and
+2,020 a move (between 200,000 at -2.1% and 205,000 at +3.6%) and 1,000,000 and 10,000 (-0.3%). In self-play, where both sides share the tables, the same average needs lower limits: finish 2,200, settled 3,400, clock 190,000 and 1,900.
