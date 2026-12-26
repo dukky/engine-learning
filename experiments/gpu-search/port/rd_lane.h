@@ -194,7 +194,8 @@ struct alignas(16) Lane {
     alignas(16) u32 Q[RG_ARENA];   // quiets, packed
     alignas(16) Ent A[RG_TACTICS];
 #ifdef RG_WARPGAME
-    int scratch[256];  // values to sort by
+    int scratch[256];  // values to sort by, and moves
+    u16 scratch_mv[256];
 #endif
     u16 tried[RG_ARENA];           // moves searched: quiets from a node's base up, captures from its end down
     alignas(16) u32 R[256];        // the root's moves

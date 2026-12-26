@@ -68,7 +68,7 @@ __device__ inline int w_nth(u64 x, int n) {  // the square of set bit n (from 0)
     return at;
 }
 
-constexpr int W_LIST = 256;
+constexpr int W_LIST = 128;  // captures and promotions of a position; a search that ever had more would stop and say so
 struct Room {
     Frame f;         // the open node
     BPos cur;        // and its position
@@ -430,7 +430,7 @@ __device__ inline void w_emit(WMoves& o, u16* list, u32* q, int room, u64 them, 
     u32 total;
     const u32 at = w_before<N>((u32)POPC(c) | (u32)POPC(u) << 16, lane, total);
     int i = o.nt + (int)(at & 0xffff), j = o.nu + (int)(at >> 16);
-    for (; c; c &= c - 1) list[i++] = (u16)(code + (u32)CTZ(c) * mul);
+    for (; c; c &= c - 1, i++) if (i < W_LIST) list[i] = (u16)(code + (u32)CTZ(c) * mul);
     for (; u; u &= u - 1, j++) if (j < room) q[j] = code + (u32)CTZ(u) * mul;
     o.nt += total & 0xffff; o.nu += total >> 16;
 }
@@ -1415,7 +1415,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                     const u64 lesser = k == KNIGHT || k == BISHOP ? mp.pawn : k == ROOK ? mp.minor : k == QUEEN ? mp.rook : 0;
                     if (((lesser >> from) & 1) && !((lesser >> mto(m)) & 1)) s += 8085;
                 }
-                moves[i] = (u16)m;
+                L->scratch_mv[i] = (u16)m;
                 ((int*)L->scratch)[i] = (s + 40000) << 8 | (255 - i);  // the old order decides between equals
             }
             w_sync();
@@ -1424,8 +1424,8 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 const int key = ((int*)L->scratch)[i];
                 int at = 0;
                 for (int j = 0; j < n; j++) at += ((int*)L->scratch)[j] > key;
-                L->R[at] = moves[i];
-                if (!at) top = moves[i];
+                L->R[at] = L->scratch_mv[i];
+                if (!at) top = L->scratch_mv[i];
             }
             top = w_or<N>(top);
             if (!L->best_move) W_PUT(L->best_move, top)
@@ -1476,7 +1476,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 break;
             }
             f.n = (short)n;
-            if (base + room4(2 * n) > RG_ARENA || tbase + n > RG_TACTICS) { W_PUT(L->overflow, 2u) finished = true; break; }
+            if (base + room4(2 * n) > RG_ARENA || tbase + n > RG_TACTICS || o.nt > W_LIST) { W_PUT(L->overflow, 2u) finished = true; break; }
             const int tactical = o.nt, nu = o.nu;
             int ng = 0, nb = 0;
             W_SUBD(17)
@@ -1615,7 +1615,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
         if (W_ON(PH_KNIGHTS)) do {
             W_PASS(phase)
             w_sync();
-            if (lane == 0) ret = two_knights(cur, f.ply, moves);
+            if (lane == 0) ret = two_knights(cur, f.ply, L->scratch_mv);
             ret = (int)w_from<N>((u32)ret, 0);
             phase = PH_RETURN;
         } while (0);
