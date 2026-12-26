@@ -153,7 +153,7 @@ right ones marked: there the search agent's model found 24% and still gained not
 At 0.3% the net finds 1.52 times as many [1.31, 1.79]: over the mark of 1.5, but the interval is not. On the misses that matter it is 1.16 times [1.07, 1.29]. (A first fit gave 1.61 [1.40, 1.90] for all, and
 did not settle for the large misses; the penalty was raised for both.)
 
-## The net in the search, free and at once: fixed 26 December, 14:33 UTC, before any game
+## The net in the search, free and at once: fixed 26 December, 14:32 UTC, before any game
 
 Ranking has misled before, so games decide. The policy net runs inside Rustduck at every node with 6 or more plies left where a quiet is about to be reduced; neither its time nor its nodes count. A quiet whose fitted score is above a line is searched
 unreduced, everything else is unchanged. The lines are those that mark 0.3% and 1% of the rightly reduced quiets in the labels above. 50,000 nodes a move, 500 pairs an arm, same openings, against plain Rustduck:
@@ -164,3 +164,19 @@ unreduced, everything else is unchanged. The lines are those that mark 0.3% and 
 | `own1` | all the search has | 1% |
 
 **Mark.** +20 or more with the lower end above zero in `net03` or `net1`, and ahead of `own1`: propose a prototype on the card. Below +10 in both: the net route is closed for today's net. In between: said as it is.
+
+### Result, 26 December, 15:39 UTC: the net route is closed for today's net
+
+50,000 nodes a move, 500 pairs an arm at their planned length, the net free and instant:
+
+| arm | Elo (95%) |
+|---|---|
+| `net1`: with the net, 1% false marks | **-0.3 [-12.4, +11.7]** |
+| `net03`: with the net, 0.3% | **-3.8 [-16.3, +8.6]** |
+| `own1`: the same without the net, 1% | -10.4 [-22.7, +1.8] |
+
+Both are below +10, so the mark closes it. The net's knowledge is real (it ranks better, and `net1` came out ahead of `own1` by 10, which is within the noise), but it is far too little: about 13 to 33% of the wrong reductions found, paid for with
+unreduced searches of moves that were rightly reduced. A gain of 20 Elo is excluded at this setting, one of a few is not.
+
+**What it does not prove.** One way of using the net (sparing late quiets), one net (2,048 wide, made for the MCTS), two lines, 50,000 nodes a move. A much larger net could rank better; training one needs the owner's word, and nothing here
+suggests how much it would gain: knowing every wrong reduction at these nodes, without a single false mark and for free, is worth +46 [+30, +63] in the search agent's games at 50,000 nodes.
