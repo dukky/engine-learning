@@ -31,6 +31,18 @@ static Net make_warp(ng::HostNet& s, UP up) {
     for (int16_t& b : s.ft_b) b = (int16_t)(b - (int)(SUM_UP << s.shift));  // takes SUM_UP off again
     return make_cheap(s, up);
 }
+#ifndef NW_CLIP
+#define NW_CLIP 0  // TIMING
+#endif
+__device__ inline int nw_clip(short v) {
+#if (NW_CLIP & 2) && !defined(GPU_EMU)
+    u32 r;
+    asm("cvt.sat.u8.s16 %0, %1;" : "=r"(r) : "h"(v));
+    return (int)r;
+#else
+    return clamp255(v);
+#endif
+}
 __device__ inline u32 nw_context(const Planes& p, int persp) {
     const u64 occ = p.q0 | p.q1 | p.q2, mine = persp ? p.blk : occ & ~p.blk, opp = occ & ~mine;
     const u64 minor = p.q1 & ~p.q2, rook = p.q2 & ~(p.q0 | p.q1), queen = p.q0 & p.q2, king = p.q1 & p.q2;
@@ -126,23 +138,32 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
         const u32 room = (0xffffu >> net.shift) * 0x10001u;
         const int p = q ^ stm;  // 0: the side to move
         u32 found = 0, xs[6];
+#if NW_CLIP & 1  // all six at once
+        int4 bi[6];
+        for (int k = 0; k < 6; k++) bi[k] = __ldg(bias + k * 32);
+#endif
         for (int r = 0; r < 3; r++) {
             for (int w = 0; w < 8; w++) a[r][w] -= off;
             dst[r * 64] = make_int4(a[r][0], a[r][1], a[r][2], a[r][3]);
             dst[r * 64 + 32] = make_int4(a[r][4], a[r][5], a[r][6], a[r][7]);
+#if NW_CLIP & 1
+            const int4 b0 = bi[2 * r], b1 = bi[2 * r + 1];
+#else
             const int4 b0 = __ldg(bias + r * 64), b1 = __ldg(bias + r * 64 + 32);
+#endif
             const u32 b[8] = {(u32)b0.x, (u32)b0.y, (u32)b0.z, (u32)b0.w, (u32)b1.x, (u32)b1.y, (u32)b1.z, (u32)b1.w};
             xs[2 * r] = xs[2 * r + 1] = 0;
             for (int w = 0; w < 4; w++) {
                 const u32 l2 = add16((a[r][w] & room) << net.shift, b[w]), m2 = add16((a[r][w + 4] & room) << net.shift, b[w + 4]);
                 for (int h = 0; h < 2; h++) {
-                    const int l = clamp255((short)(l2 >> (16 * h))), m = clamp255((short)(m2 >> (16 * h)));
+                    const int l = nw_clip((short)(l2 >> (16 * h))), m = nw_clip((short)(m2 >> (16 * h)));
                     const u32 x = ((u32)(unsigned short)l * (unsigned short)m + 256) >> 9;
                     xs[2 * r + (w >> 1)] |= x << (8 * ((w & 1) * 2 + h));
                     found += x != 0;
                 }
             }
         }
+        W_SUB(28)
         // the non-zero pairs, behind those of the other side
         u32 at = found;
         for (int o = 1; o < 32; o <<= 1) {

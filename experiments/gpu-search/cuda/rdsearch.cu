@@ -735,11 +735,18 @@ struct Device {
         double sum = 0;
         for (int k = 0; k < PH_COUNT; k++) sum += (double)c[2 * k];
         const double nodes = (double)std::max(c[2 * PH_ENTER + 1], 1ull);
-        printf("WPROF waiting for work, cycles a node: walkers %.0f, net %.0f, moves %.0f\n", c[2 * PH_COUNT + 33] / nodes, c[2 * PH_COUNT + 34] / nodes, c[2 * PH_COUNT + 35] / nodes);
+        {
+            const double turns = 2.0 * PH_COUNT;
+            (void)turns;
+            const double all[3] = {(double)(28 - for_net - for_moves) * 16 * W_GROUPS, (double)for_net * 16, (double)for_moves * 16};  // warps, or games' places, of each part
+            double busy[3] = {0, 0, 0};
+            for (int k = 0; k < PH_COUNT; k++) busy[w_part_of(k)] += (double)c[2 * k];
+            for (int k = 0; k < 3; k++) if (all[k] > 0) printf("WPROF %s: waiting for work %.1f%% of the time\n", k == 0 ? "walkers" : k == 1 ? "net" : "moves", 100 * c[4 * PH_COUNT + 42 + k] / std::max(1.0, busy[k] + c[4 * PH_COUNT + 42 + k]));
+        }
         printf("WPROF cycles a node: %.0f over %.0f nodes\n", sum / nodes, nodes);
 #ifdef RG_WSUB
-        static const char* part[31] = {"net: king blocks, nearest", "net: accumulator", "net: rows", "net: clip, list", "net: inputs", "net: sums", "net: tail", "go: exchange", "go: make", "go: store", "go: check", "go: call",
-                                       "gen: reach", "gen: checks", "gen: threats", "gen: sets", "gen: emit", "gen: rest", "gen: captures", "gen: frame", "body: before", "body: corrections", "body: probe", "body: after"};
+        static const char* part[31] = {"net: king blocks, nearest", "net: accumulator", "net: rows", "net: list", "net: inputs", "net: sums", "net: tail", "go: exchange", "go: make", "go: store", "go: check", "go: call",
+                                       "gen: reach", "gen: checks", "gen: threats", "gen: sets", "gen: emit", "gen: rest", "gen: captures", "gen: frame", "body: before", "body: corrections", "body: probe", "body: after", nullptr, nullptr, nullptr, nullptr, "net: clip"};
         for (int k = 0; k < 31; k++) if (part[k]) printf("  SUB %-26s %7.0f a node\n", part[k], (double)c[2 * PH_COUNT + k] / nodes);
 #endif
         for (int k = 0; k < PH_COUNT; k++) if (c[2 * k + 1]) printf("  %-10s %6.1f%%  %8.0f cycles each, %.3f a node, %3.0f%% of the threads\n", k < 23 ? name[k] : "store", 100 * c[2 * k] / sum, (double)c[2 * k] / c[2 * k + 1], c[2 * k + 1] / nodes, 100.0 * c[2 * PH_COUNT + 40 + 2 * k] / std::max(c[2 * PH_COUNT + 41 + 2 * k], 1ull));

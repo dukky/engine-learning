@@ -698,7 +698,8 @@ __device__ inline int w_part_of_now(int phase) { return w_part[phase]; }
 template <int PART, int N>
 __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const StepCfg& STEP_CFG, u32* ctr, Done* done, u32 budget, u32 begun, Rings* rings, u32* ids, Room* rooms WHO_PARAM,
                                  NETS_PARAM, int4* accs, nf::Kept* heads, EvalPair* cache, u32 stride, u32 eval_mask, Desk* D, u32 group, u32 lane W_PROF_PARAM) {
-    constexpr int HOME = PART < 0 ? (int)W_WALK : PART;
+    constexpr int HOME = PART < 0 ? (int)W_WALK : PART, W_ROLE = HOME;
+    (void)W_ROLE;
 #ifdef GPU_EMU
     Room room = {};
 #else
@@ -740,7 +741,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 #else
 #define W_VISIT_SUB(t)
 #endif
-#define W_VISIT(p) if (lane == 0) { const u32 now = (u32)clock(); atomicAdd(prof + 2 * was, (unsigned long long)(now - since)); atomicAdd(prof + 2 * was + 1, 1ull); since = now; was = (p); W_VISIT_SUB(now) }
+#define W_VISIT(p) if (lane == 0) { const u32 now = (u32)clock(); atomicAdd(prof + (was == PH_COUNT ? 4 * PH_COUNT + 42 + W_ROLE : 2 * was), (unsigned long long)(now - since)); if (was != PH_COUNT) atomicAdd(prof + 2 * was + 1, 1ull); since = now; was = (p); W_VISIT_SUB(now) }
 #define W_PASS(p) if (was != (int)(p)) W_VISIT(p) W_TOGETHER(p)
 #ifdef GPU_EMU
 #define W_TOGETHER(p)
@@ -1645,6 +1646,8 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 __device__ inline void warp_net(u32 count, const StepCfg& STEP_CFG, u32* ctr, u32 budget, u32 begun, Rings* rings, u32* ids, Room* rooms WHO_PARAM, NETS_PARAM, int4* accs, nf::Kept* heads,
                                 EvalPair* cache, u32 stride, u32 eval_mask, Desk* D, u32 lane W_PROF_PARAM) {
     u32 number = w_draw<32>(rings, W_NET, lane), served = 0;
+    constexpr int W_ROLE = W_NET;
+    (void)W_ROLE;
 #ifdef RG_WPROF
     u32 since = begun;
     int was = PH_COUNT;
