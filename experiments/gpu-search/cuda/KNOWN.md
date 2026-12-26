@@ -74,3 +74,9 @@ The clock's speed on the card is not measured; `check` measures it.
 - **Timed games,** OpenBench 165, 8,002 games at 10+0.1, no time losses: **-7.7 (-11.7 to -3.8)**. The interval lies below 0, so by the rule above: what the card
   calls worse is worse on the clock too. The loss is about half of that at 25,000 nodes.
 - Seen on the way: two steps off in the same direction lose 13.7 (5.0 to 22.5) on the node clock, 1,000 pairs.
+- **Card, `check` (26 December, b027408): all equal.** 2,600 searches, 300 of them on node clocks, and 256 of 256 whole games in each mode replayed by the engine. 10.29 M nodes/s in
+  the hard mode, 24,994 nodes a finished search.
+- **Card, `loss`, hard: -4.0 (-8.0 to +0.1),** 5,000 pairs, 24,814 against 24,818 nodes a move.
+- **Verdict for `hard`: none; the test loss was too small.** The interval of L reaches down below 5. This says nothing for or against the tuner. The tune, 7 minutes old, was
+  stopped and nothing is read from it. The clock half would have started from the same set and was cancelled before its first game; its searches and games are exact, its tuning is untested.
+- The error was in choosing the set: from matches of 500 to 1,500 pairs, whose errors were as large as the loss asked for. A new test, with a larger loss, is in `cuda/KNOWN2.md`.

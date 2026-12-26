@@ -97,6 +97,9 @@ enum { C_REQ, C_SERVE, C_DONE, C_SPLIT, C_COUNT };  // counters
 
 #ifdef RG_MATCH  // net against net: a game has one lane, and in it tables for each player and the number of each net
 constexpr u32 PLAYERS = 2, MAX_NETS = 8;
+#if defined(GPU_EMU) && !defined(RG_WARPGAME) && defined(RG_TUNE) && !defined(RG_SHARE) && !defined(RG_FAR) && !defined(RG_HOST)
+#error "build the stand-in for tunes with -DRG_SHARE: without it both players read the first one's constants and limits"
+#endif
 #ifndef RG_FASTNET  // the stand-in has one net and finds accumulators by the position's key: both players of a tune, which share a net, can play
 struct Nets { rn::Net n[MAX_NETS]; };
 namespace nf { struct Head { u32 ctx[2][1]; }; }
@@ -1057,7 +1060,7 @@ int main(int argc, char** argv) {
     bool halves = false;  // --halves 1: a tune's games in two halves with a stream each
     u32 used = 0;  // --used N: reference searches with a limit N higher that start with N nodes used up; same results expected
     size_t ballast = 0;
-    bool profile = false, gaps = false;
+    bool profile = false, gaps = false, follow = false;  // --follow 1: the list of matches may grow while they are played
     int every_gen = 1, every_list = 1, every_root = 1, skip = 0, slots = 0, slice = 15000, for_net = 0, for_moves = 0;
 #ifndef GPU_EMU
     cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);  // wait asleep, not spinning a CPU core
@@ -1065,7 +1068,7 @@ int main(int argc, char** argv) {
     Player a_side, b_side;  // --a "tt=9 keep=7 ...", --b for a match
     Cfg& g = a_side.g;
     bool match = false;
-    std::string judge_path;
+    std::string judge_path, end_text;  // --end WIN:PLIES:DRAW:PLIES:FROM (EndRule)
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         size_t eq = a.find('=');
@@ -1081,6 +1084,12 @@ int main(int argc, char** argv) {
             continue;
         }
         if (a == "--judge") { judge_path = v; continue; }
+        if (a == "--end") { end_text = v; if (!Game::rule().parse(v)) { fprintf(stderr, "--end WIN:PLIES:DRAW:PLIES:FROM\n"); return 2; } continue; }
+        if (a == "--end-study") {  // other end rules, separated by commas, only counted: what they would have changed
+            std::istringstream w(v);
+            for (std::string x; std::getline(w, x, ',');) { end_study.rows.push_back({}); if (!end_study.rows.back().rule.parse(x)) { fprintf(stderr, "bad end rule: %s\n", x.c_str()); return 2; } }
+            continue;
+        }
         if (a == "--net") net_path = v; else if (a == "--net-b") net_b_path = v; else if (a == "--ref") ref_path = v; else if (a == "--starts") starts_path = v;
         else if (a == "--matches") matches_path = v;  // lines "A B pairs first-opening netfileA:layout netfileB:layout"
         else if (a == "--stop") stop_path = v;  // a file whose appearance ends the run
@@ -1102,11 +1111,12 @@ int main(int argc, char** argv) {
         else if (a == "--root") every_root = std::stoi(v);
         else if (a == "--nettest") nettest = std::stod(v);  // seconds a timing
         else if (a == "--threads") threads = std::stoi(v); else if (a == "--gaps") gaps = std::stoi(v);
-        else if (a == "--profile") profile = std::stoi(v);
+        else if (a == "--profile") profile = std::stoi(v); else if (a == "--follow") follow = std::stoi(v); else if (a == "--late") g.late = std::stoi(v);
         else if (a == "--ballast") ballast = std::stoul(v);  // MB of the card taken, written once and never used, to see what a full card costs
         else if (a == "--seconds") seconds = std::stod(v); else if (a == "--depth") depth = std::stoi(v);
         else return 2;
     }
+    if (end_text.empty() && !tune.empty()) Game::rule().draw = 20;  // the tune program's rule from its start; matches of nets had no draws by score
 #ifndef NF_GENERAL
     rn::HostNet host(net_path.c_str());
 #endif
@@ -1123,18 +1133,7 @@ int main(int argc, char** argv) {
 #ifdef RG_MATCH
     std::vector<MatchJob> matches;
     if (!matches_path.empty()) {
-        std::ifstream in(matches_path);
-        std::string line;
-        while (std::getline(in, line)) {
-            if (line.empty() || line[0] == '#') continue;
-            std::istringstream w(line);
-            std::string x, y;
-            MatchJob m;
-            if (!(w >> x >> y >> m.pairs >> m.skip >> m.net[0] >> m.net[1])) { fprintf(stderr, "bad line: %s\n", line.c_str()); return 2; }
-            w >> m.nodes[0] >> m.nodes[1];  // may be missing
-            m.name = x + " v " + y;
-            matches.push_back(m);
-        }
+        matches = read_matches(matches_path);
         if (matches.empty()) { fprintf(stderr, "no matches in %s\n", matches_path.c_str()); return 2; }
         net_path = matches[0].net[0];
     }
@@ -1265,7 +1264,7 @@ int main(int argc, char** argv) {
 #ifndef GPU_EMU
     if (!matches.empty()) {
         dev.budget = budget; dev.rounds = rounds;
-        return play_many(dev, matches, starts_path, nodes, stop_path);
+        return play_many(dev, matches, starts_path, nodes, stop_path, games_path, games, follow ? matches_path : "");
     }
 #endif
 #endif

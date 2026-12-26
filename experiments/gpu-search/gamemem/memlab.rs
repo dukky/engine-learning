@@ -280,7 +280,9 @@ fn game(start: &Board, p: &mut [Player; 2], white: usize, cache: &mut evalcache:
     let mut keys = vec![tt::board_hash(&b, &p[0].e.zobrist)];
     let (mut high, mut low, mut flat) = (0, 0, 0);
     let mut played = Vec::new();
-    let mut bank = [p[0].e.mem.bank as i64 * 1000, p[1].e.mem.bank as i64 * 1000];
+    // a player without a clock counts as having the other's, for the rule that looks at both
+    let of = |k: usize| if p[k].e.mem.bank > 0 { (p[k].e.mem.bank as i64 * 1000, p[k].e.mem.inc as i64) } else { (p[1 - k].e.mem.bank as i64 * 1000, p[1 - k].e.mem.inc as i64) };
+    let (mut bank, inc) = ([of(0).0, of(1).0], [of(0).1, of(1).1]);
     loop {
         if let Some(r) = ended(&mut b, &keys) { return (r, played); }
         if played.len() >= 400 { return (1, played); }
@@ -288,7 +290,7 @@ fn game(start: &Board, p: &mut [Player; 2], white: usize, cache: &mut evalcache:
         let who = stm ^ white;
         if let Some(s) = &mut cache.sim { s.who = who; }
         let (mv, score, depth, n) = p[who].go(&mut b, cache, nodes, [bank[who], bank[1 - who]]);
-        bank[who] += p[who].e.mem.inc as i64 - n as i64;
+        bank[who] += inc[who] - n as i64;
         log(who, score, depth, n);
         let mv = mv.expect("a move");
         let s = if stm == 0 { score } else { -score };
@@ -511,6 +513,107 @@ pub(crate) fn run() {
                 }
             });
         }
-        _ => panic!("match, games or replay"),
+        // Training games by datagen.rs's rules, searches limited as --a says: "game first_ply result end move,score,depth,nodes ..." (the mover's view).
+        // memlab selfplay --a CFG --n G --nodes N --seed S --out FILE
+        "selfplay" => {
+            let cfg = Mem::parse(&get("--a", "ref"));
+            let lines = Mutex::new(std::collections::BTreeMap::new());
+            spawn(&|| {
+                let mut p = Player::new(cfg, &net);
+                let mut probe = Player::new(Mem { memlab: 1, ..Mem::default() }, &net);
+                let mut cache = evalcache::EvalCache::new();
+                loop {
+                    let g = next.fetch_add(1, Relaxed);
+                    if g >= first + count { break; }
+                    let mut b = Board::new();
+                    let start = study_opening(seed, g, &mut b, &mut p, &mut probe);
+                    let (mut run, mut sign, mut draws, mut result, mut end) = (0, 0, 0, 0, "cap");
+                    let mut bank = [cfg.bank as i64 * 1000; 2];
+                    let mut moves = Vec::new();
+                    let mut line = Vec::new();
+                    for ply in start..400 {
+                        let white = b.side_to_move == Color::White;
+                        b.generate_legal_moves(false, &mut moves);
+                        if moves.is_empty() { end = "stalemate"; if b.is_in_check(b.side_to_move) { end = "mate"; result = if white { -1 } else { 1 }; } break; }
+                        if b.halfmove_clock >= 100 { end = "fifty"; break; }
+                        if datagen::threefold(&p.e, b.halfmove_clock) { end = "repetition"; break; }
+                        if datagen::insufficient_material(&b) { end = "material"; break; }
+                        let who = !white as usize;
+                        let (mv, score, depth, n) = p.go(&mut b, &mut cache, nodes, [bank[who], bank[1 - who]]);
+                        bank[who] += cfg.inc as i64 - n as i64;
+                        total.fetch_add(n, Relaxed);
+                        let mv = mv.expect("a move");
+                        line.push(format!("{},{score},{depth},{n}", mv.raw()));
+                        let s = if white { score } else { -score };
+                        if s.abs() >= MATE_SCORE - 1000 { result = s.signum(); end = "adj_mate"; break; }
+                        if s.abs() >= 1000 {
+                            if s.signum() == sign { run += 1; } else { sign = s.signum(); run = 1; }
+                            if run >= 4 { result = sign; end = "adj_win"; break; }
+                        } else { run = 0; sign = 0; }
+                        if ply >= 80 && s.abs() <= 10 { draws += 1; if draws >= 10 { end = "adj_draw"; break; } } else { draws = 0; }
+                        b.make_move(mv);
+                        p.played(&b);
+                    }
+                    lines.lock().unwrap().insert(g, format!("{g} {start} {result} {end} {}", line.join(" ")));
+                }
+            });
+            let l = lines.into_inner().unwrap();
+            let searches: usize = l.values().map(|x| x.split_whitespace().count() - 4).sum();
+            println!("{}: {} games, {searches} searches, {:.0} nodes a search, {:.2} M nodes/s", get("--a", "ref"), l.len(), total.load(Relaxed) as f64 / searches as f64, total.load(Relaxed) as f64 / t0.elapsed().as_secs_f64() / 1e6);
+            std::fs::write(get("--out", "/dev/null"), l.into_values().collect::<Vec<_>>().join("\n") + "\n").unwrap();
+        }
+        // Every position of such games searched as --a says, the games' own moves played: "game ply move score depth nodes check noisy"
+        // memlab walk --games FILE --seed S --a CFG --nodes N [--every K] [--cold 1] --out FILE; with --cold only every K-th position, from empty tables
+        "walk" => {
+            let cfg = Mem::parse(&get("--a", "ref"));
+            let every: usize = get("--every", "1").parse().unwrap();
+            let cold = get("--cold", "0") == "1";
+            let text = std::fs::read_to_string(get("--games", "")).unwrap();
+            let games: Vec<(usize, Vec<u16>)> = text.lines().map(|l| {
+                let w: Vec<&str> = l.split_whitespace().collect();
+                (w[0].parse().unwrap(), w[4..].iter().map(|x| x.split(',').next().unwrap().parse().unwrap()).collect())
+            }).collect();
+            let out = Mutex::new(std::io::BufWriter::new(std::fs::File::create(get("--out", "/dev/null")).unwrap()));
+            let searches = AtomicUsize::new(0);
+            spawn(&|| {
+                let mut p = Player::new(cfg, &net);
+                let mut probe = Player::new(Mem { memlab: 1, ..Mem::default() }, &net);
+                let mut cache = evalcache::EvalCache::new();
+                loop {
+                    let i = next.fetch_add(1, Relaxed);
+                    if i >= games.len() { break; }
+                    let (g, list) = &games[i];
+                    let mut b = Board::new();
+                    study_opening(seed, *g, &mut b, &mut p, &mut probe);
+                    let mut bank = [cfg.bank as i64 * 1000; 2];
+                    let mut rows = String::new();
+                    for (ply, raw) in list.iter().enumerate() {
+                        if !cold || (ply + g) % every == 0 {
+                            if cold { let h = p.e.position_history.clone(); p.e.clear_for_new_game(); p.e.position_history = h; }
+                            let who = (b.side_to_move != Color::White) as usize;
+                            let (m, s, d, n) = p.go(&mut b, &mut cache, nodes, [bank[who], bank[1 - who]]);
+                            bank[who] += cfg.inc as i64 - n as i64;
+                            total.fetch_add(n, Relaxed); searches.fetch_add(1, Relaxed);
+                            let m = m.expect("a move");
+                            let noisy = m.is_en_passant() || m.promotion().is_some() || b.squares[m.to() as usize].is_some();
+                            rows += &format!("{g} {ply} {} {s} {d} {n} {} {}\n", m.raw(), b.is_in_check(b.side_to_move) as u8, noisy as u8);
+                        }
+                        b.make_move(Move::from_raw(*raw));
+                        p.played(&b);
+                    }
+                    use std::io::Write;
+                    let mut o = out.lock().unwrap(); o.write_all(rows.as_bytes()).unwrap(); o.flush().unwrap();
+                }
+            });
+            println!("{}: {} searches, {:.0} nodes a search, {:.2} M nodes/s", get("--a", "ref"), searches.load(Relaxed), total.load(Relaxed) as f64 / searches.load(Relaxed) as f64, total.load(Relaxed) as f64 / t0.elapsed().as_secs_f64() / 1e6);
+        }
+        _ => panic!("match, games, replay, spsa, selfplay or walk"),
     }
+}
+/// datagen.rs's opening of game g of a seed; leaves the player with empty tables and the opening in its history.
+fn study_opening(seed: u64, g: usize, b: &mut Board, p: &mut Player, probe: &mut Player) -> usize {
+    search::SOFT_NODE_LIMIT.with(|s| s.set(u64::MAX));
+    search::QUIET_SEARCH.with(|q| q.set(true));
+    let mut rng = datagen::splitmix64(datagen::splitmix64(seed) ^ g as u64);
+    datagen::random_opening(b, &mut p.e, &mut probe.e, "go nodes 1000", 8, &mut rng)
 }

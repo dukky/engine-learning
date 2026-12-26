@@ -85,6 +85,8 @@ struct CfgBase {
     // With RG_HOST: the first near_lanes games have their hash table on the card after all, at `near_tt`, so that both memories are used.
     struct Slot* near_tt;
     u32 near_lanes;
+    // A warp begins another pass over the steps only while it is less than so many cycles into the launch (0: always). Changes no result.
+    u32 late;
 };
 struct Cfg : CfgBase {
     int eval_bits;  // evaluation cache, 8 bytes an entry; changes no result (at least 1)
@@ -735,8 +737,15 @@ struct Own {
 };
 #define RG_SEGS 12
 struct Seg { u64 to; u32 code; int before; };  // quiet moves to these squares: code + to * 64, or * 65 with bit 31 set
+#ifdef GPU_EMU  // no time on the stand-in: any number, so that warps stop after different numbers of passes
+static u32 stand_in_now() { static u32 x = 1; x = x * 1664525u + 1013904223u; return x >> 12; }
+#define RG_NOW() stand_in_now()
+#else
+#define RG_NOW() (u32)clock()
+#endif
 struct Team {
     int begin[32], end[32], first[32], other[32];
+    u32 start;  // the warp's clock when its step began
     union {
         struct { Own o[32]; u32 item[512]; };
         Seg seg[32 * RG_SEGS];
@@ -911,7 +920,10 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
 #ifdef RG_HOT  // the warp makes its passes together: a game that has stopped takes part without a step of its own
     int held = phase;
     if (idle) phase = PH_COUNT;
+    if (mate.lane == 0) mate.t->start = RG_NOW();
     for (int pass = 0; pass < budget; pass++) {
+        // all threads must agree, or some would wait for the others in the steps that a warp takes together
+        if (pass && g.late && __shfl_sync(0xffffffffu, RG_NOW() - mate.t->start, 0) > g.late) break;
         if ((finished || waiting) && phase != PH_COUNT) { held = phase; phase = PH_COUNT; }
 #else
     while (budget-- > 0 && !finished && !waiting) {
