@@ -944,7 +944,7 @@ int main(int argc, char** argv) {
     Player a_side, b_side;  // --a "tt=9 keep=7 ...", --b for a match
     Cfg& g = a_side.g;
     bool match = false;
-    std::string judge_path, end_text;  // --end WIN:PLIES:DRAW:PLIES:FROM (EndRule)
+    std::string judge_path, end_text;  // --end WIN:PLIES:DRAW:PLIES:FROM[:CAP:VALUE] (EndRule)
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         size_t eq = a.find('=');
@@ -960,7 +960,7 @@ int main(int argc, char** argv) {
             continue;
         }
         if (a == "--judge") { judge_path = v; continue; }
-        if (a == "--end") { end_text = v; if (!Game::rule().parse(v)) { fprintf(stderr, "--end WIN:PLIES:DRAW:PLIES:FROM\n"); return 2; } continue; }
+        if (a == "--end") { end_text = v; if (!Game::rule().parse(v)) { fprintf(stderr, "--end WIN:PLIES:DRAW:PLIES:FROM[:CAP:VALUE]\n"); return 2; } continue; }
         if (a == "--end-study") {  // other end rules, separated by commas, only counted: what they would have changed
             std::istringstream w(v);
             for (std::string x; std::getline(w, x, ',');) { end_study.rows.push_back({}); if (!end_study.rows.back().rule.parse(x)) { fprintf(stderr, "bad end rule: %s\n", x.c_str()); return 2; } }

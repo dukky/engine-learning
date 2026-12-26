@@ -25,15 +25,19 @@ static bool dead_material(const Pos& p) {
 }
 
 // When a match game ends before the rules of chess end it. Scores are the engine's units, about 200 a pawn; both players' scores count, as
-// each speaks every second ply. `from`: plies after the opening before a game may be called a draw.
+// each speaks every second ply. `from`: plies after the opening before a game may be called a draw. `cap`: a game so many plies long ends there, won if
+// the last win_plies scores agree on `value` or more, else drawn (0: only the program's own limit of 300). Few games are that long, but the last
+// ones of a match are, and all lanes wait for them.
 struct EndRule {
-    int win = 1200, win_plies = 8, draw = -1, draw_plies = 16, from = 80;
-    bool parse(const std::string& text) { return sscanf(text.c_str(), "%d:%d:%d:%d:%d", &win, &win_plies, &draw, &draw_plies, &from) == 5 && win > 0 && win_plies > 0 && draw_plies > 0; }
-    std::string text() const { return std::to_string(win) + ":" + std::to_string(win_plies) + ":" + std::to_string(draw) + ":" + std::to_string(draw_plies) + ":" + std::to_string(from); }
+    int win = 1200, win_plies = 8, draw = -1, draw_plies = 16, from = 80, cap = 0, value = 250;
+    bool parse(const std::string& text) { const int n = sscanf(text.c_str(), "%d:%d:%d:%d:%d:%d:%d", &win, &win_plies, &draw, &draw_plies, &from, &cap, &value); return (n == 5 || n == 7) && win > 0 && win_plies > 0 && draw_plies > 0; }
+    std::string text() const { return std::to_string(win) + ":" + std::to_string(win_plies) + ":" + std::to_string(draw) + ":" + std::to_string(draw_plies) + ":" + std::to_string(from) + (cap ? ":" + std::to_string(cap) + ":" + std::to_string(value) : ""); }
     // After the first n moves of `trace`, White or Black (stm) having made the first: +1 / -1 won by White / Black, 0 a draw, NOT_YET.
     static constexpr int NOT_YET = 2;
     int verdict(const std::vector<SearchResult>& trace, size_t n, int stm) const {
+        const bool last = cap > 0 && n >= (size_t)cap;
         if (n >= (size_t)win_plies) {
+            const int win = last ? std::min(value, this->win) : this->win;
             int side = 0;
             for (int j = 1; j <= win_plies; j++) {
                 const size_t i = n - j;
@@ -48,7 +52,7 @@ struct EndRule {
             while (j <= draw_plies && std::abs(trace[n - j].score) <= draw) j++;
             if (j > draw_plies) return 0;
         }
-        return NOT_YET;
+        return last ? 0 : NOT_YET;
     }
 };
 
