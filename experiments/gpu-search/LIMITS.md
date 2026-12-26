@@ -113,7 +113,7 @@ rule on equal averages the main comparison is therefore made with limits raised 
 
 The corrections use the 1.5 Elo a per cent fixed beforehand, itself an estimate. The two matches at 25,000 with settled miss the 1.5% rule: the CPU's 20 to 40 pairs were too few to set that limit.
 
-**Is finish already most of settled's gain?** It is more than half, but by the rule (two thirds) *no*: 63% (57 to 69) at 5,000 nodes, 56% (50 to 62) at 25,000, or 60% (54 to 66) after the correction. Both steps are clearly real at both sizes.
+**Is finish already most of settled's gain?** It is more than half, but by the rule (two thirds) *no*: 63% (57 to 69) at 5,000 nodes, 56% (50 to 62) at 25,000, or 60% (54 to 67) after the correction. Both steps are clearly real at both sizes.
 **Level match:** 0.71 is too few at 5,000 nodes; by the rule 0.8 is the next to try.
 
 **Exactness:** 2,600 single searches before the start; afterwards the engine repeated the first 24 finished games of all eight matches, 192 of 192 identical. 22 of about 3.4 million searches ran over their fixed memory and are not the engine's; at most 22 of 27,000 games are touched.
