@@ -68,3 +68,7 @@ arm with answers from the second visit on, and 550, 2,750 and 13,750 nodes late 
 **Marks.** *Closed* if in the second round no use of ideal, instant help reaches +20 Elo with the upper end of its interval also below +30. *Worth going on* if the second round gives +20 or more with
 the lower end above zero, and the sign holds at 100,000 nodes. In between: said as it is. A use is believed only if it is clearly ahead of its control.
 Arms are chosen in round one and judged in round two only, because the best of twelve looks too good.
+
+**Added 09:30 UTC, after `two` (about +156 Elo for twice the nodes) and before any arm with help:** at 20,000 nodes a gain in Elo is cheap. Each arm is therefore also given
+as *worth how many times the nodes* (`2^(Elo/156)`), and the fourth round has a `two` of its own. A gain of 20 Elo at 100,000 nodes, where a doubling is worth 76 to 94, means 1.16 to 1.20 times
+the nodes; the same factor is 33 to 41 Elo here. An arm that has +20 but less than that factor would probably miss the mark in long games.
