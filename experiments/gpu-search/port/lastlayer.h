@@ -17,7 +17,7 @@ struct Dump {
 };
 inline int bucket_of(const Pos& p) { const int n = POPC(p.col[0] | p.col[1]); return std::min(n < 2 ? 0 : (n - 2) * rn::OUT / 32, rn::OUT - 1); }
 // x: the 32 inputs of the last layer and 1 for its bias; straight: what goes past it; eval as the engine's. Returns the output bucket.
-inline int inputs(const ng::HostNet& net, const Pos& p, float* x, float& straight, int& eval) {
+inline int inputs(const ng::HostNet& net, const Pos& p, float* x, float& straight, int& eval, float* z_out = nullptr, float* z2_out = nullptr) {
     const u64 occ = p.col[0] | p.col[1];
     const int count = POPC(occ), b = bucket_of(p);
     static thread_local std::vector<int32_t> z1(32);
@@ -46,10 +46,13 @@ inline int inputs(const ng::HostNet& net, const Pos& p, float* x, float& straigh
     for (int m = 0; m < rn::H2; m++) z2[m] = b2[m];
     straight = 0;
     for (int k = 0; k < rn::H1; k++) {
-        const float z = (float)z1[k] * inv + t[k], c = std::min(std::max(z, 0.0f), 1.0f), u = c * c;
+        const float z = (float)z1[k] * inv + t[k];
+        if (z_out) z_out[k] = z;
+        const float c = std::min(std::max(z, 0.0f), 1.0f), u = c * c;
         if (k == net.skip_from) { straight = z; continue; }
         for (int m = 0; m < rn::H2; m++) z2[m] += w2[k * rn::H2 + m] * u;
     }
+    if (z2_out) std::copy(z2, z2 + rn::H2, z2_out);
     double sum = (double)net.out_b[b] / (255 * 64) + straight + w3[32];
     for (int m = 0; m < rn::H2; m++) { const float c = std::min(std::max(z2[m], 0.0f), 1.0f); x[m] = c * c; sum += w3[m] * x[m]; }
     x[32] = 1;

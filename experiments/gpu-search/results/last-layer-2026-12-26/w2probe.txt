@@ -1,0 +1,110 @@
+== target: search score. Explained on games not fitted, units squared (mean over both halves), +- one standard error by games
+bucket 0   24792 positions, residual rms  44.8:  A 442.62+-83.85 (moves 21.5)  A+S 447.11+-87.32 (moves 22.0)  A+B 70.68+-215.62 (moves 27.2)  A+B+C+S 58.66+-232.65 (moves 27.6)
+   in steps: last layer and size 445.7, layers before it on top -20.07+-20.61 (moves 7.0; held back 30 0 300 0.3)
+WANT 0 0 0 0.189 1.154
+WANT 0 0 1 22.337 2.366
+WANT 0 0 2 16.356 2.610
+WANT 0 0 3 -9.971 2.494
+   effect left after removing the last layer's: 17%; carried by the first 1: 7% 2: 13% 4: 23% 8: 37% 16: 56% 24: 68%
+bucket 1   53097 positions, residual rms  76.0:  A 321.87+-35.47 (moves 17.7)  A+S 323.61+-35.82 (moves 17.9)  A+B 206.60+-42.61 (moves 18.9)  A+B+C+S 203.59+-42.57 (moves 19.0)
+   in steps: last layer and size 332.9, layers before it on top 15.43+-8.71 (moves 3.9; held back 30 3 3 3)
+WANT 0 1 0 0.163 0.870
+WANT 0 1 1 13.175 1.177
+WANT 0 1 2 7.073 1.060
+WANT 0 1 3 14.479 0.960
+   effect left after removing the last layer's: 13%; carried by the first 1: 6% 2: 12% 4: 21% 8: 37% 16: 57% 24: 70%
+bucket 2   48852 positions, residual rms  99.0:  A 128.76+-25.14 (moves 11.2)  A+S 135.77+-26.02 (moves 11.6)  A+B 48.92+-33.32 (moves 13.4)  A+B+C+S 52.83+-33.42 (moves 13.5)
+   in steps: last layer and size 134.4, layers before it on top -2.47+-14.00 (moves 5.0; held back 0 3 3 3)
+WANT 0 2 0 2.958 0.933
+WANT 0 2 1 10.075 1.078
+WANT 0 2 2 3.787 1.264
+WANT 0 2 3 -3.993 1.328
+   effect left after removing the last layer's: 14%; carried by the first 1: 11% 2: 18% 4: 30% 8: 46% 16: 64% 24: 75%
+bucket 3   44374 positions, residual rms 102.7:  A 0.04+-11.01 (moves 4.6)  A+S -0.10+-11.04 (moves 4.6)  A+B 0.00+-0.00 (moves 0.0)  A+B+C+S 0.00+-0.00 (moves 0.0)
+   in steps: last layer and size -8.4, layers before it on top 1.25+-1.85 (moves 0.8; held back 30 300 30 30)
+WANT 0 3 0 1.885 0.858
+WANT 0 3 1 1.177 1.030
+WANT 0 3 2 -0.336 2.453
+WANT 0 3 3 2.661 0.838
+   effect left after removing the last layer's: 11%; carried by the first 1: 9% 2: 16% 4: 27% 8: 41% 16: 60% 24: 71%
+bucket 4   42236 positions, residual rms 100.6:  A -1.70+-17.87 (moves 6.7)  A+S -4.30+-18.54 (moves 7.1)  A+B -47.29+-23.45 (moves 8.4)  A+B+C+S -46.62+-23.54 (moves 8.4)
+   in steps: last layer and size 38.3, layers before it on top 2.01+-7.25 (moves 3.1; held back 30 0 3 3)
+WANT 0 4 0 2.350 0.832
+WANT 0 4 1 -4.907 1.056
+WANT 0 4 2 8.003 1.639
+WANT 0 4 3 0.744 1.165
+   effect left after removing the last layer's: 11%; carried by the first 1: 8% 2: 14% 4: 26% 8: 42% 16: 59% 24: 70%
+bucket 5   43426 positions, residual rms  87.8:  A 155.62+-21.25 (moves 13.3)  A+S 171.09+-20.83 (moves 13.4)  A+B -19.05+-28.56 (moves 13.7)  A+B+C+S -16.70+-27.60 (moves 13.7)
+   in steps: last layer and size 169.8, layers before it on top -0.44+-1.24 (moves 0.6; held back 30 0 0 30)
+WANT 0 5 0 3.471 0.697
+WANT 0 5 1 -12.821 0.950
+WANT 0 5 2 12.411 1.177
+WANT 0 5 3 -0.213 0.669
+   effect left after removing the last layer's: 10%; carried by the first 1: 10% 2: 18% 4: 29% 8: 45% 16: 63% 24: 73%
+bucket 6   50224 positions, residual rms  69.3:  A 270.99+-19.71 (moves 17.2)  A+S 273.33+-19.80 (moves 17.3)  A+B 286.71+-22.17 (moves 19.0)  A+B+C+S 286.51+-22.39 (moves 19.1)
+   in steps: last layer and size 277.8, layers before it on top 14.93+-3.71 (moves 3.2; held back 3 3 3 3)
+WANT 0 6 0 0.688 0.524
+WANT 0 6 1 -11.228 0.677
+WANT 0 6 2 18.971 1.756
+WANT 0 6 3 -3.849 0.585
+   effect left after removing the last layer's: 15%; carried by the first 1: 7% 2: 14% 4: 25% 8: 39% 16: 56% 24: 66%
+bucket 7   61939 positions, residual rms  44.7:  A 154.51+-7.85 (moves 12.4)  A+S 170.69+-8.42 (moves 13.1)  A+B 189.26+-9.01 (moves 13.7)  A+B+C+S 193.21+-9.10 (moves 13.8)
+   in steps: last layer and size 170.5, layers before it on top 19.61+-3.12 (moves 4.7; held back 0.3 0.3 0.3 30)
+WANT 0 7 0 -0.930 0.298
+WANT 0 7 1 -7.919 0.403
+WANT 0 7 2 -3.997 0.313
+WANT 0 7 3 -3.303 0.314
+   effect left after removing the last layer's: 15%; carried by the first 1: 14% 2: 23% 4: 34% 8: 49% 16: 68% 24: 76%
+layers before the last on top, sum over buckets: 30.2 +- 27.9
+sum over buckets:  A 1472.71  A+S 1517.22  A+B 735.82  A+B+C+S 731.48
+== target: game result. Explained on games not fitted, units squared (mean over both halves), +- one standard error by games
+bucket 0   24792 positions, residual rms  90.2:  A 599.65+-210.03 (moves 30.6)  A+S 737.32+-204.31 (moves 31.8)  A+B -297.18+-254.58 (moves 26.0)  A+B+C+S -298.86+-255.42 (moves 26.0)
+   in steps: last layer and size 336.3, layers before it on top -8.75+-17.19 (moves 1.9; held back 30 0 30 0)
+WANT 1 0 0 3.557 2.289
+WANT 1 0 1 -26.564 14.257
+WANT 1 0 2 -0.496 12.171
+WANT 1 0 3 0.960 9.756
+bucket 1   53097 positions, residual rms 156.5:  A 545.77+-235.44 (moves 29.7)  A+S 564.18+-246.30 (moves 31.2)  A+B 517.97+-287.29 (moves 38.4)  A+B+C+S 514.63+-294.27 (moves 38.8)
+   in steps: last layer and size 841.4, layers before it on top 42.17+-37.66 (moves 6.4; held back 30 3 3 30)
+WANT 1 1 0 2.298 2.824
+WANT 1 1 1 -23.877 7.566
+WANT 1 1 2 -18.602 5.356
+WANT 1 1 3 -27.202 4.197
+bucket 2   48852 positions, residual rms 184.8:  A 6.32+-91.73 (moves 18.0)  A+S 1.67+-105.16 (moves 20.7)  A+B 0.00+-0.00 (moves 0.0)  A+B+C+S 0.00+-0.00 (moves 0.0)
+   in steps: last layer and size 84.4, layers before it on top -33.42+-32.52 (moves 4.7; held back 0 3 0 30)
+WANT 1 2 0 0.938 2.865
+WANT 1 2 1 0.673 4.964
+WANT 1 2 2 -18.338 3.282
+WANT 1 2 3 2.189 4.514
+bucket 3   44374 positions, residual rms 193.5:  A 0.05+-70.69 (moves 13.7)  A+S 4.54+-74.57 (moves 14.3)  A+B 0.00+-0.00 (moves 0.0)  A+B+C+S 0.00+-0.00 (moves 0.0)
+   in steps: last layer and size 23.4, layers before it on top 1.11+-33.00 (moves 7.5; held back 3 0 3 3)
+WANT 1 3 0 0.109 2.604
+WANT 1 3 1 2.825 3.458
+WANT 1 3 2 6.547 3.995
+WANT 1 3 3 1.258 2.494
+bucket 4   42236 positions, residual rms 213.1:  A 84.56+-89.62 (moves 16.1)  A+S 51.65+-100.06 (moves 18.0)  A+B -245.54+-167.18 (moves 25.0)  A+B+C+S -239.86+-167.33 (moves 25.1)
+   in steps: last layer and size 158.1, layers before it on top 2.66+-42.42 (moves 7.7; held back 3 30 3 0)
+WANT 1 4 0 1.360 2.925
+WANT 1 4 1 -10.397 4.019
+WANT 1 4 2 17.947 5.033
+WANT 1 4 3 -3.022 2.649
+bucket 5   43426 positions, residual rms 214.5:  A 0.00+-0.00 (moves 0.0)  A+S 0.00+-0.00 (moves 0.0)  A+B 0.00+-0.00 (moves 0.0)  A+B+C+S 0.00+-0.00 (moves 0.0)
+   in steps: last layer and size -64.2, layers before it on top 4.36+-8.61 (moves 1.8; held back 30 30 0 30)
+WANT 1 5 0 -2.022 2.983
+WANT 1 5 1 -1.730 4.059
+WANT 1 5 2 1.731 4.593
+WANT 1 5 3 0.838 3.005
+bucket 6   50224 positions, residual rms 221.0:  A 58.10+-87.72 (moves 15.7)  A+S 60.75+-83.31 (moves 15.0)  A+B -90.35+-114.40 (moves 16.0)  A+B+C+S -92.34+-114.31 (moves 16.2)
+   in steps: last layer and size 230.4, layers before it on top -25.11+-26.89 (moves 4.0; held back 0 30 0 3)
+WANT 1 6 0 -3.314 2.945
+WANT 1 6 1 0.843 4.231
+WANT 1 6 2 2.732 6.859
+WANT 1 6 3 -9.525 2.942
+bucket 7   61939 positions, residual rms 212.2:  A 204.53+-60.84 (moves 15.5)  A+S 235.87+-69.75 (moves 16.4)  A+B 0.00+-0.00 (moves 0.0)  A+B+C+S 27.34+-47.96 (moves 12.7)
+   in steps: last layer and size 155.9, layers before it on top 0.00+-0.00 (moves 0.0; held back 0 0 0 0)
+WANT 1 7 0 -0.151 2.694
+WANT 1 7 1 -0.271 2.623
+WANT 1 7 2 -4.113 2.711
+WANT 1 7 3 -15.960 1.753
+layers before the last on top, sum over buckets: -17.0 +- 80.4
+sum over buckets:  A 1498.96  A+S 1655.98  A+B -115.10  A+B+C+S -89.09
