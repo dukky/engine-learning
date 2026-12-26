@@ -44,7 +44,7 @@ static Net make_warp(ng::HostNet& s, UP up) {
     return n;
 }
 #ifndef NW_CLIP
-#define NW_CLIP 0  // TIMING
+#define NW_CLIP 2  // bits: 1, all biases asked for at once (no gain); 2, the card's own conversion with saturation (+0.6% where the net limits)
 #endif
 __device__ inline int nw_clip(short v) {
 #if (NW_CLIP & 2) && !defined(GPU_EMU)

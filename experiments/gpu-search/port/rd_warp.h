@@ -1666,6 +1666,10 @@ __device__ inline void warp_net(u32 count, const StepCfg& STEP_CFG, u32* ctr, u3
     u32 since = begun;
     int was = PH_COUNT;
 #endif
+#ifdef RG_WSUB
+    for (int i = lane; i < 32; i += 32) D->sub[i] = 0;
+    w_sync();
+#endif
     for (;;) {
         if (w_from<32>(W_NOW() - begun, 0) >= budget) break;
         const int id = w_take<32>(ids, count, W_NET, number, lane);
@@ -1703,5 +1707,8 @@ __device__ inline void warp_net(u32 count, const StepCfg& STEP_CFG, u32* ctr, u3
         w_give<32>(rings, ids, count, w_part_of_now(after), id, lane);
     }
     if (lane == 0) atomicAdd(&ctr[C_SPLIT], served);
+#ifdef RG_WSUB
+    for (int i = lane; i < 31; i += 32) atomicAdd(prof + 2 * PH_COUNT + i, (unsigned long long)D->sub[i]);
+#endif
 }
 }  // namespace rg

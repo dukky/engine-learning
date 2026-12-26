@@ -1415,3 +1415,68 @@ Taken at 55% of the time for the net; strength is another matter and would need 
 | half as many non-zero inputs after the first layer (83 of 768 a side now) | the first small layer's weights, which come from the caches | +2 to 4% |
 | fewer king blocks or bands (fewer sides built from nothing, 1.6 of 7.7 rows) | rows | +3 to 5% |
 | rows that fit 6 bits | rows by a quarter, more arithmetic | 0 to +5% |
+
+## Processors with parts, several games a warp (26 December)
+
+**Answer.** A second engine for the card, begun as one game a warp, now beats the program above at its best number of games: 13.8 against 11.4 M nodes/s at 25,000 nodes a move (444 KB player, three
+rounds in turn: 13.93, 13.77, 13.71 against 11.47, 11.39, 11.36), at the same 150 W. Training games of the small player at 5,000 nodes are level. Same searches and whole games, exactly.
+
+**How it works** (`port/rd_warp.h`, `cuda/warp.h`, `cuda/net_warp.h`, built with `-DRG_WARPGAME -DNF_CHEAP=1 -DW_GROUPS=16 -DW_MGROUPS=8`, run with `--parts 13:5`)
+
+- One kernel of 15 million clock cycles instead of rounds of a step kernel and a net kernel. There are more games than places; games wait in rings.
+- A processor has a part: 13 of 28 only run the net (32 threads an evaluation), 5 only make move lists, exchange values and quiet scores (4 threads a game), 10 walk the trees (2 threads a game). A game whose next step
+  belongs to another part is written back (330 bytes) and joins that part's ring.
+- The open node stands once a game in shared memory. Loads of a step are asked for together, a word a thread. 16 warps of 128 registers fit a processor.
+
+**Why.** Code. The kernel's usual path is about 8,800 instructions, 94 KB. In a test kernel (`cuda/warp-tests/jump.cu`) blocks of code visited in random order cost 16 warps nine times as many cycles once
+they no longer fit the instruction cache, from about 2,400 instructions on. With every warp in another place of the program a node took 8,000 cycles of a processor. Parts keep each processor's code small; several games a warp
+let one fetched instruction serve more of them.
+
+### The way there
+
+444 KB player, 25,000 nodes, M nodes/s, single runs of 8 to 24 s, whole games, best split tried:
+
+| step | games | M nodes/s |
+|---|---|---|
+| one game a warp, one kernel for all | 1,024 | 6.45 |
+| net evaluation with fewer waits in a row and fewer registers | 1,536 | 6.96 |
+| processors with parts | 1,536 | 7.27 |
+| the usual steps in a straight line, one place that writes the hash table | 1,536 | 7.77 |
+| 2 / 4 games a warp on the walkers | 1,536 / 3,072 | 9.04 / 9.88 |
+| smaller open state; 4 / 8 / 16 games a warp | 3,072 / 4,096 / 6,144 | 10.24 / 11.35 / 12.46 |
+| 4 / 8 games a warp where moves are made | 6,144 | 13.19 / 13.80 |
+
+### What did not help
+
+| idea | result |
+|---|---|
+| warps of a processor in step, a barrier at every phase, teams of 4 / 8 | 5.88 / 5.12 against 6.3 to 6.45 |
+| the net's list of inputs from a bit mask | -10% |
+| 16 kept accumulators a game instead of 8 | -2% |
+| 96 registers and more warps | 3.3 against 9.9 (spills) |
+| the walkers' round in two halves with a refill each | -3%, though 56 instead of 49% of the threads work |
+| the key's numbers from a table | +0.5%; line masks from a table: nothing |
+| all six biases of the net asked for at once, the card's saturating conversion | nothing where the net was not the limit |
+| this net evaluation in the older program | 0 to +0.5% at 5,504 games, 0 to +0.8% at 1,024 |
+
+### Energy
+
+At 150 W the card lowers its clock (1,620 to 1,650 MHz here, 1,820 to 1,860 with the older program, 1,940 at most), so the winner is who spends least a node: about 93,000 nodes a joule against 76,000. Measured with
+`cuda/warp-tests/power2.cu`: an instruction costs about 0.23 nJ with one thread and 0.4 with 32, a byte from far memory 0.14, from level 2 0.06.
+
+### What it does not do
+
+Late results cost a tune nothing measurable (`cuda/spsasim.py`'s model, 0 to 5,504 games in flight, 12,000 and 24,000 games), so fewer games in flight are no argument by themselves.
+
+### What a change of the search costs now, and what retires the older program
+
+Shared by both: board, exchange evaluation, tables, histories, constants, net files, games, tune, training data (about 5,000 lines). Of its own the new engine has 790 lines of steps and 900 of helpers, the older one 1,040 lines of
+steps. A changed constant or table is one change. A changed rule is written in both, and each needs the reference searches (a minute on the card) and 256 whole games; about an hour more a change while both live.
+
+| job | state in the new engine |
+|---|---|
+| tune, match of two sets of constants | exact: 2,600 searches and 256 whole games; 14.0 / 12.8 / 11.6 M nodes/s at 25,000 / 50,000 / 100,000 nodes against 10.7 / 9.9 / 9.4 |
+| games of one player, `--games`, `--resume` | exact: 512 whole games |
+| training games, `--datagen` | the same loop; being measured |
+| net against net, `--matches` | nets of different king layouts are read, not yet tested |
+| two players with other tables (`RG_DUEL`), the hash in the PC's memory (`RG_HOST`, `RG_FAR`), a player's cuts (`lazy`, `qcap`) | not there; the first is used for table studies only |
