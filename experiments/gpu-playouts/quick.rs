@@ -92,6 +92,68 @@ fn one(p: &mut Player, probe: &mut Player, cache: &mut evalcache::EvalCache, sta
     }
 }
 
+fn helper(get: &dyn Fn(&str, &str) -> String, num: &dyn Fn(&str, f64) -> f64, nodes: u64, net: &std::sync::Arc<nnue::Network>) -> Helper {
+    Helper {
+        aux: Player::new(Mem::parse(&format!("tt={}", get("--tt", "15"))), net), quick: Player::new(Mem::parse("tt=9,cont=0,corr=10"), net),
+        probe: Player::new(Mem::parse("tt=8,cont=0,corr=0"), net), within: num("--within", 25.0) as i32, games: num("--games", 60.0) as usize,
+        qn: num("--qnodes", 100.0), cutat: num("--cut", 16.0) as usize, slope: num("--slope", 0.0059), nodes,
+    }
+}
+/// Everything `from` has learnt, for searches that must leave `from` as it is.
+fn copy_state(to: &mut Player, from: &Player) {
+    to.e.tt.copy_from(&from.e.tt);
+    to.e.history = from.e.history;
+    to.e.counter_moves = from.e.counter_moves;
+    to.e.continuation_history = from.e.continuation_history;
+    to.e.capture_history = from.e.capture_history;
+    *to.e.corr = *from.e.corr;
+    to.e.searches_since_decay = from.e.searches_since_decay;
+    to.e.position_history.clear();
+    to.e.position_history.extend_from_slice(&from.e.position_history);
+}
+struct Helper { aux: Player, quick: Player, probe: Player, within: i32, games: usize, qn: f64, cutat: usize, slope: f64, nodes: u64 }
+impl Helper {
+    /// The other good moves with their scores, from a copy of the main player's tables taken after its search; the own move first.
+    fn rivals(&mut self, main: &Player, cache: &mut evalcache::EvalCache, b: &Board, own: Move, sc: i32) -> (Vec<(Move, i32)>, u64) {
+        let mut found = vec![(own, sc)];
+        let mut used = 0;
+        let mut left = Vec::new();
+        b.clone().generate_legal_moves(false, &mut left);
+        copy_state(&mut self.aux, main);
+        while found.len() < 3 {
+            left.retain(|x| found.iter().all(|f| f.0 != *x));
+            if left.is_empty() { break; }
+            std::mem::swap(&mut self.aux.e.eval_cache, cache);
+            search::QUIET_SEARCH.with(|q| q.set(true));
+            search::SOFT_NODE_LIMIT.with(|s| s.set(u64::MAX));
+            search::LAST_SEARCH_DEPTH.with(|d| d.set(0));
+            let mut c = b.clone();
+            let only: Vec<String> = left.iter().map(|m| move_to_uci(*m)).collect();
+            let best = search::handle_go(&format!("go nodes {} depth 40 searchmoves {}", self.nodes, only.join(" ")), &mut c, &mut self.aux.e);
+            std::mem::swap(&mut self.aux.e.eval_cache, cache);
+            used += self.aux.e.last_search_nodes;
+            let v = search::LAST_SEARCH_SCORE.with(|s| s.get());
+            if v < sc - self.within || v.abs() > 20000 { break; }
+            found.push((parse_uci_move(&mut c, &best.unwrap()).unwrap(), v.min(sc)));
+        }
+        (found, used)
+    }
+    fn value(&mut self, cache: &mut evalcache::EvalCache, b: &Board, keys: &[u64], m: Move, s: &mut u64) -> (f64, u64) {
+        let us = color_index(b.side_to_move);
+        let mut c = b.clone();
+        c.make_move(m);
+        let mut ks = keys.to_vec();
+        ks.push(tt::board_hash(&c, &self.quick.e.zobrist));
+        let (mut known, mut v, mut used) = (std::collections::HashMap::new(), 0.0, 0);
+        for _ in 0..self.games {
+            let (r, last, x) = one(&mut self.quick, &mut self.probe, cache, &c, &ks, &mut known, s, self.qn, self.cutat, us);
+            used += x;
+            v += if r >= 0 { r as f64 / 2.0 } else { 1.0 / (1.0 + (-self.slope * last as f64).exp()) };
+        }
+        (v / self.games as f64, used)
+    }
+}
+
 pub(crate) fn run() {
     let a: Vec<String> = std::env::args().skip(2).collect();
     let get = |k: &str, d: &str| a.iter().position(|x| x == k).map_or(d.to_string(), |i| a[i + 1].clone());
@@ -113,7 +175,7 @@ pub(crate) fn run() {
     });
     // candidates of a position: "cand id move score depth"
     let mut cands: Vec<(usize, String)> = Vec::new();
-    if a[0] != "cands" && a[0] != "match" {
+    if !["cands", "rivals", "match"].contains(&a[0].as_str()) {
         for l in std::fs::read_to_string(get("--cands", "")).unwrap().lines() {
             let w: Vec<&str> = l.split_whitespace().collect();
             if w[0] == "cand" { cands.push((w[1].parse().unwrap(), w[2].to_string())); }
@@ -291,23 +353,59 @@ pub(crate) fn run() {
             });
             eprintln!("{} plies", plies.load(Relaxed));
         }
-        // Rustduck with quick games beside its search (A) against the same search alone (B), equal nodes for the search itself.
-        // A's own search picks; every other move within --within cp (searches of the same size without the better ones, not counted) is a
-        // candidate; --games quick games of --qnodes a move, cut after --cut, from each; best --wa * cp + --wb * value (points) is played.
-        // --shuffle 1: the values are dealt to the candidates at random. --double 1 instead: A only searches twice the nodes.
+        // Offline data for the weights: the last four own moves of the game are searched first, so that the tables are warm as in play.
+        // "riv id k move score value" for the own move (k = 0) and its rivals
+        "rivals" => {
+            spawn(&|| {
+                let full = format!("tt={}", get("--tt", "15"));
+                let mut p = Player::new(Mem::parse(&full), &net);
+                let mut h = helper(&get, &num, nodes, &net);
+                let mut cache = evalcache::EvalCache::new();
+                loop {
+                    let i = next.fetch_add(1, Relaxed);
+                    if i >= lines.len() { break; }
+                    let words: Vec<&str> = lines[i].split_whitespace().collect();
+                    if done.contains(words[0]) { continue; }
+                    let mut r = root(&words[..words.len().saturating_sub(8).max(2)].join(" "), &p.e.zobrist);
+                    let rest = &words[words.len().saturating_sub(8).max(2)..];
+                    fresh(&mut p, &r.keys);
+                    for (j, w) in rest.iter().enumerate() {
+                        if (rest.len() - j) % 2 == 0 { total.fetch_add(p.go(&mut r.board, &mut cache, nodes).3, Relaxed); }
+                        let mv = parse_uci_move(&mut r.board, w).unwrap();
+                        r.board.make_move(mv);
+                        r.keys.push(tt::board_hash(&r.board, &p.e.zobrist));
+                        p.played(&r.board);
+                    }
+                    let (m, sc, _, x) = p.go(&mut r.board, &mut cache, nodes);
+                    total.fetch_add(x, Relaxed);
+                    let mut text = String::new();
+                    if sc.abs() <= 400 {
+                        let (found, x) = h.rivals(&p, &mut cache, &r.board, m.unwrap(), sc);
+                        total.fetch_add(x, Relaxed);
+                        let mut s = (r.id as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15);
+                        if found.len() > 1 { for (k, (m, v)) in found.iter().enumerate() {
+                            let (q, x) = h.value(&mut cache, &r.board, &r.keys, *m, &mut s);
+                            total.fetch_add(x, Relaxed);
+                            text += &format!("cand {} {} {v} {k} {q:.5}\n", r.id, move_to_uci(*m));
+                        } }
+                    }
+                    write!(out.lock().unwrap(), "{text}done {}\n", words[0]).unwrap();
+                }
+            });
+        }
+        // The repaired match. A is the same search as B, untouched; beside it, a rival is played only if
+        //   wb * (its value - the own move's value) > wa * (own score - its score) + lead,   lead > 0,
+        // so the own move wins every tie. Rivals that would need a difference of more than --most points are not tried.
+        // --plain 1: no helper at all. --shuffle 1: the values are dealt at random.
         "match" => {
-            let (pairs, from) = (num("--pairs", 100.0) as usize, num("--from", 0.0) as usize);
-            let (within, games, qn, cutat) = (num("--within", 25.0) as i32, num("--games", 60.0) as usize, num("--qnodes", 100.0), num("--cut", 16.0) as usize);
-            let (wa, wb, slope, book) = (num("--wa", 1.0), num("--wb", 0.0), num("--slope", 0.0059), num("--book", 16.0) as usize);
-            let (shuffle, double) = (num("--shuffle", 0.0) == 1.0, num("--double", 0.0) == 1.0);
-            let point = |cp: i32| 1.0 / (1.0 + (-slope * cp as f64).exp());
+            let (pairs, from, book) = (num("--pairs", 100.0) as usize, num("--from", 0.0) as usize, num("--book", 16.0) as usize);
+            let (wa, wb, lead, most) = (num("--wa", 0.0), num("--wb", 0.0), num("--lead", 0.0), num("--most", 1.0));
+            let (shuffle, plain) = (num("--shuffle", 0.0) == 1.0, num("--plain", 0.0) == 1.0);
             let (asked, switched, moves, extra) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
             spawn(&|| {
                 let full = format!("tt={}", get("--tt", "15"));
                 let mut p = [Player::new(Mem::parse(&full), &net), Player::new(Mem::parse(&full), &net)];
-                let mut aux = Player::new(Mem::parse(&full), &net);
-                let mut quick = Player::new(Mem::parse("tt=9,cont=0,corr=10"), &net);
-                let mut probe = Player::new(Mem::parse("tt=8,cont=0,corr=0"), &net);
+                let mut h = helper(&get, &num, nodes, &net);
                 let mut cache = evalcache::EvalCache::new();
                 loop {
                     let g = from + next.fetch_add(1, Relaxed);
@@ -315,21 +413,23 @@ pub(crate) fn run() {
                     if done.contains(&g.to_string()) { continue; }
                     let words: Vec<&str> = lines[g % lines.len()].split_whitespace().collect();
                     let start = root(&words[..words.len().min(2 + book)].join(" "), &p[0].e.zobrist);
-                    let mut sum = Vec::new();
+                    let mut text = format!("m {g}");
+                    let (mut ch, mut mo) = (0, 0);
                     for a_side in 0..2usize {
-                        let mut s = (g as u64 * 2 + a_side as u64).wrapping_mul(0x9E3779B97F4A7C15);
+                        let mut s = (g as u64 * 2 + a_side as u64 + 1).wrapping_mul(0x9E3779B97F4A7C15);
                         let mut b = start.board.clone();
                         let mut keys = start.keys.clone();
                         for q in p.iter_mut() { fresh(q, &keys); }
-                        let (mut high, mut low, mut flat, mut n) = (0, 0, 0, 0usize);
+                        let (mut high, mut low, mut flat, mut n, mut print) = (0, 0, 0, 0usize, 0u64);
                         let white = loop {
                             if let Some(r) = ended(&mut b, &keys) { break r; }
                             if n >= 400 { break 1; }
                             let stm = color_index(b.side_to_move);
-                            let is_a = stm == a_side;
-                            let k = if is_a { 0 } else { 1 };
-                            let (m, sc, _, x) = p[k].go(&mut b, &mut cache, if is_a && double { 2 * nodes } else { nodes });
+                            let k = (stm != a_side) as usize;
+                            let (m, sc, _, x) = p[k].go(&mut b, &mut cache, nodes);
                             total.fetch_add(x, Relaxed);
+                            // every move, score and node count of the game
+                            print = (print ^ (m.map_or(0, |m| m.raw() as u64) << 48 ^ (sc as u32 as u64) << 24 ^ x)).wrapping_mul(0xD1342543DE82EF95).rotate_left(29);
                             let w = if stm == 0 { sc } else { -sc };
                             high = if w >= 800 { high + 1 } else { 0 };
                             low = if w <= -800 { low + 1 } else { 0 };
@@ -338,43 +438,19 @@ pub(crate) fn run() {
                             if low >= 4 { break 0; }
                             if n >= 70 && flat >= 12 { break 1; }
                             let mut mv = m.expect("a move");
-                            if is_a && !double {
-                                moves.fetch_add(1, Relaxed);
-                                if sc.abs() <= 400 {
-                                    let here = Root { id: 0, board: b.clone(), keys: keys.clone() };
-                                    let mut left = Vec::new();
-                                    b.generate_legal_moves(false, &mut left);
-                                    let mut found = vec![(mv, sc)];
-                                    while found.len() < 3 {
-                                        left.retain(|x| found.iter().all(|f| f.0 != *x));
-                                        if left.is_empty() { break; }
-                                        let (m, v, _, x) = think(&mut aux, &mut cache, &here, nodes, &left.iter().map(|m| move_to_uci(*m)).collect::<Vec<_>>());
-                                        extra.fetch_add(x, Relaxed);
-                                        if v < sc - within || v.abs() > 20000 { break; }
-                                        found.push((m.unwrap(), v.min(sc)));
-                                    }
-                                    if found.len() > 1 {
-                                        asked.fetch_add(1, Relaxed);
-                                        let mut value = Vec::new();
-                                        for (m, _) in &found {
-                                            let mut c = b.clone();
-                                            c.make_move(*m);
-                                            let mut ks = keys.clone();
-                                            ks.push(tt::board_hash(&c, &quick.e.zobrist));
-                                            let (mut known, mut v) = (std::collections::HashMap::new(), 0.0);
-                                            for _ in 0..games {
-                                                let (r, last, x) = one(&mut quick, &mut probe, &mut cache, &c, &ks, &mut known, &mut s, qn, cutat, stm);
-                                                extra.fetch_add(x, Relaxed);
-                                                v += if r >= 0 { r as f64 / 2.0 } else { point(last) };
-                                            }
-                                            value.push(v / games as f64);
-                                        }
-                                        if shuffle { for i in (1..value.len()).rev() { value.swap(i, (unit(&mut s) * (i + 1) as f64) as usize); } }
-                                        let mut best = (0, f64::MIN);
-                                        for i in 0..found.len() { let x = wa * found[i].1 as f64 + wb * value[i]; if x > best.1 { best = (i, x); } }
-                                        if best.0 != 0 { switched.fetch_add(1, Relaxed); }
-                                        mv = found[best.0].0;
-                                    }
+                            if k == 0 { mo += 1; }
+                            if k == 0 && !plain && sc.abs() <= 400 {
+                                let (mut found, x) = h.rivals(&p[0], &mut cache, &b, mv, sc);
+                                extra.fetch_add(x, Relaxed);
+                                let mut first = true;
+                                found.retain(|f| std::mem::take(&mut first) || wb == 0.0 || wa * (sc - f.1) as f64 + lead < wb * most);
+                                if found.len() > 1 {
+                                    asked.fetch_add(1, Relaxed);
+                                    let mut value: Vec<f64> = found.iter().map(|f| { let (v, x) = h.value(&mut cache, &b, &keys, f.0, &mut s); extra.fetch_add(x, Relaxed); v }).collect();
+                                    if shuffle { for i in (1..value.len()).rev() { value.swap(i, (unit(&mut s) * (i + 1) as f64) as usize); } }
+                                    let mut best = (0, 0.0);
+                                    for i in 1..found.len() { let x = wb * (value[i] - value[0]) - wa * (sc - found[i].1) as f64 - lead; if x > best.1 { best = (i, x); } }
+                                    if best.0 != 0 { ch += 1; mv = found[best.0].0; }
                                 }
                             }
                             b.make_move(mv);
@@ -382,15 +458,16 @@ pub(crate) fn run() {
                             for q in p.iter_mut() { q.played(&b); }
                             n += 1;
                         };
-                        sum.push(if a_side == 0 { white } else { 2 - white });
+                        text += &format!(" {} {print:016x}", if a_side == 0 { white } else { 2 - white });
                     }
-                    write!(out.lock().unwrap(), "m {g} {} {}\ndone {g}\n", sum[0], sum[1]).unwrap();
+                    switched.fetch_add(ch, Relaxed); moves.fetch_add(mo, Relaxed);
+                    write!(out.lock().unwrap(), "{text} {ch} {mo}\ndone {g}\n").unwrap();
                 }
             });
             let f = |x: &AtomicU64| x.load(Relaxed) as f64;
-            eprintln!("A's moves {}, with candidates {:.3}, changed {:.3}, extra nodes a move asked {:.0}", f(&moves), f(&asked) / f(&moves).max(1.0), f(&switched) / f(&moves).max(1.0), f(&extra) / f(&asked).max(1.0));
+            eprintln!("A's moves {}, quick games asked at {:.3}, changed {:.4}, extra nodes a move {:.0}", f(&moves), f(&asked) / f(&moves).max(1.0), f(&switched) / f(&moves).max(1.0), f(&extra) / f(&moves).max(1.0));
         }
-        _ => panic!("cands, search, games or match"),
+        _ => panic!("cands, search, games, rivals or match"),
     }
     let t = t0.elapsed().as_secs_f64();
     eprintln!("{:.0} s, {:.1} G nodes, {:.2} M nodes/s", t, total.load(Relaxed) as f64 / 1e9, total.load(Relaxed) as f64 / t / 1e6);

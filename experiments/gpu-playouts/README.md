@@ -142,3 +142,17 @@ about 6,000: 3 and 11 hours on this Mac at 50,000 nodes. At 10 s a move 1,500 pa
 ### Build
 
 Rustduck 1a657d23 + `../gpu-search/gamemem/lab.patch`, `memlab.rs`, `coro.rs` (as there) + `quick.patch` + `quick.rs` in `src/`; `cargo build --release --features tune`. `run1.sh` to `run4.sh` in that order; `an.py`, `judge.py`, `ctl.py`, `mres.py` read the runs.
+
+## The repaired match (26 December, 04:35 UTC, fixed before its offline data were fitted and before its first game)
+
+**Repair.** The rivals' scores come from searches of 50,000 nodes that start from a copy of all of the main search's tables, taken when it has ended; the main search is untouched. A rival is played only if
+`b x (its quick games' value - the own move's) > a x (own score - its score) + lead`, so the own move wins every tie and at b = 0 nothing can change. Rivals: at most two, within 25 cp. Quick games as before: 60 a move, 100 nodes a move, cut after 16 plies.
+
+**One weight, from offline data only.** Positions 700 to 1,899 of `pos.txt` (not used before); the last four own moves are searched first so that the tables are warm as in play. Judge: each move alone with 5 M nodes, 100 times the search.
+Least squares over all rivals: judge's value of the rival minus that of the own move = -lead - a x gap + b x difference of the quick games. These a, b and lead are used as they come out (lead at least 1 cp's worth). If b is not above zero, the
+judge finds no use for quick games, there is nothing to play, and the idea is closed.
+
+**Before the match:** at b = 0 (helper working, 20 pairs) 0 moves change and every game equals plain play in moves, scores and node counts.
+
+**Match:** against plain play at 50,000 nodes, openings of games 1,900 and later (not in the offline data), both colours. The number of pairs is set from the speed of the first test runs and written here before the first game.
+No stop for a good result; stop only if the upper end of the 95% interval is below zero at 300 pairs or later. **Verdict:** lower end above zero: worth discussing a timed test with the owner. Otherwise closed.
