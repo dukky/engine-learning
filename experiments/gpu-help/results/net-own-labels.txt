@@ -1,0 +1,23 @@
+rows 50534 move not found 0
+
+all: roots 300 wrong 7555 right rows 42979 share wrong 0.87%
+h                AUC 0.766 [0.753, 0.777]  finds at 0.3/1/2/5/10% false marks: 4% 10% 14% 25% 40%
+net alone (p)    AUC 0.862 [0.853, 0.870]  finds at 0.3/1/2/5/10% false marks: 3% 9% 15% 32% 52%
+h+net (hp)       AUC 0.888 [0.880, 0.895]  finds at 0.3/1/2/5/10% false marks: 6% 15% 26% 46% 64%
+all the search has AUC 0.936 [0.932, 0.939]  finds at 0.3/1/2/5/10% false marks: 9% 22% 35% 61% 81%
+all+net          AUC 0.955 [0.953, 0.958]  finds at 0.3/1/2/5/10% false marks: 13% 32% 48% 73% 88%
+all+net dealt    AUC 0.936 [0.933, 0.940]  finds at 0.3/1/2/5/10% false marks: 8% 22% 36% 62% 81%
+found at 0.3%, with net / without: ratio [1.31 1.52 1.79]
+all+net - all the search has: +0.019 [+0.018, +0.021]
+all+net dealt - all the search has: +0.001 [+0.000, +0.001]
+
+wrong by 30 cp or more: roots 300 wrong 509 right rows 42979 share wrong 0.06%
+h                AUC 0.853 [0.838, 0.869]  finds at 0.3/1/2/5/10% false marks: 14% 23% 29% 47% 58%
+net alone (p)    AUC 0.880 [0.861, 0.895]  finds at 0.3/1/2/5/10% false marks: 13% 23% 34% 51% 65%
+h+net (hp)       AUC 0.925 [0.911, 0.936]  finds at 0.3/1/2/5/10% false marks: 21% 35% 47% 64% 78%
+all the search has AUC 0.948 [0.937, 0.959]  finds at 0.3/1/2/5/10% false marks: 41% 59% 67% 77% 84%
+all+net          AUC 0.960 [0.949, 0.969]  finds at 0.3/1/2/5/10% false marks: 48% 62% 71% 81% 88%
+all+net dealt    AUC 0.947 [0.936, 0.957]  finds at 0.3/1/2/5/10% false marks: 41% 58% 67% 77% 84%
+found at 0.3%, with net / without: ratio [1.07 1.16 1.29]
+all+net - all the search has: +0.012 [+0.007, +0.017]
+all+net dealt - all the search has: -0.001 [-0.003, +0.000]

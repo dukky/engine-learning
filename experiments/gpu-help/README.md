@@ -141,3 +141,26 @@ The three marks are met, the third only just (35%). **But (h) was too weak a riv
 
 **A stricter check, fixed before its data were looked at:** the same on my own labels (300 other positions, 2.75 M nodes each), the rival now also having both evaluations against alpha, cut and PV node, improving, hash move, check. Read where it would be used, at 0.3% of the
 right ones marked: there the search agent's model found 24% and still gained nothing in games (-2.2 [-8.8, +4.4]). The net counts as adding something only if the rival with the net finds at least 1.5 times as many there as the rival alone.
+
+**Result of the stricter check** (300 positions, 7,555 wrong; here "wrong" includes those the reduced search would have found itself):
+
+| ranked by | AUC | found at 0.3 / 1 / 2% of the right ones marked | the same, only misses of 30 cp or more (509) |
+|---|---|---|---|
+| all the search has | 0.936 [0.932, 0.939] | 9 / 22 / 35% | 41 / 59 / 67% |
+| all that and the net | 0.955 [0.953, 0.958] | 13 / 32 / 48% | 48 / 62 / 71% |
+| control: another move's net values | 0.936 [0.933, 0.940] | 8 / 22 / 36% | 41 / 58 / 67% |
+
+At 0.3% the net finds 1.52 times as many [1.31, 1.79]: over the mark of 1.5, but the interval is not. On the misses that matter it is 1.16 times [1.07, 1.29]. (A first fit gave 1.61 [1.40, 1.90] for all, and
+did not settle for the large misses; the penalty was raised for both.)
+
+## The net in the search, free and at once: fixed 26 December, 14:45 UTC, before any game
+
+Ranking has misled before, so games decide. The policy net runs inside Rustduck at every node with 6 or more plies left where a quiet is about to be reduced; neither its time nor its nodes count. A quiet whose fitted score is above a line is searched
+unreduced, everything else is unchanged. The lines are those that mark 0.3% and 1% of the rightly reduced quiets in the labels above. 50,000 nodes a move, 500 pairs an arm, same openings, against plain Rustduck:
+
+| arm | score | line |
+|---|---|---|
+| `net03`, `net1` | all the search has, and the net | 0.3%, 1% |
+| `own1` | all the search has | 1% |
+
+**Mark.** +20 or more with the lower end above zero in `net03` or `net1`, and ahead of `own1`: propose a prototype on the card. Below +10 in both: the net route is closed for today's net. In between: said as it is.
