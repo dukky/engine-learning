@@ -24,11 +24,6 @@ typedef u64 __attribute__((may_alias)) Word64;
 #define W_CONST __constant__ const
 #endif
 #define W_ALL 0xffffffffu
-#ifdef GPU_EMU
-__device__ inline void w_sync() { __syncwarp(); }
-#else  // a warp's instructions go in order; only the compiler must not move loads and stores over this
-__device__ inline void w_sync() { asm volatile("" : : : "memory"); }
-#endif
 #ifdef W_BUSY  // the stand-in counts how many threads have work of their own, by kind of shared work
 struct WBusy { const char* name; unsigned long long threads, times; };
 static WBusy w_busy[12] = {{"generation: pieces"}, {"captures' exchange"}, {"quiets scored"}, {"list picked from"}, {"table loads"}, {"key numbers"}, {"check lines"}, {"earlier positions"}, {"histories changed"}, {"corrections"}, {"emit"}, {"store: entries"}};
@@ -42,6 +37,15 @@ static struct WBusyEnd { ~WBusyEnd() { for (auto& b : w_busy) if (b.times) fprin
 template <int N> __device__ inline u32 w_base() { return N == 32 ? 0 : threadIdx.x & 31 & ~(u32)(N - 1); }
 template <int N> __host__ __device__ constexpr u32 w_all() { return N == 32 ? W_ALL : (1u << (N & 31)) - 1; }
 template <int N> __device__ inline u32 w_mask() { return N == 32 ? W_ALL : ((1u << (N & 31)) - 1) << w_base<N>(); }  // must name just the threads that come
+template <int N> __device__ inline void w_sync() {
+#ifdef GPU_EMU
+    __syncwarp();
+#elif __CUDA_ARCH__ >= 700  // threads of a warp may run apart there
+    __syncwarp(w_mask<N>());
+#else  // a warp's instructions go in order; only the compiler must not move loads and stores over this
+    asm volatile("" : : : "memory");
+#endif
+}
 template <int N> __device__ inline u32 w_ballot(bool v) { const u32 b = __ballot_sync(w_mask<N>(), v); return N == 32 ? b : b >> w_base<N>() & ((1u << (N & 31)) - 1); }
 template <int N> __device__ inline u32 w_from(u32 v, int t) { return __shfl_sync(w_mask<N>(), v, (int)w_base<N>() + t); }
 template <int N> __device__ inline u64 w_from64(u64 v, int t) { const u32 lo = w_from<N>((u32)v, t), hi = w_from<N>((u32)(v >> 32), t); return (u64)hi << 32 | lo; }
@@ -116,20 +120,20 @@ __device__ inline void w_push(Lane* L, int fp, const Frame& f, u32 lane) {
 template <int N>
 __device__ inline void w_pop(const Lane* L, int fp, int ply, Frame& f, BPos& p, u32 lane) {
 #ifdef GPU_EMU
-    w_sync();
+    w_sync<N>();
     f = L->F[fp]; p = L->P[ply];
-    w_sync();
+    w_sync<N>();
 #else
     for (u32 i = lane; i < sizeof(Frame) / 4; i += N) ((Word*)&f)[i] = ((const Word*)(L->F + fp))[i];
     for (u32 i = lane; i < 12; i += N) ((Word*)&p)[i] = ((const Word*)(L->P + ply))[i];
-    w_sync();
+    w_sync<N>();
 #endif
 }
 template <int N>
 __device__ inline void w_put_pos(Lane* L, int ngame, int ply, const BPos& d, u32 lane) {  // the position at `ply` and its key in the line
-    w_sync();
+    w_sync<N>();
     if (lane == 0) { L->P[ply] = d; L->K[ngame + ply] = d.key; }
-    w_sync();
+    w_sync<N>();
 }
 
 // ---- lines ----
@@ -257,13 +261,13 @@ __device__ inline void w_corr_update(const G& g, short* w, const CorrAt& c, cons
     if (bound == LOWER && best <= c.eval) return;
     if (bound == UPPER && best >= c.eval) return;
     const int bonus = iclamp((best - c.eval) * depth / 5, -(1105 / 4), 1105 / 4);
-    w_sync();
+    w_sync<N>();
     for (u32 k = lane; k < (c.cont >= 0 ? 5u : 4u); k += N) {
         short* at = w + w_corr_place(g, c, p.stm, k);
         const int v = *at;
         *at = (short)iclamp(v + bonus - v * iabs(bonus) / 1105, -1105, 1105);
     }
-    w_sync();
+    w_sync<N>();
 }
 template <int N> struct WEntry { u64 key[N >= 8 ? 1 : 8 / N], data[N >= 8 ? 1 : 8 / N]; };
 template <class G>
@@ -410,9 +414,9 @@ __device__ inline void w_gravity(short* w, u32 at, bool on, int delta, int n, u3
     const u32 id = on ? at : 0x80000000u | lane;
     for (int o = 1; o < n; o++) { const u32 y = __shfl_up_sync(w_mask<N>(), id, o); if (lane >= (u32)o && y == id) turn++; }
     for (int t = 0;; t++) {
-        w_sync();
+        w_sync<N>();
         if (on && turn == t) gravity(w[at], delta);
-        w_sync();
+        w_sync<N>();
         if (!w_ballot<N>(on && turn > t)) break;
     }
 }
@@ -583,7 +587,7 @@ __device__ inline WMoves w_gen(const BPos& p, bool caps, u32 ttm, Desk* D, u16* 
         W_SUBD(15)
         if (!part) w_pawns_rare<N>(o, p, a, caps, ttm, list, q, room, lane);
     }
-    w_sync();
+    w_sync<N>();
     W_SUBD(16)
     return o;
 }
@@ -594,7 +598,7 @@ __device__ inline u32 w_take_quiet(u32* q, int n, u32 lane) {  // four entries a
     int best = -1;
     u32 mv = 0, last = 0;
     bool has_last = false;
-    w_sync();
+    w_sync<N>();
     for (int r = 0; r < n; r += 4 * N) {
         const int i = r + 4 * (int)lane;
         W_AT_WORK(3, i < n)
@@ -610,7 +614,7 @@ __device__ inline u32 w_take_quiet(u32* q, int n, u32 lane) {  // four entries a
     const int top = w_max<N>(best), at = 255 - (top & 255);
     mv = w_from<N>(mv, (at >> 2) % N);
     if (at != n - 1 && has_last) q[at] = last;  // the last entry fills the gap
-    w_sync();
+    w_sync<N>();
     return quiet_move(mv);
 }
 template <int N>
@@ -619,7 +623,7 @@ __device__ inline u32 w_take_capture(Ent* a, int dir, int n, u32 lane) {
     Ent v;
     v.sc = 0; v.mv = 0;
     u32 mv = 0;
-    w_sync();
+    w_sync<N>();
     for (int r = 0; r < n; r += N) {
         const int i = r + lane;
         W_AT_WORK(3, i < n)
@@ -628,7 +632,7 @@ __device__ inline u32 w_take_capture(Ent* a, int dir, int n, u32 lane) {
     const int top = w_max<N>(best), at = 127 - (top & 127);
     mv = w_from<N>(mv, at & (N - 1));
     if (at != n - 1 && lane == (u32)((n - 1) & (N - 1))) a[dir * at] = v;
-    w_sync();
+    w_sync<N>();
     return mv;
 }
 
@@ -637,7 +641,7 @@ template <int N>
 __device__ inline void w_call_neg(Lane* L, int& fp, Frame& f, int resume, int depth, int alpha, int beta, int ply, u32 prev, bool allow, int known, bool cut, u32 lane) {
     f.resume = (u8)resume;
     w_push<N>(L, fp++, f, lane);
-    w_sync();
+    w_sync<N>();
     f.xs = resume >= RR_FIRST ? 0 : resume >= R_FIRST && resume <= R_FULL && f.ext > 0 ? (u8)imin(255, f.xs + f.ext) : f.xs;
     f.ex = resume == R_SE ? f.cur : 0;
     open_lists(f);
@@ -648,7 +652,7 @@ template <int N>
 __device__ inline void w_call_qs(Lane* L, int& fp, Frame& f, int resume, int alpha, int beta, int ply, u32 prev, bool known, u32 lane) {
     f.resume = (u8)resume;
     w_push<N>(L, fp++, f, lane);
-    w_sync();
+    w_sync<N>();
     f.ex = 0;
     open_lists(f);
     f.mode = M_QS; f.alpha = alpha; f.beta = beta; f.ply = (u8)ply; f.prev = (u16)prev; f.known = known;
@@ -723,7 +727,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
     Frame& f = room.f;
     BPos& cur = room.cur;
     int id = -1, fp = 0, phase = PH_COUNT, ret = 0;
-    u32 nodes = 0, number = w_draw<N>(rings, HOME, lane);
+    u32 nodes = 0, number = w_draw<N>(rings, HOME, lane), idle = 0;  // idle: cycles without a game
     bool holds = false;  // the accumulators' list is in shared memory
     Lane* L = lanes;
     short* w = tables;
@@ -746,7 +750,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 #else
 #define W_AGREE(where)
 #endif
-#define W_PUT(x, v) { const auto v_ = (v); w_sync(); if (lane == 0) x = v_; w_sync(); }
+#define W_PUT(x, v) { const auto v_ = (v); w_sync<N>(); if (lane == 0) x = v_; w_sync<N>(); }
 #define W_KEEP(depth_, score_, bound_, move_, pv_) { room.put_depth = (depth_); room.put_score = (score_); room.put_bound = (bound_); room.put_move = (move_); room.put_pv = (pv_); phase = PH_STORE; }
 #define W_WANT(ply_, key_, then_) { room.at = (ply_); room.after = (then_); phase = PH_EVALWAIT; }
 #ifdef RG_WPROF
@@ -772,7 +776,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 #endif
 #ifdef RG_WSUB
     for (int i = lane; i < 32; i += N) D->sub[i] = 0;
-    w_sync();
+    w_sync<N>();
 #endif
     for (;;) {
         if (id < 0) {
@@ -784,6 +788,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 #else
                 const u32 pause = (u32)clock();
                 while (w_from<N>((u32)clock() - pause, 0) < 200u) {}
+                idle += (u32)clock() - pause;
                 W_VISIT(PH_COUNT)
                 continue;
 #endif
@@ -806,13 +811,13 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             par = STEP_CFG.par;
 #endif
 #ifdef GPU_EMU
-            w_sync();
+            w_sync<N>();
             room = rooms[id];
-            w_sync();
+            w_sync<N>();
             if (!room.live) room = {};
 #else
             for (u32 i = lane; i < ROOM; i += N) ((Word*)&room)[i] = ((const Word*)(rooms + id))[i];
-            w_sync();
+            w_sync<N>();
 #endif
             if (!room.live) {  // a new search: from what lane_start has written
                 room.live = 1;
@@ -839,7 +844,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             const int corrected = iclamp(scale_eval(f.raw, cur.hm) + room.c.eval, -CORR_BOUND, CORR_BOUND);
             CorrAt c = room.c;
             c.eval = corrected;
-            w_sync();
+            w_sync<N>();
             if (lane == 0) L->C[fp] = c;
             const int se = refine(f.tt, corrected, ply);
             f.se = (short)se;
@@ -898,14 +903,14 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             const int back = f.ply - (f.ex == 0);  // the parent's ply: a singular verification stays at its own
             Slot* const set = w_set(g, (Slot*)w, cur.key);
             const bool put = phase == PH_STORE;
-            w_sync();
+            w_sync<N>();
             WEntry<N> x;  // the entries and the parent are on their way together
             w_entry<N>(g, set, x, put, lane);
             fp--;
 #ifdef GPU_EMU
             const Frame up = L->F[fp];
             const BPos before = L->P[back];
-            w_sync();
+            w_sync<N>();
 #else
             constexpr u32 OF_FRAME = sizeof(Frame) / 4, ROUNDS = (OF_FRAME + N - 1) / N, OF_POS = (12 + N - 1) / N;
             u32 up[ROUNDS], before[OF_POS];
@@ -916,7 +921,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 #endif
             if (put) w_store<N>(g, set, x, room.age, cur.key, room.put_depth, room.put_score, !f.check, f.raw, room.put_bound, room.put_move, room.put_pv, lane);
             if (f.floor0) ret = imax(ret, 0);
-            w_sync();
+            w_sync<N>();
 #ifdef GPU_EMU
             f = up; cur = before;
 #else
@@ -924,7 +929,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             for (u32 k = 0; k < ROUNDS; k++) if (lane + k * N < OF_FRAME) ((Word*)&f)[lane + k * N] = up[k];
 #pragma unroll
             for (u32 k = 0; k < OF_POS; k++) if (lane + k * N < 12) ((Word*)&cur)[lane + k * N] = before[k];
-            w_sync();
+            w_sync<N>();
 #endif
             phase = PH_RET;
         } while (0);
@@ -1004,7 +1009,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 const bool capture = !quiet && is_capture(p, mv);
                 if (quiet || capture) {
                     const int at = quiet ? f.ntq : f.n - 1 - f.ntc;
-                    w_sync();
+                    w_sync<N>();
                     if (lane == 0) tried[at] = (u16)mv;
                     if (quiet) f.ntq++; else f.ntc++;
                 }
@@ -1013,7 +1018,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 break;
             }
             const int bonus = imin(154 * depth, 1132);
-            w_sync();
+            w_sync<N>();
             if (g.capture) {
                 const int lead = !quiet && is_capture(p, mv), n = f.ntc + lead;  // this move first, then the captures tried before
                 for (int r = 0; r < n; r += N) {
@@ -1026,7 +1031,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             if (quiet) {
                 if (f.prev && g.counter && lane == 0) w[g.o_counter + (us << 12 | mfrom(f.prev) << 6 | mto(f.prev))] = (short)mv;
                 if (lane == 0) { const u32 k = *(const Word*)L->kill[ply]; if ((k & 0xffff) != mv) *(Word*)L->kill[ply] = k << 16 | mv; }
-                w_sync();
+                w_sync<N>();
                 const u64 threats = g.threat ? f.thr_all : 0;
                 const int row = g.cont_bits ? cont_row(p, f.prev) : -1, n = f.ntq + 1;
                 for (int r = 0; r < n; r += N) {
@@ -1052,9 +1057,9 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
         if (W_ON(PH_ROOTAFTER)) do {
             W_PASS(phase)
             if (RG_LIMIT(rule, soft_rule) || L->plain == 2) {
-                w_sync();
+                w_sync<N>();
                 if (lane == 0) L->RN[root_slot(L, f.n, f.cur)] += nodes - L->root_from;
-                w_sync();
+                w_sync<N>();
             }
             if (ret > f.best) { f.best = ret; f.best_move = f.cur; }
             if (ret > f.alpha) f.alpha = ret;
@@ -1065,9 +1070,9 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
         if (W_ON(PH_ROOTEND)) do {
             W_PASS(phase)
             const int s = f.best, bound = s <= f.alpha0 ? UPPER : s >= f.beta ? LOWER : EXACT;
-            w_sync();
+            w_sync<N>();
             { Slot* const set = w_set(g, (Slot*)w, cur.key); WEntry<N> x; w_entry<N>(g, set, x, true, lane); w_store<N>(g, set, x, room.age, cur.key, f.depth, to_tt(s, 0), false, 0, bound, bound == UPPER ? 0 : f.best_move, true, lane); }
-            w_sync();
+            w_sync<N>();
             phase = PH_ROOT;
             const int depth = L->D, wa = L->wa, wb = L->wb;
             if (depth >= 4 && s <= wa) { W_PUT(L->wa, imax(wa - 2 * PAR(TP_ASP), -INF)) break; }
@@ -1082,7 +1087,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 int at = -1;
                 for (int i = lane; i < f.n; i += N) if (L->R[i] == bm) at = i;
                 at = w_max<N>(at);
-                if (at > 0) { const u32 head_ = L->R[0]; w_sync(); if (lane == 0) { L->R[at] = head_; L->R[0] = bm; } w_sync(); }
+                if (at > 0) { const u32 head_ = L->R[0]; w_sync<N>(); if (lane == 0) { L->R[at] = head_; L->R[0] = bm; } w_sync<N>(); }
             }
             W_PUT(L->completed, depth)
         } while (0);
@@ -1127,7 +1132,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
         W_AGREE("before PH_ROOTNEXT")
         if (W_ON(PH_ROOTNEXT)) do {
             W_PASS(phase)
-            w_sync();
+            w_sync<N>();
             f.cur = (u16)L->R[f.idx];
             if (RG_LIMIT(rule, soft_rule) || L->plain == 2) W_PUT(L->root_from, nodes)
             f.test = 0;
@@ -1376,16 +1381,16 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             now.q0 = p.q0; now.q1 = p.q1; now.q2 = p.q2; now.blk = p.blk;
             const u64 key = p.key;
             if (!holds) {
-                w_sync();
+                w_sync<N>();
                 for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += 32) ((Word*)&D->kept)[i] = ((const Word*)(heads + id))[i];
-                w_sync();
+                w_sync<N>();
                 holds = true;
             }
 #ifdef RG_MATCH
             const nf::Net& net = nets.n[who[id] >> 1 & (MAX_NETS - 1)];
 #endif
             const int v = nf::evaluate_warp(net, now, p.stm, ply, accs + (size_t)id * NW_STRIDE, &D->kept, D->net.share, lane W_SUB_PASS);
-            w_sync();
+            w_sync<N>();
             room.evals++;
             if (lane == 0) eval_store(cache + w_cache_of(id WHO_PASS) * stride, eval_mask, key, v);
             room.value = v;
@@ -1397,13 +1402,13 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             if (!f.check) {
                 f.raw = (short)room.value;
                 const int se = refine(f.tt, corr_apply(g, w, room.c, cur.stm, scale_eval(f.raw, cur.hm)), 0);
-                w_sync();
+                w_sync<N>();
                 if (lane == 0) { L->C[0] = room.c; L->se[0] = se; }
-                w_sync();
+                w_sync<N>();
             }
             const WMaps mp = w_threats<N>(cur, cur.stm ^ 1, occ_of(cur), lane);
             const int n = f.n;
-            w_sync();
+            w_sync<N>();
             for (int i = lane; i < n; i += N) {
                 const u32 m = L->R[i];
                 const int from = mfrom(m), pk = promo_kind(m), k = kind_at(cur, from);
@@ -1418,7 +1423,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 L->scratch_mv[i] = (u16)m;
                 ((int*)L->scratch)[i] = (s + 40000) << 8 | (255 - i);  // the old order decides between equals
             }
-            w_sync();
+            w_sync<N>();
             u32 top = 0;
             for (int i = lane; i < n; i += N) {
                 const int key = ((int*)L->scratch)[i];
@@ -1460,9 +1465,9 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 f.thr_all = m.all;
                 Threats t;
                 t.pawn = m.pawn; t.minor = m.minor; t.rook = m.rook; t.pad = 0;
-                w_sync();
+                w_sync<N>();
                 if (lane == 0) L->T[fp] = t;
-                w_sync();
+                w_sync<N>();
             }
             if (!n) {
                 if (f.pick == PK_PROBCUT) { f.pick = PK_MAIN; break; }  // again, for all moves
@@ -1507,7 +1512,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 if (what == 2) L->A[tbase + tactical - 1 - nb - __popc(bads & below)] = e;
                 ng += __popc(goods); nb += __popc(bads);
             }
-            w_sync();
+            w_sync<N>();
             W_SUBD(18)
             f.nt = (u8)tactical;
             if (base + room4(2 * n) > room.max_arena) room.max_arena = base + room4(2 * n);
@@ -1531,7 +1536,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             const bool main = f.pick == PK_MAIN;
             const BPos p = cur;
             u32* list = L->Q;
-            w_sync();
+            w_sync<N>();
             phase = PH_NEXT;
             f.pending = 0;
             if (main && f.futile && f.idx > 0) {
@@ -1571,7 +1576,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 const u32 goods = w_ballot<N>(good), here = count - r >= N ? w_all<N>() : (1u << (count - r)) - 1, below = (1u << lane) - 1;
                 if (i < count) list[good ? base + np + __popc(goods & below) : second + nq + __popc(~goods & below)] = out;
                 np += __popc(goods); nq += __popc(here & ~goods);
-                w_sync();
+                w_sync<N>();
             }
             f.np = (u8)np; f.nq = (u8)nq;
         } while (0);
@@ -1589,7 +1594,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 u32* q = L->Q + f.base + (l ? room4(f.nu) : 0);
                 const int n = l ? f.nq : f.np;
                 int kept = 0;
-                w_sync();
+                w_sync<N>();
                 for (int r = 0; r < n; r += N) {
                     const int i = r + lane;
                     bool keep = false;
@@ -1599,7 +1604,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                     if (keep) ((int*)L->scratch)[kept + __popc(kept_here & ((1u << lane) - 1))] = (int)v;
                     kept += __popc(kept_here);
                 }
-                w_sync();
+                w_sync<N>();
                 bool tie = false;  // two of one score: the list stays as it was
                 if (kept > 1) {
                     for (int i = lane; i < kept; i += N) for (int j = 0; j < i; j++) tie |= (u32)((int*)L->scratch)[j] >> 15 == (u32)((int*)L->scratch)[i] >> 15;
@@ -1609,12 +1614,12 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 for (int i = lane; i < kept; i += N) q[i] = (u32)((int*)L->scratch)[i];
                 if (l) f.nq = (u8)kept; else f.np = (u8)kept;
             }
-            w_sync();
+            w_sync<N>();
         } while (0);
         W_AGREE("before PH_KNIGHTS")
         if (W_ON(PH_KNIGHTS)) do {
             W_PASS(phase)
-            w_sync();
+            w_sync<N>();
             if (lane == 0) ret = two_knights(cur, f.ply, L->scratch_mv);
             ret = (int)w_from<N>((u32)ret, 0);
             phase = PH_RETURN;
@@ -1624,7 +1629,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
         if (holds) for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += N) ((Word*)(heads + id))[i] = ((const Word*)&D->kept)[i];
         number = w_draw<N>(rings, HOME, lane);
         room.fp = fp; room.phase = phase; room.ret = ret; room.nodes = nodes;
-        w_sync();
+        w_sync<N>();
 #ifdef GPU_EMU
         if (lane == 0) rooms[id] = room;
 #else
@@ -1645,10 +1650,11 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 done[atomicAdd(&ctr[C_DONE], 1u) % (2 * count)] = d;
             }
         }
-        w_sync();
+        w_sync<N>();
         if (!finished) w_give<N>(rings, ids, count, PART < 0 ? HOME : w_part_of_now(phase), id, lane);
         id = -1;
     }
+    if (lane == 0) atomicAdd(&ctr[C_IDLE + HOME], idle / (32 / N) >> 8);
 #undef W_ON
 #undef W_WANT
 #ifdef RG_WSUB
@@ -1659,7 +1665,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 // The part of the net: a warp an evaluation. Only what it needs of a game is loaded, and only its answer written.
 __device__ inline void warp_net(u32 count, const StepCfg& STEP_CFG, u32* ctr, u32 budget, u32 begun, Rings* rings, u32* ids, Room* rooms WHO_PARAM, NETS_PARAM, int4* accs, nf::Kept* heads,
                                 EvalPair* cache, u32 stride, u32 eval_mask, Desk* D, u32 lane W_PROF_PARAM) {
-    u32 number = w_draw<32>(rings, W_NET, lane), served = 0;
+    u32 number = w_draw<32>(rings, W_NET, lane), served = 0, idle = 0;
     constexpr int W_ROLE = W_NET;
     (void)W_ROLE;
 #ifdef RG_WPROF
@@ -1668,7 +1674,7 @@ __device__ inline void warp_net(u32 count, const StepCfg& STEP_CFG, u32* ctr, u3
 #endif
 #ifdef RG_WSUB
     for (int i = lane; i < 32; i += 32) D->sub[i] = 0;
-    w_sync();
+    w_sync<32>();
 #endif
     for (;;) {
         if (w_from<32>(W_NOW() - begun, 0) >= budget) break;
@@ -1679,6 +1685,7 @@ __device__ inline void warp_net(u32 count, const StepCfg& STEP_CFG, u32* ctr, u3
 #else
             const u32 pause = (u32)clock();
             while (w_from<32>((u32)clock() - pause, 0) < 200u) {}
+            idle += (u32)clock() - pause;
             W_VISIT(PH_COUNT)
             continue;
 #endif
@@ -1688,7 +1695,7 @@ __device__ inline void warp_net(u32 count, const StepCfg& STEP_CFG, u32* ctr, u3
         const int at = R->at, ply = R->f.ply, after = R->after;
         const BPos here = R->cur, there = R->next;
         for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += 32) ((Word*)&D->kept)[i] = ((const Word*)(heads + id))[i];
-        w_sync();
+        w_sync<32>();
         const BPos& p = at == ply ? here : there;
         nf::Planes now;
         now.q0 = p.q0; now.q1 = p.q1; now.q2 = p.q2; now.blk = p.blk;
@@ -1706,7 +1713,7 @@ __device__ inline void warp_net(u32 count, const StepCfg& STEP_CFG, u32* ctr, u3
         served++;
         w_give<32>(rings, ids, count, w_part_of_now(after), id, lane);
     }
-    if (lane == 0) atomicAdd(&ctr[C_SPLIT], served);
+    if (lane == 0) { atomicAdd(&ctr[C_SPLIT], served); atomicAdd(&ctr[C_IDLE + W_NET], idle >> 8); }
 #ifdef RG_WSUB
     for (int i = lane; i < 31; i += 32) atomicAdd(prof + 2 * PH_COUNT + i, (unsigned long long)D->sub[i]);
 #endif

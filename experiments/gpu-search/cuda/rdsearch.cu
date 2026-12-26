@@ -93,7 +93,7 @@ typedef nf::Head NetHead;
 #endif
 constexpr size_t ACC_BYTES = RG_STRIDE * 16 + sizeof(NetHead);
 #endif
-enum { C_REQ, C_SERVE, C_DONE, C_SPLIT, C_COUNT };  // counters
+enum { C_REQ, C_SERVE, C_DONE, C_SPLIT, C_IDLE, C_COUNT = C_IDLE + 4 };  // counters; C_IDLE on: 256 cycles of a warp without work, by part (cuda/warp.h)
 
 #ifdef RG_MATCH  // net against net: a game has one lane, and in it tables for each player and the number of each net
 constexpr u32 PLAYERS = 2, MAX_NETS = 8;
@@ -727,7 +727,61 @@ struct Device {
     int count, budget = 12, rounds = 16, keep = 0;
 #ifdef RG_WARPGAME
     int slots = 224, slice = 15000;  // warps at once; thousand cycles a launch
-    int for_net = 0, for_moves = 0;
+    int for_net = 0, for_moves = 0;  // processors of the net and of the moves; the rest walk the trees
+    bool balance = false;            // the split follows who waits (--parts auto)
+    int processors = 0;
+    std::vector<int> number_of;      // their numbers
+    u8 *parts = nullptr, *host_parts = nullptr;
+    u32 idle_seen[4] = {0, 0, 0, 0};
+    double idle_sum[4] = {0, 0, 0, 0};
+    int watched = 0, moved = 0;
+    void find_processors() {
+#ifdef GPU_EMU
+        processors = 4;
+        for (int i = 0; i < 4; i++) number_of.push_back(i);
+#else
+        cudaDeviceProp prop;
+        cudaGetDeviceProperties(&prop, 0);
+        processors = prop.multiProcessorCount;
+        u32* seen = (u32*)gpu_alloc(MOST_PROCESSORS * 4);
+        processors_k<<<processors * 16, 32>>>(seen);
+        std::vector<u32> got(MOST_PROCESSORS);
+        gpu_sync();
+        gpu_down(got.data(), seen, MOST_PROCESSORS * 4);
+        cudaFree(seen);
+        for (int i = 0; i < MOST_PROCESSORS; i++) if (got[i]) number_of.push_back(i);
+        if ((int)number_of.size() != processors) printf("processors: %d by the driver, %zu seen\n", processors, number_of.size());
+#endif
+    }
+    ~Device() { if (parts && for_net) printf("SPLIT net %d, moves %d, walkers %d of %d processors%s\n", for_net, for_moves, processors - for_net - for_moves, processors, balance ? ", found by itself" : ""); }
+    void deal_parts() {  // in the kernels' own order: launches from now on have the new split
+        if (number_of.empty()) find_processors();
+        if (!parts) { parts = (u8*)gpu_alloc(MOST_PROCESSORS); host_parts = (u8*)pinned(MOST_PROCESSORS * 64); }
+        u8* const h = host_parts + moved++ % 64 * MOST_PROCESSORS;
+        memset(h, for_net ? (int)W_WALK : (int)PART_ALL, MOST_PROCESSORS);
+        for (size_t i = 0; i < number_of.size() && for_net; i++) h[number_of[i]] = (int)i < for_net ? W_NET : (int)i < for_net + for_moves ? W_MOVES : W_WALK;
+#ifdef GPU_EMU
+        memcpy(parts, h, MOST_PROCESSORS);
+#else
+        cudaMemcpyAsync(parts, h, MOST_PROCESSORS, cudaMemcpyHostToDevice, stream);
+#endif
+    }
+    // Every 32 launches: a processor goes from the part that waits most to the one that waits least, if about one stands idle there.
+    void watch(const u32* c) {
+        for (int k = 0; k < 3; k++) { idle_sum[k] += (double)(c[C_IDLE + k] - idle_seen[k]) * 256; idle_seen[k] = c[C_IDLE + k]; }
+        if (!balance || ++watched < 32) return;
+        const double a_processor = (double)slots / processors * slice * 1000.0 * watched;  // cycles of one processor's warps
+        double spare[3];
+        for (int k = 0; k < 3; k++) { spare[k] = idle_sum[k] / a_processor; idle_sum[k] = 0; }
+        watched = 0;
+        int count_[3] = {processors - for_net - for_moves, for_net, for_moves}, most = 0, least = 0;
+        for (int k = 1; k < 3; k++) { if (spare[k] > spare[most]) most = k; if (spare[k] / count_[k] < spare[least] / count_[least]) least = k; }
+        if (most == least || spare[most] < 1.0 || count_[most] < 2) return;
+        const int step = std::max(1, (int)(spare[most] / 2));
+        count_[most] -= std::min(step, count_[most] - 1); count_[least] = processors - count_[most] - count_[3 - most - least];
+        for_net = count_[W_NET]; for_moves = count_[W_MOVES];
+        deal_parts();
+    }
     Rings* rings; u32 *ids, *row; Room* rooms;
 #ifdef RG_WPROF
     unsigned long long* prof;
@@ -741,7 +795,7 @@ struct Device {
         {
             const double turns = 2.0 * PH_COUNT;
             (void)turns;
-            const double all[3] = {(double)(28 - for_net - for_moves) * 16 * W_GROUPS, (double)for_net * 16, (double)for_moves * 16};  // warps, or games' places, of each part
+            const double all[3] = {(double)(processors - for_net - for_moves) * 16 * W_GROUPS, (double)for_net * 16, (double)for_moves * 16};  // warps, or games' places, of each part
             double busy[3] = {0, 0, 0};
             for (int k = 0; k < PH_COUNT; k++) busy[w_part_of(k)] += (double)c[2 * k];
             for (int k = 0; k < 3; k++) if (all[k] > 0) printf("WPROF %s: waiting for work %.1f%% of the time\n", k == 0 ? "walkers" : k == 1 ? "net" : "moves", 100 * c[4 * PH_COUNT + 42 + k] / std::max(1.0, busy[k] + c[4 * PH_COUNT + 42 + k]));
@@ -906,7 +960,8 @@ struct Device {
 #ifdef RG_WARPGAME
         if (n) { LAUNCH(ring_k, n, jobs[queued % (AHEAD + 1)], n, rings, ids, (u32)count, rooms); LAUNCH(ring_end_k, 1, n, rings); }
         rounds = 1;
-        LAUNCH_BY(32, warp_k, slots * 32, lanes, (u32)count, tables, step_cfg(), ctr, done, (u32)slice * 1000u, rings, ids, rooms, (u32)slots, (u32)for_net, (u32)for_moves WHO_PASS, NETS_PASS, (int4*)acc, heads,
+        if (!parts) deal_parts();
+        LAUNCH_BY(32, warp_k, slots * 32, lanes, (u32)count, tables, step_cfg(), ctr, done, (u32)slice * 1000u, rings, ids, rooms, (u32)slots, parts WHO_PASS, NETS_PASS, (int4*)acc, heads,
                   (EvalPair*)(tables + EVALS_AT), EVALS_STRIDE, g.eval_mask W_PROF_PASS);
         LAUNCH(ring_rest_k, w_ring(count) * W_PARTS, ids, row, rings, (u32)count); LAUNCH(ring_ends_k, W_PARTS, rings); LAUNCH(ring_clear_k, w_ring(count) * W_PARTS, ids, (u32)count);
         std::swap(ids, row);
@@ -972,6 +1027,9 @@ struct Device {
         const u32 finished = c[C_DONE];
         served += c[C_SPLIT] - split_seen;
         split_seen = c[C_SPLIT];
+#ifdef RG_WARPGAME
+        watch(c);
+#endif
         waited++;
         launched += rounds;
         while (seen != finished) {
@@ -1097,7 +1155,7 @@ int main(int argc, char** argv) {
         else if (a == "--seed") data.seed = std::stoull(v); else if (a == "--first") data.first = std::stoul(v);
         else if (a == "--halt") data.halt = std::stod(v); else if (a == "--windows") data.windows = v;
         else if (a == "--drop") data.drop = std::stoi(v);
-        else if (a == "--slots") slots = std::stoi(v); else if (a == "--slice") slice = std::stoi(v); else if (a == "--parts") { for_net = std::stoi(v); for_moves = std::stoi(v.substr(v.find(':') + 1)); }  // of a warp a game
+        else if (a == "--slots") slots = std::stoi(v); else if (a == "--slice") slice = std::stoi(v); else if (a == "--parts") { if (v == "auto") for_net = -1; else { for_net = std::stoi(v); for_moves = std::stoi(v.substr(v.find(':') + 1)); } }  // NET:MOVES processors, or auto  // of a warp a game
         else if (a == "--halves") halves = std::stoi(v);
         else if (a == "--used") used = std::stoul(v);
         else if (a == "--scores") scores_path = v;
@@ -1237,6 +1295,11 @@ int main(int argc, char** argv) {
     if (!slots) slots = 4;
 #endif
     dev.slots = slots; dev.slice = slice; dev.for_net = for_net; dev.for_moves = for_moves;
+    if (for_net < 0) {  // about right for 25,000 nodes a move; then the split follows who waits
+        dev.find_processors();
+        dev.balance = true;
+        dev.for_net = std::max(1, dev.processors * 13 / 28); dev.for_moves = std::max(1, dev.processors * 5 / 28);
+    }
 #endif
 #if defined(RG_TUNE) && defined(RG_MATCH)
 #ifndef GPU_EMU

@@ -47,26 +47,35 @@ __device__ inline u32 w_processor() {
 #endif
 }
 
+constexpr u8 PART_ALL = 255;
+constexpr int MOST_PROCESSORS = 1024;
+// Which processors are there: their numbers may have gaps.
+__global__ void processors_k(u32* seen) {
+    const u32 t = (u32)clock();
+    while ((u32)clock() - t < 2000000u) {}
+    if (threadIdx.x == 0) atomicAdd(seen + w_processor() % MOST_PROCESSORS, 1u);
+}
 #ifndef W_WARPS
 #define W_WARPS 16  // on a processor at once; the compiler keeps the registers low enough for so many
 #endif
 #ifndef GPU_EMU
 __global__ __launch_bounds__(32, W_WARPS)
 #endif
-void warp_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, u32* ctr, Done* done, u32 budget, Rings* rings, u32* ids, Room* rooms, u32 slots, u32 for_net, u32 for_moves WHO_PARAM,
+void warp_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, u32* ctr, Done* done, u32 budget, Rings* rings, u32* ids, Room* rooms, u32 slots, const u8* parts WHO_PARAM,  // parts: by processor, PART_ALL for all of it
+           
             NETS_PARAM, int4* accs, NetHead* heads, EvalPair* cache, u32 stride, u32 mask W_PROF_PARAM) {
     __shared__ Desk desk;
 #ifdef GPU_EMU  // the compiler must not think that only this thread knows of it
     asm volatile("" : : "r"(&desk) : "memory");
 #endif
     if (blockIdx.x >= slots) return;
-    const u32 begun = W_NOW(), at = w_processor(), lane = threadIdx.x;
+    const u32 begun = W_NOW(), lane = threadIdx.x, part = parts[w_processor()];
 #define W_ALL_OF_IT begun, rings, ids, rooms WHO_PASS, NETS_PASS, accs, heads, cache, stride, mask, &desk
 #if W_GROUPS == 1
-    if (!for_net) { warp_play<-1, 32>(lanes, count, tables, STEP_CFG, ctr, done, budget, W_ALL_OF_IT, 0, lane W_PROF_PASS); return; }
+    if (part == PART_ALL) { warp_play<-1, 32>(lanes, count, tables, STEP_CFG, ctr, done, budget, W_ALL_OF_IT, 0, lane W_PROF_PASS); return; }
 #endif
-    if (at < for_net) warp_net(count, STEP_CFG, ctr, budget, W_ALL_OF_IT, lane W_PROF_PASS);
-    else if (at < for_net + for_moves) warp_play<W_MOVES, 32 / W_MGROUPS>(lanes, count, tables, STEP_CFG, ctr, done, budget, W_ALL_OF_IT, lane / (32 / W_MGROUPS), lane % (32 / W_MGROUPS) W_PROF_PASS);
+    if (part == W_NET) warp_net(count, STEP_CFG, ctr, budget, W_ALL_OF_IT, lane W_PROF_PASS);
+    else if (part == W_MOVES) warp_play<W_MOVES, 32 / W_MGROUPS>(lanes, count, tables, STEP_CFG, ctr, done, budget, W_ALL_OF_IT, lane / (32 / W_MGROUPS), lane % (32 / W_MGROUPS) W_PROF_PASS);
     else warp_play<W_WALK, 32 / W_GROUPS>(lanes, count, tables, STEP_CFG, ctr, done, budget, W_ALL_OF_IT, lane / (32 / W_GROUPS), lane % (32 / W_GROUPS) W_PROF_PASS);
 #undef W_ALL_OF_IT
 }
