@@ -83,3 +83,6 @@ the nodes; the same factor is 33 to 41 Elo here. An arm that has +20 but less th
 (the most a second opinion could give) for the MCTS and for the control; whether disagreement marks positions where the search's move loses more than elsewhere.
 **Mark.** Worth a match only if the ideal chooser with the MCTS gains clearly more than with the control (95% interval of the difference above zero), or if the least-squares weight of the MCTS's
 opinion beside the search's own score is above zero with its whole interval.
+
+**Changed 26 December, 09:55 UTC, while `leaf` was running and stood at -64 [-87, -40] after 239 pairs.** The Mac is shared and games take twice as long as planned. From here every arm is
+read at 250 pairs; it goes on to 500 only if the upper end of its interval is +10 or more. `leaf` was stopped by that rule. The controls come last.
