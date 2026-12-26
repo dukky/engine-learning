@@ -1,0 +1,8 @@
+750 positions with rivals, 1249 rivals; gap 0 in 0.37469975980784626
+lead 0.002515 +- 0.003992  z 1.2
+a 0.001317 +- 0.000384  z 6.7
+b -0.003902 +- 0.016980  z -0.5
+changes 0.0040 of these positions, gain -0.266 +- 0.369 thousandths (same data)
+crossed halves: changes 0.0027, gain -0.142 +- 0.278
+without quick games changes 0.0
+best rival better than own by the judge in 0.38133333333333336

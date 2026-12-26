@@ -1,0 +1,7 @@
+exploratory: b fixed, a and lead fitted again; judged by the 5 M search
+b 0.0131: changes 0.092, gain +0.14 +- 1.43, shuffled -0.44
+b 0.03: changes 0.189, gain -0.69 +- 1.85, shuffled -0.74
+b 0.05: changes 0.263, gain -0.87 +- 2.01, shuffled -1.18
+b 0.1: changes 0.364, gain -2.31 +- 2.29, shuffled -3.00
+correlation of quick difference with the judge -0.005  of the score gap 0.206  spread of quick differences 0.209  of the judge 0.05
+a perfect choice would gain 13.1

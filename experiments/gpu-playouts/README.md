@@ -1,8 +1,8 @@
 # gpu-playouts
 
-**Result (26 December): not passed, and not fully settled.** No use of the free card time showed a gain. Offline, judged by a ten times longer search, quick games add nothing (within about +-1 thousandth of a point
-a decision, roughly +-20 Elo, beside a 400,000-node search); small searches a few plies on add a trace (z about 3, no measurable gain in the choice). In games every helped version lost. But the
-matches had a fault of ours (below), so their losses are not a measure of quick games. No card test is proposed.
+**Result (26 December): closed.** No use of the free card time showed a gain. With the fault of the first matches repaired, the offline data gave quick games no weight above zero (b = -0.004 +- 0.017, 750 positions), so by the
+rule fixed beforehand the repaired match was not played. **The matches `mquick`, `msmall`, `mshuf` and `mlight` below are faulty** and their losses say nothing about quick games; only `mdouble` is sound.
+What stays open: every judge that works here is a longer Rustduck search, which shares the search's blind spots.
 
 While Rustduck searches on one CPU thread, a graphics card is free for the same time. **Can that free time add anything to the choice of the move?**
 Two uses are closed (`../gpu-single-game`, branch gpu-single-game): alpha-beta for one game on the card, and the card filling the CPU's hash table.
@@ -97,6 +97,8 @@ A plays the move with the highest 0.0015 x cp + 0.1 x value (0.0015 points a cp 
 tuning. `mdouble` 300 pairs; the other two in turns of 60 pairs until 04:15 UTC, read at the end. Pass: interval above zero.
 The scale favours the helper: a quick game of 100 nodes a move knows more beside a search of 50,000 nodes than beside one of 2.75 M.
 
+> **FAULTY MATCHES.** In `mquick`, `msmall`, `mshuf` and `mlight` rivals were scored by fresh searches, often equal to the own move, and quick games decided those ties at any weight. Do not quote their Elo as the worth of quick games.
+
 ### First look, 26 December, 00:35 UTC: stopped, one lighter setting instead
 
 The first look came after two rounds. `mdouble` +94 Elo [+79, +109]: the matches see strength. `mquick` -51 [-76, -26], `msmall` -45 [-72, -19] (120 pairs each), `mshuf` -95 [-133, -59] (60 pairs). The
@@ -134,14 +136,14 @@ The noise falls as one over the root of the games (0.138 with 10 whole games of 
 Mac GPU, CPU idle, whole games of 100 nodes a move until the last has ended (`results/mac-gpu-batch.txt`): 1,024 games 6.7 s, 4,096 10.4 s, 16,384 25.3 s; 300 nodes, 4,096 games 27.7 s. Scaled by speed, a GTX 1080 Ti needs
 some 4 to 5 s for 4,096 whole games of 100 nodes (its 9 to 10 M nodes/s with that many against 3.2 to 5 M here), so in 1 s only cut games fit. A card program also takes about one CPU thread, not counted anywhere above.
 
-### If someone goes on
+### If someone goes on (written before the repair; now answered below)
 
 One fair match: the other candidates' scores from the same tables, the search's own move with a lead, the helper only where the lead is small; `mshuf` beside it. From the spread of `mlight`, seeing 10 Elo (80% of the time) takes about 1,500 pairs, 5 Elo
 about 6,000: 3 and 11 hours on this Mac at 50,000 nodes. At 10 s a move 1,500 pairs are about 1,000 hours of play, so only a gain at small scale would justify the card.
 
 ### Build
 
-Rustduck 1a657d23 + `../gpu-search/gamemem/lab.patch`, `memlab.rs`, `coro.rs` (as there) + `quick.patch` + `quick.rs` in `src/`; `cargo build --release --features tune`. `run1.sh` to `run4.sh` in that order; `an.py`, `judge.py`, `ctl.py`, `mres.py` read the runs.
+Rustduck 1a657d23 + `../gpu-search/gamemem/lab.patch`, `memlab.rs`, `coro.rs` (as there) + `quick.patch` + `quick.rs` in `src/` (and `copy_from` in `src/tt.rs`, `tt-copy.txt`); `cargo build --release --features tune`. `run1.sh` to `run4.sh` in that order; `an.py`, `judge.py`, `ctl.py`, `mres.py` read the runs.
 
 ## The repaired match (26 December, 04:35 UTC, fixed before its offline data were fitted and before its first game)
 
@@ -156,3 +158,21 @@ judge finds no use for quick games, there is nothing to play, and the idea is cl
 
 **Match:** against plain play at 50,000 nodes, openings of games 1,900 and later (not in the offline data), both colours. The number of pairs is set from the speed of the first test runs and written here before the first game.
 No stop for a good result; stop only if the upper end of the 95% interval is below zero at 300 pairs or later. **Verdict:** lower end above zero: worth discussing a timed test with the owner. Otherwise closed.
+
+### Outcome of the repair, 26 December, 04:54 UTC
+
+**At zero weight** (20 pairs, helper working): 0 of 1,694 moves changed, 40 of 40 games equal to plain play in every move, score and node count.
+
+**Fit** (`results/repaired-fit.txt`; 1,200 positions, 750 with rivals, 1,249 rivals; 95%): lead 0.0025 +- 0.0040, a 0.0013 +- 0.0004 a cp, **b -0.004 +- 0.017**. The search's own score gap correlates 0.21 with the
+judge, the quick games' difference -0.005. b is not above zero: **no match was played**, by the rule above. At b as it came out 0.4% of these positions would change, for -0.3 +- 0.4 thousandths of a point.
+
+Looked at afterwards, only to see that this is no accident of one weight (`results/repaired-curve.txt`, thousandths of a point a position with rivals, 95%):
+
+| b | positions changed | gain | values dealt at random |
+|---|---|---|---|
+| 0.013 (upper end) | 9% | +0.1 +- 1.4 | -0.4 |
+| 0.03 | 19% | -0.7 +- 1.9 | -0.7 |
+| 0.05 | 26% | -0.9 +- 2.0 | -1.2 |
+| 0.1 | 36% | -2.3 +- 2.3 | -3.0 |
+
+A perfect choice by the judge would gain 13. The intervals alone still allow a gain of some 30 Elo at the upper end of b (about 34 such decisions a game), so this is "no sign of use", not proof of none.

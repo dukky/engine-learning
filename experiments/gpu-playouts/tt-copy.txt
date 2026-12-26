@@ -1,0 +1,10 @@
+    /// Same entries and age as `o`, a table of the same size.
+    pub(crate) fn copy_from(&self, o: &Self) {
+        for (a, b) in self.inner.buckets.all().iter().zip(o.inner.buckets.all()) {
+            for (x, y) in a.slots.iter().zip(b.slots.iter()) {
+                x.key.store(y.key.load(Ordering::Relaxed), Ordering::Relaxed);
+                x.data.store(y.data.load(Ordering::Relaxed), Ordering::Relaxed);
+            }
+        }
+        self.inner.current_age.store(o.inner.current_age.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
