@@ -47,3 +47,19 @@ The new engine's clearest lead is there: 11.6 against 7.1 M nodes/s with 2,112 g
 - Smaller tables cost more the longer the search: 316 KB lost 10.3 (3.5 to 17.2) at 50,000 and an unclear 6.4 at 25,000. So 444 KB may cost something from about 100,000 nodes on. That is a guess; it takes a match at 100,000 or 200,000 nodes to know.
 
 Candidates are therefore matches and tunes at 100,000 nodes a move or more, and games that must equal the engine with its real hash table. Until such a match shows a loss with 444 KB, the lead with full tables is worth nothing in practice.
+
+## Where it stands, 26 December, 13:05 UTC, and what is next
+
+| job, GTX 1080 Ti at 150 W | new engine | older program at its best | |
+|---|---|---|---|
+| a tune's games, 25,000 nodes, two players of 444 KB, three rounds in turn | 13.73, 13.83, 13.77 (6,144 games) | 10.99, 11.02, 11.00 (8,256 games) | **+25%** |
+| one player a game, 25,000 nodes, 444 KB, one run each over whole moves | 13.85 (6,144) | 12.68 (12,288) | +9% |
+| training games, 5,000 nodes, small player, in turn | 16.05 (8,192) | 16.09 (27,520) | level |
+
+Ideas not yet tried, by expected gain (guesses):
+
+1. Two evaluations a warp on the net's processors, 16 threads each: the common parts (nearest accumulator, lists, sums, last layers) are about a third of the net's time, and the net has 13 of 28 processors. 5 to 10%.
+2. Net and walkers as kernels of their own side by side, each with the registers it needs: the net alone needs 98 and not 128, so 20 warps instead of 16. 0 to 10%, but the card then decides where they run.
+3. Generation and scoring of quiets as separate rings: only half of the move side's threads work in generation, a quarter in scoring. 3 to 5%.
+4. The small player at 5,000 nodes has never been looked at by itself (split, launch length, games). 0 to 5%.
+5. Killing the hand-over's fence by letting several games of a warp share one. 1 to 3%.
