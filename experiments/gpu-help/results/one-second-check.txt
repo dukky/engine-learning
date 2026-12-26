@@ -1,0 +1,7 @@
+card: 0.998x [0.982, 1.013] depth -0.05 asked 13831 used 39 n=40
+all1000: 1.027x [0.901, 1.164] depth -0.10 asked 87106 used 142933 n=40
+all10000: 1.040x [0.906, 1.182] depth -0.28 asked 16432 used 29704 n=40
+Sat 26 Dec 2026 17:32:36 UTC
+card: 1.004x [0.987, 1.022] depth -0.12 asked 9937 used 29 n=40
+card10: 1.090x [0.970, 1.252] depth +0.15 asked 98958 used 1186 n=40
+Sat 26 Dec 2026 17:50:33 UTC

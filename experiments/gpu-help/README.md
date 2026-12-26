@@ -1,5 +1,18 @@
 # gpu-help
 
+**Verdict (26 December 2026): closed. No way was found for a GTX 1080 Ti to help one game of Rustduck by 20 Elo, and nothing here justifies a prototype.** The card itself was never used: the ceilings, measured on the CPU with free and
+mostly instant help, were already too low, or needed far more work than the card can do.
+
+| route | best result (95%) | verdict |
+|---|---|---|
+| searches on the card as better evaluation, first move, reductions or a correction passed down | -13 to +4 Elo, each free and instant, 20,000 nodes a move | closed |
+| searches on the card as hash cutoffs | +16 [+4, +29] free and instant at 20,000 nodes (1.08 times the nodes); as the card could do it: 1.00x [0.99, 1.02] at 1 s, 1.09x [0.97, 1.25] at 10 s | closed |
+| our policy net sparing late quiet moves | -0.3 [-12.4, +11.7], free and instant, 50,000 nodes | closed for this net |
+| MCTS as a second opinion | its move is judged worse 63 times, better 27 times; no more use than a second search of our own | closed |
+
+**Not proven:** a much larger net trained for this job (the ceiling with perfect knowledge of wrong reductions at 6+ plies is +46 [+30, +63] at 50,000 nodes, by the search agent); other uses of a net, such as sparing or skipping other kinds of moves; long games (nothing was
+played above 50,000 nodes a move); a much faster card; a better choice of which nodes to search ahead. Several planned arms were not played, see below.
+
 Can a graphics card do anything useful for one game of Rustduck while the CPU searches as normal? Before a helper is built,
 its **ceiling** is measured: what would perfect help be worth? The helper is a small search on the CPU whose nodes are not counted.
 Engine: Rustduck 4cb09edb + branch `help-ceiling` (`src/help.rs`, all off by default, with everything off or the helper unused the search
@@ -204,3 +217,15 @@ The first two are far more than the card can do (about 30 and 55 times the CPU's
 
 First run (17:32 UTC): `all1000` 1.03x [0.90, 1.16], `all10000` 1.04x [0.91, 1.18]. `card` gave 1.00x [0.98, 1.01] but used only 39 of 13,831 answers: my model let questions wait up to 0.4 s before their own 0.4 s. A real program would drop them.
 So `card` is run again with at most 64 waiting, and added at 10 s (27.5 M nodes, `card10`, the same positions). Same rule: below 1.15x is closed.
+
+### Last check, result, 26 December, 17:50 UTC: closed
+
+| 40 positions, nodes to reach the same depth | speed-up (95%) | answers given / used, mean |
+|---|---|---|
+| `all1000`, 1 s | 1.03x [0.90, 1.16] | 87,106 / 142,933 |
+| `all10000`, 1 s | 1.04x [0.91, 1.18] | 16,432 / 29,704 |
+| `card`, 1 s | 1.00x [0.99, 1.02] | 9,937 / 29 |
+| `card10`, 10 s | 1.09x [0.97, 1.25] | 98,958 / 1,186 |
+
+Both `card` rows are below 1.15x. The interval at 10 s does reach above it. Few answers are used because they are asked for only when the search is already at the node; asking ahead was tried in `../gpu-single-game` (1.03x, 3 positions). Even instant
+answers for every node gain little at this size: 1,000 or 10,000 nodes are not deep enough for the nodes where cutoffs would save much. The helper starts each position empty here; in a game it would also keep answers from the move before.
