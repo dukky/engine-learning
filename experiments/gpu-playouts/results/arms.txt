@@ -1,0 +1,53 @@
+300 positions, 809 candidates, 30 long games each; 171 full board; result = 1/(1+exp(-0.0059 x cp))
+reference: error of a candidate 0.032, spread of candidates within a position 0.048
+true spread within a position (sd) 0.0549
+
+controls, gain over the first move in 1/1000 of a point
+x1                           +1.9 [  -4.2,   +8.0]  sd 0.054 changed 0.31
+x2                           +0.2 [  -5.4,   +5.9]  sd 0.050 changed 0.29
+x4                           +1.2 [  -4.6,   +7.2]  sd 0.051 changed 0.31
+x2 - x1                      -1.8 [  -5.2,   +1.4]  sd 0.030 
+x4 - x1                      -0.7 [  -4.4,   +2.8]  sd 0.032 
+10 s search                  +0.9 [  -6.1,   +7.7]  sd 0.061 
+own score, 10 s score: b, error (z) ['0.0']
+best by reference itself    +29.5 [ +23.6,  +36.2]  sd 0.056 (biased by its noise)
+
+every arm: rounds of noise, slope beside own score (z), gain with weights from the other half; judged by long games | by the 10 s search
+q100@end                     -7.1 [ -15.1,   +0.7]  sd 0.068 games 1500 noise 0.0116 spread 0.1106 z +2.1 | deep z -0.3 gain +0.8 [-2.3, +4.4] | beside 10 s score z +2.3
+q100@4                       -0.8 [  -7.5,   +5.9]  sd 0.058 games 1500 noise 0.0047 spread 0.0842 z +2.4 | deep z +1.6 gain +0.9 [-2.3, +4.4] | beside 10 s score z +2.0
+q100@8                       -2.4 [ -10.3,   +5.2]  sd 0.069 games 1500 noise 0.0065 spread 0.0955 z +2.8 | deep z +1.0 gain +0.2 [-3.1, +3.7] | beside 10 s score z +2.9
+q100@16                      -3.9 [ -11.1,   +3.1]  sd 0.063 games 1500 noise 0.0085 spread 0.1046 z +3.3 | deep z -0.3 gain +0.9 [-2.2, +4.5] | beside 10 s score z +3.1
+q100@24                      -6.7 [ -15.3,   +1.2]  sd 0.072 games 1500 noise 0.0097 spread 0.1116 z +2.4 | deep z -0.4 gain +0.8 [-2.4, +4.4] | beside 10 s score z +2.5
+q100@32                      -5.8 [ -13.8,   +1.8]  sd 0.068 games 1500 noise 0.0104 spread 0.1102 z +2.5 | deep z -0.2 gain +0.8 [-2.4, +4.3] | beside 10 s score z +2.6
+q100@48                      -6.9 [ -15.1,   +0.6]  sd 0.068 games 1500 noise 0.0111 spread 0.1107 z +2.4 | deep z -0.3 gain +0.9 [-2.2, +4.5] | beside 10 s score z +2.4
+q100@64                      -7.1 [ -14.8,   +0.3]  sd 0.068 games 1500 noise 0.0113 spread 0.1105 z +2.1 | deep z -0.3 gain +0.9 [-2.3, +4.4] | beside 10 s score z +2.4
+q300@end                     +0.3 [  -6.6,   +7.4]  sd 0.061 games 500 noise 0.0180 spread 0.1077 z +2.9 | deep z +1.2 gain +1.6 [-1.5, +5.1] | beside 10 s score z +2.5
+q300@4                       +0.2 [  -7.3,   +7.6]  sd 0.066 games 500 noise 0.0058 spread 0.0927 z +2.4 | deep z +1.6 gain +1.2 [-1.9, +4.9] | beside 10 s score z +2.2
+q300@8                       -3.4 [ -11.0,   +3.9]  sd 0.066 games 500 noise 0.0075 spread 0.1024 z +2.6 | deep z +1.3 gain +1.1 [-2.1, +4.7] | beside 10 s score z +2.8
+q300@16                      -0.8 [  -7.7,   +6.2]  sd 0.062 games 500 noise 0.0104 spread 0.1103 z +2.7 | deep z +1.5 gain +1.0 [-2.2, +4.5] | beside 10 s score z +2.5
+q300@24                      +0.7 [  -6.7,   +8.1]  sd 0.065 games 500 noise 0.0125 spread 0.1095 z +2.8 | deep z +1.3 gain +1.0 [-2.3, +4.6] | beside 10 s score z +2.7
+q300@32                      -0.4 [  -7.2,   +6.7]  sd 0.063 games 500 noise 0.0140 spread 0.1089 z +2.7 | deep z +1.3 gain +1.5 [-1.6, +5.0] | beside 10 s score z +2.5
+q300@48                      -0.1 [  -7.1,   +6.8]  sd 0.062 games 500 noise 0.0159 spread 0.1082 z +2.9 | deep z +1.2 gain +1.6 [-1.5, +5.1] | beside 10 s score z +2.5
+q300@64                      +0.1 [  -6.8,   +7.1]  sd 0.061 games 500 noise 0.0169 spread 0.1079 z +2.6 | deep z +1.1 gain +1.6 [-1.5, +5.1] | beside 10 s score z +2.7
+q300b@end                    -8.2 [ -16.8,   +0.3]  sd 0.075 games 300 noise 0.0235 spread 0.0817 z +0.6 | deep z +1.0 gain +0.9 [-2.2, +4.3] | beside 10 s score z +0.6
+q300b@4                      -5.1 [ -13.3,   +2.3]  sd 0.066 games 300 noise 0.0054 spread 0.0525 z +1.5 | deep z +0.3 gain +0.4 [-2.6, +3.9] | beside 10 s score z +1.5
+q300b@8                      -8.0 [ -16.2,   -0.2]  sd 0.072 games 300 noise 0.0083 spread 0.0663 z +1.1 | deep z +0.4 gain +0.5 [-2.6, +4.1] | beside 10 s score z +1.1
+q300b@16                     -7.9 [ -16.4,   +0.4]  sd 0.072 games 300 noise 0.0128 spread 0.0792 z +0.5 | deep z +0.6 gain +1.0 [-2.1, +4.5] | beside 10 s score z +0.6
+q300b@24                     -7.1 [ -15.7,   +1.0]  sd 0.072 games 300 noise 0.0159 spread 0.0816 z +0.6 | deep z +0.8 gain +0.9 [-2.2, +4.4] | beside 10 s score z +0.5
+q300b@32                     -7.7 [ -15.9,   +0.4]  sd 0.074 games 300 noise 0.0180 spread 0.0820 z +0.5 | deep z +0.9 gain +0.9 [-2.2, +4.4] | beside 10 s score z +0.6
+q300b@48                     -8.3 [ -16.8,   +0.2]  sd 0.075 games 300 noise 0.0206 spread 0.0819 z +0.6 | deep z +0.9 gain +0.9 [-2.2, +4.4] | beside 10 s score z +0.6
+q300b@64                     -9.0 [ -17.9,   -0.7]  sd 0.074 games 300 noise 0.0220 spread 0.0815 z +0.6 | deep z +0.9 gain +0.8 [-2.3, +4.2] | beside 10 s score z +0.6
+q1000@end                    -3.6 [ -11.0,   +3.4]  sd 0.065 games 80 noise 0.0386 spread 0.1045 z +1.8 | deep z +1.8 gain +0.9 [-2.4, +4.4] | beside 10 s score z +1.7
+q1000@4                      -1.3 [  -8.8,   +5.9]  sd 0.065 games 80 noise 0.0133 spread 0.0961 z +1.8 | deep z +1.5 gain +1.5 [-1.7, +5.0] | beside 10 s score z +1.6
+q1000@8                      -2.0 [  -9.7,   +6.1]  sd 0.070 games 80 noise 0.0158 spread 0.1007 z +2.0 | deep z +1.7 gain +0.8 [-2.4, +4.5] | beside 10 s score z +2.0
+q1000@16                     -2.2 [ -10.1,   +5.2]  sd 0.070 games 80 noise 0.0208 spread 0.1018 z +2.1 | deep z +1.7 gain +1.0 [-2.3, +4.7] | beside 10 s score z +1.9
+q1000@24                     -3.4 [ -11.5,   +4.6]  sd 0.073 games 80 noise 0.0250 spread 0.1030 z +1.9 | deep z +1.5 gain +1.0 [-2.3, +4.6] | beside 10 s score z +1.9
+q1000@32                     -2.3 [  -9.8,   +5.2]  sd 0.067 games 80 noise 0.0283 spread 0.1032 z +1.8 | deep z +1.6 gain +1.0 [-2.3, +4.6] | beside 10 s score z +1.8
+q1000@48                     -0.2 [  -8.1,   +7.3]  sd 0.068 games 80 noise 0.0327 spread 0.1039 z +1.8 | deep z +1.5 gain +0.8 [-2.4, +4.4] | beside 10 s score z +1.7
+q1000@64                     -1.4 [  -9.3,   +6.8]  sd 0.068 games 80 noise 0.0353 spread 0.1035 z +1.8 | deep z +1.5 gain +1.0 [-2.2, +4.7] | beside 10 s score z +1.8
+leaf2k                       -1.9 [  -9.4,   +5.1]  sd 0.066 games 400 noise 0.0130 spread 0.1201 z +2.0 | deep z +2.8 gain +1.8 [-1.4, +5.1] | beside 10 s score z +1.9
+vary2k                       -9.2 [ -17.2,   -1.7]  sd 0.069 games 400 noise 0.0012 spread 0.0309 z +0.3 | deep z +2.5 gain +1.6 [-1.4, +5.0] | beside 10 s score z +0.4
+leaf24k                      -2.8 [ -10.4,   +4.3]  sd 0.065 games 150 noise 0.0216 spread 0.1194 z +1.7 | deep z +2.6 gain +1.6 [-1.5, +5.1] | beside 10 s score z +1.6
+vary24k                      -1.4 [  -6.6,   +3.6]  sd 0.045 games 150 noise 0.0019 spread 0.0197 z +2.8 | deep z +2.5 gain +0.7 [-2.1, +3.9] | beside 10 s score z +2.8
+leaf2b                       -6.9 [ -13.6,   -0.7]  sd 0.058 games 300 noise 0.0023 spread 0.0310 z +0.6 | deep z +1.0 gain +1.1 [-2.1, +4.5] | beside 10 s score z +0.7
+leaf24b                      -4.4 [ -11.4,   +2.4]  sd 0.062 games 100 noise 0.0049 spread 0.0338 z +2.1 | deep z +1.2 gain +1.5 [-1.5, +4.9] | beside 10 s score z +2.2

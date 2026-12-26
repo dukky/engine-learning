@@ -1,0 +1,6 @@
+mdouble    300 pairs, score 0.6317, Elo +93.7 [+78.7, +109.1]
+mquick     121 pairs, score 0.4277, Elo -50.6 [-75.5, -26.2]
+msmall     120 pairs, score 0.4354, Elo -45.1 [-71.5, -19.3]
+mshuf       60 pairs, score 0.3667, Elo -94.9 [-132.6, -59.4]
+mlight    2100 pairs, score 0.4724, Elo -19.2 [-25.3, -13.2]
+quick minus shuffled, same openings: 60 pairs +46.3 Elo +-41.9

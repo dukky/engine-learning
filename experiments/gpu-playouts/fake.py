@@ -1,5 +1,5 @@
 import random,math
-D='/private/tmp/claude-501/s/808620566713/scratchpad/playouts/fake/'
+D='$PLAYOUTS/fake/'
 random.seed(1);p=open(D+'pos.txt','w');c=open(D+'c.txt','w');L=open(D+'long.txt','w');q=open(D+'q100.txt','w');v=open(D+'leaf2k.txt','w');o=open(D+'own10.txt','w');fx={k:open(D+k+'.txt','w') for k in('x1','x2','x4')}
 s=lambda x:1/(1+math.exp(-x))
 for i in range(300):

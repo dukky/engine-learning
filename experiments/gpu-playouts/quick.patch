@@ -1,0 +1,76 @@
+--- a/src/main.rs
++++ a/src/main.rs
+@@ -6,6 +6,7 @@
+ mod eval;
+ mod evalcache;
+ mod memlab;
++mod quick;
+ mod coro;
+ mod eval_params;
+ mod hugebox;
+@@ -1361,8 +1362,8 @@
+         if self.mem.memlab == 0 { self.eval_cache.clear(); }
+         self.history = [[[[[0; 64]; 64]; 2]; 2]; 2];
+         self.counter_moves = [[[None; 64]; 64]; 2];
+-        self.continuation_history = [[[0; 64]; 6]; 768];
+-        self.pawn_history.iter_mut().for_each(|s| *s = [[0; 64]; 12]);
++        if self.mem.cont < 0 { self.continuation_history = [[[0; 64]; 6]; 768]; }
++        if self.mem.memlab == 0 { self.pawn_history.iter_mut().for_each(|s| *s = [[0; 64]; 12]); }
+         self.capture_history = [[[[0; 6]; 64]; 6]; 2];
+         self.corr.clear();
+         self.searches_since_decay = 0;
+@@ -1485,6 +1486,7 @@
+ }
+ 
+ fn uci_main() {
++    if std::env::args().nth(1).as_deref() == Some("quick") { return quick::run(); }
+     if std::env::args().nth(1).as_deref() == Some("memlab") { return memlab::run(); }
+     let input = spawn_input_reader();
+     let mut board = Board::new();
+--- a/src/memlab.rs
++++ a/src/memlab.rs
+@@ -43,7 +43,7 @@
+         let x = (row * 384 + kind * 64 + to) as u32;
+         ((x.wrapping_mul(0x9E3779B1) as u64 * self.cont as u64) >> 32) as usize
+     }
+-    fn parse(text: &str) -> Mem {
++    pub(crate) fn parse(text: &str) -> Mem {
+         let mut m = Mem { memlab: 1, ..Mem::default() };
+         for w in text.split(',').filter(|w| !w.is_empty() && *w != "ref") {
+             let (k, v) = w.split_once('=').expect("name=value");
+@@ -185,9 +185,9 @@
+ pub(crate) fn from_env(e: &mut EngineState) { if let Ok(t) = std::env::var("RD_MEM") { let mut m = Mem::parse(&t); m.memlab = 0;
+     /* here soft= is a number of nodes */ m.soft_abs = m.soft; apply(e, m); } }
+ 
+-struct Player { e: hugebox::HugeBox<EngineState>, set: Vec<(String, i32)>, now: Vec<(String, i32)>, low: Vec<(String, i32)> }
++pub(crate) struct Player { pub(crate) e: hugebox::HugeBox<EngineState>, pub(crate) set: Vec<(String, i32)>, now: Vec<(String, i32)>, low: Vec<(String, i32)> }
+ impl Player {
+-    fn new(m: Mem, net: &std::sync::Arc<nnue::Network>) -> Player {
++    pub(crate) fn new(m: Mem, net: &std::sync::Arc<nnue::Network>) -> Player {
+         let mut e = EngineState::new();
+         e.nnue_net = Some(net.clone());
+         apply(&mut e, m);
+@@ -197,12 +197,12 @@
+         self.e.clear_for_new_game();
+         self.played(b);
+     }
+-    fn played(&mut self, b: &Board) {
++    pub(crate) fn played(&mut self, b: &Board) {
+         let k = tt::board_hash(b, &self.e.zobrist);
+         self.e.position_history.push(k);
+     }
+     /// move, score, depth, nodes
+-    fn go(&mut self, b: &mut Board, cache: &mut evalcache::EvalCache, nodes: u64) -> (Option<Move>, i32, i32, u64) {
++    pub(crate) fn go(&mut self, b: &mut Board, cache: &mut evalcache::EvalCache, nodes: u64) -> (Option<Move>, i32, i32, u64) {
+         std::mem::swap(&mut self.e.eval_cache, cache);
+         self.e.last_search_nodes = 0;
+         search::LAST_SEARCH_DEPTH.with(|d| d.set(0));
+@@ -252,7 +252,7 @@
+ static HIGH: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(80);
+ 
+ /// White's result 0, 1, 2 if the game has ended by the rules before a move.
+-fn ended(b: &mut Board, keys: &[u64]) -> Option<i32> {
++pub(crate) fn ended(b: &mut Board, keys: &[u64]) -> Option<i32> {
+     let mut moves = Vec::new();
+     b.generate_legal_moves(false, &mut moves);
+     if moves.is_empty() {

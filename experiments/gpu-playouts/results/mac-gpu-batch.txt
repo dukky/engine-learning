@@ -1,0 +1,31 @@
+19:31  up 62 days, 21:11, 8 users, load averages: 45.49 48.75 34.46
+== lanes 256 nodes 100
+bytes a lane: 370900 (search 43392, tables 274432, accumulators 49152); 256 lanes, 0.09 GB; step: 4096 bytes of group memory, up to 1024 threads a group; net: 1024
+RESULT lanes=256 nodes=100 seconds=5.3 plies=20292 mnps=0.380 plies_s=3804.1 games_done=256 evals_node=0.45 fill=0.07 host=2% overflows=0 frames=17 arena=244
+== lanes 1024 nodes 100
+bytes a lane: 370900 (search 43392, tables 274432, accumulators 49152); 1024 lanes, 0.38 GB; step: 4096 bytes of group memory, up to 1024 threads a group; net: 1024
+RESULT lanes=1024 nodes=100 seconds=6.7 plies=82553 mnps=1.231 plies_s=12305.7 games_done=1024 evals_node=0.44 fill=0.07 host=2% overflows=0 frames=25 arena=296
+== lanes 4096 nodes 100
+bytes a lane: 370900 (search 43392, tables 274432, accumulators 49152); 4096 lanes, 1.52 GB; step: 4096 bytes of group memory, up to 1024 threads a group; net: 1024
+RESULT lanes=4096 nodes=100 seconds=10.5 plies=331672 mnps=3.171 plies_s=31714.9 games_done=4096 evals_node=0.44 fill=0.07 host=11% overflows=0 frames=25 arena=392
+== lanes 16384 nodes 100
+bytes a lane: 370900 (search 43392, tables 274432, accumulators 49152); 16384 lanes, 6.08 GB; step: 4096 bytes of group memory, up to 1024 threads a group; net: 1024
+RESULT lanes=16384 nodes=100 seconds=25.3 plies=1326688 mnps=5.237 plies_s=52373.2 games_done=16384 evals_node=0.44 fill=0.09 host=15% overflows=0 frames=25 arena=392
+== lanes 4096 nodes 300
+bytes a lane: 370900 (search 43392, tables 274432, accumulators 49152); 4096 lanes, 1.52 GB; step: 4096 bytes of group memory, up to 1024 threads a group; net: 1024
+RESULT lanes=4096 nodes=300 seconds=27.7 plies=468570 mnps=5.070 plies_s=16900.5 games_done=4096 evals_node=0.34 fill=0.14 host=5% overflows=0 frames=23 arena=616
+== lanes 256 nodes 100
+bytes a lane: 370900 (search 43392, tables 274432, accumulators 49152); 256 lanes, 0.09 GB; step: 4096 bytes of group memory, up to 1024 threads a group; net: 1024
+RESULT lanes=256 nodes=100 seconds=5.3 plies=20292 mnps=0.383 plies_s=3833.0 games_done=256 evals_node=0.45 fill=0.07 host=0% overflows=0 frames=17 arena=244
+== lanes 1024 nodes 100
+bytes a lane: 370900 (search 43392, tables 274432, accumulators 49152); 1024 lanes, 0.38 GB; step: 4096 bytes of group memory, up to 1024 threads a group; net: 1024
+RESULT lanes=1024 nodes=100 seconds=6.7 plies=82553 mnps=1.234 plies_s=12344.9 games_done=1024 evals_node=0.44 fill=0.07 host=3% overflows=0 frames=25 arena=296
+== lanes 4096 nodes 100
+bytes a lane: 370900 (search 43392, tables 274432, accumulators 49152); 4096 lanes, 1.52 GB; step: 4096 bytes of group memory, up to 1024 threads a group; net: 1024
+RESULT lanes=4096 nodes=100 seconds=10.4 plies=331672 mnps=3.181 plies_s=31807.8 games_done=4096 evals_node=0.44 fill=0.07 host=10% overflows=0 frames=25 arena=392
+== lanes 16384 nodes 100
+bytes a lane: 370900 (search 43392, tables 274432, accumulators 49152); 16384 lanes, 6.08 GB; step: 4096 bytes of group memory, up to 1024 threads a group; net: 1024
+RESULT lanes=16384 nodes=100 seconds=25.3 plies=1326688 mnps=5.242 plies_s=52418.8 games_done=16384 evals_node=0.44 fill=0.08 host=16% overflows=0 frames=25 arena=392
+== lanes 4096 nodes 300
+bytes a lane: 370900 (search 43392, tables 274432, accumulators 49152); 4096 lanes, 1.52 GB; step: 4096 bytes of group memory, up to 1024 threads a group; net: 1024
+RESULT lanes=4096 nodes=300 seconds=27.7 plies=468570 mnps=5.056 plies_s=16852.8 games_done=4096 evals_node=0.34 fill=0.14 host=6% overflows=0 frames=23 arena=616

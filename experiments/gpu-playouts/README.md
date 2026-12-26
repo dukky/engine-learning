@@ -1,5 +1,9 @@
 # gpu-playouts
 
+**Result (26 December): not passed, and not fully settled.** No use of the free card time showed a gain. Offline, judged by a ten times longer search, quick games add nothing (within about +-1 thousandth of a point
+a decision, roughly +-20 Elo, beside a 400,000-node search); small searches a few plies on add a trace (z about 3, no measurable gain in the choice). In games every helped version lost. But the
+matches had a fault of ours (below), so their losses are not a measure of quick games. No card test is proposed.
+
 While Rustduck searches on one CPU thread, a graphics card is free for the same time. **Can that free time add anything to the choice of the move?**
 Two uses are closed (`../gpu-single-game`, branch gpu-single-game): alpha-beta for one game on the card, and the card filling the CPU's hash table.
 Here the card gets the search's best two or three moves and plays quick games from them, or runs many small searches. No tree of games.
@@ -100,3 +104,41 @@ helper changed 20 to 25% of all moves: at 0.1 it speaks far too loudly. Values d
 
 If the harm grows with the square of the weight and the use in proportion to it, these figures put the best weight at 0.023 and its worth at about +5 Elo, a guess from few games. So one more match, `mlight`, fixed
 before its first game: as `mquick`, weight 0.025, candidates within 10 cp (others could hardly win), openings from number 1000 on, until 04:10 UTC, read once at the end.
+
+### `mlight`, read once at the end, and the fault it uncovered
+
+**-19 Elo [-25, -13], 2,100 pairs.** Yet at this weight the values should move a choice by about 3 cp, and 20% of the moves were changed. The cause: the other candidates' scores come from fresh searches of their own, and in
+half of the positions one of them scores at least as high as the search's own move (counted at 2.75 M nodes). The rule treats those as ties, so the quick games decide however small their weight: at a weight of 1e-7 still 17.7% of the
+moves changed (30 pairs, for the count only). The search's own choice, made with everything it has in its tables, deserved a lead and got none. So most of the loss may come from overruling it,
+in all helper matches alike. What remains usable: `mdouble` (the matches see strength), and `mquick` above `mshuf` by +46 +-42 Elo over 60 pairs: the values are better than random ones.
+
+### What the offline tests can and cannot see
+
+In 1/1000 of a point a decision, 300 positions; about 31 such decisions a game (0.56 of 55 moves), so 1 is about 21 Elo by simple addition.
+
+| test | gain over the search alone | shuffled values |
+|---|---|---|
+| 1 s, long games (the test fixed first) | -5.3 [-12.6, +1.7] | -5.8 |
+| 1 s, 10 s search as judge | +1.3 [-1.8, +4.8] | +1.1 |
+| 10 s, long games | -0.4 [-6.7, +6.6] | -4.7 |
+| 4 times the nodes, long games as judge | +1.2 [-4.6, +7.2] | |
+| 4 times the nodes, 10 s search as judge | +4.7 [+2.3, +7.6] | |
+
+The long games could only have shown something like 150 Elo, the 10 s search as judge about 70. The 10 s question has no working judge here. Full boards show no gain either (-8.6 [-18.8, +1.4] at 1 s, -11.8 [-22.8, -0.3] at
+10 s, long games). Knowing when to think longer: the small gap between the search's own scores tells as much (+9.3 +-5.5 for flagged positions, 10 s search as judge) as any arm (best +7.6 +-5.5), and is free.
+
+The noise falls as one over the root of the games (0.138 with 10 whole games of 100 nodes a move, 0.046 with 100, 0.017 with 750); the systematic error against the long games stays at 0.09 to 0.12, where candidates differ by about 0.05.
+
+### Time of a batch on a card
+
+Mac GPU, CPU idle, whole games of 100 nodes a move until the last has ended (`results/mac-gpu-batch.txt`): 1,024 games 6.7 s, 4,096 10.4 s, 16,384 25.3 s; 300 nodes, 4,096 games 27.7 s. Scaled by speed, a GTX 1080 Ti needs
+some 4 to 5 s for 4,096 whole games of 100 nodes (its 9 to 10 M nodes/s with that many against 3.2 to 5 M here), so in 1 s only cut games fit. A card program also takes about one CPU thread, not counted anywhere above.
+
+### If someone goes on
+
+One fair match: the other candidates' scores from the same tables, the search's own move with a lead, the helper only where the lead is small; `mshuf` beside it. From the spread of `mlight`, seeing 10 Elo (80% of the time) takes about 1,500 pairs, 5 Elo
+about 6,000: 3 and 11 hours on this Mac at 50,000 nodes. At 10 s a move 1,500 pairs are about 1,000 hours of play, so only a gain at small scale would justify the card.
+
+### Build
+
+Rustduck 1a657d23 + `../gpu-search/gamemem/lab.patch`, `memlab.rs`, `coro.rs` (as there) + `quick.patch` + `quick.rs` in `src/`; `cargo build --release --features tune`. `run1.sh` to `run4.sh` in that order; `an.py`, `judge.py`, `ctl.py`, `mres.py` read the runs.

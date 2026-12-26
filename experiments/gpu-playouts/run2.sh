@@ -1,4 +1,4 @@
-P=/private/tmp/claude-501/s/808620566713/scratchpad/playouts; R=$P/eng/target/release/rustduck; D=$P/data; S="--a tt=9,cont=0,corr=10"
+P=$PLAYOUTS; R=$P/eng/target/release/rustduck; D=$P/data; S="--a tt=9,cont=0,corr=10"
 while ! grep -q ^q1000 $P/run1.log; do sleep 5; done
 kid=$(pgrep -P $(cat $P/run1.pid) -x rustduck); kill $(cat $P/run1.pid); kill $kid; sleep 2
 q() { n=$1; shift; $R quick "$@" --pos $D/pos.txt --cands $D/c.txt --out $D/$n.txt; echo "$n $(date -u +%H:%M)"; }

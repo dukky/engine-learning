@@ -1,10 +1,10 @@
-P=/private/tmp/claude-501/s/808620566713/scratchpad/playouts; R=$P/eng/target/release/rustduck; D=$P/data; S="--a tt=9,cont=0,corr=10"
+P=$PLAYOUTS; R=$P/eng/target/release/rustduck; D=$P/data; S="--a tt=9,cont=0,corr=10"
 first=0
 while [ $first -lt 2900 ] && [ "$(grep ^cand $D/cands.txt 2>/dev/null | cut -d' ' -f2 | sort -u | wc -l)" -lt 300 ]; do
   $R quick cands --pos $D/pos.txt --first $first --n 60 --out $D/cands.txt; first=$((first+60)); done
 python3 - <<'Q'
 import os
-D='/private/tmp/claude-501/s/808620566713/scratchpad/playouts/data/'
+D='$PLAYOUTS/data/'
 by={}
 for l in open(D+'cands.txt'):
     w=l.split()
