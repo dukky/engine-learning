@@ -85,6 +85,9 @@ struct Room {
     u16 kill[RG_PLY + 2][2];
 };
 constexpr int W_NONE = -32768;
+#ifndef W_ORDER
+#define W_ORDER 1
+#endif
 #ifndef W_GROUPS
 #define W_GROUPS 1  // games a warp on the processors that walk the trees: 1, 2 or 4
 #endif
@@ -699,7 +702,12 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 #define W_VISIT_SUB(t)
 #endif
 #define W_VISIT(p) if (lane == 0) { const u32 now = (u32)clock(); atomicAdd(prof + 2 * was, (unsigned long long)(now - since)); atomicAdd(prof + 2 * was + 1, 1ull); since = now; was = (p); W_VISIT_SUB(now) }
-#define W_PASS(p) if (was != (int)(p)) W_VISIT(p)
+#define W_PASS(p) if (was != (int)(p)) W_VISIT(p) W_TOGETHER(p)
+#ifdef GPU_EMU
+#define W_TOGETHER(p)
+#else  // how many games of the warp take the step at once: the first of them adds it up
+#define W_TOGETHER(p) { u32 here_; asm volatile("vote.ballot.b32 %0, 1;" : "=r"(here_)); if ((threadIdx.x & 31) == (u32)__ffs((int)here_) - 1) { atomicAdd(prof + 2 * PH_COUNT + 40 + 2 * (p), (unsigned long long)__popc(here_)); atomicAdd(prof + 2 * PH_COUNT + 41 + 2 * (p), 32ull); } }
+#endif
 #else
 #define W_VISIT(p)
 #define W_PASS(p)
@@ -768,6 +776,71 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
         W_VISIT(phase)
         // The steps stand in the order a search usually takes them, so that games of a warp that are in different ones meet again.
 #define W_ON(p) ((PART < 0 || PART == w_part_of(p)) && phase == (p))
+#if W_ORDER == 1  // first what a game comes back to from the net
+        W_AGREE("before PH_EVALED")
+        if (W_ON(PH_EVALED)) do {
+            W_PASS(phase)
+            const int ply = f.ply, alpha = f.alpha, beta = f.beta;
+            int depth = f.depth;
+            f.raw = (short)room.value;
+            const int corrected = iclamp(scale_eval(f.raw, cur.hm) + room.c.eval, -CORR_BOUND, CORR_BOUND);
+            CorrAt c = room.c;
+            c.eval = corrected;
+            w_sync();
+            if (lane == 0) L->C[fp] = c;
+            const int se = refine(f.tt, corrected, ply);
+            f.se = (short)se;
+            if (f.mode == M_QS) {
+                if (se >= beta) {
+                    ret = se;
+                    phase = side_of(cur, cur.stm) & ~(pawns(cur) | kings(cur)) ? PH_RETURN : PH_STALE;
+                    break;
+                }
+                f.best = imax(f.best, se);
+                if (se > alpha) f.alpha = se;
+                f.pick = PK_QCAPS;
+                phase = PH_GEN;
+                break;
+            }
+            const bool zw = beta - alpha <= 1, ex = f.ex != 0;
+            room.se[ply] = (short)se;
+            f.improving = ply >= 2 && room.se[ply - 2] != W_NONE && se > room.se[ply - 2];
+            if (!ex && zw && depth <= 2 && se + (depth == 1 ? 117 : 226) <= alpha) {
+                f.mode = M_QS;  // the net's value is in the cache or in the table
+                phase = PH_BODY;
+                break;
+            }
+            if (!ex && zw && depth <= 7 && iabs(beta) < MATE - 1000) {
+                int margin = depth == 1 ? 43 : depth == 2 ? PAR(TP_RFP2) : PAR(TP_RFP3) + (depth - 3) * 91;
+                if (f.improving) margin -= margin / 4;
+                margin = by_fullness(margin, PAR(TP_FULLPCT), cur);
+                if (se - margin >= beta) { ret = se; phase = PH_RETURN; break; }
+            }
+            if (!f.tt_move && depth >= 4) f.depth = (short)--depth;
+            if (f.allow_null && !ex && depth >= 3 && zw && se >= beta + 7 && (side_of(cur, cur.stm) & ~(pawns(cur) | kings(cur)))) {
+                BPos d;
+                make_null(cur, d);
+                w_put_pos<N>(L, room.ngame, ply + 1, d, lane);
+                f.null_save = (short)room.null_idx;
+                room.null_idx = room.ngame + ply + 1;
+                w_call_neg<N>(L, fp, f, R_NULL, depth - 1 - (PAR(TP_NMP) + depth * 259) / 1024, -beta, -beta + 1, ply + 1, 0, false, 0, !f.cut, lane);
+                cur = d;
+                phase = PH_ENTER;
+                break;
+            }
+            phase = PH_PROBCUT;
+        } while (0);
+        W_AGREE("before PH_PROBCUT")
+        if (W_ON(PH_PROBCUT)) do {
+            W_PASS(phase)
+            const int beta = f.beta, depth = f.depth;
+            f.pick = PK_MAIN;
+            if (g.probcut && !f.ex && beta - f.alpha <= 1 && depth >= 5 && iabs(beta) < MATE - MAXP * 2 &&
+                !(f.tt && e_depth(f.tt) >= depth - 3 && from_tt(e_score(f.tt), f.ply) < beta + 223))
+                f.pick = PK_PROBCUT;
+            phase = PH_GEN;
+        } while (0);
+#endif
         if (W_ON(PH_STORE) || W_ON(PH_RETURN)) do {
             W_PASS(phase)
             const int back = f.ply - (f.ex == 0);  // the parent's ply: a singular verification stays at its own
@@ -1308,6 +1381,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             f.best_move = 0;
             phase = PH_ROOTNEXT;
         } while (0);
+#if W_ORDER == 0
         W_AGREE("before PH_EVALED")
         if (W_ON(PH_EVALED)) do {
             W_PASS(phase)
@@ -1371,6 +1445,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 f.pick = PK_PROBCUT;
             phase = PH_GEN;
         } while (0);
+#endif
         W_AGREE("before PH_GEN")
         if (W_ON(PH_GEN) || W_ON(PH_FIFTY) || W_ON(PH_STALE)) do {
             W_PASS(phase)

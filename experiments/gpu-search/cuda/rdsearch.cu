@@ -730,7 +730,7 @@ struct Device {
     unsigned long long* prof;
     void print_prof() {
         static const char* name[] = {"enter", "body", "net", "evaled", "probcut", "next", "move", "reduce", "after", "return", "ret", "root", "rootnext", "rootafter", "rootend", "go", "gen", "score", "futile", "fifty", "knights", "stale", "rootorder"};
-        unsigned long long c[2 * PH_COUNT + 40];
+        unsigned long long c[4 * PH_COUNT + 48];
         gpu_down(c, prof, sizeof c);
         double sum = 0;
         for (int k = 0; k < PH_COUNT; k++) sum += (double)c[2 * k];
@@ -742,7 +742,7 @@ struct Device {
                                        "gen: reach", "gen: checks", "gen: threats", "gen: sets", "gen: emit", "gen: rest", "gen: captures", "gen: frame", "body: before", "body: corrections", "body: probe", "body: after"};
         for (int k = 0; k < 31; k++) if (part[k]) printf("  SUB %-26s %7.0f a node\n", part[k], (double)c[2 * PH_COUNT + k] / nodes);
 #endif
-        for (int k = 0; k < PH_COUNT; k++) if (c[2 * k + 1]) printf("  %-10s %6.1f%%  %8.0f cycles each, %.3f a node\n", name[k], 100 * c[2 * k] / sum, (double)c[2 * k] / c[2 * k + 1], c[2 * k + 1] / nodes);
+        for (int k = 0; k < PH_COUNT; k++) if (c[2 * k + 1]) printf("  %-10s %6.1f%%  %8.0f cycles each, %.3f a node, %3.0f%% of the threads\n", k < 23 ? name[k] : "store", 100 * c[2 * k] / sum, (double)c[2 * k] / c[2 * k + 1], c[2 * k + 1] / nodes, 100.0 * c[2 * PH_COUNT + 40 + 2 * k] / std::max(c[2 * PH_COUNT + 41 + 2 * k], 1ull));
     }
 #endif
 #endif
@@ -794,7 +794,7 @@ struct Device {
         rings = (Rings*)gpu_alloc(sizeof(Rings)); ids = (u32*)gpu_alloc((size_t)w_ring((u32)count) * W_PARTS * 4); row = (u32*)gpu_alloc((size_t)w_ring((u32)count) * W_PARTS * 4);
         rooms = (Room*)gpu_alloc((size_t)count * sizeof(Room));
 #ifdef RG_WPROF
-        prof = (unsigned long long*)gpu_alloc((2 * PH_COUNT + 40) * 8);
+        prof = (unsigned long long*)gpu_alloc((4 * PH_COUNT + 48) * 8);
 #endif
 #endif
         // In the host's memory, where the card writes each result itself: a copy out, in whatever stream, waited for the
