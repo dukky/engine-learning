@@ -294,7 +294,6 @@ struct MatchJob {
     int pairs, skip;
     u32 nodes[2] = {0, 0};  // a move, for each player; at most the program's limit (0: that)
 };
-#ifndef GPU_EMU
 static std::vector<MatchJob> read_matches(const std::string& path) {  // up to the first line that is not whole
     std::vector<MatchJob> list;
     std::ifstream in(path);
@@ -312,6 +311,7 @@ static std::vector<MatchJob> read_matches(const std::string& path) {  // up to t
     }
     return list;
 }
+#ifndef GPU_EMU
 struct NetStore {  // the nets on the card; `prepare` reads the next ones in the background
     struct Slot { std::string spec; int users = 0; nf::Net net; std::vector<void*> memory; };
     Device& dev;

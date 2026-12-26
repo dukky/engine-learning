@@ -1,10 +1,14 @@
 #!/bin/bash
-# Card turn of at most 20 minutes: (1) a clock check before a warp's second pass (--late), exact and then timed; (2) the growing list of matches (--follow).
+# Card turn of at most 20 minutes: (1) exactness, (2) the growing list of matches (--follow), (3) which openings say most, (4) briefly, the clock check
+# before a warp's second pass (--late), which concerns this step kernel only.
 #   Run by turn.sh, which holds card.lock. Programs come from `late.sh build` beforehand, on the CPU. Output: $O.
 # FIXED BEFOREHAND
 #   1. Exactness: the engine's reference searches, and one small match whose games must be the same, move, score, depth and nodes. A failure ends it.
-#   2. Screen, one run each: passes 2, 3, 4 and four limits. The best is only a proposal.
-#   3. It is timed again against today's setting (2 passes, no limit) three times in turn. Kept if the mean is 2% or more higher and it is ahead in all three.
+#   2. Openings: A with 5,000 nodes a move against B with 3,500, a known and large difference, 1,500 pairs on each of three sets: as today (the net alone, at most 80),
+#      searched and at most 170, searched and from 60 to 140. Information a pair = (Elo / its standard error) squared / pairs; an hour: divided by the plies a pair.
+#      60 to 140 becomes the rule if its information an hour is 10% or more above that of "at most 170"; else at most 170. Two sets differ by about +-10% from
+#      noise alone (1 standard error), so a small gain cannot be shown; a large difference between players is assumed to rank the sets as a small one would.
+#   3. The clock check: one screen of three settings, the best against today's twice in turn. Kept if it is 2% or more ahead both times.
 #   27,000 small games are not tried: with four waves of warps a launch the check can gain little.
 D=${D:-$HOME/agent-runs/gpu-search-speed/day2}; cd "$D" || exit 1
 NET=$D/n3/A.nnue:a+skip; REF=$HOME/agent-runs/gpu-net-cheaper/ref; O=${O:-$HOME/agent-runs/gpu-search/data-1224/late.txt}; R="nice -n 10 taskset -c 4,5"
@@ -28,11 +32,11 @@ a=$(small a 2 0); b=$(small b 4 100000); say "256 games, no limit: $a"; say "256
 n="$D/n3/A.nnue:a+skip"; { echo "A1 A2 200 44000 $n $n"; echo "A3 A4 200 44200 $n $n"; } > follow.list
 (sleep 15; echo "A5 A6 100 44400 $n $n" >> follow.list) &
 run 150 bin/lnet --matches follow.list --follow 1 --starts starts45k.bin --nodes 1000 --lanes 600 --budget 2 --a "$T eval=15" 2>&1 | grep "MATCH\|ADDED\|^ALL" | cut -c1-200 >> "$O"
+run 720 bin/late --net $NET --starts openings3.bin --lanes 6016 --budget 2 --tune log=open3.log,matches=open3.list,dump=$HOME/agent-runs/gpu-search/games/1226-gpuspeed-openings,dumped=100000 --end-study 600:8:20:16:80,600:4:20:16:60,500:8:20:16:60,400:8:20:16:60 --a "$T eval=15 nodes=5000" 2>/dev/null | grep "BOUT\|END RULE\|OVER\|NOT FIN" | cut -c1-260 >> "$O"
 # the net script still counts losses and builds an engine on our cores for some minutes: no timing before it is through
 [ -n "$QUIET" ] && for i in $(seq 1 50); do grep -qE "$QUIET" "$QUIETLOG" && ! pgrep -f '[n]et_data_engine.sh' > /dev/null && break; sleep 6; done; say "timing begins $(date -u +%T), $(left) s left"
 speed() { rm -f late.sp; local v=$(run 58 ${BIN:-bin/late} --net $NET --starts starts45k.bin --lanes ${4:-5504} --budget $2 $([ -z "$BIN" ] && echo "--late $3") --tune log=late.sp,iterations=1500,pairs=8,every=10,seconds=40 --a "$T eval=16 nodes=25000" 2>&1 | grep "^exact" | tail -1 | cut -d' ' -f2); say "$1 passes $2 limit $3 games ${4:-5504}: ${v:-0} M nodes/s"; echo "${v:-0}"; }
-best=0; at="2 0"
-BIN=$HOME/agent-runs/gpu-net-cheaper/bin/t5 speed before-this-change 2 0 > /dev/null
-for c in "2 0" "2 80000" "2 120000" "2 170000" "3 120000" "3 170000"; do set -- $c; v=$(speed screen $1 $2); awk "BEGIN{exit !($v > $best)}" && { best=$v; at=$c; }; done
-say "best of the screen: passes and limit $at"
-if [ "$at" != "2 0" ]; then for i in 1 2 3; do speed today 2 0 > /dev/null; speed new $at > /dev/null; done; fi
+best=0; at=""
+speed today 2 0 > /dev/null
+for c in "2 90000" "2 140000" "3 140000"; do set -- $c; v=$(speed screen $1 $2); awk "BEGIN{exit !($v > $best)}" && { best=$v; at=$c; }; done
+for i in 1 2; do speed new $at > /dev/null; speed today 2 0 > /dev/null; done
