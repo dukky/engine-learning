@@ -49,7 +49,9 @@ A player without a clock counts for a clocked opponent as having the same clock 
 **What these runs cannot say:** whether a net gets stronger. In this project loss and label quality have predicted games badly when the target changed. A better label or
 cleaner game is a reason for the decisive test, not a substitute.
 
-## The decisive test for training data (design, 26 December; not started, the owner decides)
+## The decisive test for training data (first draft, 26 December)
+
+**Handed over on 26 December:** the test hard against finish is designed and run on another branch, `data-finish-1226`. This draft is kept for its figures only; the rules there count.
 
 **Question.** Is a net trained only on kind b (or c) at an average of 5,000 nodes stronger than one trained only on kind a?
 
@@ -58,7 +60,7 @@ cleaner game is a reason for the decisive test, not a substitute.
 | batch | positions | engine and net | checked by |
 |---|---|---|---|
 | 2 (20 December) | 111.4M | rustduck 4f7c4318, net blob 1c11f961, full tables | that engine makes the first 12 games of one of its files again: 1,200 of 1,200 records identical |
-| 1 (18 and 19 December) | 140.9M | an older net: it was started before the present kind of net was merged; engine not recorded | main of that morning (ba9af2ac) and 4f7c4318 do not make its games |
+| 1 (18 and 19 December) | 140.9M | rustduck 57ed46be, the older net (blob fa5c41fe), full tables | that engine makes the first 6 games of one of its files again: 505 of 505 records identical |
 
 So batch 2 is the a side. Its own engine, unchanged, can make kind b (`nodes=17500 softnodes=S`), and kind c after a change of a few lines: same net, tables, openings and filters, only the limit differs. Data from the
 card, or from today's engine, would differ in net and tables as well and would need a new a side.
