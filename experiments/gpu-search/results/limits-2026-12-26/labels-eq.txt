@@ -1,0 +1,46 @@
+6250 reference positions
+
+kept by all four: 4464
+  a: mean square  27.09e-4 bias -0.0040 beyond 0.10  5.69% wrong side  0.54% nodes   5000
+  b: mean square  28.16e-4 bias -0.0040 beyond 0.10  5.80% wrong side  0.74% nodes   4914 against a +3.9% (-4.5 to +13.2)
+  c: mean square  28.64e-4 bias -0.0041 beyond 0.10  5.60% wrong side  0.74% nodes   5002 against a +5.7% (-2.4 to +14.0)
+  d: mean square  29.38e-4 bias -0.0038 beyond 0.10  6.05% wrong side  0.38% nodes   5110 against a +8.4% (+0.1 to +17.2)
+
+  a's games: 2262
+  a: mean square  24.36e-4 bias -0.0038 beyond 0.10  5.44% wrong side  0.45% nodes   5000
+  b: mean square  24.15e-4 bias -0.0036 beyond 0.10  5.13% wrong side  0.45% nodes   4998 against a -0.9% (-11.3 to +9.9)
+  c: mean square  24.78e-4 bias -0.0035 beyond 0.10  5.35% wrong side  0.39% nodes   5033 against a +1.7% (-9.7 to +12.7)
+  d: mean square  26.10e-4 bias -0.0034 beyond 0.10  5.92% wrong side  0.39% nodes   5104 against a +7.1% (-2.6 to +18.2)
+
+  c's games: 2202
+  a: mean square  29.90e-4 bias -0.0042 beyond 0.10  5.95% wrong side  0.64% nodes   5000
+  b: mean square  32.27e-4 bias -0.0044 beyond 0.10  6.49% wrong side  1.02% nodes   4828 against a +7.9% (-3.6 to +21.8)
+  c: mean square  32.59e-4 bias -0.0046 beyond 0.10  5.86% wrong side  1.08% nodes   4971 against a +9.0% (-2.0 to +21.9)
+  d: mean square  32.74e-4 bias -0.0042 beyond 0.10  6.18% wrong side  0.38% nodes   5117 against a +9.5% (-2.4 to +24.0)
+
+all positions: 6250
+  a: mean square  29.30e-4 bias -0.0043 beyond 0.10  6.29% wrong side  0.64% nodes   4995
+  b: mean square  29.25e-4 bias -0.0048 beyond 0.10  6.14% wrong side  0.87% nodes   5022 against a -0.2% (-7.0 to +7.6)
+  c: mean square  29.67e-4 bias -0.0043 beyond 0.10  6.02% wrong side  0.78% nodes   4933 against a +1.3% (-5.3 to +8.1)
+  d: mean square  32.72e-4 bias -0.0041 beyond 0.10  6.77% wrong side  0.64% nodes   5021 against a +11.7% (+4.0 to +19.5)
+
+tactical: 1539
+  a: mean square  35.50e-4 bias -0.0042 beyond 0.10  7.41% wrong side  0.83% nodes   4981
+  b: mean square  32.33e-4 bias -0.0059 beyond 0.10  7.08% wrong side  1.02% nodes   5326 against a -8.9% (-19.4 to +2.6)
+  c: mean square  33.25e-4 bias -0.0040 beyond 0.10  7.15% wrong side  0.74% nodes   4552 against a -6.3% (-17.4 to +5.7)
+  d: mean square  41.08e-4 bias -0.0042 beyond 0.10  8.64% wrong side  1.11% nodes   4592 against a +15.7% (+1.3 to +32.6)
+
+share kept: {'a': 0.751, 'b': 0.749, 'c': 0.7496, 'd': 0.749}
+
+error by fifths of nodes spent (kept by all four)
+  a 5000:20.7 5000:21.3 5000:35.2 5000:30.4 5000:27.8
+  b 2686:25.9 3226:28.0 3974:36.2 5249:26.4 9441:24.3
+  c 2269:29.2 3103:28.4 4075:25.1 5682:30.9 9890:29.5
+  d 1353:30.1 2022:28.7 2751:40.1 5318:29.9 14118:18.0
+
+yardstick a: 2500:35.02 5000:27.09 7500:25.75 10000:23.20 19996:17.58 slope -0.320
+  b is like a at 4995 nodes (line; a itself reads 5633)
+  c is like a at 4738 nodes (line; a itself reads 5633)
+  d is like a at 4374 nodes (line; a itself reads 5633)
+
+correlation of size of error with nodes spent: {'a': 0.0, 'b': -0.029, 'c': -0.008, 'd': -0.032}
