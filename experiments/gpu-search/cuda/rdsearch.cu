@@ -59,13 +59,14 @@ static cudaStream_t now_stream = 0;  // where kernels go: 0, or a Device's own (
 #include "../port/rd_lane.h"
 #include "../port/rd_net.h"
 #include "gpu_mem.h"
-#ifndef GPU_EMU
+#if !defined(GPU_EMU) || defined(RG_WARPGAME)  // the stand-in runs the card's net kernel too when a warp has a game
+#define RG_FASTNET
 #include "net_fast.h"
 #endif
 
 using namespace rg;
 constexpr int NW = rn::H, SLOT_WORDS = 2 * NW, ACC_WORDS = RG_SLOTS * SLOT_WORDS;
-#ifdef GPU_EMU
+#ifndef RG_FASTNET
 constexpr size_t ACC_BYTES = ACC_WORDS * 2;
 #else
 constexpr size_t ACC_BYTES = NF_STRIDE * 16 + sizeof(nf::Head);
@@ -74,7 +75,7 @@ enum { C_REQ, C_SERVE, C_DONE, C_SPLIT, C_COUNT };  // counters
 
 #ifdef RG_MATCH  // net against net: a game has one lane, and in it tables for each player and the number of each net
 constexpr u32 PLAYERS = 2, MAX_NETS = 8;
-#ifdef GPU_EMU  // the stand-in has one net and finds accumulators by the position's key: both players of a tune, which share a net, can play
+#ifndef RG_FASTNET  // the stand-in has one net and finds accumulators by the position's key: both players of a tune, which share a net, can play
 struct Nets { rn::Net n[MAX_NETS]; };
 namespace nf { struct Head { u32 ctx[2][1]; }; }
 #define NF_SLOTS 1
@@ -236,6 +237,7 @@ typedef Cfg StepCfg;
 #else
 #define RG_TABLE_OF(g, w) (Slot*)(w)
 #endif
+#ifndef RG_WARPGAME
 __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, u32* ctr, u32* list, Done* done, int budget, int allow HOT_PARAM WHO_PARAM PROF_PARAM) {
 #ifdef RG_HOT
     const u32 thread = blockIdx.x * blockDim.x + threadIdx.x, base = thread / 32 * A_WARP;
@@ -315,6 +317,7 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
         done[atomicAdd(&ctr[C_DONE], 1u) % (2 * count)] = d;
     } else if (end == 2) list[atomicAdd(&ctr[C_REQ], 1u)] = id;
 }
+#endif
 #ifdef RG_HOT
 // Lanes without a search have nothing to do: the step goes by the phase alone, and memory full of zeros would be a phase.
 __global__ void empty_k(Lane* lanes, u32 count, int4* hot_all) {
@@ -345,7 +348,16 @@ __global__ void prepare_k(u32* ctr PROF_PARAM) {
     ctr[C_REQ] = 0;
 }
 
-#ifndef GPU_EMU
+#ifdef RG_MATCH
+#define NETS_PARAM Nets nets
+#define NETS_PASS nets
+#else
+#define NETS_PARAM nf::Net net
+#define NETS_PASS net
+#endif
+#ifdef RG_WARPGAME
+#include "warp.h"
+#elif !defined(GPU_EMU)
 #ifdef RG_MATCH
 #define NET_PARAM Nets nets, const u32* who
 #define NET_PASS nets, who
@@ -541,7 +553,7 @@ struct Crew {
 };
 
 // With --profile 1 the kernels are timed one by one (the waits themselves cost speed).
-#if defined(NF_GENERAL) && !defined(GPU_EMU)
+#if defined(NF_GENERAL) && defined(RG_FASTNET)
 // Single scores of a net, each position from nothing (--scores FILE of port/scores.cpp).
 struct ScoreRef { nf::Planes p; int stm, want, pad[2]; };
 __global__ void scores_k(const ScoreRef* in, u32 n, nf::Net net, int4* acc, nf::Head* heads, int* out) {
@@ -568,9 +580,9 @@ static int check_scores(const nf::Net& net, const std::string& path) {
     gpu_up(in, refs.data(), n * sizeof(ScoreRef));
     int4* acc = (int4*)gpu_alloc((size_t)n * NF_STRIDE * 16);
     nf::Head* heads = (nf::Head*)gpu_alloc(n * sizeof(nf::Head));
-    cudaMemset(heads, 0xff, n * sizeof(nf::Head));
+    gpu_fill(heads, 0xff, n * sizeof(nf::Head));
     int* out = (int*)gpu_alloc(n * 4);
-    scores_k<<<(n + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32>>>(in, n, net, acc, heads, out);
+    LAUNCH_BY(NF_WARPS * 32, scores_k, n * 32, in, n, net, acc, heads, out);
     gpu_sync();
     std::vector<int> got(n);
     gpu_down(got.data(), out, n * 4);
@@ -647,7 +659,7 @@ struct Device {
     }
 #endif
     Cfg g;
-#ifdef GPU_EMU
+#ifndef RG_FASTNET
     rn::Net net;
     typedef rn::Net NetT;
 #ifdef RG_MATCH
@@ -659,6 +671,23 @@ struct Device {
     typedef nf::Net NetT;
 #endif
     int count, budget = 12, rounds = 16, keep = 0;
+#ifdef RG_WARPGAME
+    int slots = 224, slice = 15000;  // warps at once; thousand cycles a launch
+    Ring* ring; u32* ids; int* hand;
+#ifdef RG_WPROF
+    unsigned long long* prof;
+    void print_prof() {
+        static const char* name[] = {"enter", "body", "net", "evaled", "probcut", "next", "move", "reduce", "after", "return", "ret", "root", "rootnext", "rootafter", "rootend", "go", "gen", "score", "futile", "fifty", "knights", "stale", "rootorder"};
+        unsigned long long c[2 * PH_COUNT];
+        gpu_down(c, prof, sizeof c);
+        double sum = 0;
+        for (int k = 0; k < PH_COUNT; k++) sum += (double)c[2 * k];
+        const double nodes = (double)std::max(c[2 * PH_ENTER + 1], 1ull);
+        printf("WPROF cycles a node: %.0f over %.0f nodes\n", sum / nodes, nodes);
+        for (int k = 0; k < PH_COUNT; k++) if (c[2 * k + 1]) printf("  %-10s %6.1f%%  %8.0f cycles each, %.3f a node\n", name[k], 100 * c[2 * k] / sum, (double)c[2 * k] / c[2 * k + 1], c[2 * k + 1] / nodes);
+    }
+#endif
+#endif
     int every_gen = 1, every_list = 1, every_root = 1;  // these steps run in every n-th round only
     unsigned turn = 0;
     bool profile = false;
@@ -691,7 +720,7 @@ struct Device {
         if (g.far_sets) { fprintf(stderr, "a second hash level needs a program built with -DRG_FAR\n"); exit(2); }
 #endif
         tables = (short*)gpu_alloc((size_t)count * words_a_lane(g) * 2);
-#ifdef GPU_EMU
+#ifndef RG_FASTNET
         acc = (short*)gpu_alloc((size_t)count * ACC_BYTES);
 #ifdef RG_MATCH
         heads = (nf::Head*)gpu_alloc((size_t)count * sizeof(nf::Head));
@@ -699,10 +728,17 @@ struct Device {
 #else
         acc = (short*)gpu_alloc((size_t)count * NF_STRIDE * 16);
         heads = (nf::Head*)gpu_alloc((size_t)count * sizeof(nf::Head));
-        cudaMemset(heads, 0xff, (size_t)count * sizeof(nf::Head));  // no accumulator yet
+        gpu_fill(heads, 0xff, (size_t)count * sizeof(nf::Head));  // no accumulator yet
 #endif
         ctr = (u32*)gpu_alloc(C_COUNT * 4);
         list = (u32*)gpu_alloc((size_t)count * 4);
+#ifdef RG_WARPGAME
+        ring = (Ring*)gpu_alloc(sizeof(Ring)); ids = (u32*)gpu_alloc((size_t)count * 4);
+        hand = (int*)gpu_alloc(65536 * 4); gpu_fill(hand, 0xff, 65536 * 4);
+#ifdef RG_WPROF
+        prof = (unsigned long long*)gpu_alloc(2 * PH_COUNT * 8);
+#endif
+#endif
         // In the host's memory, where the card writes each result itself: a copy out, in whatever stream, waited for the
         // chunk after, and the card then stood still for as long as the host worked.
         done = (Done*)pinned((size_t)count * 2 * sizeof(Done));
@@ -795,6 +831,12 @@ struct Device {
             LAUNCH(start_k, n, jobs[turn], n, lanes HOT_PASS);
 #endif
         }
+#ifdef RG_WARPGAME
+        if (n) { LAUNCH(ring_k, n, jobs[queued % (AHEAD + 1)], n, ring, ids, (u32)count); LAUNCH(ring_end_k, 1, n, ring); }
+        rounds = 1;
+        LAUNCH_BY(32, warp_k, slots * 32, lanes, (u32)count, tables, step_cfg(), ctr, done, (u32)slice * 1000u, ring, ids, hand, (u32)slots WHO_PASS, NETS_PASS, (int4*)acc, heads,
+                  (EvalPair*)(tables + EVALS_AT), EVALS_STRIDE, g.eval_mask W_PROF_PASS);
+#else
         const StepCfg fixed = step_cfg();
         for (int r = 0; r < rounds; r++) {
             Clock c(profile);
@@ -812,6 +854,7 @@ struct Device {
 #endif
             c.lap(t_net);
         }
+#endif
         out.clear();
 #ifdef GPU_EMU
         memcpy(snap + queued % AHEAD * C_COUNT, ctr, C_COUNT * 4);
@@ -934,7 +977,7 @@ int main(int argc, char** argv) {
     u32 used = 0;  // --used N: reference searches with a limit N higher that start with N nodes used up; same results expected
     size_t ballast = 0;
     bool profile = false, gaps = false;
-    int every_gen = 1, every_list = 1, every_root = 1, skip = 0;
+    int every_gen = 1, every_list = 1, every_root = 1, skip = 0, slots = 224, slice = 15000;
 #ifndef GPU_EMU
     cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);  // wait asleep, not spinning a CPU core
 #endif
@@ -964,6 +1007,7 @@ int main(int argc, char** argv) {
         else if (a == "--seed") data.seed = std::stoull(v); else if (a == "--first") data.first = std::stoul(v);
         else if (a == "--halt") data.halt = std::stod(v); else if (a == "--windows") data.windows = v;
         else if (a == "--drop") data.drop = std::stoi(v);
+        else if (a == "--slots") slots = std::stoi(v); else if (a == "--slice") slice = std::stoi(v);  // of a warp a game
         else if (a == "--halves") halves = std::stoi(v);
         else if (a == "--used") used = std::stoul(v);
         else if (a == "--scores") scores_path = v;
@@ -986,7 +1030,7 @@ int main(int argc, char** argv) {
     rn::HostNet host(net_path.c_str());
 #endif
     auto upload = [](const void* data, size_t bytes) { void* d = gpu_alloc(bytes); gpu_up(d, data, bytes); return d; };
-#ifdef GPU_EMU
+#ifndef RG_FASTNET
     rn::Net net = host.net;
 #elif defined(NF_GENERAL)  // --net FILE:LAYOUT, and --net-b FILE:LAYOUT for player B
     auto load = [&](const std::string& spec) {
@@ -1097,6 +1141,9 @@ int main(int argc, char** argv) {
     spare(0);
 #endif
     dev.keep = a_side.keep;
+#ifdef RG_WARPGAME
+    dev.slots = slots; dev.slice = slice;
+#endif
 #if defined(RG_TUNE) && defined(RG_MATCH)
 #ifndef GPU_EMU
     if (!tune.empty() && halves) return play_tune(*both_halves, tune, starts_path, nodes, stop_path);
@@ -1158,6 +1205,9 @@ int main(int argc, char** argv) {
 #endif
 #ifdef RG_PROFILE
         dev.print_cycles();
+#endif
+#ifdef RG_WPROF
+        dev.print_prof();
 #endif
         if (profile) printf("kernel seconds: step %.2f, prepare %.2f, net %.2f\n", dev.t_step, dev.t_prep, dev.t_net);
         return rc;

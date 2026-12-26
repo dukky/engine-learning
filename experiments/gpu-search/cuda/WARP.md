@@ -1,0 +1,29 @@
+# A warp a game: how it is judged
+
+Written 26 December, 09:40 UTC, before the program was first compiled for the card or timed there.
+
+**What.** `-DRG_WARPGAME`: one kernel (`cuda/warp.h`, `port/rd_warp.h`) in which the 32 threads of a warp search one game, the net included. The open node stands
+in shared memory. A warp keeps its game from launch to launch and takes the next one from a ring when a search ends. Against it: today's program, 32 games a warp, a
+step kernel and a net kernel (`-DNF_CHEAP=5`).
+
+**Exact first.** Same move, score, depth and nodes as the engine or as today's program with equal tables: the reference sets g5k, g2k (444 KB player), h5k (small), e1k,
+e5k, e25k (the engine's own, full tables), k5k with its four sets of constants for the tuning build, and 512 whole games. A program that fails is not timed.
+
+**Speed**, M nodes/s with searches under way counted, both programs in turn on the same card at 150 W, the net of 24 December (A), each with its best number of games and
+evaluation cache:
+
+| job | today's best | a win is |
+|---|---|---|
+| training games, small player, whole games, 5,000 nodes a move | 15.05 | 10% more |
+| 444 KB player, 25,000 nodes, one player a game | 10.7 | 10% more |
+| tuning program (two players, constants a game), 25,000 / 50,000 nodes | 9.93 / 9.61 | 10% more |
+| any of these | | or the same speed (within 3%) with tables at least four times as large |
+| few games: 512, 1,024, 2,112, 4,096, with full tables (2 MB a player) | 5.9 at 2,112; 6.4 with `--one` | 10% more at the same number of games |
+
+Also reported: the time one move takes. Three rounds in turn for a figure that decides; the screens before it are single runs and are called so.
+
+**Expected, before measuring.** 12 M nodes/s at 5,000 nodes (anything from 7 to 20): one game a warp took about 20,000 cycles a node in the step kernel of 23 December, when 31
+threads idled; sharing the work and loading together should halve that, the net adds about 0.4 evaluations of some 20,000 to 50,000 cycles, and 8 to 16 warps fit a
+processor. So probably no win for training games, about even at 25,000 and 50,000 nodes, and a clear win with few games, where today's program leaves the card half empty.
+
+At least two rounds of profile and change are made before the verdict; every number of games and register limit tried is listed, not only the best.

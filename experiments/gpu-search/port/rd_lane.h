@@ -4,7 +4,7 @@
 // with the same table sizes (port/lanecheck.cpp). Include ../chess.h and rd_board.h first.
 #pragma once
 
-#if defined(GPU_CUDA) && (!defined(GPU_EMU) || defined(GPU_WARP))
+#if defined(GPU_CUDA) && (!defined(GPU_EMU) || defined(GPU_WARP)) && !defined(RG_WARPGAME)
 #define RG_HOT 1
 #endif
 namespace rg {
