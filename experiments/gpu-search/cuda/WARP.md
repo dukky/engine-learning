@@ -27,3 +27,23 @@ threads idled; sharing the work and loading together should halve that, the net 
 processor. So probably no win for training games, about even at 25,000 and 50,000 nodes, and a clear win with few games, where today's program leaves the card half empty.
 
 At least two rounds of profile and change are made before the verdict; every number of games and register limit tried is listed, not only the best.
+
+## Corrections, 26 December, 13:00 UTC: do not quote these
+
+- **"21% ahead"** (13.8 against 11.4 M nodes/s, 444 KB player, 25,000 nodes, one player a game). The older program was timed with 5,504 games, taken for its best. With 12,288 games and 256 KB of evaluation cache instead of 512 it
+  does 12.68, so the lead is **9%** (13.85), below the 10% asked for above. One run each over whole moves; three rounds in turn are still to be made.
+- **"30% ahead in a tune"** (14.0 against 10.7 at 25,000 nodes, 12.8 against 9.9 at 50,000). Both programs had 5,504 games, which is only the new one's best. An upper bound until the older program's best is found.
+- **The 10.7 in the table above** as today's best at 25,000 nodes: the same fault. 12.7 is the figure to beat.
+
+**Why it happened.** The older program had been searched for its best number of games in training games of the small player, not for this job. **Rule from here on:** each program at its own best number of games and cache, looked for in the same
+job; a window at least as long as a move of every game (games x nodes / speed), because the start of a search is cheaper: 13.1 instead of 12.7 in a window of half a move.
+
+## Tables of 2 MB a game: which job needs them?
+
+The new engine's clearest lead is there: 11.6 against 7.1 M nodes/s with 2,112 games, 25,000 nodes (single runs). But no job of ours is known to need them:
+
+- Up to 50,000 nodes a move the 444 KB player lost nothing measurable against full tables with 16 MB of hash: -3.1 (-10.7 to +4.4) at 25,000, -1.6 (-8.7 to +5.4) at 50,000, equal nodes.
+- At equal time large tables then lose: the same engine does 13.85 with 444 KB and 11.6 with 2 MB, 16% fewer nodes. What a per cent of nodes is worth at 25,000 nodes has not been measured (2.2 Elo at 5,000).
+- Smaller tables cost more the longer the search: 316 KB lost 10.3 (3.5 to 17.2) at 50,000 and an unclear 6.4 at 25,000. So 444 KB may cost something from about 100,000 nodes on. That is a guess; it takes a match at 100,000 or 200,000 nodes to know.
+
+Candidates are therefore matches and tunes at 100,000 nodes a move or more, and games that must equal the engine with its real hash table. Until such a match shows a loss with 444 KB, the lead with full tables is worth nothing in practice.
