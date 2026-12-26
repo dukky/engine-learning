@@ -25,6 +25,14 @@ typedef u64 __attribute__((may_alias)) Word64;
 #endif
 #define W_ALL 0xffffffffu
 __device__ inline void w_sync() { __syncwarp(); }
+#ifdef W_BUSY  // the stand-in counts how many threads have work of their own, by kind of shared work
+struct WBusy { const char* name; unsigned long long threads, times; };
+static WBusy w_busy[12] = {{"generation: pieces"}, {"captures' exchange"}, {"quiets scored"}, {"list picked from"}, {"table loads"}, {"key numbers"}, {"check lines"}, {"earlier positions"}, {"histories changed"}, {"corrections"}, {"emit"}, {"store: entries"}};
+static struct WBusyEnd { ~WBusyEnd() { for (auto& b : w_busy) if (b.times) fprintf(stderr, "BUSY %-20s %5.1f of 32 threads, %llu times\n", b.name, 32.0 * b.threads / b.times, b.times / 32); } } w_busy_end;
+#define W_AT_WORK(k, on) { w_busy[k].threads += (on) ? 1 : 0; w_busy[k].times++; }
+#else
+#define W_AT_WORK(k, on)
+#endif
 __device__ inline u32 w_ballot(bool v) { return __ballot_sync(W_ALL, v); }
 __device__ inline u32 w_from(u32 v, int t) { return __shfl_sync(W_ALL, v, t); }
 __device__ inline u64 w_from64(u64 v, int t) { const u32 lo = w_from((u32)v, t), hi = w_from((u32)(v >> 32), t); return (u64)hi << 32 | lo; }
@@ -180,6 +188,7 @@ __device__ inline void w_make(const BPos& src, u32 m, BPos& d, const u64* table,
     if (lane == 6 && src.ep < 64) n = 784u + (src.ep & 7) + 1;
     if (lane == 7 && q.ep < 64) n = 784u + (q.ep & 7) + 1;
     if (castle != src.castle) { if (lane == 8) n = 768u + src.castle + 1; if (lane == 9) n = 768u + (u32)castle + 1; }
+    W_AT_WORK(5, n)
     q.key = src.key ^ w_xor64(__ldg(table + n));
     d = q;
 }
@@ -242,6 +251,7 @@ __device__ inline u64 w_probe(const G& g, const Slot* tt, const short* w, u64 ke
         part = i & 3;
         weight = k == 0 ? 59 : k == 3 ? 47 : k == 4 ? 42 : 50;
     }
+    W_AT_WORK(4, at)
     const u64 x = at ? *at : 0;
     corr = c ? w_sum(weight * (int)(short)(x >> (16 * part))) >> 10 : 0;
     // the hash entry
@@ -310,6 +320,7 @@ __device__ inline int w_past(const G& g, const Lane* L, int ngame, int null_idx,
     bool up = false;
     for (int i = 2; i <= far; i += 32) {
         const int d = i + lane;
+        W_AT_WORK(7, d <= far)
         bool same = false;
         if (d <= far) {
             const u64 x = p.key ^ L->K[last - d];
@@ -326,6 +337,7 @@ __device__ inline int w_past(const G& g, const Lane* L, int ngame, int null_idx,
 
 // ---- histories: many entries changed, in the order of the threads where two are the same ----
 __device__ inline void w_gravity(short* w, u32 at, bool on, int delta, int n, u32 lane) {  // n: threads that may be on, the first ones
+    W_AT_WORK(8, on)
     int turn = 0;
     const u32 id = on ? at : 0x80000000u | lane;
     for (int o = 1; o < n; o++) { const u32 y = __shfl_up_sync(W_ALL, id, o); if (lane >= (u32)o && y == id) turn++; }
@@ -344,6 +356,7 @@ __device__ inline void w_emit(WMoves& o, Desk* D, u32* q, int room, u64 them, u3
     bool hit = false;
     if (ttm && ((set >> mto(ttm)) & 1) && code + mto(ttm) * mul == ttm) { hit = true; set ^= BIT(mto(ttm)); }
     if (w_ballot(hit)) o.found = true;
+    W_AT_WORK(10, set)
     u64 c = force ? set : set & them, u = set ^ c;
     u32 total;
     const u32 at = w_before((u32)POPC(c) | (u32)POPC(u) << 16, lane, total);
@@ -412,6 +425,7 @@ __device__ inline WMoves w_gen(const BPos& p, bool caps, u32 ttm, Desk* D, u32* 
     int s = 64, f = 64;  // our piece's square, the opponent's
     if (mine >= 0 && mine <= king_at) s = mine == king_at ? k : mine < nk ? w_nth(kn, mine) : w_nth(sl, mine - nk);
     if (theirs < ne) f = w_nth(foes, theirs);
+    W_AT_WORK(0, s < 64 || f < 64 || lane < 4)
     const bool both = 4 + king_at + 3 + ne > 32;  // some thread has two pieces: hardly ever
     u64 reach = 0, foe = 0;
     int fk = NOPIECE;
@@ -506,6 +520,7 @@ __device__ inline u32 w_take_quiet(u32* q, int n, u32 lane) {
     w_sync();
     for (int r = 0; r < n; r += 32) {
         const int i = r + lane;
+        W_AT_WORK(3, i < n)
         if (i < n) { v = q[i]; const int key = (int)((v >> 15) << 8) | (255 - i); if (key > best) { best = key; mv = v; } }
     }
     const int top = w_max(best), at = 255 - (top & 255);
@@ -522,6 +537,7 @@ __device__ inline u32 w_take_capture(Ent* a, int dir, int n, u32 lane) {
     w_sync();
     for (int r = 0; r < n; r += 32) {
         const int i = r + lane;
+        W_AT_WORK(3, i < n)
         if (i < n) { v = a[dir * i]; const int key = v.sc * 128 + (127 - i); if (key > best) { best = key; mv = v.mv; } }
     }
     const int top = w_max(best), at = 127 - (top & 127);
@@ -1292,6 +1308,7 @@ __device__ inline int warp_run(Lane* L, Room* kept_room, const G& g, Slot* tt, s
             W_SUBD(17)
             for (int r = 0; r < tactical; r += 32) {  // the captures' exchange values
                 const int i = r + lane;
+                W_AT_WORK(1, i < tactical)
                 int what = 0;  // 1 good, 2 bad, 0 left out
                 Ent e;
                 e.sc = 0; e.mv = 0;
@@ -1362,6 +1379,7 @@ __device__ inline int warp_run(Lane* L, Room* kept_room, const G& g, Slot* tt, s
                 const int i = r + lane;
                 bool good = false;
                 u32 out = 0;
+                W_AT_WORK(2, i < count)
                 if (i < count) {
                     const u32 m = list[base + i];
                     const int from = mfrom(m), to = mto(m), kind = kind_at(p, from), special = mkind(m);
