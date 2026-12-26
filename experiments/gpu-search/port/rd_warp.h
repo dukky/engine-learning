@@ -81,13 +81,8 @@ struct Room {
     int fp, phase, ret;
     u32 nodes;
     int ngame, null_idx, age, max_fp, max_arena, evals;
-    short se[RG_PLY + 2];  // W_NONE for none
-    u16 kill[RG_PLY + 2][2];
+    int se2;         // the evaluation two plies before (NO_EVAL: none), from PH_BODY to PH_EVALED
 };
-constexpr int W_NONE = -32768;
-#ifndef W_ORDER
-#define W_ORDER 1
-#endif
 #ifndef W_GROUPS
 #define W_GROUPS 1  // games a warp on the processors that walk the trees: 1, 2 or 4
 #endif
@@ -158,9 +153,12 @@ __device__ inline bool w_in_check(const BPos& p, u32 lane) {
     const int k = CTZ(kings(p) & ~them);
     const u64 kb = BIT(k);
     if ((pawn_att(kb, p.stm) & pawns(p) & them) | (knight_att(kb) & knights(p) & them)) return true;
-    const int l = lane & 3;
-    const u64 mask = l == 0 ? diag_mask(k) : l == 1 ? anti_mask(k) : l == 2 ? file_line(k) & ~kb : rank_line(k) & ~kb, from = ((lane & 3) < 2 ? diag_sliders(p) : ortho_sliders(p)) & them;
-    return w_ballot<N>((line_att(occ, mask, k) & from) != 0) != 0;
+    bool hit = false;
+    for (int l = N > 4 ? lane & 3 : lane; l < 4; l += N) {
+        const u64 mask = l == 0 ? diag_mask(k) : l == 1 ? anti_mask(k) : l == 2 ? file_line(k) & ~kb : rank_line(k) & ~kb, from = (l < 2 ? diag_sliders(p) : ortho_sliders(p)) & them;
+        hit |= (line_att(occ, mask, k) & from) != 0;
+    }
+    return w_ballot<N>(hit) != 0;
 }
 struct WMaps { u64 pawn, minor, rook, all; };
 // What side `by` attacks, by the least of its pieces: a thread a piece.
@@ -251,80 +249,113 @@ __device__ inline void w_corr_update(const G& g, short* w, const CorrAt& c, cons
     if (bound == UPPER && best >= c.eval) return;
     const int bonus = iclamp((best - c.eval) * depth / 5, -(1105 / 4), 1105 / 4);
     w_sync();
-    if (lane < (c.cont >= 0 ? 5u : 4u)) {
-        short* at = w + w_corr_place(g, c, p.stm, lane);
+    for (u32 k = lane; k < (c.cont >= 0 ? 5u : 4u); k += N) {
+        short* at = w + w_corr_place(g, c, p.stm, k);
         const int v = *at;
         *at = (short)iclamp(v + bonus - v * iabs(bonus) / 1105, -1105, 1105);
     }
     w_sync();
 }
-struct WEntry { u64 key, data; };
+template <int N> struct WEntry { u64 key[N >= 8 ? 1 : 8 / N], data[N >= 8 ? 1 : 8 / N]; };
 template <class G>
 __device__ inline Slot* w_set(const G& g, Slot* tt, u64 key) { return tt + (g.tt8 ? (size_t)e8_set(key, g.tt8) * 4 : (size_t)(key & ((1ull << g.tt_bits) - 1)) << 2); }
 // What the tables know of a position, all loaded at once: the hash entry (0: none), an evaluation from the cache (NO_EVAL: none), and the
 // sum of its corrections (if c is given).
 template <int N, class G>
-__device__ inline u64 w_probe(const G& g, const Slot* tt, const short* w, u64 key, int stm, const CorrAt* c, int& eval, int& corr, u32 lane) {
-    // eight words of the hash table, two of the evaluation cache, five corrections: a thread a word, with 8 threads two each
-    static_assert(N >= 8, "");
-    const u64 *at = nullptr, *too = nullptr;
-    if (lane < 8) at = (const u64*)w_set(g, (Slot*)tt, key) + lane;
-    const int more = N < 16 ? (int)lane : (int)lane - 8;
-    int part = 0, weight = 0;
-    if (more >= 0 && more < 2) too = (const u64*)((const EvalPair*)(w + g.o_eval) + ((u32)key & g.eval_mask)) + more;
-    else if (c && g.corr_bits && more >= 2 && more < 7 && (more < 6 || c->cont >= 0)) {
-        const int k = more - 2;
-        const u32 i = w_corr_place(g, *c, stm, k);
-        too = (const u64*)w + (i >> 2);
-        part = i & 3;
-        weight = k == 0 ? 59 : k == 3 ? 47 : k == 4 ? 42 : 50;
+__device__ inline u64 w_probe(const G& g, const Slot* tt, const short* w, u64 key, int stm, const CorrAt* c, int& eval, int& corr, const int* se2_at, int& se2, u32 lane) {
+    // Words 0-7 of the hash table, 8-9 of the evaluation cache, five corrections, and the evaluation two plies before: dealt to the threads in turn.
+    constexpr int OF_SET = 8 > N ? 8 / N : 1, OTHERS = N >= 16 ? 1 : 8 / N;
+    const u64* const set = (const u64*)w_set(g, (Slot*)tt, key);
+    const u64* const cache = (const u64*)((const EvalPair*)(w + g.o_eval) + ((u32)key & g.eval_mask));
+    u64 x[OF_SET], y[OTHERS];
+    int part[OTHERS], weight[OTHERS];
+#ifndef GPU_EMU
+#pragma unroll
+#endif
+    for (int r = 0; r < OF_SET; r++) { const int k = lane + r * N; x[r] = k < 8 ? *(const Word64*)(set + k) : 0; }
+#ifndef GPU_EMU
+#pragma unroll
+#endif
+    for (int r = 0; r < OTHERS; r++) {
+        const int m = (N >= 16 ? (int)lane - 8 : (int)lane + r * N);
+        const void* at = nullptr;
+        part[r] = weight[r] = 0;
+        if (m >= 0 && m < 2) at = cache + m;
+        else if (m == 7) { if (se2_at) { at = (const void*)((size_t)se2_at & ~(size_t)7); part[r] = (size_t)se2_at & 4 ? 1 : 0; } }
+        else if (c && g.corr_bits && m >= 2 && m < 7 && (m < 6 || c->cont >= 0)) {
+            const int k = m - 2;
+            const u32 i = w_corr_place(g, *c, stm, k);
+            at = (const u64*)w + (i >> 2);
+            part[r] = i & 3;
+            weight[r] = k == 0 ? 59 : k == 3 ? 47 : k == 4 ? 42 : 50;
+        }
+        y[r] = at ? *(const Word64*)at : 0;
     }
-    u64 x = 0, y = 0;
-    if (N < 16) { if (at) x = *(const Word64*)at; if (too) y = *(const Word64*)too; }
-    else { if (!at) at = too; if (at) x = *(const Word64*)at; y = x; }
-    W_AT_WORK(4, at)
-    corr = c ? w_sum<N>(weight * (int)(short)(y >> (16 * part))) >> 10 : 0;
-    // the hash entry
-    bool hit;
-    u64 e = x;
-    if (g.tt8) hit = lane < 8 && x >> 43 == (key & E8_KEY) && e8_depth(x) >= 0;
-    else {
-        const u32 lo = __shfl_xor_sync(w_mask<N>(), (u32)x, 1), hi = __shfl_xor_sync(w_mask<N>(), (u32)(x >> 32), 1);  // odd threads have the data, even ones the key
-        hit = lane < 8 && (lane & 1) && (x ^ ((u64)hi << 32 | lo)) == key && e_depth(x) >= 0;
+    int sum = 0, best = 0, cached = 0;  // best: 9 - the place of the first entry that is this position's, 0 none; the same for the cache
+    u64 mine = 0;
+    u32 value = 0, before = 0;
+    for (int r = OF_SET - 1; r >= 0; r--) {
+        const int k = lane + r * N;
+        bool hit;
+        if (g.tt8) hit = k < 8 && x[r] >> 43 == (key & E8_KEY) && e8_depth(x[r]) >= 0;
+        else {  // odd words are the data, even ones the key
+            const u32 lo = __shfl_xor_sync(w_mask<N>(), (u32)x[r], 1), hi = __shfl_xor_sync(w_mask<N>(), (u32)(x[r] >> 32), 1);
+            hit = k < 8 && (k & 1) && (x[r] ^ ((u64)hi << 32 | lo)) == key && e_depth(x[r]) >= 0;
+        }
+        if (hit) { best = 9 - k; mine = x[r]; }
     }
-    const u32 hits = w_ballot<N>(hit);
-    if (hits) { e = w_from64<N>(x, __ffs((int)hits) - 1); if (g.tt8) e = e8_wide(e); }
-    else e = 0;
-    const bool same = more >= 0 && more < 2 && (u32)(y >> 32) == (u32)(key >> 32) && !(((u32)y ^ (u32)key) >> 16);
-    const u32 evals = w_ballot<N>(same);
-    eval = evals ? (int)(short)w_from<N>((u32)y, __ffs((int)evals) - 1) : NO_EVAL;
+    for (int r = OTHERS - 1; r >= 0; r--) {
+        const int m = (N >= 16 ? (int)lane - 8 : (int)lane + r * N);
+        sum += weight[r] * (int)(short)(y[r] >> (16 * part[r]));
+        if (m >= 0 && m < 2 && (u32)(y[r] >> 32) == (u32)(key >> 32) && !(((u32)y[r] ^ (u32)key) >> 16)) { cached = 2 - m; value = (u32)y[r]; }
+        if (m == 7) before = (u32)(y[r] >> (32 * part[r]));
+    }
+    corr = c ? w_sum<N>(sum) >> 10 : 0;
+    se2 = se2_at ? (int)w_from<N>(before, N >= 16 ? 15 : 7 % N) : NO_EVAL;
+    best = w_max<N>(best);
+    u64 e = 0;
+    if (best) { e = w_from64<N>(mine, (9 - best) % N); if (g.tt8) e = e8_wide(e); }
+    cached = w_max<N>(cached);
+    eval = cached ? (int)(short)w_from<N>(value, N >= 16 ? 10 - cached : (2 - cached) % N) : NO_EVAL;
     return e;
 }
 // Into the hash table as tt_store does it: a thread an entry, and the one whose entry gives way writes. `x`: this thread's entry (w_entry), loaded before.
-template <class G>
-__device__ inline WEntry w_entry(const G& g, const Slot* set, u32 lane) {
-    WEntry x;
-    x.key = x.data = 0;
-    if (g.tt8) { if (lane < 8) x.data = ((const Word64*)set)[lane]; }
-    else if (lane < 4) { x.key = set[lane].key; x.data = set[lane].data; }
-    return x;
+template <int N, class G>
+__device__ inline void w_entry(const G& g, const Slot* set, WEntry<N>& x, bool on, u32 lane) {
+#ifndef GPU_EMU
+#pragma unroll
+#endif
+    for (int r = 0; r < (N >= 8 ? 1 : 8 / N); r++) {
+        const u32 k = lane + r * N;
+        x.key[r] = x.data[r] = 0;
+        if (!on) continue;
+        if (g.tt8) { if (k < 8) x.data[r] = ((const Word64*)set)[k]; }
+        else if (k < 4) { x.key[r] = set[k].key; x.data[r] = set[k].data; }
+    }
 }
 template <int N, class G>
-__device__ inline void w_store(const G& g, Slot* set, const WEntry& x, int age, u64 key, int depth, int score, bool has_eval, int raw, int bound, u32 best, bool pv, u32 lane) {
-    const u64 old = x.data;
-    const int d = g.tt8 ? e8_depth(old) : e_depth(old);
-    const bool same = d >= 0 && (g.tt8 ? old >> 43 == (key & E8_KEY) : (x.key ^ old) == key);
-    const int v = g.tt8 ? d - 10 * ((age - (int)((old >> 39) & 7)) & 7) : d - 10 * ((age - (int)((old >> 59) & 15)) & 15);
-    int rank = lane >= (g.tt8 ? 8u : 4u) ? 1 << 20 : same ? 0 : d < 0 ? 1 << 4 : (v + 1000) << 4;  // the same position, else the first empty one, else the least worth
-    rank |= lane & 15;
-    if (-w_max<N>(-rank) != rank) return;
+__device__ inline void w_store(const G& g, Slot* set, const WEntry<N>& x, int age, u64 key, int depth, int score, bool has_eval, int raw, int bound, u32 best, bool pv, u32 lane) {
+    int rank = 1 << 20, place = 0, d = 0;
+    u64 old = 0;
+    bool same = false;
+    for (int r = 0; r < (N >= 8 ? 1 : 8 / N); r++) {
+        const u32 k = lane + r * N;
+        if (k >= (g.tt8 ? 8u : 4u)) break;
+        const u64 o = x.data[r];
+        const int depth_ = g.tt8 ? e8_depth(o) : e_depth(o);
+        const bool same_ = depth_ >= 0 && (g.tt8 ? o >> 43 == (key & E8_KEY) : (x.key[r] ^ o) == key);
+        const int v = g.tt8 ? depth_ - 10 * ((age - (int)((o >> 39) & 7)) & 7) : depth_ - 10 * ((age - (int)((o >> 59) & 15)) & 15);
+        const int rank_ = (same_ ? 0 : depth_ < 0 ? 1 << 4 : (v + 1000) << 4) | (int)k;  // the same position, else the first empty one, else the least worth
+        if (rank_ < rank) { rank = rank_; place = k; d = depth_; old = o; same = same_; }
+    }
+    if (-w_max<N>(-rank) != rank || rank == 1 << 20) return;
     if (g.tt8) {
         const int cd = iclamp(depth, 0, 61);
         if (same && bound != EXACT && (int)((old >> 39) & 7) == (age & 7) && cd + 4 <= d) return;
         u64 mv = best & 0x7fff;
         if (same && !mv) mv = old & 0x7fff;
         pv = pv || (same && ((old >> 42) & 1));
-        ((Word64*)set)[lane] = mv | (u64)(u16)iclamp(score, -32767, 32767) << 15 | (u64)(cd + 1) << 31 | (u64)bound << 37 | (u64)(age & 7) << 39 | (u64)pv << 42 | (key & E8_KEY) << 43;
+        ((Word64*)set)[place] = mv | (u64)(u16)iclamp(score, -32767, 32767) << 15 | (u64)(cd + 1) << 31 | (u64)bound << 37 | (u64)(age & 7) << 39 | (u64)pv << 42 | (key & E8_KEY) << 43;
     } else {
         const int cd = iclamp(depth, 0, 254);
         if (same && bound != EXACT && (int)((old >> 59) & 15) == age && cd + 4 <= d) return;
@@ -334,7 +365,7 @@ __device__ inline void w_store(const G& g, Slot* set, const WEntry& x, int age, 
         const u64 data = (u64)best | (u64)(u16)sc << 17 | (u64)(u16)se << 33 | (u64)(cd + 1) << 49 | (u64)bound << 57 | (u64)age << 59 | (u64)pv << 63;
         Slot n;
         n.key = key ^ data; n.data = data;
-        set[lane] = n;
+        set[place] = n;
     }
 }
 
@@ -546,18 +577,26 @@ __device__ inline WMoves w_gen(const BPos& p, bool caps, u32 ttm, Desk* D, u32* 
 
 // ---- move lists: a thread an entry ----
 template <int N>
-__device__ inline u32 w_take_quiet(u32* q, int n, u32 lane) {
+__device__ inline u32 w_take_quiet(u32* q, int n, u32 lane) {  // four entries a thread and load; what lies behind the list is not looked at
     int best = -1;
-    u32 v = 0, mv = 0;
+    u32 mv = 0, last = 0;
+    bool has_last = false;
     w_sync();
-    for (int r = 0; r < n; r += N) {
-        const int i = r + lane;
+    for (int r = 0; r < n; r += 4 * N) {
+        const int i = r + 4 * (int)lane;
         W_AT_WORK(3, i < n)
-        if (i < n) { v = q[i]; const int key = (int)((v >> 15) << 8) | (255 - i); if (key > best) { best = key; mv = v; } }
+        if (i >= n) continue;
+        const Quad e = *(const Quad*)(q + i);
+        const u32 v[4] = {e.a, e.b, e.c, e.d};
+        for (int k = 0; k < 4 && i + k < n; k++) {
+            const int key = (int)((v[k] >> 15) << 8) | (255 - i - k);
+            if (key > best) { best = key; mv = v[k]; }
+            if (i + k == n - 1) { last = v[k]; has_last = true; }
+        }
     }
     const int top = w_max<N>(best), at = 255 - (top & 255);
-    mv = w_from<N>(mv, at & (N - 1));
-    if (at != n - 1 && lane == (u32)((n - 1) & (N - 1))) q[at] = v;  // the last entry fills the gap
+    mv = w_from<N>(mv, (at >> 2) % N);
+    if (at != n - 1 && has_last) q[at] = last;  // the last entry fills the gap
     w_sync();
     return quiet_move(mv);
 }
@@ -764,7 +803,6 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 room.live = 1;
                 room.fp = L->fp; room.phase = L->phase; room.ret = L->ret; room.nodes = L->nodes;
                 room.ngame = L->ngame; room.null_idx = L->null_idx; room.age = L->age; room.max_fp = L->max_fp; room.max_arena = L->max_arena;
-                for (int i = 0; i < RG_PLY + 2; i++) { room.se[i] = W_NONE; room.kill[i][0] = room.kill[i][1] = 0; }
                 w_pop<N>(L, room.fp, L->F[room.fp].ply, f, cur, lane);
             }
             fp = room.fp; phase = room.phase; ret = room.ret; nodes = room.nodes;
@@ -776,7 +814,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
         W_VISIT(phase)
         // The steps stand in the order a search usually takes them, so that games of a warp that are in different ones meet again.
 #define W_ON(p) ((PART < 0 || PART == w_part_of(p)) && phase == (p))
-#if W_ORDER == 1  // first what a game comes back to from the net
+        // first what a game comes back to from the net
         W_AGREE("before PH_EVALED")
         if (W_ON(PH_EVALED)) do {
             W_PASS(phase)
@@ -803,8 +841,8 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 break;
             }
             const bool zw = beta - alpha <= 1, ex = f.ex != 0;
-            room.se[ply] = (short)se;
-            f.improving = ply >= 2 && room.se[ply - 2] != W_NONE && se > room.se[ply - 2];
+            W_PUT(L->se[ply], se)
+            f.improving = ply >= 2 && room.se2 != NO_EVAL && se > room.se2;
             if (!ex && zw && depth <= 2 && se + (depth == 1 ? 117 : 226) <= alpha) {
                 f.mode = M_QS;  // the net's value is in the cache or in the table
                 phase = PH_BODY;
@@ -840,16 +878,14 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 f.pick = PK_PROBCUT;
             phase = PH_GEN;
         } while (0);
-#endif
         if (W_ON(PH_STORE) || W_ON(PH_RETURN)) do {
             W_PASS(phase)
             const int back = f.ply - (f.ex == 0);  // the parent's ply: a singular verification stays at its own
             Slot* const set = w_set(g, (Slot*)w, cur.key);
             const bool put = phase == PH_STORE;
             w_sync();
-            WEntry x;  // the entries and the parent are on their way together
-            x.key = x.data = 0;
-            if (put) x = w_entry(g, set, lane);
+            WEntry<N> x;  // the entries and the parent are on their way together
+            w_entry<N>(g, set, x, put, lane);
             fp--;
 #ifdef GPU_EMU
             const Frame up = L->F[fp];
@@ -974,7 +1010,8 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             }
             if (quiet) {
                 if (f.prev && g.counter && lane == 0) w[g.o_counter + (us << 12 | mfrom(f.prev) << 6 | mto(f.prev))] = (short)mv;
-                if (room.kill[ply][0] != mv) { room.kill[ply][1] = room.kill[ply][0]; room.kill[ply][0] = (u16)mv; }
+                if (lane == 0) { const u32 k = *(const Word*)L->kill[ply]; if ((k & 0xffff) != mv) *(Word*)L->kill[ply] = k << 16 | mv; }
+                w_sync();
                 const u64 threats = g.threat ? f.thr_all : 0;
                 const int row = g.cont_bits ? cont_row(p, f.prev) : -1, n = f.ntq + 1;
                 for (int r = 0; r < n; r += N) {
@@ -1014,7 +1051,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             W_PASS(phase)
             const int s = f.best, bound = s <= f.alpha0 ? UPPER : s >= f.beta ? LOWER : EXACT;
             w_sync();
-            { Slot* const set = w_set(g, (Slot*)w, cur.key); const WEntry x = w_entry(g, set, lane); w_store<N>(g, set, x, room.age, cur.key, f.depth, to_tt(s, 0), false, 0, bound, bound == UPPER ? 0 : f.best_move, true, lane); }
+            { Slot* const set = w_set(g, (Slot*)w, cur.key); WEntry<N> x; w_entry<N>(g, set, x, true, lane); w_store<N>(g, set, x, room.age, cur.key, f.depth, to_tt(s, 0), false, 0, bound, bound == UPPER ? 0 : f.best_move, true, lane); }
             w_sync();
             phase = PH_ROOT;
             const int depth = L->D, wa = L->wa, wb = L->wb;
@@ -1061,12 +1098,12 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             CorrAt c;
             w_corr_index<N>(g, cur, 0, c, lane);
             int had, corr;
-            const u64 e = w_probe<N>(g, (Slot*)w, w, cur.key, cur.stm, &c, had, corr, lane);
+            const u64 e = w_probe<N>(g, (Slot*)w, w, cur.key, cur.stm, &c, had, corr, nullptr, room.se2, lane);
             f.tt = e;
             f.tt_move = (u16)e;
             f.check = f.known;
             phase = PH_ROOTORDER;
-            if (f.check) { room.se[0] = W_NONE; break; }
+            if (f.check) { W_PUT(L->se[0], NO_EVAL) break; }
             room.c = c;
             if (e && e_eval(e) != -32768) room.value = e_eval(e);
             else if (had != NO_EVAL) room.value = had;
@@ -1281,7 +1318,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             if (!check) w_corr_index<N>(g, cur, f.prev, c, lane);
             int had, corr;
             W_SUBD(21)
-            const u64 e = w_probe<N>(g, (Slot*)w, w, cur.key, cur.stm, check ? nullptr : &c, had, corr, lane);
+            const u64 e = w_probe<N>(g, (Slot*)w, w, cur.key, cur.stm, check ? nullptr : &c, had, corr, f.mode == M_NEG && ply >= 2 ? L->se + ply - 2 : nullptr, room.se2, lane);
             W_SUBD(22)
             f.tt = e;
             f.tt_move = (u16)e;
@@ -1301,7 +1338,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             f.improving = 0;
             if (check) {
                 if (f.mode == M_NEG) {
-                    room.se[ply] = W_NONE;
+                    W_PUT(L->se[ply], NO_EVAL)
                     if (!f.tt_move && depth >= 4) f.depth = (short)(depth - 1);
                     f.pick = PK_MAIN;
                 } else f.pick = PK_QEVADE;
@@ -1344,9 +1381,10 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             W_PASS(phase)
             if (!f.check) {
                 f.raw = (short)room.value;
-                room.se[0] = (short)refine(f.tt, corr_apply(g, w, room.c, cur.stm, scale_eval(f.raw, cur.hm)), 0);
+                const int se = refine(f.tt, corr_apply(g, w, room.c, cur.stm, scale_eval(f.raw, cur.hm)), 0);
                 w_sync();
-                if (lane == 0) L->C[0] = room.c;
+                if (lane == 0) { L->C[0] = room.c; L->se[0] = se; }
+                w_sync();
             }
             const WMaps mp = w_threats<N>(cur, cur.stm ^ 1, occ_of(cur), lane);
             const int n = f.n;
@@ -1381,71 +1419,6 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             f.best_move = 0;
             phase = PH_ROOTNEXT;
         } while (0);
-#if W_ORDER == 0
-        W_AGREE("before PH_EVALED")
-        if (W_ON(PH_EVALED)) do {
-            W_PASS(phase)
-            const int ply = f.ply, alpha = f.alpha, beta = f.beta;
-            int depth = f.depth;
-            f.raw = (short)room.value;
-            const int corrected = iclamp(scale_eval(f.raw, cur.hm) + room.c.eval, -CORR_BOUND, CORR_BOUND);
-            CorrAt c = room.c;
-            c.eval = corrected;
-            w_sync();
-            if (lane == 0) L->C[fp] = c;
-            const int se = refine(f.tt, corrected, ply);
-            f.se = (short)se;
-            if (f.mode == M_QS) {
-                if (se >= beta) {
-                    ret = se;
-                    phase = side_of(cur, cur.stm) & ~(pawns(cur) | kings(cur)) ? PH_RETURN : PH_STALE;
-                    break;
-                }
-                f.best = imax(f.best, se);
-                if (se > alpha) f.alpha = se;
-                f.pick = PK_QCAPS;
-                phase = PH_GEN;
-                break;
-            }
-            const bool zw = beta - alpha <= 1, ex = f.ex != 0;
-            room.se[ply] = (short)se;
-            f.improving = ply >= 2 && room.se[ply - 2] != W_NONE && se > room.se[ply - 2];
-            if (!ex && zw && depth <= 2 && se + (depth == 1 ? 117 : 226) <= alpha) {
-                f.mode = M_QS;  // the net's value is in the cache or in the table
-                phase = PH_BODY;
-                break;
-            }
-            if (!ex && zw && depth <= 7 && iabs(beta) < MATE - 1000) {
-                int margin = depth == 1 ? 43 : depth == 2 ? PAR(TP_RFP2) : PAR(TP_RFP3) + (depth - 3) * 91;
-                if (f.improving) margin -= margin / 4;
-                margin = by_fullness(margin, PAR(TP_FULLPCT), cur);
-                if (se - margin >= beta) { ret = se; phase = PH_RETURN; break; }
-            }
-            if (!f.tt_move && depth >= 4) f.depth = (short)--depth;
-            if (f.allow_null && !ex && depth >= 3 && zw && se >= beta + 7 && (side_of(cur, cur.stm) & ~(pawns(cur) | kings(cur)))) {
-                BPos d;
-                make_null(cur, d);
-                w_put_pos<N>(L, room.ngame, ply + 1, d, lane);
-                f.null_save = (short)room.null_idx;
-                room.null_idx = room.ngame + ply + 1;
-                w_call_neg<N>(L, fp, f, R_NULL, depth - 1 - (PAR(TP_NMP) + depth * 259) / 1024, -beta, -beta + 1, ply + 1, 0, false, 0, !f.cut, lane);
-                cur = d;
-                phase = PH_ENTER;
-                break;
-            }
-            phase = PH_PROBCUT;
-        } while (0);
-        W_AGREE("before PH_PROBCUT")
-        if (W_ON(PH_PROBCUT)) do {
-            W_PASS(phase)
-            const int beta = f.beta, depth = f.depth;
-            f.pick = PK_MAIN;
-            if (g.probcut && !f.ex && beta - f.alpha <= 1 && depth >= 5 && iabs(beta) < MATE - MAXP * 2 &&
-                !(f.tt && e_depth(f.tt) >= depth - 3 && from_tt(e_score(f.tt), f.ply) < beta + 223))
-                f.pick = PK_PROBCUT;
-            phase = PH_GEN;
-        } while (0);
-#endif
         W_AGREE("before PH_GEN")
         if (W_ON(PH_GEN) || W_ON(PH_FIFTY) || W_ON(PH_STALE)) do {
             W_PASS(phase)
@@ -1529,7 +1502,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             f.counter = f.k0 = f.k1 = 0;
             if (f.pick == PK_MAIN) {
                 f.counter = f.prev && g.counter ? (u16)w[g.o_counter + (us << 12 | mfrom(f.prev) << 6 | mto(f.prev))] : 0;
-                f.k0 = room.kill[ply][0]; f.k1 = room.kill[ply][1];
+                { const u32 k = *(const Word*)L->kill[ply]; f.k0 = (u16)k; f.k1 = (u16)(k >> 16); }
                 f.best = -INF;
                 f.best_move = 0;
                 f.futile = !f.check && f.beta - f.alpha <= 1 && f.depth <= 8 && futility_of(f, p, par) <= f.alpha;
