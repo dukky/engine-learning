@@ -734,7 +734,7 @@ struct Device {
     u8 *parts = nullptr, *host_parts = nullptr;
     u32 idle_seen[4] = {0, 0, 0, 0};
     double idle_sum[4] = {0, 0, 0, 0};
-    int watched = 0, moved = 0, asked = -1;  // asked: the last change that was called for
+    int watched = 0, moved = 0;
     void find_processors() {
 #ifdef GPU_EMU
         processors = 4;
@@ -766,23 +766,34 @@ struct Device {
         cudaMemcpyAsync(parts, h, MOST_PROCESSORS, cudaMemcpyHostToDevice, stream);
 #endif
     }
-    // Every 32 launches: a processor goes from the part that waits most to the one that waits least, if more than one stands idle there and the look before said the
-    // same. The first looks do not count: every game is at its start then.
+    // Every 64 launches: a processor goes from the part that waits most to the one that waits least, if about one stands idle there. The next 64 show whether that was
+    // right, by the evaluations served: if there are fewer than before, it goes back, and that change is not tried again. The first launches do not count: every game is
+    // at its start then.
+    double work = 0, work_before = 0;
+    int undo[2] = {0, 0}, trying = -1;
+    u32 barred = 0, split_at = 0;
     void watch(const u32* c) {
+        if (!balance) return;
         for (int k = 0; k < 3; k++) { idle_sum[k] += (double)(c[C_IDLE + k] - idle_seen[k]) * 256; idle_seen[k] = c[C_IDLE + k]; }
-        if (!balance || ++watched < 32) return;
+        if (++watched < 64) return;
+        work = (double)(c[C_SPLIT] - split_at); split_at = c[C_SPLIT];
         const double a_processor = (double)slots / processors * slice * 1000.0 * watched;  // cycles of one processor's warps
         double spare[3];
         for (int k = 0; k < 3; k++) { spare[k] = idle_sum[k] / a_processor; idle_sum[k] = 0; }
         watched = 0;
+        if (launched < 256) return;
+        if (trying >= 0) {
+            const bool worse = work < work_before * 0.998;
+            if (worse) { for_net = undo[0]; for_moves = undo[1]; barred |= 1u << trying; deal_parts(); }
+            trying = -1;
+            if (worse) return;
+        }
         int count_[3] = {processors - for_net - for_moves, for_net, for_moves}, most = 0, least = 0;
         for (int k = 1; k < 3; k++) { if (spare[k] > spare[most]) most = k; if (spare[k] / count_[k] < spare[least] / count_[least]) least = k; }
-        const int ask = most == least || spare[most] < 1.2 || count_[most] < 2 ? -1 : most * 3 + least, before = asked;
-        asked = ask;
-        if (ask < 0 || ask != before || launched < 200) return;
-        asked = -1;
-        const int step = std::max(1, (int)(spare[most] / 2));
-        count_[most] -= std::min(step, count_[most] - 1); count_[least] = processors - count_[most] - count_[3 - most - least];
+        if (most == least || spare[most] < 0.7 || count_[most] < 2 || (barred >> (most * 3 + least) & 1)) return;
+        undo[0] = for_net; undo[1] = for_moves; trying = most * 3 + least; work_before = work;
+        const int step = std::min(std::max(1, (int)(spare[most] / 2)), count_[most] - 1);
+        count_[most] -= step; count_[least] += step;
         for_net = count_[W_NET]; for_moves = count_[W_MOVES];
         deal_parts();
     }
