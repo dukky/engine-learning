@@ -72,3 +72,14 @@ Arms are chosen in round one and judged in round two only, because the best of t
 **Added 09:30 UTC, after `two` (about +156 Elo for twice the nodes) and before any arm with help:** at 20,000 nodes a gain in Elo is cheap. Each arm is therefore also given
 as *worth how many times the nodes* (`2^(Elo/156)`), and the fourth round has a `two` of its own. A gain of 20 Elo at 100,000 nodes, where a doubling is worth 76 to 94, means 1.16 to 1.20 times
 the nodes; the same factor is 33 to 41 Elo here. An arm that has +20 but less than that factor would probably miss the mark in long games.
+
+## Step 3, the second opinion, fixed 26 December before its first full run (`second.py`)
+
+**Question.** Is our MCTS, with what the 1080 Ti would give it in a second (233,000 simulations, the measured rate), right where Rustduck's 1-second search (2.75 M nodes) is wrong?
+**Positions.** 300 from ladder games (numbers 2000 to 2299 of the list in `../gpu-playouts`, not used there), all on the CPU with fixed work.
+**Judge.** Rustduck with 27.5 M nodes on each chosen move alone. It shares the search's blind spots, which favours the search over the MCTS.
+**Control.** A second Rustduck search of the same size with three constants changed: what any second opinion of equal strength gives.
+**Figures.** Where the choices differ: how often the MCTS move is judged better, by how much; the gain of an ideal chooser between the two moves
+(the most a second opinion could give) for the MCTS and for the control; whether disagreement marks positions where the search's move loses more than elsewhere.
+**Mark.** Worth a match only if the ideal chooser with the MCTS gains clearly more than with the control (95% interval of the difference above zero), or if the least-squares weight of the MCTS's
+opinion beside the search's own score is above zero with its whole interval.
