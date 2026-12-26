@@ -123,3 +123,21 @@ Order changed at 11:15 UTC, after `both` and `cut`: the arms with 10,000 nodes a
 **Mark, all three needed:** AUC of (p) above that of history alone, 95% interval of the difference above zero; AUC of (hp) above (h) by at least 0.03 with its interval above zero;
 (hp) finds at least 35% of the wrong ones while marking at most 5% of the right ones. Control: the net's values dealt to other moves of the same position.
 A small gain in ranking is a no: a model with AUC 0.94 for skipping moves still lost 18 Elo in games (Rustduck branch `budget-search-1226`, docs/budget-search.md). A pass would only justify a proposal, not a build.
+
+### Net test, first result (search agent's list: 270 positions, 200,000 nodes each, 24,216 wrong, 129,639 right rows standing for 40 each; 0.46% are wrong)
+
+The comparison fixed above. Out of sample, 95% by resampling root positions:
+
+| ranked by | AUC | found at 1 / 2 / 5% of the right ones marked |
+|---|---|---|
+| main and continuation history alone | 0.584 [0.576, 0.592] | 3 / 5 / 11% |
+| (h) with move number, depth, reduction | 0.693 [0.685, 0.701] | 4 / 8 / 17% |
+| (p) the net alone | 0.841 [0.834, 0.848] | 8 / 15 / 30% |
+| (hp) both | 0.860 [0.853, 0.866] | 10 / 17 / 35% |
+| control: (h) and another move's net values | 0.700 [0.692, 0.709] | 4 / 8 / 18% |
+
+The three marks are met, the third only just (35%). **But (h) was too weak a rival:** it lacks what the search has at hand for free, the evaluation against alpha before and after the move and the node type. And at 5% false marks there are about
+30 of them for every wrong reduction found.
+
+**A stricter check, fixed before its data were looked at:** the same on my own labels (300 other positions, 2.75 M nodes each), the rival now also having both evaluations against alpha, cut and PV node, improving, hash move, check. Read where it would be used, at 0.3% of the
+right ones marked: there the search agent's model found 24% and still gained nothing in games (-2.2 [-8.8, +4.4]). The net counts as adding something only if the rival with the net finds at least 1.5 times as many there as the rival alone.
