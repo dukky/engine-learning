@@ -50,11 +50,16 @@ Candidates are therefore matches and tunes at 100,000 nodes a move or more, and 
 
 ## Where it stands, 26 December, 13:05 UTC, and what is next
 
-| job, GTX 1080 Ti at 150 W | new engine | older program at its best | |
+| job, GTX 1080 Ti at 150 W, M nodes/s, three rounds in turn, whole moves | new engine | older program at its best | |
 |---|---|---|---|
-| a tune's games, 25,000 nodes, two players of 444 KB, three rounds in turn | 13.73, 13.83, 13.77 (6,144 games) | 10.99, 11.02, 11.00 (8,256 games) | **+25%** |
-| one player a game, 25,000 nodes, 444 KB, one run each over whole moves | 13.85 (6,144) | 12.68 (12,288) | +9% |
-| training games, 5,000 nodes, small player, in turn | 16.05 (8,192) | 16.09 (27,520) | level |
+| a tune's games, 25,000 nodes, two players of 444 KB | 13.73, 13.83, 13.77 (6,144 games) | 10.99, 11.02, 11.00 (8,256 games) | **+25%** |
+| the same, 50,000 nodes | 12.70, 12.69, 12.69 | 10.26, 10.26, 10.26 | **+24%** |
+| one player a game, 25,000 nodes, 444 KB | 13.85, 13.74, 13.75 (6,144) | 12.68, 12.83, 12.83 (12,288) | +8% |
+| training games, 5,000 nodes, small player | 16.4 to 16.5 (8,192), not in turn with the other | 16.09 to 16.10 (27,520) | about level |
+
+(Updated 14:55 UTC. In the pack's rehearsal the split found by itself gave +23% at 25,000 nodes. It is one processor off the best with the small player, which costs 7% there on 28 processors.)
+
+Exact in the build of the pack (a6fc5db): 4,300 reference searches and the 256 whole games of a tune, 29,957 moves.
 
 Ideas not yet tried, by expected gain (guesses):
 

@@ -1462,7 +1462,7 @@ let one fetched instruction serve more of them.
 | this net evaluation in the older program | 0 to +0.5% at 5,504 games, 0 to +0.8% at 1,024 |
 | accumulators packed to 11 and 10 bits | -8% (12.53 against 13.58 / 13.60) |
 | three or four rows of the net a wait instead of two | -3 to -4% |
-| the root's steps on the move side, out of the walkers' code | nothing (13.45 against 13.53) |
+| the root's steps on the move side, out of the walkers' code | nothing at 25,000 nodes (13.45 against 13.53), -6% at 5,000 (15.5 against 16.4) |
 
 **Small changes can cost much.** A counter behind the walkers' loop took the engine from 13.5 to 10.5 M nodes/s together with a changed net loop; each alone was hard to see in the compiled code. A game that found no work went round the loop
 by itself, and the compiler decides whether it then meets the others again. Now all games of a warp make one common round (`warp_play`). Time every change by itself, against the build before it, at a fixed split.
