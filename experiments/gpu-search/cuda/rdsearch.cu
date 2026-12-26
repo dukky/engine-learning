@@ -55,12 +55,18 @@ static cudaStream_t now_stream = 0;  // where kernels go: 0, or a Device's own (
 #define PROF_PARAM
 #define PROF_PASS
 #endif
+#ifndef W_OPT
+#define W_OPT 0  // TIMING: a bit for each change to the warp a game that is being tried
+#endif
 #include "../port/rd_board.h"
 #include "../port/rd_lane.h"
 #include "../port/rd_net.h"
 #include "gpu_mem.h"
 #if !defined(GPU_EMU) || defined(RG_WARPGAME)  // the stand-in runs the card's net kernel too when a warp has a game
 #define RG_FASTNET
+#if defined(RG_WARPGAME) && !defined(NF_WARPNET)  // net_warp.h; on its own it goes into net_k as well
+#define NF_WARPNET
+#endif
 #ifdef RG_WSUB  // cycles within a step: thread 0 adds what has passed since the last mark
 #define W_SUB_PARAM , u32* marks
 #define W_SUB(k) if (lane == 0) { const u32 t_ = (u32)clock(); marks[k] += t_ - marks[31]; marks[31] = t_; }
@@ -76,7 +82,7 @@ constexpr int NW = rn::H, SLOT_WORDS = 2 * NW, ACC_WORDS = RG_SLOTS * SLOT_WORDS
 #ifndef RG_FASTNET
 constexpr size_t ACC_BYTES = ACC_WORDS * 2;
 #else
-#ifdef RG_WARPGAME  // net_warp.h
+#ifdef NF_WARPNET  // net_warp.h
 typedef nf::Kept NetHead;
 #define RG_STRIDE NW_STRIDE
 #define RG_HEAD_SLOTS NW_SLOTS
@@ -386,8 +392,13 @@ __global__ __launch_bounds__(NF_WARPS * 32, NF_BLOCKS)
 #else
 __global__
 #endif
-void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, nf::Head* heads, const u32* list, EvalPair* evals, u32 stride, u32 mask) {
+void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, NetHead* heads, const u32* list, EvalPair* evals, u32 stride, u32 mask) {
+#ifdef NF_WARPNET
+    __shared__ u32 share[NF_WARPS][NW_LIST];
+    __shared__ NetHead near[NF_WARPS];
+#else
     __shared__ u32 share[NF_WARPS][768];
+#endif
     u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
     if (i >= ctr[C_SERVE]) return;
     const u32 id = list[i];
@@ -408,6 +419,13 @@ void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, nf::Head* heads, c
 #else
     const u32 block = id;
 #endif
+#ifdef NF_WARPNET
+    u32 *const kept = (u32*)(near + threadIdx.x / 32), *const far = (u32*)(heads + id);
+    for (u32 k = lane; k < sizeof(NetHead) / 4; k += 32) kept[k] = far[k];
+    __syncwarp();
+    const int v = nf::evaluate_warp(net, planes, p->stm, ply, acc + (size_t)id * RG_STRIDE, near + threadIdx.x / 32, share[threadIdx.x / 32], lane);
+    for (u32 k = lane; k < sizeof(NetHead) / 4; k += 32) far[k] = kept[k];
+#else
 #ifdef NF_CHEAP
     const BPos* before = &L->P[ply ? ply - 1 : 0];
     const int4 c = *(const int4*)&before->q0, d = *(const int4*)&before->q2;
@@ -419,6 +437,7 @@ void net_k(Lane* lanes, const u32* ctr, NET_PARAM, int4* acc, nf::Head* heads, c
 #define NF_BEFORE
 #endif
     int v = nf::evaluate(net, planes, p->stm, ply, NF_BEFORE acc + (size_t)id * NF_STRIDE, heads + id, share[threadIdx.x / 32], lane);
+#endif
     if (lane) return;
 #ifdef RG_DUEL  // here `evals` is where the lanes' tables begin
     const Cfg& g = duel_cfg[mine & 1];
@@ -573,7 +592,7 @@ struct Crew {
 // Single scores of a net, each position from nothing (--scores FILE of port/scores.cpp).
 struct ScoreRef { nf::Planes p; int stm, want, pad[2]; };
 __global__ void scores_k(const ScoreRef* in, u32 n, nf::Net net, int4* acc, NetHead* heads, int* out) {
-#ifdef RG_WARPGAME
+#ifdef NF_WARPNET
     __shared__ u32 share[NF_WARPS][NW_LIST + 32];
     __shared__ NetHead near[NF_WARPS];
 #else
@@ -582,7 +601,7 @@ __global__ void scores_k(const ScoreRef* in, u32 n, nf::Net net, int4* acc, NetH
     const u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
     if (i >= n) return;
     const nf::Planes p = in[i].p;
-#ifdef RG_WARPGAME
+#ifdef NF_WARPNET
     NetHead* const kept = near + threadIdx.x / 32;
     for (u32 k = lane; k < 2 * NW_SLOTS; k += 32) kept->ctx[k & 1][k >> 1] = ~0u;
     __syncwarp();
@@ -1112,6 +1131,10 @@ int main(int argc, char** argv) {
     g.cycles.slot = (const Cycle*)upload(cycles.data(), cycles.size() * sizeof(Cycle));
     auto filter = cycle_filter(cycles);
     g.cycles.filter = (const u32*)upload(filter.data(), filter.size() * 4);
+#ifdef RG_WARPGAME
+    const auto small = w_table();
+    g.table = (const u64*)upload(small.data(), small.size() * 8);
+#endif
     std::vector<Params> sets(1);
     set_params(sets[0], TP_DEFAULT);
 

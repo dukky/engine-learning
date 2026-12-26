@@ -75,6 +75,9 @@ struct CfgBase {
     u32 eval_mask;  // sets of two entries in the evaluation cache - 1
     CycleTable cycles;
     const Params* par;  // one set, or with RG_TUNE one a game's player
+#ifdef RG_WARPGAME
+    const u64* table;  // w_table: the key's numbers and the lines through each square
+#endif
     // A second level of the hash table for the player at work, in the host's memory on a card: `far_sets` sets of eight 8-byte entries. It gets
     // every entry from depth `far_depth` on and is asked at main-search nodes that deep when the first level (tt8) has nothing.
     struct Slot* far;
@@ -148,7 +151,7 @@ enum Resume : u8 { R_NULL, R_PCQ, R_PCN, R_SE, R_FIRST, R_RED, R_ZW, R_FULL, R_Q
 enum Phase { PH_ENTER, PH_BODY, PH_EVALWAIT, PH_EVALED, PH_PROBCUT, PH_NEXT, PH_MOVE, PH_REDUCE, PH_AFTER, PH_RETURN,
              PH_RET, PH_ROOT, PH_ROOTNEXT, PH_ROOTAFTER, PH_ROOTEND,
              PH_GO,
-             PH_GEN, PH_SCORE, PH_FUTILE, PH_FIFTY, PH_KNIGHTS, PH_STALE, PH_ROOTORDER, PH_COUNT };
+             PH_GEN, PH_SCORE, PH_FUTILE, PH_FIFTY, PH_KNIGHTS, PH_STALE, PH_ROOTORDER, PH_STORE, PH_COUNT };
 enum StageG : u8 { SG_TT, SG_GOOD, SG_PRIORITY, SG_QUIET, SG_BAD };
 
 struct alignas(16) Frame {

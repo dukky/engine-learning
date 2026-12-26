@@ -367,10 +367,22 @@ INL void swap_attackers(const BPos& p, Swap& s) {
     s.attackers = (pawn_att(t, 1) & pawns(p) & white) | (pawn_att(t, 0) & pawns(p) & p.blk) | (knight_att(t) & knights(p)) |
                   (king_att(t) & kings(p)) | (bishop_att(s.t, s.occ) & s.diag) | (rook_att(s.t, s.occ) & s.ortho);
 }
+#if defined(RG_WARPGAME) || defined(RG_ONELINE)
+// Only the line on which the piece stood that has just captured can open.
+INL void swap_next(const BPos& p, Swap& s, u64 mine) {
+    const u64 gone = least_valuable(p, mine, s.t, s.value);
+    s.occ &= ~gone;
+    const int sq = CTZ(gone), df = (sq & 7) - (s.t & 7), dr = (sq >> 3) - (s.t >> 3);
+    if (df && dr && df != dr && df != -dr) return;
+    const u64 line = !df ? file_line(s.t) & ~BIT(s.t) : !dr ? rank_line(s.t) & ~BIT(s.t) : df == dr ? diag_mask(s.t) : anti_mask(s.t);
+    s.attackers |= line_att(s.occ, line, s.t) & (df && dr ? s.diag : s.ortho);
+}
+#else
 INL void swap_next(const BPos& p, Swap& s, u64 mine) {
     s.occ &= ~least_valuable(p, mine, s.t, s.value);
     s.attackers |= (bishop_att(s.t, s.occ) & s.diag) | (rook_att(s.t, s.occ) & s.ortho);
 }
+#endif
 RG_BIG int see(const BPos& p, u32 m) {
     if (mkind(m) == 6) return 0;
     Swap s;

@@ -59,6 +59,8 @@ struct Room {
     CorrAt c;        // its correction entries, from PH_BODY to PH_EVALED
     int at, after;   // PH_EVALWAIT evaluates the position at ply `at` and goes on with phase `after`
     int value;       // the evaluation it found
+    int put_depth, put_score, put_bound;  // PH_STORE: what the open node leaves in the hash table before it returns
+    u32 put_move, put_pv;
     int live;        // 0: the search has not begun, and only the Lane is filled
     int fp, phase, ret;
     u32 nodes;
@@ -106,7 +108,13 @@ __device__ inline void w_put_pos(Lane* L, int ngame, int ply, const BPos& d, u32
 }
 
 // ---- lines ----
-__device__ inline u64 w_line_mask(int sq, int l) { return l == 0 ? diag_mask(sq) : l == 1 ? anti_mask(sq) : l == 2 ? file_line(sq) & ~BIT(sq) : rank_line(sq) & ~BIT(sq); }
+// The numbers of the key sequence for all games (0 for none).
+static inline std::vector<u64> w_table() {
+    std::vector<u64> t;
+    t.push_back(0);
+    for (u32 n = 1; n <= 793; n++) t.push_back(zob(n));
+    return t;
+}
 // The squares attacked by the piece of kind k on sq; each thread its own.
 __device__ inline u64 w_reach(int k, int sq, u64 occ) {
     u64 r = 0;
@@ -125,7 +133,8 @@ __device__ inline bool w_in_check(const BPos& p, u32 lane) {
     const int k = CTZ(kings(p) & ~them);
     const u64 kb = BIT(k);
     if ((pawn_att(kb, p.stm) & pawns(p) & them) | (knight_att(kb) & knights(p) & them)) return true;
-    const u64 mask = w_line_mask(k, lane & 3), from = ((lane & 3) < 2 ? diag_sliders(p) : ortho_sliders(p)) & them;
+    const int l = lane & 3;
+    const u64 mask = l == 0 ? diag_mask(k) : l == 1 ? anti_mask(k) : l == 2 ? file_line(k) & ~kb : rank_line(k) & ~kb, from = ((lane & 3) < 2 ? diag_sliders(p) : ortho_sliders(p)) & them;
     return w_ballot((line_att(occ, mask, k) & from) != 0) != 0;
 }
 struct WMaps { u64 pawn, minor, rook, all; };
@@ -145,7 +154,7 @@ __device__ inline WMaps w_threats(const BPos& p, int by, u64 occ, u32 lane) {
 }
 
 // ---- a move made: the parts of the key by a thread each ----
-__device__ inline void w_make(const BPos& src, u32 m, BPos& d, u32 lane) {
+__device__ inline void w_make(const BPos& src, u32 m, BPos& d, const u64* table, u32 lane) {
     const int us = src.stm, from = mfrom(m), to = mto(m), kind = mkind(m);
     const int pc = kind_at(src, from), cap = kind == 5 ? PAWN : kind_at(src, to);
     const int cap_sq = kind == 5 ? (us == 0 ? to - 8 : to + 8) : to, placed = kind >= 1 && kind <= 4 ? kind : pc;
@@ -171,7 +180,7 @@ __device__ inline void w_make(const BPos& src, u32 m, BPos& d, u32 lane) {
     if (lane == 6 && src.ep < 64) n = 784u + (src.ep & 7) + 1;
     if (lane == 7 && q.ep < 64) n = 784u + (q.ep & 7) + 1;
     if (castle != src.castle) { if (lane == 8) n = 768u + src.castle + 1; if (lane == 9) n = 768u + (u32)castle + 1; }
-    q.key = src.key ^ w_xor64(n ? zob(n) : 0);
+    q.key = src.key ^ w_xor64(__ldg(table + n));
     d = q;
 }
 
@@ -251,11 +260,45 @@ __device__ inline u64 w_probe(const G& g, const Slot* tt, const short* w, u64 ke
     eval = evals ? (int)(short)w_from((u32)x, __ffs((int)evals) - 1) : NO_EVAL;
     return e;
 }
+// Into the hash table as tt_store does it: a thread an entry, and the one whose entry gives way writes. `x`: this thread's entry (w_entry), loaded before.
+struct WEntry { u64 key, data; };
 template <class G>
-__device__ inline void w_store(const G& g, Slot* tt, int age, u64 key, int depth, int score, bool has_eval, int raw, int bound, u32 best, bool pv, u32 lane) {
-    w_sync();
-    if (lane == 0) tt_store(g, tt, age, key, depth, score, has_eval, raw, bound, best, pv);
-    w_sync();
+__device__ inline Slot* w_set(const G& g, Slot* tt, u64 key) { return tt + (g.tt8 ? (size_t)e8_set(key, g.tt8) * 4 : (size_t)(key & ((1ull << g.tt_bits) - 1)) << 2); }
+template <class G>
+__device__ inline WEntry w_entry(const G& g, const Slot* set, u32 lane) {
+    WEntry x;
+    x.key = x.data = 0;
+    if (g.tt8) { if (lane < 8) x.data = ((const Word64*)set)[lane]; }
+    else if (lane < 4) { x.key = set[lane].key; x.data = set[lane].data; }
+    return x;
+}
+template <class G>
+__device__ inline void w_store(const G& g, Slot* set, const WEntry& x, int age, u64 key, int depth, int score, bool has_eval, int raw, int bound, u32 best, bool pv, u32 lane) {
+    const u64 old = x.data;
+    const int d = g.tt8 ? e8_depth(old) : e_depth(old);
+    const bool same = d >= 0 && (g.tt8 ? old >> 43 == (key & E8_KEY) : (x.key ^ old) == key);
+    const int v = g.tt8 ? d - 10 * ((age - (int)((old >> 39) & 7)) & 7) : d - 10 * ((age - (int)((old >> 59) & 15)) & 15);
+    int rank = lane >= (g.tt8 ? 8u : 4u) ? 1 << 20 : same ? 0 : d < 0 ? 1 << 4 : (v + 1000) << 4;  // the same position, else the first empty one, else the least worth
+    rank |= lane & 15;
+    if (-w_max(-rank) != rank) return;
+    if (g.tt8) {
+        const int cd = iclamp(depth, 0, 61);
+        if (same && bound != EXACT && (int)((old >> 39) & 7) == (age & 7) && cd + 4 <= d) return;
+        u64 mv = best & 0x7fff;
+        if (same && !mv) mv = old & 0x7fff;
+        pv = pv || (same && ((old >> 42) & 1));
+        ((Word64*)set)[lane] = mv | (u64)(u16)iclamp(score, -32767, 32767) << 15 | (u64)(cd + 1) << 31 | (u64)bound << 37 | (u64)(age & 7) << 39 | (u64)pv << 42 | (key & E8_KEY) << 43;
+    } else {
+        const int cd = iclamp(depth, 0, 254);
+        if (same && bound != EXACT && (int)((old >> 59) & 15) == age && cd + 4 <= d) return;
+        if (same && !best) best = (u32)(old & 0xffff);
+        pv = pv || (same && (old >> 63));
+        const int sc = iclamp(score, -32767, 32767), se = has_eval ? iclamp(raw, -32768, 32767) : -32768;
+        const u64 data = (u64)best | (u64)(u16)sc << 17 | (u64)(u16)se << 33 | (u64)(cd + 1) << 49 | (u64)bound << 57 | (u64)age << 59 | (u64)pv << 63;
+        Slot n;
+        n.key = key ^ data; n.data = data;
+        set[lane] = n;
+    }
 }
 
 // 1 if the position is repeated, 2 if it can be by the side to move (asked with `may`): past_scan, a thread an earlier position.
@@ -520,7 +563,7 @@ enum Part { W_WALK, W_NET, W_MOVES, W_PARTS };
 W_CONST u8 w_part[PH_COUNT] = {
     /* ENTER BODY EVALWAIT EVALED PROBCUT NEXT MOVE REDUCE AFTER RETURN */ W_WALK, W_WALK, W_NET, W_WALK, W_WALK, W_WALK, W_WALK, W_WALK, W_WALK, W_WALK,
     /* RET ROOT ROOTNEXT ROOTAFTER ROOTEND GO */ W_WALK, W_WALK, W_WALK, W_WALK, W_WALK, W_WALK,
-    /* GEN SCORE FUTILE FIFTY KNIGHTS STALE ROOTORDER */ W_MOVES, W_MOVES, W_MOVES, W_MOVES, W_MOVES, W_MOVES, W_MOVES};
+    /* GEN SCORE FUTILE FIFTY KNIGHTS STALE ROOTORDER */ W_MOVES, W_MOVES, W_MOVES, W_MOVES, W_MOVES, W_MOVES, W_MOVES, /* STORE */ W_WALK};
 // Games waiting for a part, by number + 1. Who gives and who takes each draw a number and meet at that place of the ring; a warp that finds its
 // place still empty waits there. When a launch ends, ring_rest_k puts the games left into a row again, so numbers drawn in vain do no harm.
 // The next number is drawn just before a game is written back, so that both waits are one.
@@ -580,34 +623,26 @@ __device__ inline int warp_run(Lane* L, Room* kept_room, const G& g, Slot* tt, s
     w_sync();
 #endif
 #define W_PUT(x, v) { const auto v_ = (v); w_sync(); if (lane == 0) x = v_; w_sync(); }
+#define W_KEEP(depth_, score_, bound_, move_, pv_) { room.put_depth = (depth_); room.put_score = (score_); room.put_bound = (bound_); room.put_move = (move_); room.put_pv = (pv_); phase = PH_STORE; }
 #define W_WANT(ply_, key_, then_) { room.at = (ply_); room.after = (then_); phase = PH_EVALWAIT; }
+#ifdef RG_WPROF
+#ifdef RG_WSUB
+#define W_VISIT_SUB(t) D->sub[31] = t;
+#else
+#define W_VISIT_SUB(t)
+#endif
+#define W_VISIT(p) if (lane == 0) { const u32 now = (u32)clock(); atomicAdd(prof + 2 * was, (unsigned long long)(now - since)); atomicAdd(prof + 2 * was + 1, 1ull); since = now; was = (p); W_VISIT_SUB(now) }
+#define W_PASS(p) if (was != (int)(p)) W_VISIT(p)
+#else
+#define W_VISIT(p)
+#define W_PASS(p)
+#endif
 #ifdef RG_WPROF
     u32 since = begun;
     int was = phase;
 #endif
     while (!finished && !stop) {
-#ifdef RG_WPROF
-        if (lane == 0) {
-            const u32 now = (u32)clock();
-            atomicAdd(prof + 2 * was, (unsigned long long)(now - since));
-            atomicAdd(prof + 2 * was + 1, 1ull);
-            since = now; was = phase;
-#ifdef RG_WSUB
-            D->sub[31] = now;
-#endif
-        }
-#endif
-#if defined(SHIM_WHERE) || defined(SHIM_COMMON)  // the stand-in: do all threads agree on what is common?
-        {
-            static int last;
-            for (u32 k = 0; k < sizeof(Frame) / 4 + 12 + 3; k++) {
-                const u32 v = k < sizeof(Frame) / 4 ? ((Word*)&f)[k] : k < sizeof(Frame) / 4 + 12 ? ((Word*)&cur)[k - sizeof(Frame) / 4] : k == sizeof(Frame) / 4 + 12 ? (u32)ret : k == sizeof(Frame) / 4 + 13 ? nodes : (u32)room.value;
-                if (w_from(v, 0) != v) { fprintf(stderr, "thread %u disagrees in word %u after phase %d, now %d: %08x\n", lane, k, last, phase, v); abort(); }
-            }
-            w_sync();
-            last = phase;
-        }
-#endif
+        W_VISIT(phase)
         if (((parts >> w_part[phase]) & 1 ? w_part[phase] : W_WALK) != home) break;
         switch (phase) {
         // ---- the root ----
@@ -709,7 +744,9 @@ __device__ inline int warp_run(Lane* L, Room* kept_room, const G& g, Slot* tt, s
             break;
         case PH_ROOTEND: {
             const int s = f.best, bound = s <= f.alpha0 ? UPPER : s >= f.beta ? LOWER : EXACT;
-            w_store(g, tt, room.age, cur.key, f.depth, to_tt(s, 0), false, 0, bound, bound == UPPER ? 0 : f.best_move, true, lane);
+            w_sync();
+            { Slot* const set = w_set(g, tt, cur.key); const WEntry x = w_entry(g, set, lane); w_store(g, set, x, room.age, cur.key, f.depth, to_tt(s, 0), false, 0, bound, bound == UPPER ? 0 : f.best_move, true, lane); }
+            w_sync();
             phase = PH_ROOT;
             const int depth = L->D, wa = L->wa, wb = L->wb;
             if (depth >= 4 && s <= wa) { W_PUT(L->wa, imax(wa - 2 * PAR(TP_ASP), -INF)) break; }
@@ -729,8 +766,313 @@ __device__ inline int warp_run(Lane* L, Room* kept_room, const G& g, Slot* tt, s
             W_PUT(L->completed, depth)
             break;
         }
-        // ---- a node is entered ----
+        // ---- the usual way of a search, in one line: back in the parent, its next move, the new node ----
+        case PH_STORE:
+        case PH_RETURN: {
+            const int back = f.ply - (f.ex == 0);  // the parent's ply: a singular verification stays at its own
+            Slot* const set = w_set(g, tt, cur.key);
+            const bool put = phase == PH_STORE;
+            w_sync();
+            WEntry x;  // the entries and the parent are on their way together
+            x.key = x.data = 0;
+            if (put) x = w_entry(g, set, lane);
+            fp--;
+#ifdef GPU_EMU
+            const Frame up = L->F[fp];
+            const BPos before = L->P[back];
+            w_sync();
+#else
+            const u32 up = lane < sizeof(Frame) / 4 ? ((const Word*)(L->F + fp))[lane] : 0, before = lane < 12 ? ((const Word*)(L->P + back))[lane] : 0;
+#endif
+            if (put) w_store(g, set, x, room.age, cur.key, room.put_depth, room.put_score, !f.check, f.raw, room.put_bound, room.put_move, room.put_pv, lane);
+            if (f.floor0) ret = imax(ret, 0);
+            w_sync();
+#ifdef GPU_EMU
+            f = up; cur = before;
+#else
+            if (lane < sizeof(Frame) / 4) ((Word*)&f)[lane] = up;
+            if (lane < 12) ((Word*)&cur)[lane] = before;
+            w_sync();
+#endif
+            phase = PH_RET;
+            if (phase != PH_RET) break;
+        }
+        // fall through
+        case PH_RET: {
+            W_PASS(PH_RET)
+            const int ply = f.ply, score = -ret, alpha = f.alpha, beta = f.beta, depth = f.depth, resume = f.resume;
+            const u32 mv = f.cur;
+            int again = -1, d = 0, a = 0, b = 0;  // the same move once more: resume, depth, window
+            bool cut = false;
+            switch (resume) {
+            case R_NULL:
+                room.null_idx = f.null_save;
+                if (score >= beta) { ret = score >= MATE - MAXP ? beta : score; phase = PH_RETURN; }
+                else phase = PH_PROBCUT;
+                break;
+            case R_PCQ:
+                phase = PH_NEXT;
+                if (score >= beta + 223) { again = R_PCN; d = depth - 4; a = -(beta + 223); b = a + 1; cut = !f.cut; }
+                break;
+            case R_PCN:
+                phase = PH_NEXT;
+                if (score >= beta + 223) {
+                    W_KEEP(depth - 3, to_tt(score, ply), LOWER, mv, f.tt_pv)
+                    ret = score;
+                }
+                break;
+            case R_SE: {
+                const int s_tt = from_tt(e_score(f.tt), ply), sb = s_tt - PAR(TP_SEM) * depth / 16;
+                phase = PH_MOVE;
+                if (ret < sb) f.ext = beta - f.alpha0 <= 1 && sb - ret > PAR(TP_SEDBL) ? 2 : 1;
+                else if (sb >= beta && beta - alpha <= 1) { ret = sb; phase = PH_RETURN; }
+                else if (s_tt >= beta) f.ext = -1;
+                break;
+            }
+            case R_RED:
+            case RR_RED:
+                if (score > alpha) { again = resume + 1; d = depth - 1; a = -alpha - 1; b = -alpha; cut = resume == RR_RED || !f.cut; break; }
+                ret = score;
+                phase = resume == R_RED ? PH_AFTER : PH_ROOTAFTER;
+                break;
+            case R_QS:
+                phase = PH_NEXT;
+                if (score >= beta) {
+                    W_KEEP(0, to_tt(score, ply), LOWER, mv, false)
+                    ret = score;
+                    break;
+                }
+                f.best = imax(f.best, score);
+                if (score > alpha) { f.alpha = score; f.best_move = (u16)mv; }
+                break;
+            case R_ZW:
+            case RR_ZW:
+                if (score > alpha && score < beta) { again = resume + 1; d = depth - 1; a = -beta; b = -alpha; break; }
+                // fall through
+            default:
+                ret = score;
+                phase = resume >= RR_FIRST ? PH_ROOTAFTER : PH_AFTER;
+            }
+            if (again >= 0) {
+                w_call_neg(L, fp, f, again, d, a, b, ply + 1, mv, true, f.gives, cut, lane);
+                cur = L->P[ply + 1];
+                phase = PH_ENTER;
+            }
+            if (phase != PH_AFTER) break;
+        }
+        // fall through
+        case PH_AFTER: {  // a move of the main list has its score
+            W_PASS(PH_AFTER)
+            const int ply = f.ply, score = ret, us = cur.stm, depth = f.depth;
+            const u32 mv = f.cur;
+            const bool quiet = f.quiet;
+            u16* tried = L->tried + f.base;
+            if (score > f.best) { f.best = score; f.best_move = (u16)mv; }
+            if (score > f.alpha) f.alpha = score;
+            const BPos p = cur;
+            if (f.alpha < f.beta) {
+                const bool capture = !quiet && is_capture(p, mv);
+                if (quiet || capture) {
+                    const int at = quiet ? f.ntq : f.n - 1 - f.ntc;
+                    w_sync();
+                    if (lane == 0) tried[at] = (u16)mv;
+                    if (quiet) f.ntq++; else f.ntc++;
+                }
+                f.idx++;
+                phase = PH_NEXT;
+                break;
+            }
+            const int bonus = imin(154 * depth, 1132);
+            w_sync();
+            if (g.capture) {
+                const int lead = !quiet && is_capture(p, mv), n = f.ntc + lead;  // this move first, then the captures tried before
+                for (int r = 0; r < n; r += 32) {
+                    const int i = r + lane;
+                    u32 at = 0;
+                    if (i < n) at = cap_at(g, p, i < lead ? mv : tried[f.n - 1 - (i - lead)]);
+                    w_gravity(w, at, i < n, i < lead ? bonus : -bonus, imin(n - r, 32), lane);
+                }
+            }
+            if (quiet) {
+                if (f.prev && g.counter && lane == 0) w[g.o_counter + (us << 12 | mfrom(f.prev) << 6 | mto(f.prev))] = (short)mv;
+                if (room.kill[ply][0] != mv) { room.kill[ply][1] = room.kill[ply][0]; room.kill[ply][0] = (u16)mv; }
+                const u64 threats = g.threat ? f.thr_all : 0;
+                const int row = g.cont_bits ? cont_row(p, f.prev) : -1, n = f.ntq + 1;
+                for (int r = 0; r < n; r += 32) {
+                    const int i = r + lane;
+                    u32 at = 0, ct = 0;
+                    if (i < n) {
+                        const u32 m = i ? tried[i - 1] : mv;
+                        at = hist_at(g, us, threats, m);
+                        if (row >= 0) ct = cont_at(g, row, kind_at(p, mfrom(m)), mto(m));
+                    }
+                    w_gravity(w, at, i < n, i ? -bonus : bonus, imin(n - r, 32), lane);
+                    if (row >= 0) w_gravity(w, ct, i < n, i ? -bonus : bonus, imin(n - r, 32), lane);
+                }
+            }
+            ret = f.alpha;
+            phase = PH_RETURN;
+            if (!f.ex) {
+                if (!f.check) w_corr_update(g, w, L->C[fp], p, depth, f.best, f.best_move, LOWER, lane);
+                W_KEEP(depth, to_tt(ret, ply), LOWER, f.best_move, f.tt_pv)
+            }
+            if (phase != PH_NEXT) break;
+        }
+        // fall through
+        case PH_NEXT: {
+            W_PASS(PH_NEXT)
+            const bool main = f.pick == PK_MAIN;
+            u32 mv = 0;
+            int stage = SG_TT;
+            if (f.tt_pending) { f.tt_pending = 0; mv = f.tt_move; }
+            else if (f.ng) { mv = w_take_capture(L->A + f.tbase, 1, f.ng, lane); f.ng--; stage = SG_GOOD; }
+            else if (f.pending) { phase = PH_SCORE; break; }
+            else if (f.np | f.nq) {
+                const bool first_list = f.np != 0;
+                mv = w_take_quiet(L->Q + f.base + (first_list ? 0 : room4(f.nu)), first_list ? f.np : f.nq, lane);
+                if (first_list) f.np--; else f.nq--;
+                stage = first_list ? SG_PRIORITY : SG_QUIET;
+            } else if (f.nb) { mv = w_take_capture(L->A + f.tbase + f.nt - 1, -1, f.nb, lane); f.nb--; stage = SG_BAD; }
+            f.cur = (u16)mv;
+            f.stage = (u8)stage;
+            if (!main) {
+                if (!mv) {
+                    if (f.pick == PK_PROBCUT) { f.pick = PK_MAIN; phase = PH_GEN; break; }
+                    ret = f.best == -INF ? f.alpha : f.best;
+                    W_KEEP(0, to_tt(ret, f.ply), ret <= f.alpha0 ? UPPER : EXACT, f.best_move ? f.best_move : f.tt_move, false)
+                    break;
+                }
+                f.test = f.pick == PK_PROBCUT || (f.pick == PK_QCAPS && stage == SG_TT);
+                f.thr = f.pick == PK_PROBCUT ? f.beta + 223 - f.se : 0;
+                phase = PH_GO;
+                break;
+            }
+            if (!mv) {  // all moves done
+                const int best = f.best;
+                phase = PH_RETURN;
+                if (f.ex) { ret = best == -INF ? f.alpha : best; break; }
+                const int bound = best <= f.alpha0 ? UPPER : EXACT;
+                if (!f.check) w_corr_update(g, w, L->C[fp], cur, f.depth, best, f.best_move, bound, lane);
+                W_KEEP(f.depth, to_tt(best, f.ply), bound, bound == UPPER ? 0 : f.best_move, f.tt_pv)
+                ret = best;
+                break;
+            }
+            const u32 ex = f.ex;
+            if (mv == ex) break;
+            f.ext = 0;
+            f.passed = 0;
+            phase = PH_MOVE;
+            const u64 e = f.tt;
+            if (g.singular && stage == SG_TT && !ex && (int)f.xs * 8 < 4 * f.ply && f.depth >= 7 && e_bound(e) != UPPER && e_depth(e) >= f.depth - 3) {
+                const int s = from_tt(e_score(e), f.ply);
+                if (iabs(s) < MATE - MAXP) {
+                    const int sb = s - PAR(TP_SEM) * f.depth / 16;
+                    w_call_neg(L, fp, f, R_SE, (f.depth - 1) / 2 - f.check, sb - 1, sb, f.ply, f.prev, false, f.check, f.cut, lane);
+                    phase = PH_ENTER;
+                }
+            }
+            if (phase != PH_MOVE) break;
+        }
+        // fall through
+        case PH_MOVE: {
+            W_PASS(PH_MOVE)
+            const u32 mv = f.cur;
+            const int stage = f.stage, depth = f.depth, idx = f.idx;
+            const bool quiet = stage == SG_TT ? !(mkind(mv) == 4 || is_capture(cur, mv)) : stage == SG_PRIORITY || stage == SG_QUIET;
+            const bool exempt = quiet && (mv == f.k0 || mv == f.k1 || mv == f.counter);
+            const bool prunable = !f.check && f.beta - f.alpha <= 1;
+            f.quiet = quiet; f.exempt = exempt;
+            f.test = 0;
+            phase = PH_NEXT;  // when the move is left out
+            if (quiet && !exempt && prunable) {
+                if (depth <= 3 && f.best > -(MATE - 1000) && idx >= lmp_limit(depth)) { f.nq = 0; break; }
+                if (depth <= 8 && idx > 0 && !f.passed && futility_of(f, cur, par) <= f.alpha) { phase = PH_FUTILE; break; }
+                if (idx > 0 && depth <= 8 && f.best > -(MATE - 1000)) {
+                    const bool safe = !(f.thr_all & (BIT(mfrom(mv)) | BIT(mto(mv))));
+                    if (!safe) { f.test = 1; f.thr = -(PAR(TP_SEEQ) * depth * depth); }
+                }
+            }
+            if (stage == SG_BAD && prunable && depth <= 6 && idx > 0 && f.best > -(MATE - 1000)) {
+                const int victim = kind_at(cur, mto(mv));
+                const bool trade = depth == 1 && kind_at(cur, mfrom(mv)) == ROOK && (victim == KNIGHT || victim == BISHOP);
+                if (!trade) { f.test = 1; f.thr = -96 * depth - (g.capture ? w[cap_at(g, cur, mv)] : 0) / 64; }
+            }
+            phase = PH_GO;
+            if (phase != PH_GO) break;
+        }
+        // fall through
+        case PH_GO: {  // plays f.cur
+            W_PASS(PH_GO)
+            const int ply = f.ply;
+            const u32 mv = f.cur;
+            const bool lost = f.test && !see_ge(cur, mv, f.thr);
+            W_SUBD(7)
+            if (lost) { phase = PH_NEXT; break; }
+            BPos d;
+            w_make(cur, mv, d, g.table, lane);
+            W_SUBD(8)
+            room.next = d;
+            w_put_pos(L, room.ngame, ply + 1, d, lane);
+            W_SUBD(9)
+            const bool gives = w_in_check(d, lane);
+            W_SUBD(10)
+            f.gives = gives;
+            phase = PH_ENTER;
+            const int alpha = f.alpha, beta = f.beta, depth = f.depth, idx = f.idx;
+            if (f.mode != M_ROOT && f.pick == PK_MAIN && idx) {
+                phase = PH_REDUCE;
+                if (f.quiet && !f.check && depth >= 3 && idx >= 3 && !gives) {
+                    const int had = eval_find(g, w, d.key);
+                    if (had != NO_EVAL) room.value = had;
+                    else W_WANT(ply + 1, d.key, PH_REDUCE)
+                }
+                break;
+            }
+            if (f.mode == M_ROOT) {
+                const int red = idx >= 4 && depth >= 5;
+                if (!idx) w_call_neg(L, fp, f, RR_FIRST, depth - 1, -beta, -alpha, 1, mv, true, gives, false, lane);
+                else w_call_neg(L, fp, f, red ? RR_RED : RR_ZW, depth - 1 - red, -alpha - 1, -alpha, 1, mv, true, gives, true, lane);
+            } else if (f.pick == PK_PROBCUT) w_call_qs(L, fp, f, R_PCQ, -(beta + 223), -(beta + 223) + 1, ply + 1, mv, gives, lane);
+            else if (f.pick != PK_MAIN) w_call_qs(L, fp, f, R_QS, -beta, -alpha, ply + 1, mv, gives, lane);
+            else w_call_neg(L, fp, f, R_FIRST, depth - 1 + f.ext, -beta, -alpha, ply + 1, mv, true, gives, beta - f.alpha0 <= 1 && !f.cut, lane);
+            cur = d;
+            if (phase != PH_REDUCE) break;
+        }
+        // fall through
+        case PH_REDUCE: {
+            W_PASS(PH_REDUCE)
+            const int ply = f.ply, depth = f.depth, idx = f.idx, us = cur.stm;
+            const u32 mv = f.cur;
+            const bool gives = f.gives, pv = f.beta - f.alpha0 > 1;
+            int red = 0;
+            if (f.quiet && !f.check && depth >= 3 && idx >= 3) {
+                int r = RG_LMR(imin(depth, 63) * 64 + imin(idx, 63));
+                if (PAR(TP_FULL)) r += PAR(TP_FULL) * fullness(cur) / 22;
+                if (depth >= 5 && idx >= 7) r += PAR(TP_EXTRA);
+                if (gives) r -= 963;
+                bool good = f.exempt;
+                if (!good) {
+                    const int row = g.cont_bits ? cont_row(cur, f.prev) : -1;
+                    const int h = w[hist_at(g, us, g.threat ? f.thr_all : 0, mv)], ch = row < 0 ? 0 : w[cont_at(g, row, kind_at(cur, mfrom(mv)), mto(mv))];
+                    good = h > 0 || ch > 0;
+                }
+                if (good) r -= PAR(TP_PRIO);
+                if (f.cut) r += PAR(TP_CUT);
+                if (f.tt_pv && !pv) r -= PAR(TP_TTPV);
+                if (!f.improving) r += 304;
+                if (!gives && -room.value > f.alpha - 13) r -= PAR(TP_CHILD);
+                r += 512;
+                r = r >= 0 ? r / 1024 : -((-r + 1023) / 1024);
+                red = iclamp(r, 0, imax(depth - 2, 0));
+            }
+            w_call_neg(L, fp, f, red ? R_RED : R_ZW, imax(depth - 1 - red, 0), -f.alpha - 1, -f.alpha, ply + 1, mv, true, gives, red || !f.cut, lane);
+            cur = room.next;
+            phase = PH_ENTER;
+            if (phase != PH_ENTER) break;
+        }
+        // fall through
         case PH_ENTER: {
+            W_PASS(PH_ENTER)
             if (w_from(W_NOW() - begun, 0) >= budget) { stop = true; break; }
             const int ply = f.ply;
             nodes++;
@@ -753,9 +1095,11 @@ __device__ inline int warp_run(Lane* L, Room* kept_room, const G& g, Slot* tt, s
                     phase = PH_BODY;
                 }
             } else phase = PH_BODY;
-            break;
+            if (phase != PH_BODY) break;
         }
+        // fall through
         case PH_BODY: {  // to the static evaluation; also a node handed on to quiescence
+            W_PASS(PH_BODY)
             const int ply = f.ply;
             int depth = f.depth, alpha = f.alpha, beta = f.beta;
             const bool check = f.known != 0;
@@ -812,29 +1156,11 @@ __device__ inline int warp_run(Lane* L, Room* kept_room, const G& g, Slot* tt, s
             if (e && e_eval(e) != -32768) room.value = e_eval(e);
             else if (had != NO_EVAL) room.value = had;
             else W_WANT(ply, cur.key, PH_EVALED)
-            break;
+            if (phase != PH_EVALED) break;
         }
-        case PH_EVALWAIT: {  // the net
-            const int ply = room.at;
-            const BPos& p = ply == f.ply ? cur : room.next;
-            nf::Planes now;
-            now.q0 = p.q0; now.q1 = p.q1; now.q2 = p.q2; now.blk = p.blk;
-            const u64 key = p.key;
-            if (!holds) {
-                w_sync();
-                for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += 32) ((Word*)&D->kept)[i] = ((const Word*)head)[i];
-                w_sync();
-                holds = true;
-            }
-            const int v = nf::evaluate_warp(net, now, p.stm, ply, acc, &D->kept, D->share, lane W_SUB_PASS);
-            w_sync();
-            room.evals++;
-            if (lane == 0) eval_store(evals, eval_mask, key, v);
-            room.value = v;
-            phase = room.after;
-            break;
-        }
+        // fall through
         case PH_EVALED: {
+            W_PASS(PH_EVALED)
             const int ply = f.ply, alpha = f.alpha, beta = f.beta;
             int depth = f.depth;
             f.raw = (short)room.value;
@@ -884,9 +1210,11 @@ __device__ inline int warp_run(Lane* L, Room* kept_room, const G& g, Slot* tt, s
                 break;
             }
             phase = PH_PROBCUT;
-            break;
+            if (phase != PH_PROBCUT) break;
         }
+        // fall through
         case PH_PROBCUT: {
+            W_PASS(PH_PROBCUT)
             const int beta = f.beta, depth = f.depth;
             f.pick = PK_MAIN;
             if (g.probcut && !f.ex && beta - f.alpha <= 1 && depth >= 5 && iabs(beta) < MATE - MAXP * 2 &&
@@ -895,7 +1223,27 @@ __device__ inline int warp_run(Lane* L, Room* kept_room, const G& g, Slot* tt, s
             phase = PH_GEN;
             break;
         }
-        // ---- the moves ----
+        // ---- the net, and the moves ----
+        case PH_EVALWAIT: {  // the net
+            const int ply = room.at;
+            const BPos& p = ply == f.ply ? cur : room.next;
+            nf::Planes now;
+            now.q0 = p.q0; now.q1 = p.q1; now.q2 = p.q2; now.blk = p.blk;
+            const u64 key = p.key;
+            if (!holds) {
+                w_sync();
+                for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += 32) ((Word*)&D->kept)[i] = ((const Word*)head)[i];
+                w_sync();
+                holds = true;
+            }
+            const int v = nf::evaluate_warp(net, now, p.stm, ply, acc, &D->kept, D->share, lane W_SUB_PASS);
+            w_sync();
+            room.evals++;
+            if (lane == 0) eval_store(evals, eval_mask, key, v);
+            room.value = v;
+            phase = room.after;
+            break;
+        }
         case PH_GEN:
         case PH_FIFTY:
         case PH_STALE: {
@@ -1035,85 +1383,6 @@ __device__ inline int warp_run(Lane* L, Room* kept_room, const G& g, Slot* tt, s
             f.np = (u8)np; f.nq = (u8)nq;
             break;
         }
-        case PH_NEXT: {
-            const bool main = f.pick == PK_MAIN;
-            u32 mv = 0;
-            int stage = SG_TT;
-            if (f.tt_pending) { f.tt_pending = 0; mv = f.tt_move; }
-            else if (f.ng) { mv = w_take_capture(L->A + f.tbase, 1, f.ng, lane); f.ng--; stage = SG_GOOD; }
-            else if (f.pending) { phase = PH_SCORE; break; }
-            else if (f.np | f.nq) {
-                const bool first_list = f.np != 0;
-                mv = w_take_quiet(L->Q + f.base + (first_list ? 0 : room4(f.nu)), first_list ? f.np : f.nq, lane);
-                if (first_list) f.np--; else f.nq--;
-                stage = first_list ? SG_PRIORITY : SG_QUIET;
-            } else if (f.nb) { mv = w_take_capture(L->A + f.tbase + f.nt - 1, -1, f.nb, lane); f.nb--; stage = SG_BAD; }
-            f.cur = (u16)mv;
-            f.stage = (u8)stage;
-            if (!main) {
-                if (!mv) {
-                    if (f.pick == PK_PROBCUT) { f.pick = PK_MAIN; phase = PH_GEN; break; }
-                    ret = f.best == -INF ? f.alpha : f.best;
-                    w_store(g, tt, room.age, cur.key, 0, to_tt(ret, f.ply), !f.check, f.raw, ret <= f.alpha0 ? UPPER : EXACT, f.best_move ? f.best_move : f.tt_move, false, lane);
-                    phase = PH_RETURN;
-                    break;
-                }
-                f.test = f.pick == PK_PROBCUT || (f.pick == PK_QCAPS && stage == SG_TT);
-                f.thr = f.pick == PK_PROBCUT ? f.beta + 223 - f.se : 0;
-                phase = PH_GO;
-                break;
-            }
-            if (!mv) {  // all moves done
-                const int best = f.best;
-                phase = PH_RETURN;
-                if (f.ex) { ret = best == -INF ? f.alpha : best; break; }
-                const int bound = best <= f.alpha0 ? UPPER : EXACT;
-                if (!f.check) w_corr_update(g, w, L->C[fp], cur, f.depth, best, f.best_move, bound, lane);
-                w_store(g, tt, room.age, cur.key, f.depth, to_tt(best, f.ply), !f.check, f.raw, bound, bound == UPPER ? 0 : f.best_move, f.tt_pv, lane);
-                ret = best;
-                break;
-            }
-            const u32 ex = f.ex;
-            if (mv == ex) break;
-            f.ext = 0;
-            f.passed = 0;
-            phase = PH_MOVE;
-            const u64 e = f.tt;
-            if (g.singular && stage == SG_TT && !ex && (int)f.xs * 8 < 4 * f.ply && f.depth >= 7 && e_bound(e) != UPPER && e_depth(e) >= f.depth - 3) {
-                const int s = from_tt(e_score(e), f.ply);
-                if (iabs(s) < MATE - MAXP) {
-                    const int sb = s - PAR(TP_SEM) * f.depth / 16;
-                    w_call_neg(L, fp, f, R_SE, (f.depth - 1) / 2 - f.check, sb - 1, sb, f.ply, f.prev, false, f.check, f.cut, lane);
-                    phase = PH_ENTER;
-                }
-            }
-            break;
-        }
-        case PH_MOVE: {
-            const u32 mv = f.cur;
-            const int stage = f.stage, depth = f.depth, idx = f.idx;
-            const bool quiet = stage == SG_TT ? !(mkind(mv) == 4 || is_capture(cur, mv)) : stage == SG_PRIORITY || stage == SG_QUIET;
-            const bool exempt = quiet && (mv == f.k0 || mv == f.k1 || mv == f.counter);
-            const bool prunable = !f.check && f.beta - f.alpha <= 1;
-            f.quiet = quiet; f.exempt = exempt;
-            f.test = 0;
-            phase = PH_NEXT;  // when the move is left out
-            if (quiet && !exempt && prunable) {
-                if (depth <= 3 && f.best > -(MATE - 1000) && idx >= lmp_limit(depth)) { f.nq = 0; break; }
-                if (depth <= 8 && idx > 0 && !f.passed && futility_of(f, cur, par) <= f.alpha) { phase = PH_FUTILE; break; }
-                if (idx > 0 && depth <= 8 && f.best > -(MATE - 1000)) {
-                    const bool safe = !(f.thr_all & (BIT(mfrom(mv)) | BIT(mto(mv))));
-                    if (!safe) { f.test = 1; f.thr = -(PAR(TP_SEEQ) * depth * depth); }
-                }
-            }
-            if (stage == SG_BAD && prunable && depth <= 6 && idx > 0 && f.best > -(MATE - 1000)) {
-                const int victim = kind_at(cur, mto(mv));
-                const bool trade = depth == 1 && kind_at(cur, mfrom(mv)) == ROOK && (victim == KNIGHT || victim == BISHOP);
-                if (!trade) { f.test = 1; f.thr = -96 * depth - (g.capture ? w[cap_at(g, cur, mv)] : 0) / 64; }
-            }
-            phase = PH_GO;
-            break;
-        }
         case PH_FUTILE: {  // a quiet move too far below alpha: only a check can still matter
             const BPos p = cur;
             const CheckInfo ci = check_info(p);
@@ -1147,199 +1416,6 @@ __device__ inline int warp_run(Lane* L, Room* kept_room, const G& g, Slot* tt, s
                 if (l) f.nq = (u8)kept; else f.np = (u8)kept;
             }
             w_sync();
-            break;
-        }
-        case PH_GO: {  // plays f.cur
-            const int ply = f.ply;
-            const u32 mv = f.cur;
-            const bool lost = f.test && !see_ge(cur, mv, f.thr);
-            W_SUBD(7)
-            if (lost) { phase = PH_NEXT; break; }
-            BPos d;
-            w_make(cur, mv, d, lane);
-            W_SUBD(8)
-            room.next = d;
-            w_put_pos(L, room.ngame, ply + 1, d, lane);
-            W_SUBD(9)
-            const bool gives = w_in_check(d, lane);
-            W_SUBD(10)
-            f.gives = gives;
-            phase = PH_ENTER;
-            const int alpha = f.alpha, beta = f.beta, depth = f.depth, idx = f.idx;
-            if (f.mode != M_ROOT && f.pick == PK_MAIN && idx) {
-                phase = PH_REDUCE;
-                if (f.quiet && !f.check && depth >= 3 && idx >= 3 && !gives) {
-                    const int had = eval_find(g, w, d.key);
-                    if (had != NO_EVAL) room.value = had;
-                    else W_WANT(ply + 1, d.key, PH_REDUCE)
-                }
-                break;
-            }
-            if (f.mode == M_ROOT) {
-                const int red = idx >= 4 && depth >= 5;
-                if (!idx) w_call_neg(L, fp, f, RR_FIRST, depth - 1, -beta, -alpha, 1, mv, true, gives, false, lane);
-                else w_call_neg(L, fp, f, red ? RR_RED : RR_ZW, depth - 1 - red, -alpha - 1, -alpha, 1, mv, true, gives, true, lane);
-            } else if (f.pick == PK_PROBCUT) w_call_qs(L, fp, f, R_PCQ, -(beta + 223), -(beta + 223) + 1, ply + 1, mv, gives, lane);
-            else if (f.pick != PK_MAIN) w_call_qs(L, fp, f, R_QS, -beta, -alpha, ply + 1, mv, gives, lane);
-            else w_call_neg(L, fp, f, R_FIRST, depth - 1 + f.ext, -beta, -alpha, ply + 1, mv, true, gives, beta - f.alpha0 <= 1 && !f.cut, lane);
-            cur = d;
-            break;
-        }
-        case PH_REDUCE: {
-            const int ply = f.ply, depth = f.depth, idx = f.idx, us = cur.stm;
-            const u32 mv = f.cur;
-            const bool gives = f.gives, pv = f.beta - f.alpha0 > 1;
-            int red = 0;
-            if (f.quiet && !f.check && depth >= 3 && idx >= 3) {
-                int r = RG_LMR(imin(depth, 63) * 64 + imin(idx, 63));
-                if (PAR(TP_FULL)) r += PAR(TP_FULL) * fullness(cur) / 22;
-                if (depth >= 5 && idx >= 7) r += PAR(TP_EXTRA);
-                if (gives) r -= 963;
-                bool good = f.exempt;
-                if (!good) {
-                    const int row = g.cont_bits ? cont_row(cur, f.prev) : -1;
-                    const int h = w[hist_at(g, us, g.threat ? f.thr_all : 0, mv)], ch = row < 0 ? 0 : w[cont_at(g, row, kind_at(cur, mfrom(mv)), mto(mv))];
-                    good = h > 0 || ch > 0;
-                }
-                if (good) r -= PAR(TP_PRIO);
-                if (f.cut) r += PAR(TP_CUT);
-                if (f.tt_pv && !pv) r -= PAR(TP_TTPV);
-                if (!f.improving) r += 304;
-                if (!gives && -room.value > f.alpha - 13) r -= PAR(TP_CHILD);
-                r += 512;
-                r = r >= 0 ? r / 1024 : -((-r + 1023) / 1024);
-                red = iclamp(r, 0, imax(depth - 2, 0));
-            }
-            w_call_neg(L, fp, f, red ? R_RED : R_ZW, imax(depth - 1 - red, 0), -f.alpha - 1, -f.alpha, ply + 1, mv, true, gives, red || !f.cut, lane);
-            cur = room.next;
-            phase = PH_ENTER;
-            break;
-        }
-        // ---- back in the parent ----
-        case PH_RETURN: {
-            if (f.floor0) ret = imax(ret, 0);
-            const int back = f.ply - (f.ex == 0);  // the parent's ply: a singular verification stays at its own
-            w_pop(L, --fp, back, f, cur, lane);
-            phase = PH_RET;
-            break;
-        }
-        case PH_RET: {
-            const int ply = f.ply, score = -ret, alpha = f.alpha, beta = f.beta, depth = f.depth, resume = f.resume;
-            const u32 mv = f.cur;
-            int again = -1, d = 0, a = 0, b = 0;  // the same move once more: resume, depth, window
-            bool cut = false;
-            switch (resume) {
-            case R_NULL:
-                room.null_idx = f.null_save;
-                if (score >= beta) { ret = score >= MATE - MAXP ? beta : score; phase = PH_RETURN; }
-                else phase = PH_PROBCUT;
-                break;
-            case R_PCQ:
-                phase = PH_NEXT;
-                if (score >= beta + 223) { again = R_PCN; d = depth - 4; a = -(beta + 223); b = a + 1; cut = !f.cut; }
-                break;
-            case R_PCN:
-                phase = PH_NEXT;
-                if (score >= beta + 223) {
-                    w_store(g, tt, room.age, cur.key, depth - 3, to_tt(score, ply), true, f.raw, LOWER, mv, f.tt_pv, lane);
-                    ret = score;
-                    phase = PH_RETURN;
-                }
-                break;
-            case R_SE: {
-                const int s_tt = from_tt(e_score(f.tt), ply), sb = s_tt - PAR(TP_SEM) * depth / 16;
-                phase = PH_MOVE;
-                if (ret < sb) f.ext = beta - f.alpha0 <= 1 && sb - ret > PAR(TP_SEDBL) ? 2 : 1;
-                else if (sb >= beta && beta - alpha <= 1) { ret = sb; phase = PH_RETURN; }
-                else if (s_tt >= beta) f.ext = -1;
-                break;
-            }
-            case R_RED:
-            case RR_RED:
-                if (score > alpha) { again = resume + 1; d = depth - 1; a = -alpha - 1; b = -alpha; cut = resume == RR_RED || !f.cut; break; }
-                ret = score;
-                phase = resume == R_RED ? PH_AFTER : PH_ROOTAFTER;
-                break;
-            case R_QS:
-                phase = PH_NEXT;
-                if (score >= beta) {
-                    w_store(g, tt, room.age, cur.key, 0, to_tt(score, ply), !f.check, f.raw, LOWER, mv, false, lane);
-                    ret = score;
-                    phase = PH_RETURN;
-                    break;
-                }
-                f.best = imax(f.best, score);
-                if (score > alpha) { f.alpha = score; f.best_move = (u16)mv; }
-                break;
-            case R_ZW:
-            case RR_ZW:
-                if (score > alpha && score < beta) { again = resume + 1; d = depth - 1; a = -beta; b = -alpha; break; }
-                // fall through
-            default:
-                ret = score;
-                phase = resume >= RR_FIRST ? PH_ROOTAFTER : PH_AFTER;
-            }
-            if (again >= 0) {
-                w_call_neg(L, fp, f, again, d, a, b, ply + 1, mv, true, f.gives, cut, lane);
-                cur = L->P[ply + 1];
-                phase = PH_ENTER;
-            }
-            break;
-        }
-        case PH_AFTER: {  // a move of the main list has its score
-            const int ply = f.ply, score = ret, us = cur.stm, depth = f.depth;
-            const u32 mv = f.cur;
-            const bool quiet = f.quiet;
-            u16* tried = L->tried + f.base;
-            if (score > f.best) { f.best = score; f.best_move = (u16)mv; }
-            if (score > f.alpha) f.alpha = score;
-            const BPos p = cur;
-            if (f.alpha < f.beta) {
-                const bool capture = !quiet && is_capture(p, mv);
-                if (quiet || capture) {
-                    const int at = quiet ? f.ntq : f.n - 1 - f.ntc;
-                    w_sync();
-                    if (lane == 0) tried[at] = (u16)mv;
-                    if (quiet) f.ntq++; else f.ntc++;
-                }
-                f.idx++;
-                phase = PH_NEXT;
-                break;
-            }
-            const int bonus = imin(154 * depth, 1132);
-            w_sync();
-            if (g.capture) {
-                const int lead = !quiet && is_capture(p, mv), n = f.ntc + lead;  // this move first, then the captures tried before
-                for (int r = 0; r < n; r += 32) {
-                    const int i = r + lane;
-                    u32 at = 0;
-                    if (i < n) at = cap_at(g, p, i < lead ? mv : tried[f.n - 1 - (i - lead)]);
-                    w_gravity(w, at, i < n, i < lead ? bonus : -bonus, imin(n - r, 32), lane);
-                }
-            }
-            if (quiet) {
-                if (f.prev && g.counter && lane == 0) w[g.o_counter + (us << 12 | mfrom(f.prev) << 6 | mto(f.prev))] = (short)mv;
-                if (room.kill[ply][0] != mv) { room.kill[ply][1] = room.kill[ply][0]; room.kill[ply][0] = (u16)mv; }
-                const u64 threats = g.threat ? f.thr_all : 0;
-                const int row = g.cont_bits ? cont_row(p, f.prev) : -1, n = f.ntq + 1;
-                for (int r = 0; r < n; r += 32) {
-                    const int i = r + lane;
-                    u32 at = 0, ct = 0;
-                    if (i < n) {
-                        const u32 m = i ? tried[i - 1] : mv;
-                        at = hist_at(g, us, threats, m);
-                        if (row >= 0) ct = cont_at(g, row, kind_at(p, mfrom(m)), mto(m));
-                    }
-                    w_gravity(w, at, i < n, i ? -bonus : bonus, imin(n - r, 32), lane);
-                    if (row >= 0) w_gravity(w, ct, i < n, i ? -bonus : bonus, imin(n - r, 32), lane);
-                }
-            }
-            ret = f.alpha;
-            if (!f.ex) {
-                if (!f.check) w_corr_update(g, w, L->C[fp], p, depth, f.best, f.best_move, LOWER, lane);
-                w_store(g, tt, room.age, p.key, depth, to_tt(ret, ply), !f.check, f.raw, LOWER, f.best_move, f.tt_pv, lane);
-            }
-            phase = PH_RETURN;
             break;
         }
         case PH_KNIGHTS:

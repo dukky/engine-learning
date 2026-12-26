@@ -7,7 +7,9 @@
 #pragma once
 
 namespace nf {
+#ifndef NW_SLOTS
 #define NW_SLOTS 8                       // plies kept, a power of two, at most 16
+#endif
 #define NW_STRIDE (NW_SLOTS * 2 * 192)   // int4s a game
 #define NW_LIST 1024
 constexpr u32 SUM_UP = 0x2000;           // 32 rows of -128..127 stay within
@@ -149,7 +151,7 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
         }
         const u32 total = __shfl_sync(NF_ALL, at, 31);
         at += listed - found;
-        for (int r = 0; r < 3; r++)
+        for (int r = 0; r < 3; r++)  // (going over a bit mask of them instead cost 10%)
             for (int t = 0; t < 8; t++) {
                 const u32 x = (xs[2 * r + (t >> 2)] >> (8 * (t & 3))) & 255;
                 if (x) list[at++] = (((p * 3 + r) * 32 + lane) * 8 + t) << 8 | x;
