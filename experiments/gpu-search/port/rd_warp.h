@@ -5,7 +5,8 @@
 // A plain variable is the same in all threads ("common"); one that differs by thread is computed from `lane`. The open node and what
 // belongs to the search as a whole stand once a warp, in shared memory (Room). The CPU stand-in runs the threads one after another
 // between two exchanges, so there each thread has a Room of its own, and memory that all see is written by one thread alone, with
-// w_sync() before it (all have read) and after it (it is written). On the card a warp goes in step and these cost nothing.
+// w_sync() before it (all have read) and after it (it is written). On a card before Volta a warp goes in step and these cost nothing. Later ones
+// (RTX 5090) let threads run apart: there w_sync() is an instruction, and w_apart() stands wherever the shared Room is read and then changed.
 #pragma once
 
 #ifdef RG_WSUB
@@ -24,6 +25,9 @@ typedef u64 __attribute__((may_alias)) Word64;
 #define W_CONST __constant__ const
 #endif
 #define W_ALL 0xffffffffu
+#if defined(GPU_EMU) && !defined(W_APART)
+#define W_OWN  // the stand-in: a Room a thread. With -DW_APART the threads of a game share one as on the card, and each runs as far ahead as it can
+#endif
 #ifdef W_BUSY  // the stand-in counts how many threads have work of their own, by kind of shared work
 struct WBusy { const char* name; unsigned long long threads, times; };
 static WBusy w_busy[12] = {{"generation: pieces"}, {"captures' exchange"}, {"quiets scored"}, {"list picked from"}, {"table loads"}, {"key numbers"}, {"check lines"}, {"earlier positions"}, {"histories changed"}, {"corrections"}, {"emit"}, {"store: entries"}};
@@ -44,6 +48,13 @@ template <int N> __device__ inline void w_sync() {
     __syncwarp(w_mask<N>());
 #else  // a warp's instructions go in order; only the compiler must not move loads and stores over this
     asm volatile("" : : : "memory");
+#endif
+}
+// Between reading what the threads of a game share and changing it. Cards before Volta need nothing here: a warp goes in step. On later ones, and in the
+// stand-in with -DW_APART, a thread may run ahead, and one that comes after would read what is already changed (x++ would count twice).
+template <int N> __device__ inline void w_apart() {
+#if defined(W_APART) || (!defined(GPU_EMU) && __CUDA_ARCH__ >= 700)
+    w_sync<N>();
 #endif
 }
 template <int N> __device__ inline u32 w_ballot(bool v) { const u32 b = __ballot_sync(w_mask<N>(), v); return N == 32 ? b : b >> w_base<N>() & ((1u << (N & 31)) - 1); }
@@ -101,7 +112,7 @@ struct Desk {  // a warp's shared memory
     struct ForNet { u32 share[NW_LIST]; };                                   // the net's list of inputs
     struct ForMoves { u16 mv[W_LIST]; };                                     // a game's moves being made or sorted
     union {
-#ifndef GPU_EMU  // in the stand-in each thread has a Room of its own
+#ifndef W_OWN  // in the stand-in each thread has a Room of its own
         Room walkers[W_GROUPS];
         struct { Room room[W_MGROUPS]; ForMoves moves[W_MGROUPS]; } movers;
         struct { Room room; nf::Kept kept; union { ForNet net; ForMoves moves[W_MGROUPS]; }; };  // kept: what a game's accumulators hold
@@ -119,7 +130,7 @@ __device__ inline void w_push(Lane* L, int fp, const Frame& f, u32 lane) {
 }
 template <int N>
 __device__ inline void w_pop(const Lane* L, int fp, int ply, Frame& f, BPos& p, u32 lane) {
-#ifdef GPU_EMU
+#ifdef W_OWN
     w_sync<N>();
     f = L->F[fp]; p = L->P[ply];
     w_sync<N>();
@@ -638,13 +649,21 @@ __device__ inline u32 w_take_capture(Ent* a, int dir, int n, u32 lane) {
 
 // ---- calls ----
 template <int N>
+__device__ inline void w_open_lists(Frame& f) {  // open_lists; nothing of the frame that the caller still wants to read may be read after it
+    const bool root = f.mode == M_ROOT;
+    const int base = f.base + room4(imax(2 * room4(f.nu), f.n)), tbase = f.tbase + f.nt;
+    w_apart<N>();
+    if (!root) { f.base = (short)base; f.tbase = (short)tbase; }
+}
+template <int N>
 __device__ inline void w_call_neg(Lane* L, int& fp, Frame& f, int resume, int depth, int alpha, int beta, int ply, u32 prev, bool allow, int known, bool cut, u32 lane) {
     f.resume = (u8)resume;
     w_push<N>(L, fp++, f, lane);
     w_sync<N>();
-    f.xs = resume >= RR_FIRST ? 0 : resume >= R_FIRST && resume <= R_FULL && f.ext > 0 ? (u8)imin(255, f.xs + f.ext) : f.xs;
-    f.ex = resume == R_SE ? f.cur : 0;
-    open_lists(f);
+    const int xs = resume >= RR_FIRST ? 0 : resume >= R_FIRST && resume <= R_FULL && f.ext > 0 ? imin(255, f.xs + f.ext) : f.xs;
+    const u32 ex = resume == R_SE ? f.cur : 0;
+    w_open_lists<N>(f);
+    f.xs = (u8)xs; f.ex = (u16)ex;
     f.mode = M_NEG; f.depth = (short)depth; f.alpha = alpha; f.beta = beta; f.ply = (u8)ply; f.prev = (u16)prev;
     f.allow_null = allow; f.known = (signed char)known; f.cut = cut;
 }
@@ -653,8 +672,8 @@ __device__ inline void w_call_qs(Lane* L, int& fp, Frame& f, int resume, int alp
     f.resume = (u8)resume;
     w_push<N>(L, fp++, f, lane);
     w_sync<N>();
+    w_open_lists<N>(f);
     f.ex = 0;
-    open_lists(f);
     f.mode = M_QS; f.alpha = alpha; f.beta = beta; f.ply = (u8)ply; f.prev = (u16)prev; f.known = known;
 }
 W_RARE int w_see(const BPos& p, u32 m) { return see(p, m); }
@@ -682,7 +701,9 @@ struct Rings { struct alignas(16) Ends { u32 head, tail, pad[2]; } of[W_PARTS]; 
 __host__ __device__ inline u32 w_ring(u32 count) { return 2 * count + 8192; }
 template <int N>
 __device__ inline void w_give(Rings* r, u32* ids, u32 count, int part, int id, u32 lane) {
+    w_apart<N>();
     __threadfence();  // the game's state, which all threads wrote, before its number
+    w_apart<N>();     // and thread 0 gives it away when all have come so far
     if (lane == 0) {
         *(volatile u32*)(ids + part * w_ring(count) + atomicAdd(&r->of[part].tail, 1u) % w_ring(count)) = (u32)id + 1;
     }
@@ -697,7 +718,13 @@ __device__ inline int w_take(u32* ids, u32 count, int part, u32 number, u32 lane
         got = *at;
         if (got) *at = 0;
     }
-    return (int)w_from<N>(got, 0) - 1;
+    got = w_from<N>(got, 0);
+#if !defined(GPU_EMU) && __CUDA_ARCH__ >= 700
+    // From Volta on a processor keeps what it loads in a cache of its own that does not hear of the others' stores: the fence makes it forget what it
+    // knew of this game when it had it last. (Pascal does not keep such loads there.)
+    if (got) { w_apart<N>(); __threadfence(); w_apart<N>(); }
+#endif
+    return (int)got - 1;
 }
 
 // Games of one part's ring, played by N threads until `budget` clock cycles have passed: a game is taken, goes on until its next phase is another part's
@@ -723,7 +750,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                                  NETS_PARAM, int4* accs, nf::Kept* heads, EvalPair* cache, u32 stride, u32 eval_mask, Desk* D, u32 group, u32 lane W_PROF_PARAM) {
     constexpr int HOME = PART < 0 ? (int)W_WALK : PART, W_ROLE = HOME;
     (void)W_ROLE;
-#ifdef GPU_EMU
+#ifdef W_OWN
     Room room = {};
 #else
     Room& room = PART == W_WALK ? D->walkers[group] : PART == W_MOVES ? D->movers.room[group] : D->room;
@@ -766,7 +793,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 #define W_VISIT_SUB(t)
 #endif
 #define W_VISIT(p) if (lane == 0) { const u32 now = (u32)clock(); atomicAdd(prof + (was == PH_COUNT ? 4 * PH_COUNT + 42 + W_ROLE : 2 * was), (unsigned long long)(now - since)); if (was != PH_COUNT) atomicAdd(prof + 2 * was + 1, 1ull); since = now; was = (p); W_VISIT_SUB(now) }
-#define W_PASS(p) if (was != (int)(p)) W_VISIT(p) W_TOGETHER(p)
+#define W_PASS(p) w_apart<N>(); if (was != (int)(p)) W_VISIT(p) W_TOGETHER(p)
 #ifdef GPU_EMU
 #define W_TOGETHER(p)
 #else  // how many games of the warp take the step at once: the first of them adds it up
@@ -774,7 +801,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 #endif
 #else
 #define W_VISIT(p)
-#define W_PASS(p)
+#define W_PASS(p) w_apart<N>();
 #endif
 #ifdef RG_WPROF
     u32 since = begun;
@@ -827,7 +854,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 #else
             par = STEP_CFG.par;
 #endif
-#ifdef GPU_EMU
+#ifdef W_OWN
             w_sync<N>();
             room = rooms[id];
             w_sync<N>();
@@ -836,13 +863,17 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             for (u32 i = lane; i < ROOM; i += N) ((Word*)&room)[i] = ((const Word*)(rooms + id))[i];
             w_sync<N>();
 #endif
-            if ((PART != W_WALK || W_ROOTS == W_WALK) && !room.live) {  // a new search, which begins among the makers of moves: from what lane_start has written
+            const bool unborn = !room.live;
+            w_apart<N>();
+            if ((PART != W_WALK || W_ROOTS == W_WALK) && unborn) {  // a new search, which begins among the makers of moves: from what lane_start has written
                 room.live = 1;
                 room.fp = L->fp; room.phase = L->phase; room.ret = L->ret; room.nodes = L->nodes;
                 room.ngame = L->ngame; room.null_idx = L->null_idx; room.age = L->age; room.max_fp = L->max_fp; room.max_arena = L->max_arena;
                 w_pop<N>(L, room.fp, L->F[room.fp].ply, f, cur, lane);
             }
+            w_apart<N>();
             fp = room.fp; phase = room.phase; ret = room.ret; nodes = room.nodes;
+            w_apart<N>();
             room.evals = 0;
             holds = false;
             W_AGREE("taken")
@@ -898,6 +929,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 make_null(cur, d);
                 w_put_pos<N>(L, room.ngame, ply + 1, d, lane);
                 f.null_save = (short)room.null_idx;
+                w_apart<N>();
                 room.null_idx = room.ngame + ply + 1;
                 w_call_neg<N>(L, fp, f, R_NULL, depth - 1 - (PAR(TP_NMP) + depth * 259) / 1024, -beta, -beta + 1, ply + 1, 0, false, 0, !f.cut, lane);
                 cur = d;
@@ -925,7 +957,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             WEntry<N> x;  // the entries and the parent are on their way together
             w_entry<N>(g, set, x, put, lane);
             fp--;
-#ifdef GPU_EMU
+#ifdef W_OWN
             const Frame up = L->F[fp];
             const BPos before = L->P[back];
             w_sync<N>();
@@ -940,7 +972,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             if (put) w_store<N>(g, set, x, room.age, cur.key, room.put_depth, room.put_score, !f.check, f.raw, room.put_bound, room.put_move, room.put_pv, lane);
             if (f.floor0) ret = imax(ret, 0);
             w_sync<N>();
-#ifdef GPU_EMU
+#ifdef W_OWN
             f = up; cur = before;
 #else
 #pragma unroll
@@ -956,6 +988,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             W_PASS(phase)
             const int ply = f.ply, score = -ret, alpha = f.alpha, beta = f.beta, depth = f.depth, resume = f.resume;
             const u32 mv = f.cur;
+            w_apart<N>();
             int again = -1, d = 0, a = 0, b = 0;  // the same move once more: resume, depth, window
             bool cut = false;
             switch (resume) {
@@ -996,7 +1029,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                     ret = score;
                     break;
                 }
-                f.best = imax(f.best, score);
+                f.best = imax(f.best, score);  // (the same whoever comes first)
                 if (score > alpha) { f.alpha = score; f.best_move = (u16)mv; }
                 break;
             case R_ZW:
@@ -1020,18 +1053,20 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             const u32 mv = f.cur;
             const bool quiet = f.quiet;
             u16* tried = L->tried + f.base;
-            if (score > f.best) { f.best = score; f.best_move = (u16)mv; }
-            if (score > f.alpha) f.alpha = score;
+            const int best_ = f.best, alpha_ = f.alpha, idx_ = f.idx, ntq_ = f.ntq, ntc_ = f.ntc;
             const BPos p = cur;
+            w_apart<N>();
+            if (score > best_) { f.best = score; f.best_move = (u16)mv; }
+            if (score > alpha_) f.alpha = score;
             if (f.alpha < f.beta) {
                 const bool capture = !quiet && is_capture(p, mv);
                 if (quiet || capture) {
-                    const int at = quiet ? f.ntq : f.n - 1 - f.ntc;
+                    const int at = quiet ? ntq_ : f.n - 1 - ntc_;
                     w_sync<N>();
                     if (lane == 0) tried[at] = (u16)mv;
-                    if (quiet) f.ntq++; else f.ntc++;
+                    if (quiet) f.ntq = (u8)(ntq_ + 1); else f.ntc = (u8)(ntc_ + 1);
                 }
-                f.idx++;
+                f.idx = (u8)(idx_ + 1);
                 phase = PH_NEXT;
                 break;
             }
@@ -1079,9 +1114,11 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 if (lane == 0) L->RN[root_slot(L, f.n, f.cur)] += nodes - L->root_from;
                 w_sync<N>();
             }
-            if (ret > f.best) { f.best = ret; f.best_move = f.cur; }
-            if (ret > f.alpha) f.alpha = ret;
-            f.idx++;
+            const int best_ = f.best, alpha_ = f.alpha, idx_ = f.idx;
+            w_apart<N>();
+            if (ret > best_) { f.best = ret; f.best_move = f.cur; }
+            if (ret > alpha_) f.alpha = ret;
+            f.idx = (u8)(idx_ + 1);
             phase = f.alpha >= f.beta || f.idx >= f.n ? PH_ROOTEND : PH_ROOTNEXT;
         } while (0);
         W_AGREE("before PH_ROOTEND")
@@ -1159,29 +1196,31 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
         W_AGREE("before PH_NEXT")
         if (W_ON(PH_NEXT)) do {
             W_PASS(phase)
-            const bool main = f.pick == PK_MAIN;
+            const int pick = f.pick, ng = f.ng, np = f.np, nq = f.nq, nb = f.nb;
+            const bool main = pick == PK_MAIN, first = f.tt_pending != 0;
             u32 mv = 0;
             int stage = SG_TT;
-            if (f.tt_pending) { f.tt_pending = 0; mv = f.tt_move; }
-            else if (f.ng) { mv = w_take_capture<N>(L->A + f.tbase, 1, f.ng, lane); f.ng--; stage = SG_GOOD; }
+            w_apart<N>();
+            if (first) { f.tt_pending = 0; mv = f.tt_move; }
+            else if (ng) { mv = w_take_capture<N>(L->A + f.tbase, 1, ng, lane); f.ng = (u8)(ng - 1); stage = SG_GOOD; }
             else if (f.pending) { phase = PH_SCORE; break; }
-            else if (f.np | f.nq) {
-                const bool first_list = f.np != 0;
-                mv = w_take_quiet<N>(L->Q + f.base + (first_list ? 0 : room4(f.nu)), first_list ? f.np : f.nq, lane);
-                if (first_list) f.np--; else f.nq--;
+            else if (np | nq) {
+                const bool first_list = np != 0;
+                mv = w_take_quiet<N>(L->Q + f.base + (first_list ? 0 : room4(f.nu)), first_list ? np : nq, lane);
+                if (first_list) f.np = (u8)(np - 1); else f.nq = (u8)(nq - 1);
                 stage = first_list ? SG_PRIORITY : SG_QUIET;
-            } else if (f.nb) { mv = w_take_capture<N>(L->A + f.tbase + f.nt - 1, -1, f.nb, lane); f.nb--; stage = SG_BAD; }
+            } else if (nb) { mv = w_take_capture<N>(L->A + f.tbase + f.nt - 1, -1, nb, lane); f.nb = (u8)(nb - 1); stage = SG_BAD; }
             f.cur = (u16)mv;
             f.stage = (u8)stage;
             if (!main) {
                 if (!mv) {
-                    if (f.pick == PK_PROBCUT) { f.pick = PK_MAIN; phase = PH_GEN; break; }
+                    if (pick == PK_PROBCUT) { f.pick = PK_MAIN; phase = PH_GEN; break; }
                     ret = f.best == -INF ? f.alpha : f.best;
                     W_KEEP(0, to_tt(ret, f.ply), ret <= f.alpha0 ? UPPER : EXACT, f.best_move ? f.best_move : f.tt_move, false)
                     break;
                 }
-                f.test = f.pick == PK_PROBCUT || (f.pick == PK_QCAPS && stage == SG_TT);
-                f.thr = f.pick == PK_PROBCUT ? f.beta + 223 - f.se : 0;
+                f.test = pick == PK_PROBCUT || (pick == PK_QCAPS && stage == SG_TT);
+                f.thr = pick == PK_PROBCUT ? f.beta + 223 - f.se : 0;
                 phase = PH_GO;
                 break;
             }
@@ -1337,8 +1376,10 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             int depth = f.depth, alpha = f.alpha, beta = f.beta;
             const bool check = f.known != 0;
             const u32 ex = f.ex;
+            const bool neg = f.mode == M_NEG;
+            w_apart<N>();
             f.check = check;
-            if (f.mode == M_NEG) {
+            if (neg) {
                 depth += check;
                 alpha = imax(alpha, -MATE + ply);
                 beta = imin(beta, MATE - ply - 1);
@@ -1409,7 +1450,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 #endif
             const int v = nf::evaluate_warp(net, now, p.stm, ply, accs + (size_t)id * NW_STRIDE, &D->kept, D->net.share, lane W_SUB_PASS);
             w_sync<N>();
-            room.evals++;
+            { const int n_ = room.evals; w_apart<N>(); room.evals = n_ + 1; }
             if (lane == 0) eval_store(cache + w_cache_of(id WHO_PASS) * stride, eval_mask, key, v);
             room.value = v;
             phase = room.after;
@@ -1462,7 +1503,8 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             W_PASS(phase)
             const int ply = f.ply, us = cur.stm, base = f.base, tbase = f.tbase;
             const bool list = phase == PH_GEN;  // else only: is there any legal move?
-            const bool caps = list && (f.pick == PK_QCAPS || f.pick == PK_PROBCUT);
+            const int pick = f.pick;
+            const bool caps = list && (pick == PK_QCAPS || pick == PK_PROBCUT);
             const BPos p = cur;
             u64 lost[3] = {0, 0, 0};  // squares where a minor piece, a rook, a queen would surely be lost
             WMaps m;
@@ -1488,10 +1530,11 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 w_sync<N>();
             }
             if (!n) {
-                if (f.pick == PK_PROBCUT) { f.pick = PK_MAIN; break; }  // again, for all moves
+                w_apart<N>();
+                if (pick == PK_PROBCUT) { f.pick = PK_MAIN; break; }  // again, for all moves
                 phase = PH_RETURN;
                 if (f.check) ret = -MATE + ply;
-                else if (f.pick == PK_MAIN) ret = 0;
+                else if (pick == PK_MAIN) ret = 0;
                 else {
                     ret = f.best;
                     if (!(side_of(p, us) & ~(pawns(p) | kings(p)))) phase = PH_STALE;
@@ -1554,6 +1597,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             const bool main = f.pick == PK_MAIN;
             const BPos p = cur;
             u32* list = L->Q;
+            const int best_ = f.best;
             w_sync<N>();
             phase = PH_NEXT;
             f.pending = 0;
@@ -1565,7 +1609,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                     special |= m == f.k0 || m == f.k1 || m == f.counter || m == f.ex || gives_check(p, ci, m);
                 }
                 if (!w_ballot<N>(special)) {
-                    if (f.best <= -(MATE - 1000) || f.idx < lmp_limit(f.depth)) f.best = imax(f.best, futility_of(f, p, par));
+                    if (best_ <= -(MATE - 1000) || f.idx < lmp_limit(f.depth)) f.best = imax(best_, futility_of(f, p, par));
                     break;
                 }
             }
@@ -1605,8 +1649,10 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             const CheckInfo ci = check_info(p);
             if (gives_check(p, ci, f.cur)) { f.passed = 1; phase = PH_MOVE; break; }
             phase = PH_NEXT;
+            const bool futile = f.futile;
+            w_apart<N>();
             f.best = imax(f.best, futility_of(f, p, par));
-            if (!f.futile) break;
+            if (!futile) break;
             f.futile = 0;  // of the quiets left, only refutations and checks can still matter
             for (int l = 0; l < 2; l++) {
                 u32* q = L->Q + f.base + (l ? room4(f.nu) : 0);
@@ -1648,7 +1694,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
         number = w_draw<N>(rings, HOME, lane);
         room.fp = fp; room.phase = phase; room.ret = ret; room.nodes = nodes;
         w_sync<N>();
-#ifdef GPU_EMU
+#ifdef W_OWN
         if (lane == 0) rooms[id] = room;
 #else
         for (u32 i = lane; i < ROOM; i += N) ((Word*)(rooms + id))[i] = ((const Word*)&room)[i];

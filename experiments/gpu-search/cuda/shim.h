@@ -74,8 +74,13 @@ struct Block {
             { bool all = true; for (unsigned l = 0; l < 32; l++) all &= over[w * 32 + l]; if (all) continue; }
             for (unsigned times = 1 + random() % 40; times; times--) {
                 unsigned ended = 0, gone = 0;
-                for (unsigned l = 0; l < 32; l++) {  // neighbours that share a game meet each other only, and may end before the rest
-                    now = w * 32 + l;
+#ifdef W_APART  // whoever comes first runs ahead to the next exchange: another one each time
+                const unsigned mix = random() & 31;
+#else
+                const unsigned mix = 0;
+#endif
+                for (unsigned l_ = 0; l_ < 32; l_++) {  // neighbours that share a game meet each other only, and may end before the rest
+                    now = w * 32 + (l_ ^ mix);
                     if (over[now]) { gone++; continue; }
                     threadIdx.x = now;
                     shim_switch(&home, &at[now]);
