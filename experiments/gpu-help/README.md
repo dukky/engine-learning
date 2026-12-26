@@ -90,7 +90,7 @@ read at 250 pairs; it goes on to 500 only if the upper end of its interval is +1
 **09:52 UTC: that `leaf` result is void.** A fault: a node's correction stayed in place for its siblings and added up. Mended in the engine branch; `leaf` is played again, and with 20%
 instead of 50% (`leaf20`, new). The other arms do not use this correction and are not affected.
 
-## Round one, results so far (26 December, 14:25 UTC)
+## Round one, results (26 December, 14:25 UTC)
 
 20,000 nodes a move, instant and free answers at nodes with 6 or more plies left. Twice the nodes: +148 [+134, +162].
 
@@ -100,7 +100,26 @@ instead of 50% (`leaf20`, new). The other arms do not use this correction and ar
 | `rest` | 1,000 | 500 | +4 [-10, +18] |
 | `leaf`, repaired | 1,000 | 250 | -13 [-32, +6] |
 | `cut` | 1,000 | 500 | +16 [+4, +29] |
+| `cut10k` | 10,000 | 150 | +218 [+197, +241] |
 
 The 1,000-node answers cost about 8 times the CPU's own nodes; the 1080 Ti makes 4 to 5 times as many nodes as one 9600X thread, and each search takes it some 0.2 to 0.4 s.
 
 Order changed at 11:15 UTC, after `both` and `cut`: the arms with 10,000 nodes an answer (150 pairs, `cut10k` and `both10k`) come before the remaining single uses.
+
+### Help by search on the card: closed (decision of the coordinator, 26 December, 14:23 UTC)
+
+- With answers from 1,000 nodes, already about 8 times the CPU's nodes and more than a 1080 Ti has to give, no use reaches +20 Elo at 20,000 nodes, where a doubling is worth 148. The best, `cut`, is worth 1.08 times the nodes.
+- `cut10k` shows that hash answers do pay when they are deep enough, but at about 80 times the CPU's nodes and with no delay: +218 is what 2.8 times the nodes would give.
+- **Not played, so not known:** `far`, `move1`, `eval` and `move2` alone, `leaf20`, `both` from 10,000 nodes, the controls with random help, late answers, 100,000 nodes a move. The plan's second round was not played either, so the
+  mark fixed for closing was not formally applied. The reason to stop is the cost: help that is late or searched on this card can only be worth less than these rows.
+- What it does not prove: anything about a net on the card that knows something the search does not. `both` stands in for one only as far as a 1,000-node search does.
+
+## The net route: one offline test, fixed 26 December before any figure was seen
+
+**Question.** Does our own policy net (policy-2048-long of the MCTS) pick out late quiet moves that the search wrongly reduces, better than the search's move history does?
+**Why.** By the search side's games at 50,000 nodes, knowing every wrongly reduced quiet is worth +63 Elo, those with 6 or more plies left +46, knowing 35% of the reduced ones +10. A small net on the card could look at each such position in time.
+**Data.** Late quiets at nodes with 6 or more plies left, labelled wrongly or rightly reduced; if possible from the search agent. Positions are split by root position into five parts; every figure is out of sample.
+**Compared.** (h) a logistic fit on what the search has: main and continuation history, move number, depth, reduction; (p) the net's probability and rank of the move alone; (hp) both.
+**Mark, all three needed:** AUC of (p) above that of history alone, 95% interval of the difference above zero; AUC of (hp) above (h) by at least 0.03 with its interval above zero;
+(hp) finds at least 35% of the wrong ones while marking at most 5% of the right ones. Control: the net's values dealt to other moves of the same position.
+A small gain in ranking is a no: a model with AUC 0.94 for skipping moves still lost 18 Elo in games (Rustduck branch `budget-search-1226`, docs/budget-search.md). A pass would only justify a proposal, not a build.
