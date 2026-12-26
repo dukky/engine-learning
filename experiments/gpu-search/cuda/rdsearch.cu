@@ -62,8 +62,8 @@ static cudaStream_t now_stream = 0;  // where kernels go: 0, or a Device's own (
 #if !defined(GPU_EMU) || defined(RG_WARPGAME)  // the stand-in runs the card's net kernel too when a warp has a game
 #define RG_FASTNET
 #ifdef RG_WSUB  // cycles within a step: thread 0 adds what has passed since the last mark
-#define W_SUB_PARAM , u32* sub
-#define W_SUB(k) if (lane == 0) { const u32 t_ = (u32)clock(); sub[k] += t_ - sub[31]; sub[31] = t_; }
+#define W_SUB_PARAM , u32* marks
+#define W_SUB(k) if (lane == 0) { const u32 t_ = (u32)clock(); marks[k] += t_ - marks[31]; marks[31] = t_; }
 #else
 #define W_SUB_PARAM
 #define W_SUB(k)
@@ -574,7 +574,7 @@ struct Crew {
 struct ScoreRef { nf::Planes p; int stm, want, pad[2]; };
 __global__ void scores_k(const ScoreRef* in, u32 n, nf::Net net, int4* acc, NetHead* heads, int* out) {
 #ifdef RG_WARPGAME
-    __shared__ u32 share[NF_WARPS][NW_LIST];
+    __shared__ u32 share[NF_WARPS][NW_LIST + 32];
     __shared__ NetHead near[NF_WARPS];
 #else
     __shared__ u32 share[NF_WARPS][768];
@@ -586,7 +586,11 @@ __global__ void scores_k(const ScoreRef* in, u32 n, nf::Net net, int4* acc, NetH
     NetHead* const kept = near + threadIdx.x / 32;
     for (u32 k = lane; k < 2 * NW_SLOTS; k += 32) kept->ctx[k & 1][k >> 1] = ~0u;
     __syncwarp();
-    const int v = nf::evaluate_warp(net, p, in[i].stm, 0, acc + (size_t)i * RG_STRIDE, kept, share[threadIdx.x / 32], lane);
+    const int v = nf::evaluate_warp(net, p, in[i].stm, 0, acc + (size_t)i * RG_STRIDE, kept, share[threadIdx.x / 32], lane
+#ifdef RG_WSUB
+        , share[threadIdx.x / 32] + NW_LIST  // not looked at
+#endif
+        );
 #else
     const int v = nf::evaluate(net, p, in[i].stm, 0,
 #ifdef NF_CHEAP
@@ -701,16 +705,18 @@ struct Device {
     int count, budget = 12, rounds = 16, keep = 0;
 #ifdef RG_WARPGAME
     int slots = 224, slice = 15000;  // warps at once; thousand cycles a launch
-    Ring* ring; u32* ids; int* hand;
+    int for_net = 0, for_moves = 0;
+    Rings* rings; u32 *ids, *row; Room* rooms;
 #ifdef RG_WPROF
     unsigned long long* prof;
     void print_prof() {
         static const char* name[] = {"enter", "body", "net", "evaled", "probcut", "next", "move", "reduce", "after", "return", "ret", "root", "rootnext", "rootafter", "rootend", "go", "gen", "score", "futile", "fifty", "knights", "stale", "rootorder"};
-        unsigned long long c[2 * PH_COUNT + 32];
+        unsigned long long c[2 * PH_COUNT + 40];
         gpu_down(c, prof, sizeof c);
         double sum = 0;
         for (int k = 0; k < PH_COUNT; k++) sum += (double)c[2 * k];
         const double nodes = (double)std::max(c[2 * PH_ENTER + 1], 1ull);
+        printf("WPROF waiting for work, cycles a node: walkers %.0f, net %.0f, moves %.0f\n", c[2 * PH_COUNT + 33] / nodes, c[2 * PH_COUNT + 34] / nodes, c[2 * PH_COUNT + 35] / nodes);
         printf("WPROF cycles a node: %.0f over %.0f nodes\n", sum / nodes, nodes);
 #ifdef RG_WSUB
         static const char* part[31] = {"net: king blocks, nearest", "net: accumulator", "net: rows", "net: clip, list", "net: inputs", "net: sums", "net: tail", "go: exchange", "go: make", "go: store", "go: check", "go: call",
@@ -766,10 +772,10 @@ struct Device {
         ctr = (u32*)gpu_alloc(C_COUNT * 4);
         list = (u32*)gpu_alloc((size_t)count * 4);
 #ifdef RG_WARPGAME
-        ring = (Ring*)gpu_alloc(sizeof(Ring)); ids = (u32*)gpu_alloc((size_t)count * 4);
-        hand = (int*)gpu_alloc(65536 * 4); gpu_fill(hand, 0xff, 65536 * 4);
+        rings = (Rings*)gpu_alloc(sizeof(Rings)); ids = (u32*)gpu_alloc((size_t)w_ring((u32)count) * W_PARTS * 4); row = (u32*)gpu_alloc((size_t)w_ring((u32)count) * W_PARTS * 4);
+        rooms = (Room*)gpu_alloc((size_t)count * sizeof(Room));
 #ifdef RG_WPROF
-        prof = (unsigned long long*)gpu_alloc((2 * PH_COUNT + 32) * 8);
+        prof = (unsigned long long*)gpu_alloc((2 * PH_COUNT + 40) * 8);
 #endif
 #endif
         // In the host's memory, where the card writes each result itself: a copy out, in whatever stream, waited for the
@@ -813,7 +819,11 @@ struct Device {
 #endif
     }
     static size_t bytes_a_lane(const Cfg& g) {
-        size_t n = sizeof(Lane) + words_a_lane(g) * 2 + ACC_BYTES + 4 + 2 * sizeof(Done) + (AHEAD + 1) * sizeof(Job);
+        size_t n = sizeof(Lane) +
+#ifdef RG_WARPGAME
+            sizeof(Room) +
+#endif
+            words_a_lane(g) * 2 + ACC_BYTES + 4 + 2 * sizeof(Done) + (AHEAD + 1) * sizeof(Job);
 #ifdef RG_HOT
         n += HOT * 16 * RG_GAP;
 #endif
@@ -865,10 +875,12 @@ struct Device {
 #endif
         }
 #ifdef RG_WARPGAME
-        if (n) { LAUNCH(ring_k, n, jobs[queued % (AHEAD + 1)], n, ring, ids, (u32)count); LAUNCH(ring_end_k, 1, n, ring); }
+        if (n) { LAUNCH(ring_k, n, jobs[queued % (AHEAD + 1)], n, rings, ids, (u32)count, rooms); LAUNCH(ring_end_k, 1, n, rings); }
         rounds = 1;
-        LAUNCH_BY(32 * W_TEAM, warp_k, slots * 32, lanes, (u32)count, tables, step_cfg(), ctr, done, (u32)slice * 1000u, ring, ids, hand, (u32)slots WHO_PASS, NETS_PASS, (int4*)acc, heads,
+        LAUNCH_BY(32, warp_k, slots * 32, lanes, (u32)count, tables, step_cfg(), ctr, done, (u32)slice * 1000u, rings, ids, rooms, (u32)slots, (u32)for_net, (u32)for_moves WHO_PASS, NETS_PASS, (int4*)acc, heads,
                   (EvalPair*)(tables + EVALS_AT), EVALS_STRIDE, g.eval_mask W_PROF_PASS);
+        LAUNCH(ring_rest_k, w_ring(count) * W_PARTS, ids, row, rings, (u32)count); LAUNCH(ring_ends_k, W_PARTS, rings); LAUNCH(ring_clear_k, w_ring(count) * W_PARTS, ids, (u32)count);
+        std::swap(ids, row);
 #else
         const StepCfg fixed = step_cfg();
         for (int r = 0; r < rounds; r++) {
@@ -1010,7 +1022,7 @@ int main(int argc, char** argv) {
     u32 used = 0;  // --used N: reference searches with a limit N higher that start with N nodes used up; same results expected
     size_t ballast = 0;
     bool profile = false, gaps = false;
-    int every_gen = 1, every_list = 1, every_root = 1, skip = 0, slots = 224, slice = 15000;
+    int every_gen = 1, every_list = 1, every_root = 1, skip = 0, slots = 0, slice = 15000, for_net = 0, for_moves = 0;
 #ifndef GPU_EMU
     cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);  // wait asleep, not spinning a CPU core
 #endif
@@ -1040,7 +1052,7 @@ int main(int argc, char** argv) {
         else if (a == "--seed") data.seed = std::stoull(v); else if (a == "--first") data.first = std::stoul(v);
         else if (a == "--halt") data.halt = std::stod(v); else if (a == "--windows") data.windows = v;
         else if (a == "--drop") data.drop = std::stoi(v);
-        else if (a == "--slots") slots = std::stoi(v); else if (a == "--slice") slice = std::stoi(v);  // of a warp a game
+        else if (a == "--slots") slots = std::stoi(v); else if (a == "--slice") slice = std::stoi(v); else if (a == "--parts") { for_net = std::stoi(v); for_moves = std::stoi(v.substr(v.find(':') + 1)); }  // of a warp a game
         else if (a == "--halves") halves = std::stoi(v);
         else if (a == "--used") used = std::stoul(v);
         else if (a == "--scores") scores_path = v;
@@ -1175,7 +1187,17 @@ int main(int argc, char** argv) {
 #endif
     dev.keep = a_side.keep;
 #ifdef RG_WARPGAME
-    dev.slots = slots; dev.slice = slice;
+#ifndef GPU_EMU
+    if (!slots) {  // as many warps as the registers allow
+        cudaDeviceProp prop; cudaFuncAttributes attr;
+        cudaGetDeviceProperties(&prop, 0); cudaFuncGetAttributes(&attr, warp_k);
+        slots = prop.multiProcessorCount * std::min(32, 2048 / ((attr.numRegs + 7) / 8 * 8));
+        printf("warps: %d, with %d registers\n", slots, attr.numRegs);
+    }
+#else
+    if (!slots) slots = 4;
+#endif
+    dev.slots = slots; dev.slice = slice; dev.for_net = for_net; dev.for_moves = for_moves;
 #endif
 #if defined(RG_TUNE) && defined(RG_MATCH)
 #ifndef GPU_EMU

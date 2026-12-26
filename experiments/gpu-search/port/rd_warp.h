@@ -10,7 +10,7 @@
 
 #ifdef RG_WSUB
 #define W_SUB_PASS , D->sub
-#define W_SUBD(k) { u32* const sub = D->sub; W_SUB(k) }
+#define W_SUBD(k) { u32* const marks = D->sub; W_SUB(k) }
 #else
 #define W_SUB_PASS
 #define W_SUBD(k)
@@ -59,6 +59,9 @@ struct Room {
     CorrAt c;        // its correction entries, from PH_BODY to PH_EVALED
     int at, after;   // PH_EVALWAIT evaluates the position at ply `at` and goes on with phase `after`
     int value;       // the evaluation it found
+    int live;        // 0: the search has not begun, and only the Lane is filled
+    int fp, phase, ret;
+    u32 nodes;
     int ngame, null_idx, age, max_fp, max_arena, evals;
     short se[RG_PLY + 2];  // W_NONE for none
     u16 kill[RG_PLY + 2][2];
@@ -511,43 +514,67 @@ W_RARE int w_see(const BPos& p, u32 m) { return see(p, m); }
 #else
 #define W_NOW() (u32)clock()
 #endif
-// Warps of a processor that go through the phases in one order, all in the same one at a time (cuda/warp.h): what a warp executes, the others
-// need not fetch again. W_TEAM: warps a block that do so; 1, every warp for itself.
-#ifndef W_TEAM
-#define W_TEAM 1
-#endif
-W_CONST u8 w_order[] = {PH_EVALWAIT, PH_ROOTORDER, PH_REDUCE, PH_EVALED, PH_PROBCUT, PH_GEN, PH_STALE, PH_RETURN, PH_RET, PH_AFTER, PH_ROOTAFTER, PH_ROOTEND, PH_ROOT, PH_ROOTNEXT, PH_NEXT, PH_SCORE,
-                        PH_NEXT, PH_MOVE, PH_FUTILE, PH_MOVE, PH_GO, PH_REDUCE, PH_ENTER, PH_KNIGHTS, PH_FIFTY, PH_BODY};
-constexpr int W_TURNS = sizeof w_order;
+// Processors with a part each: the kernel's hot code is three times the instruction cache, so a processor whose warps only walk the tree, or only make
+// moves, or only evaluate, need not fetch it again and again. A game whose next phase belongs to another part goes to that part's ring.
+enum Part { W_WALK, W_NET, W_MOVES, W_PARTS };
+W_CONST u8 w_part[PH_COUNT] = {
+    /* ENTER BODY EVALWAIT EVALED PROBCUT NEXT MOVE REDUCE AFTER RETURN */ W_WALK, W_WALK, W_NET, W_WALK, W_WALK, W_WALK, W_WALK, W_WALK, W_WALK, W_WALK,
+    /* RET ROOT ROOTNEXT ROOTAFTER ROOTEND GO */ W_WALK, W_WALK, W_WALK, W_WALK, W_WALK, W_WALK,
+    /* GEN SCORE FUTILE FIFTY KNIGHTS STALE ROOTORDER */ W_MOVES, W_MOVES, W_MOVES, W_MOVES, W_MOVES, W_MOVES, W_MOVES};
+// Games waiting for a part, by number + 1. Who gives and who takes each draw a number and meet at that place of the ring; a warp that finds its
+// place still empty waits there. When a launch ends, ring_rest_k puts the games left into a row again, so numbers drawn in vain do no harm.
+// The next number is drawn just before a game is written back, so that both waits are one.
+struct Rings { struct alignas(16) Ends { u32 head, tail, pad[2]; } of[W_PARTS]; };
+// Its length: more than the games that can wait and those given while others are already leaving, or one left behind would be written over.
+__host__ __device__ inline u32 w_ring(u32 count) { return 2 * count + 8192; }
+__device__ inline void w_give(Rings* r, u32* ids, u32 count, int part, int id, u32 lane) {
+    if (lane == 0) {
+        __threadfence();  // the game's state before its number
+        *(volatile u32*)(ids + part * w_ring(count) + atomicAdd(&r->of[part].tail, 1u) % w_ring(count)) = (u32)id + 1;
+    }
+}
+__device__ inline u32 w_draw(Rings* r, int part, u32 lane) { return lane == 0 ? atomicAdd(&r->of[part].head, 1u) : 0; }  // thread 0 has it
+__device__ inline int w_take(u32* ids, u32 count, int part, u32 number, u32 lane) {  // -1: not there yet
+    u32 got = 0;
+    if (lane == 0) {
+        volatile u32* at = ids + part * w_ring(count) + number % w_ring(count);
+        got = *at;
+        if (got) *at = 0;
+    }
+    return (int)w_from(got, 0) - 1;
+}
 
 // Runs a search on until it is finished (returns 1, L->res) or `budget` clock cycles have passed (0).
+// Returns 0 when the time is over, 1 when the search is finished, 2 when the next phase is for another part than `home`. parts: a bit for each part that
+// has processors of its own; the walkers do the others'.
 template <class G>
-__device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Params* par, Desk* D, const nf::Net& net, int4* acc, nf::Kept* head, EvalPair* evals,
-                               u32 eval_mask, u32 budget, u32* served, u32 lane, int& turn W_PROF_PARAM) {
+__device__ inline int warp_run(Lane* L, Room* kept_room, const G& g, Slot* tt, short* w, const Params* par, Desk* D, const nf::Net& net, int4* acc, nf::Kept* head, EvalPair* evals,
+                               u32 eval_mask, u32 budget, u32* served, int home, u32 parts, int& part, Rings* rings, u32& number, u32 lane W_PROF_PARAM) {
     const u32 begun = W_NOW();
 #ifdef GPU_EMU
     Room room = {};
-    const int first = 0, stride = 1;  // each thread all of it
+    w_sync();
+    if (kept_room->live) room = *kept_room;
+    w_sync();
 #else
     Room& room = D->room;
-    const int first = lane, stride = 32;
+    constexpr u32 ROOM = sizeof(Room) / 4;
+    for (u32 i = lane; i < ROOM; i += 32) ((Word*)&room)[i] = ((const Word*)kept_room)[i];
+    w_sync();
 #endif
     Frame& f = room.f;
     BPos& cur = room.cur;
-    int fp = L->fp, phase = L->phase, ret = L->ret;
-    u32 nodes = L->nodes;
-    room.evals = 0;
-    room.ngame = L->ngame; room.null_idx = L->null_idx; room.age = L->age; room.max_fp = L->max_fp; room.max_arena = L->max_arena;
-    for (int i = first; i < RG_PLY + 2; i += stride) {
-        const int x = L->se[i], k = *(const Word*)L->kill[i];
-        room.se[i] = (short)(x == NO_EVAL ? W_NONE : x);
-        *(Word*)room.kill[i] = k;
+    if (!room.live) {  // a new search: from what lane_start has written
+        room.live = 1;
+        room.fp = L->fp; room.phase = L->phase; room.ret = L->ret; room.nodes = L->nodes;
+        room.ngame = L->ngame; room.null_idx = L->null_idx; room.age = L->age; room.max_fp = L->max_fp; room.max_arena = L->max_arena;
+        for (int i = 0; i < RG_PLY + 2; i++) { room.se[i] = W_NONE; room.kill[i][0] = room.kill[i][1] = 0; }
+        w_pop(L, room.fp, L->F[room.fp].ply, f, cur, lane);
     }
-    w_pop(L, fp, L->F[fp].ply, f, cur, lane);
-    w_sync();
-    for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += 32) ((Word*)&D->kept)[i] = ((const Word*)head)[i];
-    w_sync();
-    bool finished = false, stop = false;
+    int fp = room.fp, phase = room.phase, ret = room.ret;
+    u32 nodes = room.nodes;
+    room.evals = 0;
+    bool finished = false, stop = false, holds = false;  // holds: the accumulators' list is in shared memory
 #ifdef RG_WSUB
     for (int i = lane; i < 32; i += 32) D->sub[i] = 0;
     w_sync();
@@ -581,14 +608,7 @@ __device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Pa
             last = phase;
         }
 #endif
-#if W_TEAM > 1
-        {
-            __syncthreads();
-            const int now = w_order[turn];
-            if (++turn == W_TURNS) turn = 0;
-            if (phase != now) continue;
-        }
-#endif
+        if (((parts >> w_part[phase]) & 1 ? w_part[phase] : W_WALK) != home) break;
         switch (phase) {
         // ---- the root ----
         case PH_ROOT: {
@@ -800,6 +820,12 @@ __device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Pa
             nf::Planes now;
             now.q0 = p.q0; now.q1 = p.q1; now.q2 = p.q2; now.blk = p.blk;
             const u64 key = p.key;
+            if (!holds) {
+                w_sync();
+                for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += 32) ((Word*)&D->kept)[i] = ((const Word*)head)[i];
+                w_sync();
+                holds = true;
+            }
             const int v = nf::evaluate_warp(net, now, p.stm, ply, acc, &D->kept, D->share, lane W_SUB_PASS);
             w_sync();
             room.evals++;
@@ -1330,19 +1356,20 @@ __device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Pa
 #ifdef RG_WSUB
     for (int i = lane; i < 31; i += 32) atomicAdd(prof + 2 * PH_COUNT + i, (unsigned long long)D->sub[i]);
 #endif
-    w_push(L, fp, f, lane);
+    if (holds) for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += 32) ((Word*)head)[i] = ((const Word*)&D->kept)[i];
+    number = w_draw(rings, home, lane);
+    room.fp = fp; room.phase = phase; room.ret = ret; room.nodes = nodes;
     w_sync();
-    for (int i = first; i < RG_PLY + 2; i += stride) {
-        const int x = room.se[i];
-        L->se[i] = x == W_NONE ? NO_EVAL : x;
-        *(Word*)L->kill[i] = *(const Word*)room.kill[i];
-    }
-    for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += 32) ((Word*)head)[i] = ((const Word*)&D->kept)[i];
+#ifdef GPU_EMU
+    if (lane == 0) *kept_room = room;
+#else
+    for (u32 i = lane; i < ROOM; i += 32) ((Word*)kept_room)[i] = ((const Word*)&room)[i];
+#endif
     if (lane == 0) {
         atomicAdd(served, (u32)room.evals);
-        L->fp = fp; L->phase = phase; L->ret = ret; L->nodes = nodes;
-        L->null_idx = room.null_idx; L->max_fp = room.max_fp; L->max_arena = room.max_arena;
+        L->nodes = nodes;
         if (finished) {
+            L->max_fp = room.max_fp; L->max_arena = room.max_arena;
             L->res.move = L->best_move;
             if (L->overflow != 4) L->res.score = L->completed > 0 ? L->best_score : 0;
             L->res.nodes = nodes;
@@ -1350,7 +1377,8 @@ __device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Pa
         }
     }
     w_sync();
+    part = (parts >> w_part[phase]) & 1 ? w_part[phase] : W_WALK;
 #undef W_PUT
-    return finished ? 1 : 0;
+    return finished ? 1 : stop ? 0 : 2;
 }
 }  // namespace rg

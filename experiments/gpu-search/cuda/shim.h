@@ -118,6 +118,7 @@ template <class T> static inline T __shfl_up_sync(unsigned, T v, int off) { cons
 static inline void __syncwarp() { Block::get().meet(0); }
 static inline void __syncthreads() { Block::get().meet_all(); }
 static inline void __threadfence_block() {}
+static inline void __threadfence() {}
 static inline unsigned atomicAnd(unsigned* p, unsigned v) { unsigned old = *p; *p &= v; return old; }
 static inline unsigned atomicOr(unsigned* p, unsigned v) { unsigned old = *p; *p |= v; return old; }
 static inline unsigned atomicSub(unsigned* p, unsigned v) { unsigned old = *p; *p -= v; return old; }

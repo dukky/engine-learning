@@ -11,7 +11,7 @@ namespace nf {
 #define NW_STRIDE (NW_SLOTS * 2 * 192)   // int4s a game
 #define NW_LIST 1024
 constexpr u32 SUM_UP = 0x2000;           // 32 rows of -128..127 stay within
-struct Kept { Planes at[NW_SLOTS]; u32 ctx[2][NW_SLOTS]; };  // ctx ~0: none
+struct Kept { Planes at[NW_SLOTS]; u32 ctx[2][NW_SLOTS]; int early[16]; };  // ctx ~0: none
 #ifdef GPU_EMU
 static u8 nw_side[208], nw_count[40], nw_block[512];
 #else
@@ -42,6 +42,21 @@ __device__ inline u32 nw_context(const Planes& p, int persp) {
 #else
 #define NW_ONCE _Pragma("unroll")
 #endif
+// So many non-zero inputs on one side that the other's might not fit in the list: their sums first, a thread an output. Hardly ever.
+#ifdef GPU_EMU
+__device__ inline
+#else
+__device__ __noinline__
+#endif
+void nw_early(const int4* w1, const u32* list, u32 n, int* early, u32 lane) {
+    __syncwarp();
+    if (lane < 16) {
+        int sum = 0;
+        for (u32 i = 0; i < n; i++) sum += (int)(list[i] & 255) * ((const short*)(w1 + (list[i] >> 8) * 2))[lane];
+        early[lane] = sum;
+    }
+    __syncwarp();
+}
 // All 32 threads together; the engine's static eval in every thread. acc: NW_STRIDE int4s; list: NW_LIST words of shared memory.
 __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, int ply, int4* acc, Kept* kept, u32* list, u32 lane W_SUB_PARAM) {
     const u64 occ = pos.q0 | pos.q1 | pos.q2;
@@ -56,9 +71,9 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
     }
     for (int off = 8; off; off >>= 1) best = min(best, __shfl_xor_sync(NF_ALL, best, off));
     W_SUB(0)
-    int z[16];
-    for (int k = 0; k < 16; k++) z[k] = 0;
+    const int4* w1 = net.w1 + bucket * 2 * 768 * 2;
     u32 listed = 0;
+    bool split = false;
     for (int q = 0; q < 2; q++) {
         const u32 ctx = __shfl_sync(NF_ALL, my_ctx, q * 16), pick = __shfl_sync(NF_ALL, best, q * 16);
         const int slot = pick & 255;
@@ -142,25 +157,25 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
         listed += total;
         __syncwarp();
         W_SUB(3)
-        if (!q && listed <= NW_LIST - 768) continue;  // the other side's still fit
-        const int4* w1 = net.w1 + bucket * 2 * 768 * 2;
-        for (u32 i = lane; i < (listed + 31 & ~31u); i += 64) {  // two inputs a wait
-            const u32 e0 = i < listed ? list[i] : 0, e1 = i + 32 < listed ? list[i + 32] : 0;
-            const int4 *c0 = w1 + (e0 >> 8) * 2, *c1 = w1 + (e1 >> 8) * 2;
-            const int4 y[4] = {__ldg(c0), __ldg(c0 + 1), __ldg(c1), __ldg(c1 + 1)};
-            for (int g = 0; g < 4; g++) {
-                const short x = g < 2 ? e0 & 255 : e1 & 255;
-                int* o = z + 8 * (g & 1);
-                o[0] += x * (short)y[g].x; o[1] += x * (short)(y[g].x >> 16);
-                o[2] += x * (short)y[g].y; o[3] += x * (short)(y[g].y >> 16);
-                o[4] += x * (short)y[g].z; o[5] += x * (short)(y[g].z >> 16);
-                o[6] += x * (short)y[g].w; o[7] += x * (short)(y[g].w >> 16);
-            }
-        }
-        listed = 0;
-        __syncwarp();
-        W_SUB(4)
+        if (!q && listed > NW_LIST - 768) { nw_early(w1, list, listed, kept->early, lane); listed = 0; split = true; }
     }
+    int z[16];
+    for (int k = 0; k < 16; k++) z[k] = 0;
+    for (u32 i = lane; i < (listed + 31 & ~31u); i += 64) {  // two inputs a wait
+        const u32 e0 = i < listed ? list[i] : 0, e1 = i + 32 < listed ? list[i + 32] : 0;
+        const int4 *c0 = w1 + (e0 >> 8) * 2, *c1 = w1 + (e1 >> 8) * 2;
+        const int4 y[4] = {__ldg(c0), __ldg(c0 + 1), __ldg(c1), __ldg(c1 + 1)};
+        for (int g = 0; g < 4; g++) {
+            const short x = g < 2 ? e0 & 255 : e1 & 255;
+            int* o = z + 8 * (g & 1);
+            o[0] += x * (short)y[g].x; o[1] += x * (short)(y[g].x >> 16);
+            o[2] += x * (short)y[g].y; o[3] += x * (short)(y[g].y >> 16);
+            o[4] += x * (short)y[g].z; o[5] += x * (short)(y[g].z >> 16);
+            o[6] += x * (short)y[g].w; o[7] += x * (short)(y[g].w >> 16);
+        }
+    }
+    __syncwarp();
+    W_SUB(4)
     if (lane == 0) kept->at[here] = pos;
     if (s == 0) kept->ctx[side][here] = my_ctx;
     __syncwarp();
@@ -176,6 +191,7 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
     NF_HALVE(8) NF_HALVE(4) NF_HALVE(2) NF_HALVE(1)
 #undef NF_HALVE
     z[0] += __shfl_xor_sync(NF_ALL, z[0], 16);
+    if (split) z[0] += kept->early[lane & 15];
     W_SUB(5)
     // The float tail, a thread a unit, every sum in rn::finish's order; its weights are all asked for before the first is used.
     const float* t = net.tail + bucket * rn::TAIL;
