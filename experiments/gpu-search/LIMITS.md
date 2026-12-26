@@ -93,3 +93,6 @@ CPU, average nodes against the hard limit's, 444 KB player: finish 2,715 at 5,00
 **Added before the start, at the request of another agent: `level5`.** How many nodes does *settled* save at equal strength? Settled with a limit of 2,500 (hard stop 8,750, about 0.70 of the average) against hard at 5,000, 2,000 pairs, openings 32,000 to 33,999,
 played last. If the interval contains 0: 30% fewer nodes play as well, within that error. Settled clearly ahead: 0.6 is worth a try; clearly behind: 0.8. Averages are reported and the result corrected for the difference from 0.70. All games are kept with moves
 and scores (`limits.dump.NAME`), for a study of ending games earlier.
+
+**Labels, a correction made before any error was looked at (26 December, 11:10 UTC).** Walking fixed games, b, c and d spend fewer nodes than in games of their own (4,490, 4,875 and 4,835 against 4,995): the limits levelled in self-play are not level here. By the
+rule on equal averages the main comparison is therefore made with limits raised until the averages over a's games agree within 1%. The first set, with self-play limits, is reported beside it.

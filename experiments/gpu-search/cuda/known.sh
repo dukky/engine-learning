@@ -24,7 +24,7 @@ nvidia-smi --query-gpu=power.limit --format=csv,noheader >> "$O"
 say "== $1, $MODE, $(cat COMMIT 2>/dev/null), $(date -u +%FT%TZ)"
 card() { $RUN bin/tune --net $NET --starts $S --lanes $LANES --budget 2 --a "$T" --tune "$1$W" >> "$O" 2>> "$OUT/known.err" 9>&-; }
 match() {  # NAME SETS FIRST_OPENING
-  rm -f $OUT/$1-$MODE.log; card log=$OUT/$1-$MODE.log,fixed=$2,pairs=$MATCH,skip=$3,dump=$OUT/$1-$MODE.dump,dumped=100 || { say "ended badly: no result"; exit 1; }
+  rm -f $OUT/$1-$MODE.log; card log=$OUT/$1-$MODE.log,fixed=$2,pairs=$MATCH,skip=$3,dump=$OUT/$1-$MODE.dump,dumped=${DUMPED:-100} || { say "ended badly: no result"; exit 1; }
 }
 printf '%s\n%s\n' "$START" "$TODAY" > $OUT/loss.sets
 case $1 in
@@ -44,7 +44,7 @@ check)
   rm -f $OUT/sp.log; run 150 bin/tune --net $NET --starts $S --lanes $LANES --budget 2 --a "$T" --tune "log=$OUT/sp.log,iterations=1500,pairs=8,skip=0,every=30,seconds=90$W" 2>&1 | grep "^exact" | tail -1 | tee -a "$O" ;;
 loss) match loss $OUT/loss.sets 0 ;;
 tune)
-  for try in 1 2 3 4 5; do card log=$OUT/tune-$MODE.log,iterations=$((GAMES / 2 / PAIRS)),pairs=$PAIRS,skip=10000,seed=$SEED,rate=$RATE,$STARTWORDS && break; say "ended badly, going on from the log"; sleep 10; done
+  for try in 1 2 3 4 5; do card log=$OUT/tune-$MODE.log${DUMPED:+,dump=$OUT/tune-$MODE.$try.dump,dumped=$DUMPED},iterations=$((GAMES / 2 / PAIRS)),pairs=$PAIRS,skip=10000,seed=$SEED,rate=$RATE,$STARTWORDS && break; say "ended badly, going on from the log"; sleep 10; done
   # every value as the tune left it, rounded; nothing is looked at or left out
   grep -- "->" "$O" | tail -17 | awk '{v = $4; printf("%s%d", (NR > 1 ? " " : ""), (v < 0 ? int(v - 0.5) : int(v + 0.5)))} END {print ""}' > $OUT/end-$MODE.set
   say "values at the end: $(cat $OUT/end-$MODE.set)"
