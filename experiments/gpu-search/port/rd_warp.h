@@ -706,6 +706,11 @@ __host__ __device__ constexpr int w_part_of(int phase) {  // w_part for the comp
     return phase == PH_EVALWAIT ? W_NET : phase == PH_GEN || phase == PH_SCORE || phase == PH_FUTILE || phase == PH_FIFTY || phase == PH_KNIGHTS || phase == PH_STALE || phase == PH_ROOTORDER ||
            (W_ROOTS == W_MOVES && (phase == PH_ROOT || phase == PH_ROOTNEXT || phase == PH_ROOTAFTER || phase == PH_ROOTEND)) ? W_MOVES : W_WALK;
 }
+#ifdef RG_LAST  // each set of constants has a last layer of the net
+#define W_LAST_PASS(id) , nets.last + (size_t)(who[id] >> 16) * 264
+#else
+#define W_LAST_PASS(id)
+#endif
 #ifdef RG_MATCH
 __device__ inline size_t w_cache_of(int id, const u32* who) {
 #ifdef RG_SHARE
@@ -822,7 +827,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 #else
             w = tables + (size_t)id * g.words;
 #endif
-#if defined(RG_TUNE) && defined(RG_MATCH)
+#if defined(RG_TUNE) && defined(RG_MATCH) && !defined(RG_LAST)
             par = STEP_CFG.par + (mine >> 16);
 #else
             par = STEP_CFG.par;
@@ -1407,7 +1412,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 #ifdef RG_MATCH
             const nf::Net& net = nets.n[who[id] >> 1 & (MAX_NETS - 1)];
 #endif
-            const int v = nf::evaluate_warp(net, now, p.stm, ply, accs + (size_t)id * NW_STRIDE, &D->kept, D->net.share, lane W_SUB_PASS);
+            const int v = nf::evaluate_warp(net, now, p.stm, ply, accs + (size_t)id * NW_STRIDE, &D->kept, D->net.share, lane W_LAST_PASS(id) W_SUB_PASS);
             w_sync<N>();
             room.evals++;
             if (lane == 0) eval_store(cache + w_cache_of(id WHO_PASS) * stride, eval_mask, key, v);
@@ -1722,7 +1727,7 @@ __device__ inline void warp_net(u32 count, const StepCfg& STEP_CFG, u32* ctr, u3
         const u32 mine = who[id];
         const nf::Net& net = nets.n[mine >> 1 & (MAX_NETS - 1)];
 #endif
-        const int v = nf::evaluate_warp(net, now, p.stm, at, accs + (size_t)id * NW_STRIDE, &D->kept, D->net.share, lane W_SUB_PASS);
+        const int v = nf::evaluate_warp(net, now, p.stm, at, accs + (size_t)id * NW_STRIDE, &D->kept, D->net.share, lane W_LAST_PASS(id) W_SUB_PASS);
         number = w_draw<32>(rings, W_NET, lane);
         for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += 32) ((Word*)(heads + id))[i] = ((const Word*)&D->kept)[i];
         if (lane == 0) {

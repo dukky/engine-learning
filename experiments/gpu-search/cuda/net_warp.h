@@ -84,7 +84,13 @@ void nw_early(const int4* w1, const u32* list, u32 n, int* early, u32 lane) {
     __syncwarp();
 }
 // All 32 threads together; the engine's static eval in every thread. acc: NW_STRIDE int4s; list: NW_LIST words of shared memory.
-__device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, int ply, int4* acc, Kept* kept, u32* list, u32 lane W_SUB_PARAM) {
+// With -DRG_LAST a player has a last layer of its own: last, 33 floats a bucket (w3, then b3).
+#ifdef RG_LAST
+#define NW_LAST_PARAM , const float* last
+#else
+#define NW_LAST_PARAM
+#endif
+__device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, int ply, int4* acc, Kept* kept, u32* list, u32 lane NW_LAST_PARAM W_SUB_PARAM) {
     const u64 occ = pos.q0 | pos.q1 | pos.q2;
     const int count = POPC(occ), bucket = min(count < 2 ? 0 : (count - 2) * rn::OUT / 32, rn::OUT - 1), here = ply & (NW_SLOTS - 1);
     // threads 0-15 look for White's nearest accumulator, 16-31 for Black's
@@ -230,7 +236,11 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
     W_SUB(5)
     // The float tail, a thread a unit, every sum in rn::finish's order; its weights are all asked for before the first is used.
     const float* t = net.tail + bucket * rn::TAIL;
+#ifdef RG_LAST
+    const float *w2 = t + rn::H1, *b2 = w2 + rn::H1 * rn::H2, *w3 = last + bucket * 33, *b3 = w3 + rn::H2;
+#else
     const float *w2 = t + rn::H1, *b2 = w2 + rn::H1 * rn::H2, *w3 = b2 + rn::H2, *b3 = w3 + rn::H2;
+#endif
     const float bias1 = __ldg(t + (lane & 15)), weight3 = __ldg(w3 + lane), bias3 = __ldg(b3);
     float z2 = __ldg(b2 + lane), m[15];
     for (int k = 0; k < 15; k++) m[k] = __ldg(w2 + k * rn::H2 + lane);

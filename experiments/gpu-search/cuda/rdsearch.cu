@@ -105,7 +105,14 @@ struct Nets { rn::Net n[MAX_NETS]; };
 namespace nf { struct Head { u32 ctx[2][1]; }; }
 #define NF_SLOTS 1
 #else
+#ifdef RG_LAST
+#if !defined(RG_WARPGAME) || !defined(RG_TUNE) || defined(RG_SHARE) || defined(RG_DUEL)
+#error "RG_LAST is for RG_WARPGAME with RG_MATCH and RG_TUNE and without RG_SHARE: remembered evaluations are true for one player only"
+#endif
+struct Nets { nf::Net n[MAX_NETS]; const float* last; };
+#else
 struct Nets { nf::Net n[MAX_NETS]; };
+#endif
 #endif
 #else
 constexpr u32 PLAYERS = 1;
@@ -594,7 +601,11 @@ struct Crew {
 #if defined(NF_GENERAL) && defined(RG_FASTNET)
 // Single scores of a net, each position from nothing (--scores FILE of port/scores.cpp).
 struct ScoreRef { nf::Planes p; int stm, want, pad[2]; };
-__global__ void scores_k(const ScoreRef* in, u32 n, nf::Net net, int4* acc, NetHead* heads, int* out) {
+__global__ void scores_k(const ScoreRef* in, u32 n, nf::Net net, int4* acc, NetHead* heads, int* out
+#ifdef RG_LAST
+    , const float* last
+#endif
+    ) {
 #ifdef NF_WARPNET
     __shared__ u32 share[NF_WARPS][NW_LIST + 32];
     __shared__ NetHead near[NF_WARPS];
@@ -609,6 +620,9 @@ __global__ void scores_k(const ScoreRef* in, u32 n, nf::Net net, int4* acc, NetH
     for (u32 k = lane; k < 2 * NW_SLOTS; k += 32) kept->ctx[k & 1][k >> 1] = ~0u;
     __syncwarp();
     const int v = nf::evaluate_warp(net, p, in[i].stm, 0, acc + (size_t)i * RG_STRIDE, kept, share[threadIdx.x / 32], lane
+#ifdef RG_LAST
+        , last
+#endif
 #ifdef RG_WSUB
         , share[threadIdx.x / 32] + NW_LIST  // not looked at
 #endif
@@ -636,7 +650,11 @@ static int check_scores(const nf::Net& net, const std::string& path) {
     NetHead* heads = (NetHead*)gpu_alloc(n * sizeof(NetHead));
     gpu_fill(heads, 0xff, n * sizeof(NetHead));
     int* out = (int*)gpu_alloc(n * 4);
+#ifdef RG_LAST
+    fprintf(stderr, "not in this build\n"); exit(2);
+#else
     LAUNCH_BY(NF_WARPS * 32, scores_k, n * 32, in, n, net, acc, heads, out);
+#endif
     gpu_sync();
     std::vector<int> got(n);
     gpu_down(got.data(), out, n * 4);
@@ -1061,6 +1079,9 @@ struct Device {
 #if defined(RG_TUNE) && defined(RG_MATCH)
 #include "rdtune.h"
 #endif
+#ifdef RG_LAST
+#include "rdlast.h"
+#endif
 #ifdef NF_TEST
 #include "nettest.h"
 #endif
@@ -1127,6 +1148,7 @@ int main(int argc, char** argv) {
     u32 nodes = 1000;
     double seconds = 0, nettest = 0, warm = 0;  // --warm: seconds of --seconds that do not count
     DataRun data;
+    std::vector<std::string> last_words;  // --last KEY=VALUE,...: cuda/rdlast.h
     std::vector<std::string> tune;  // --tune KEY=VALUE,...: cuda/rdtune.h
     std::string matches_path, stop_path, resume_path, scores_path, net_path, net_b_path, ref_path, starts_path, games_path;
     int games = 0, threads = 1;
@@ -1157,6 +1179,7 @@ int main(int argc, char** argv) {
             continue;
         }
         if (a == "--judge") { judge_path = v; continue; }
+        if (a == "--last") { std::istringstream w(v); for (std::string x; std::getline(w, x, ',');) last_words.push_back(x); continue; }
         if (a == "--end") { end_text = v; if (!Game::rule().parse(v)) { fprintf(stderr, "--end WIN:PLIES:DRAW:PLIES:FROM\n"); return 2; } continue; }
         if (a == "--end-study") {  // other end rules, separated by commas, only counted: what they would have changed
             std::istringstream w(v);
@@ -1189,7 +1212,7 @@ int main(int argc, char** argv) {
         else if (a == "--seconds") seconds = std::stod(v); else if (a == "--depth") depth = std::stoi(v);
         else return 2;
     }
-    if (end_text.empty() && !tune.empty()) Game::rule().draw = 20;  // the tune program's rule from its start; matches of nets had no draws by score
+    if (end_text.empty() && (!tune.empty() || !last_words.empty())) Game::rule().draw = 20;  // the tune program's rule from its start; matches of nets had no draws by score
 #ifndef NF_GENERAL
     rn::HostNet host(net_path.c_str());
 #endif
@@ -1314,6 +1337,21 @@ int main(int argc, char** argv) {
         dev.find_processors();
         dev.balance = true;
         dev.for_net = std::max(1, dev.processors * 13 / 28); dev.for_moves = std::max(1, dev.processors * 5 / 28);
+    }
+#endif
+#ifdef RG_LAST
+    {
+        const size_t colon = net_path.rfind(':');
+        const std::vector<float> tail = ng::HostNet(net_path.substr(0, colon), net_path.substr(colon + 1)).tail;
+        if (!tune.empty()) { fprintf(stderr, "this program has --last, not --tune\n"); return 2; }
+        if (!last_words.empty()) {
+            dev.budget = budget; dev.rounds = rounds; dev.profile = profile;
+            return play_last(dev, last_words, starts_path, tail, nodes, stop_path);
+        }
+        if (sets.size() != 1) { fprintf(stderr, "references with one set of constants only\n"); return 2; }
+        float own[264];
+        for (int b = 0; b < 8; b++) for (int i = 0; i < 33; i++) own[b * 33 + i] = tail[(size_t)b * rn::TAIL + rn::TAIL - 33 + i];
+        dev.nets.last = (const float*)upload(own, sizeof own);
     }
 #endif
 #if defined(RG_TUNE) && defined(RG_MATCH)
