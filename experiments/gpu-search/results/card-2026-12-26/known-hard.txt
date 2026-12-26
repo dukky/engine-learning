@@ -1,0 +1,23 @@
+150.00 W
+== check, hard, b027408, 2026-12-26T08:14:38Z
+exact k5k: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9685577 nodes in 1.88s, 0 overflows
+exact k25k: IDENTICAL 300 of 300 searches (move, score, depth, nodes); 7071800 nodes in 6.36s, 0 overflows
+exact kclock: IDENTICAL 300 of 300 searches (move, score, depth, nodes); 12128745 nodes in 29.49s, 0 overflows
+TUNE OVER: 256 games in 130s, 0.749 M nodes/s, mean depth 6.81, 0 overflows
+TUNE OVER: 256 games in 100s, 0.957 M nodes/s, mean depth 6.39, 0 overflows
+the engine repeats games: 256 of 256 games identical, 32544 searches
+the engine repeats games-clock: 256 of 256 games identical, 29713 searches
+exact 10.289 M nodes/s, 379 moves/s, from 30 s to 90 s; nodes a finished search 24994
+== end check, 2026-12-26T08:24:58Z
+150.00 W
+== loss, hard, b027408, 2026-12-26T08:24:58Z
+bytes a lane: 1504844 (search 43200, tables 978944, accumulators 25056)
+card memory: 10127 MB of 11263 free at the start
+card memory: 2167 MB of 11263 free with the games in place
+MATCH OVER: 10000 games in 3740s, 8.415 M nodes/s, mean depth 10.76, 7 overflows
+average nodes a move: A 24814, B 24818
+MATCH A scores 0.4943 over 5000 pairs, Elo -3.96 (95% -8.04 to +0.11); pairs 183 1135 2458 1061 163
+== end loss, 2026-12-26T09:27:18Z
+150.00 W
+== tune, hard, b027408, 2026-12-26T09:27:18Z
+2026-12-26T09:34:59Z tune stopped on the coordinators order: no verdict, the test loss was too small; clock half cancelled

@@ -6,6 +6,7 @@
 # Environment as gamemem.sh, and OUT: folder for the logs; STARTS and STARTS2: 40,000 openings for MODE hard, 60,000 others for clock; REFS: folder
 # of the reference files; REPLAY: a library of gamemem/ (RD_BRIDGE) and bin/tunereplay built beside bin/tune, for the engine to repeat the whole
 # games of `check` at once (else they must be repeated by hand before the next stage). The program bin/tune comes from cuda/prebuild.sh cuda/known.sh.
+[ -n "$HELD" ] && [ "$MODE" = clock ] && [ -z "$TURN" ] && { echo "the clock half waits for its turn (card-turns.txt)"; exit 3; }
 cd "$(dirname "$0")/.."; mkdir -p bin "$OUT"; MODE=${MODE:-hard}; O=$OUT/known-$MODE.txt
 say() { echo "$*" | tee -a "$O"; }
 run() { local s=$1; shift; timeout -k 5 $s $RUN "$@"; }
