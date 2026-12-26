@@ -7,7 +7,7 @@ grep -q 'RATE=4;' cuda/known2.conf && grep -q '^START=' cuda/known2.conf && ! gr
 keep() {  # GAMES_DIR: where all agents' games are collected, with a line each in INDEX.txt
   [ -d "$GAMES_DIR" ] || return 0; local f n
   for f in "$OUT"/loss-$MODE.dump "$OUT"/tune-$MODE.*.dump "$OUT"/back-$MODE.dump; do [ -s "$f" ] || continue; n=$(date -u +%F)-gamemem-known2-$(basename "$f"); [ -e "$GAMES_DIR/$n" ] && continue
-    ln -s "$f" "$GAMES_DIR/$n"; echo "$n, about 25000 (node clock 1000000:10000), 444 KB player, tune program's draw rule and win rule at 1200, $(basename "$f" | cut -d- -f1) of the known-answer test, gpu-game-memory $(cat COMMIT)" >> "$GAMES_DIR/INDEX.txt"; done
+    ln -s "$f" "$GAMES_DIR/$n"; echo "$n | about 25000, node clock 1000000:10000 | 444 KB player | the tune program's draw rule and win rule at 1200 | $(basename "$f" | cut -d- -f1) of the known-answer test 2 | gpu-game-memory $(cat COMMIT)" >> "$GAMES_DIR/INDEX.txt"; done
 }
 trap keep EXIT
 stage() { bash cuda/known.sh $1 > "$OUT/stage-$1.out" 2>&1; local c=$?; say "$MODE $1: code $c"; [ $c = 0 ] || { say "STOPPED at $1"; exit 1; }; }
