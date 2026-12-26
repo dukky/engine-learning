@@ -12,15 +12,15 @@
 #endif
 #include "../port/rd_warp.h"
 
-// After start_k: the new jobs' games join the ring of the walkers.
-__global__ void ring_k(const Job* jobs, int njobs, Rings* rings, u32* ids, u32 count, Room* rooms) {
+// After start_k: the new jobs' games join the ring of the part that has a search's first step (W_MOVES, or W_WALK if every processor does all).
+__global__ void ring_k(const Job* jobs, int njobs, Rings* rings, u32* ids, u32 count, Room* rooms, int part) {
     const u32 j = blockIdx.x * blockDim.x + threadIdx.x;
     if (j >= (u32)njobs) return;
     rooms[jobs[j].lane].live = 0;
-    ids[(rings->of[W_WALK].tail + j) % w_ring(count)] = (u32)jobs[j].lane + 1;
+    ids[part * w_ring(count) + (rings->of[part].tail + j) % w_ring(count)] = (u32)jobs[j].lane + 1;
 }
-__global__ void ring_end_k(int njobs, Rings* rings) {
-    if (blockIdx.x * blockDim.x + threadIdx.x == 0) rings->of[W_WALK].tail += (u32)njobs;
+__global__ void ring_end_k(int njobs, Rings* rings, int part) {
+    if (blockIdx.x * blockDim.x + threadIdx.x == 0) rings->of[part].tail += (u32)njobs;
 }
 // After a launch: the games that wait in a ring, wherever they stand, in a row from its start.
 __global__ void ring_rest_k(const u32* ids, u32* row, Rings* rings, u32 count) {

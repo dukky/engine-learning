@@ -667,9 +667,12 @@ W_RARE int w_see(const BPos& p, u32 m) { return see(p, m); }
 // Processors with a part each: the kernel's hot code is three times the instruction cache, so a processor whose warps only walk the tree, or only make
 // moves, or only evaluate, need not fetch it again and again. A game whose next phase belongs to another part goes to that part's ring.
 enum Part { W_WALK, W_NET, W_MOVES, W_PARTS };
+#ifndef W_ROOTS
+#define W_ROOTS W_MOVES  // TIMING: or W_WALK
+#endif
 W_CONST u8 w_part[PH_COUNT] = {
     /* ENTER BODY EVALWAIT EVALED PROBCUT NEXT MOVE REDUCE AFTER RETURN */ W_WALK, W_WALK, W_NET, W_WALK, W_WALK, W_WALK, W_WALK, W_WALK, W_WALK, W_WALK,
-    /* RET ROOT ROOTNEXT ROOTAFTER ROOTEND GO */ W_WALK, W_WALK, W_WALK, W_WALK, W_WALK, W_WALK,
+    /* RET ROOT ROOTNEXT ROOTAFTER ROOTEND GO */ W_WALK, W_ROOTS, W_ROOTS, W_ROOTS, W_ROOTS, W_WALK,  // the root's steps are seldom taken: not in the walkers' code
     /* GEN SCORE FUTILE FIFTY KNIGHTS STALE ROOTORDER */ W_MOVES, W_MOVES, W_MOVES, W_MOVES, W_MOVES, W_MOVES, W_MOVES, /* STORE */ W_WALK};
 // Games waiting for a part, by number + 1. Who gives and who takes each draw a number and meet at that place of the ring; a warp that finds its
 // place still empty waits there. When a launch ends, ring_rest_k puts the games left into a row again, so numbers drawn in vain do no harm.
@@ -699,7 +702,10 @@ __device__ inline int w_take(u32* ids, u32 count, int part, u32 number, u32 lane
 
 // Games of one part's ring, played by N threads until `budget` clock cycles have passed: a game is taken, goes on until its next phase is another part's
 // or its search has ended, and is given away. PART: W_WALK or W_MOVES, or -1 for all of it (then N is 32 and no processor has a part).
-__host__ __device__ constexpr int w_part_of(int phase) { return phase == PH_EVALWAIT ? W_NET : phase == PH_GEN || phase == PH_SCORE || phase == PH_FUTILE || phase == PH_FIFTY || phase == PH_KNIGHTS || phase == PH_STALE || phase == PH_ROOTORDER ? W_MOVES : W_WALK; }
+__host__ __device__ constexpr int w_part_of(int phase) {  // w_part for the compiler
+    return phase == PH_EVALWAIT ? W_NET : phase == PH_GEN || phase == PH_SCORE || phase == PH_FUTILE || phase == PH_FIFTY || phase == PH_KNIGHTS || phase == PH_STALE || phase == PH_ROOTORDER ||
+           (W_ROOTS == W_MOVES && (phase == PH_ROOT || phase == PH_ROOTNEXT || phase == PH_ROOTAFTER || phase == PH_ROOTEND)) ? W_MOVES : W_WALK;
+}
 #ifdef RG_MATCH
 __device__ inline size_t w_cache_of(int id, const u32* who) {
 #ifdef RG_SHARE
@@ -778,21 +784,32 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
     for (int i = lane; i < 32; i += N) D->sub[i] = 0;
     w_sync<N>();
 #endif
+    // One round for all games of the warp, in which each takes the steps it needs. No game has a way of its own through this loop: if one that waits for
+    // work could go round by itself, the compiler might let it, and the others of the warp would stand still meanwhile.
+    bool done_here = false, none = false;  // the time is over and this place empty; no game was there last time
+    u32 looked = begun;
     for (;;) {
-        if (id < 0) {
-            if (w_from<N>(W_NOW() - begun, 0) >= budget) break;
-            id = w_take<N>(ids, count, HOME, number, lane);
-            if (id < 0) {
+        bool fresh = false;
+        const u32 at_ = W_NOW();
+        if (id < 0 && !done_here) {
+            if (none) idle += at_ - looked;
+            if (w_from<N>(at_ - begun, 0) >= budget) done_here = true;
+            else {
+                id = w_take<N>(ids, count, HOME, number, lane);
+                fresh = id >= 0; none = !fresh;
 #ifdef GPU_EMU
-                break;  // blocks run one after another: nobody will bring any
-#else
-                const u32 pause = (u32)clock();
-                while (w_from<N>((u32)clock() - pause, 0) < 200u) {}
-                idle += (u32)clock() - pause;
-                W_VISIT(PH_COUNT)
-                continue;
+                done_here = !fresh;  // blocks run one after another: nobody will bring any
 #endif
             }
+        }
+        looked = at_;
+#ifdef GPU_EMU  // (the stand-in's games of a warp cannot vote together)
+        if (done_here) break;
+#else
+        if (!__ballot_sync(W_ALL, !done_here)) break;
+        if (!__ballot_sync(W_ALL, id >= 0)) while ((u32)clock() - at_ < 200u) {}
+#endif
+        if (fresh) {
             L = lanes + id;
 #ifdef RG_MATCH
             const u32 mine = who[id], side = mine & 1;
@@ -819,7 +836,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             for (u32 i = lane; i < ROOM; i += N) ((Word*)&room)[i] = ((const Word*)(rooms + id))[i];
             w_sync<N>();
 #endif
-            if (!room.live) {  // a new search: from what lane_start has written
+            if ((PART != W_WALK || W_ROOTS == W_WALK) && !room.live) {  // a new search, which begins among the makers of moves: from what lane_start has written
                 room.live = 1;
                 room.fp = L->fp; room.phase = L->phase; room.ret = L->ret; room.nodes = L->nodes;
                 room.ngame = L->ngame; room.null_idx = L->null_idx; room.age = L->age; room.max_fp = L->max_fp; room.max_arena = L->max_arena;
@@ -830,6 +847,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             holds = false;
             W_AGREE("taken")
         }
+        if (id >= 0) do {
         bool finished = false, stop = false;
         W_VISIT(phase)
         // The steps stand in the order a search usually takes them, so that games of a warp that are in different ones meet again.
@@ -1624,7 +1642,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             ret = (int)w_from<N>((u32)ret, 0);
             phase = PH_RETURN;
         } while (0);
-        if (!finished && !stop && (PART < 0 || w_part_of_now(phase) == PART)) continue;
+        if (!finished && !stop && (PART < 0 || w_part_of_now(phase) == PART)) break;  // on it goes, in the next round
         // the game is written back and goes to whom it concerns
         if (holds) for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += N) ((Word*)(heads + id))[i] = ((const Word*)&D->kept)[i];
         number = w_draw<N>(rings, HOME, lane);
@@ -1653,6 +1671,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
         w_sync<N>();
         if (!finished) w_give<N>(rings, ids, count, PART < 0 ? HOME : w_part_of_now(phase), id, lane);
         id = -1;
+        } while (0);
     }
     if (lane == 0) atomicAdd(&ctr[C_IDLE + HOME], idle / (32 / N) >> 8);
 #undef W_ON

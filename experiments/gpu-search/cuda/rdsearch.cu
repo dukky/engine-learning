@@ -734,7 +734,7 @@ struct Device {
     u8 *parts = nullptr, *host_parts = nullptr;
     u32 idle_seen[4] = {0, 0, 0, 0};
     double idle_sum[4] = {0, 0, 0, 0};
-    int watched = 0, moved = 0;
+    int watched = 0, moved = 0, asked = -1;  // asked: the last change that was called for
     void find_processors() {
 #ifdef GPU_EMU
         processors = 4;
@@ -766,7 +766,8 @@ struct Device {
         cudaMemcpyAsync(parts, h, MOST_PROCESSORS, cudaMemcpyHostToDevice, stream);
 #endif
     }
-    // Every 32 launches: a processor goes from the part that waits most to the one that waits least, if about one stands idle there.
+    // Every 32 launches: a processor goes from the part that waits most to the one that waits least, if more than one stands idle there and the look before said the
+    // same. The first looks do not count: every game is at its start then.
     void watch(const u32* c) {
         for (int k = 0; k < 3; k++) { idle_sum[k] += (double)(c[C_IDLE + k] - idle_seen[k]) * 256; idle_seen[k] = c[C_IDLE + k]; }
         if (!balance || ++watched < 32) return;
@@ -776,7 +777,10 @@ struct Device {
         watched = 0;
         int count_[3] = {processors - for_net - for_moves, for_net, for_moves}, most = 0, least = 0;
         for (int k = 1; k < 3; k++) { if (spare[k] > spare[most]) most = k; if (spare[k] / count_[k] < spare[least] / count_[least]) least = k; }
-        if (most == least || spare[most] < 1.0 || count_[most] < 2) return;
+        const int ask = most == least || spare[most] < 1.2 || count_[most] < 2 ? -1 : most * 3 + least, before = asked;
+        asked = ask;
+        if (ask < 0 || ask != before || launched < 200) return;
+        asked = -1;
         const int step = std::max(1, (int)(spare[most] / 2));
         count_[most] -= std::min(step, count_[most] - 1); count_[least] = processors - count_[most] - count_[3 - most - least];
         for_net = count_[W_NET]; for_moves = count_[W_MOVES];
@@ -958,7 +962,7 @@ struct Device {
 #endif
         }
 #ifdef RG_WARPGAME
-        if (n) { LAUNCH(ring_k, n, jobs[queued % (AHEAD + 1)], n, rings, ids, (u32)count, rooms); LAUNCH(ring_end_k, 1, n, rings); }
+        if (n) { LAUNCH(ring_k, n, jobs[queued % (AHEAD + 1)], n, rings, ids, (u32)count, rooms, for_net ? (int)W_ROOTS : (int)W_WALK); LAUNCH(ring_end_k, 1, n, rings, for_net ? (int)W_ROOTS : (int)W_WALK); }
         rounds = 1;
         if (!parts) deal_parts();
         LAUNCH_BY(32, warp_k, slots * 32, lanes, (u32)count, tables, step_cfg(), ctr, done, (u32)slice * 1000u, rings, ids, rooms, (u32)slots, parts WHO_PASS, NETS_PASS, (int4*)acc, heads,

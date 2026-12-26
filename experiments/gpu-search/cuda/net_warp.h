@@ -10,12 +10,7 @@ namespace nf {
 #ifndef NW_SLOTS
 #define NW_SLOTS 8                       // plies kept, a power of two, at most 16
 #endif
-#if NF_CHEAP & 4  // packed: three sums a word, 11, 11 and 10 bits; an accumulator that does not fit is not kept (net_cheap.h)
-#define NW_SIDE 128
-#else
-#define NW_SIDE 192
-#endif
-#define NW_STRIDE (NW_SLOTS * 2 * NW_SIDE)  // int4s a game
+#define NW_STRIDE (NW_SLOTS * 2 * 192)   // int4s a game
 #define NW_LIST 1024
 constexpr u32 SUM_UP = 0x2000;           // 32 rows of -128..127 stay within
 struct Kept { Planes at[NW_SLOTS]; u32 ctx[2][NW_SLOTS]; int early[16]; };  // ctx ~0: none
@@ -104,33 +99,20 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
     W_SUB(0)
     const int4* w1 = net.w1 + bucket * 2 * 768 * 2;
     u32 listed = 0;
-    bool split = false, fits[2] = {true, true};
+    bool split = false;
     for (int q = 0; q < 2; q++) {
         const u32 ctx = __shfl_sync(NF_ALL, my_ctx, q * 16), pick = __shfl_sync(NF_ALL, best, q * 16);
         const int slot = pick & 255;
         const bool known = pick >> 8 != 255;
         Planes from = {0, 0, 0, 0};
         if (known) from = kept->at[slot];
-        const int4 *src = acc + (slot * 2 + q) * NW_SIDE + lane, *bias = net.bias + lane;
+        const int4 *src = acc + (slot * 2 + q) * 192 + lane, *bias = net.bias + lane;
         u32 a[3][8];
-#if NF_CHEAP & 4
-        if (known) {  // sums with 1,024, 1,024 and 512 added
-            const int4 x0 = src[0], x1 = src[32], x2 = src[64], x3 = src[96];
-            const u32 lo[8] = {(u32)x0.x, (u32)x0.y, (u32)x0.z, (u32)x0.w, (u32)x1.x, (u32)x1.y, (u32)x1.z, (u32)x1.w};
-            const u32 hi[8] = {(u32)x2.x, (u32)x2.y, (u32)x2.z, (u32)x2.w, (u32)x3.x, (u32)x3.y, (u32)x3.z, (u32)x3.w};
-            for (int w = 0; w < 8; w++) {
-                a[0][w] = ((lo[w] & 0x7ffu) | (hi[w] & 0x7ffu) << 16) + (SUM_UP - 1024) * 0x10001u;
-                a[1][w] = ((lo[w] >> 11 & 0x7ffu) | (hi[w] << 5 & 0x7ff0000u)) + (SUM_UP - 1024) * 0x10001u;
-                a[2][w] = (lo[w] >> 22 | (hi[w] >> 6 & 0x3ff0000u)) + (SUM_UP - 512) * 0x10001u;
-            }
-        }
-#else
         if (known)
             for (int r = 0; r < 3; r++) {
                 const int4 x = src[r * 64], y = src[r * 64 + 32];
                 a[r][0] = x.x; a[r][1] = x.y; a[r][2] = x.z; a[r][3] = x.w; a[r][4] = y.x; a[r][5] = y.y; a[r][6] = y.z; a[r][7] = y.w;
             }
-#endif
         else for (int r = 0; r < 3; r++) for (int w = 0; w < 8; w++) a[r][w] = SUM_UP * 0x10001u;
         const u64 d = changed(pos, from);
         u64 add = d & occ, sub = d & (from.q0 | from.q1 | from.q2);
@@ -164,37 +146,18 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
             }
         }
         W_SUB(2)
-        int4* dst = acc + (here * 2 + q) * NW_SIDE + lane;
+        int4* dst = acc + (here * 2 + q) * 192 + lane;
         const u32 room = (0xffffu >> net.shift) * 0x10001u;
         const int p = q ^ stm;  // 0: the side to move
         u32 found = 0, xs[6];
-#if NF_CHEAP & 4
-        {
-            u32 lo[8], hi[8], over = 0;
-            for (int w = 0; w < 8; w++) {
-                for (int r = 0; r < 3; r++) a[r][w] -= off;
-                const u32 x = a[0][w] - (SUM_UP - 1024) * 0x10001u, y = a[1][w] - (SUM_UP - 1024) * 0x10001u, z = a[2][w] - (SUM_UP - 512) * 0x10001u;  // a borrow shows as a value too large
-                over |= ((x | y) & 0xf800f800u) | (z & 0xfc00fc00u);
-                lo[w] = (x & 0xffffu) | (y & 0xffffu) << 11 | z << 22;
-                hi[w] = x >> 16 | (y >> 16) << 11 | (z >> 16) << 22;
-            }
-            fits[q] = !__ballot_sync(NF_ALL, over != 0);
-            if (fits[q]) {
-                dst[0] = make_int4(lo[0], lo[1], lo[2], lo[3]); dst[32] = make_int4(lo[4], lo[5], lo[6], lo[7]);
-                dst[64] = make_int4(hi[0], hi[1], hi[2], hi[3]); dst[96] = make_int4(hi[4], hi[5], hi[6], hi[7]);
-            }
-        }
-#endif
 #if NW_CLIP & 1  // all six at once
         int4 bi[6];
         for (int k = 0; k < 6; k++) bi[k] = __ldg(bias + k * 32);
 #endif
         for (int r = 0; r < 3; r++) {
-#if !(NF_CHEAP & 4)
             for (int w = 0; w < 8; w++) a[r][w] -= off;
             dst[r * 64] = make_int4(a[r][0], a[r][1], a[r][2], a[r][3]);
             dst[r * 64 + 32] = make_int4(a[r][4], a[r][5], a[r][6], a[r][7]);
-#endif
 #if NW_CLIP & 1
             const int4 b0 = bi[2 * r], b1 = bi[2 * r + 1];
 #else
@@ -249,7 +212,7 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
     __syncwarp();
     W_SUB(4)
     if (lane == 0) kept->at[here] = pos;
-    if (s == 0) kept->ctx[side][here] = fits[side] ? my_ctx : ~0u;
+    if (s == 0) kept->ctx[side][here] = my_ctx;
     __syncwarp();
     // Sums over the warp by halving: threads k and 16 + k end with output k.
 #define NF_HALVE(n)                                                                      \
