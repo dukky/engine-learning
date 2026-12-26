@@ -698,7 +698,12 @@ W_CONST u8 w_part[PH_COUNT] = {
 // The next number is drawn just before a game is written back, so that both waits are one.
 struct Rings { struct alignas(16) Ends { u32 head, tail, pad[2]; } of[W_PARTS]; };
 // Its length: more than the games that can wait and those given while others are already leaving, or one left behind would be written over.
-__host__ __device__ inline u32 w_ring(u32 count) { return 2 * count + 8192; }
+// And more than the games that can wait plus the groups of threads that stand with a number drawn (W_PLACES): else two of them share a place and both take
+// the same game. An RTX 5090 has 43,520 such groups with 16 games a warp; with 8,192 places it crashed there, while a GTX 1080 Ti never has more than 7,168.
+#ifndef W_PLACES
+#define W_PLACES 65536
+#endif
+__host__ __device__ inline u32 w_ring(u32 count) { return 2 * count + W_PLACES; }
 template <int N>
 __device__ inline void w_give(Rings* r, u32* ids, u32 count, int part, int id, u32 lane) {
     w_apart<N>();

@@ -1309,6 +1309,7 @@ int main(int argc, char** argv) {
 #else
     if (!slots) slots = 4;
 #endif
+    if ((long)slots * std::max(W_GROUPS, W_MGROUPS) > W_PLACES && !getenv("RG_SHORT_RING")) { fprintf(stderr, "%d warps need a longer ring than W_PLACES = %d\n", slots, W_PLACES); return 1; }
     dev.slots = slots; dev.slice = slice; dev.for_net = for_net; dev.for_moves = for_moves;
     if (for_net < 0) {  // about right for 25,000 nodes a move; then the split follows who waits
         dev.find_processors();

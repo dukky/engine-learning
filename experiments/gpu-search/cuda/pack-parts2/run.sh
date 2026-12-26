@@ -1,7 +1,6 @@
 #!/bin/bash
-# Second try of the engine with parts on a rented RTX 5090. Ends by itself within TOTAL seconds (235). First a diagnosis, then speed, and only of a program that is exact.
-#   one  a game a warp, every processor does all: no game changes hands    a, at  the parts, repaired (one player; a tune)
-#   u, ut  as a, at, but no processor keeps loads in its own cache: tried only if a or at fails    chk  as a, and the card checks itself: only if a fails
+# Third try of the engine with parts on a rented RTX 5090. Ends by itself within TOTAL seconds (235). First a diagnosis, then speed, and only of a program that is exact.
+#   a, at  the parts with a longer ring (one player; a tune)    old  as a, with the ring that failed    chk  as a, and the card checks itself    one  a game a warp
 # Everything a failing program says is shown, with its exit code (124 or 137: it hung until the time limit). All output is kept in out/.
 cd "$(dirname "$0")"; mkdir -p out
 TOTAL=${TOTAL:-235}; THREADS=${THREADS:-4}; export RG_KEEP_FREE_MB=${RG_KEEP_FREE_MB:-300}
@@ -37,17 +36,17 @@ play() {  # program tune(1/0) games eval seconds: a window of so many seconds af
   [ -n "$x" ] || { say "FAILED $p games $n eval=$e, code $rc: $(tail -n 2 $o.err $o.txt | tr '\n' ' ' | cut -c1-400)"; return; }
   say "RESULT $p nodes 25000 eval=$e games $n, window $s s: $x M nodes/s, $(tail -n $((2 * s - 4)) smi.tmp | awk -F, -v v=$x '{p+=$1;c+=$2;if($3>m)m=$3}END{if(NR)printf "%.0f W, %.0f MHz, %.0f thousand nodes a joule, %d MB", p/NR, c/NR, v*1000/(p/NR), m}'), $(sed -n 's/^SPLIT \(.*\) of .*/split \1, /p' $o.txt)$(left) s left"
 }
-# 1. diagnosis, from the smallest up
-exact "one warp, no parts" 12 one s16 16 --slots 1
-exact "all warps, no parts" 15 one g2k 1000
+# 1. diagnosis. The suspect: places in a ring (2 x games + 8,192) fewer than the groups of threads waiting at it, so that two take the same game
+export RG_SHORT_RING=1  # lets the control start: else it refuses
 one=; tune=
-exact "parts" 15 a g2k 1000 --parts auto && exact "parts" 20 a g5k 2000 --parts auto && one=a
-[ -n "$one" ] || {
-  export RG_TELL=3; exact "parts, the card checks itself" 10 chk g2k 1000 --parts auto; unset RG_TELL  # tells where the games stand after each launch
-  exact "parts, few games" 10 a s16 16 --parts auto
-  exact "parts, no cache of a processor's own" 20 u g5k 2000 --parts auto && one=u; }
-exact "a tune's program" 20 at g5k 2000 --parts auto && tune=at
-[ -n "$tune" ] || { exact "a tune's program, no cache of a processor's own" 20 ut g5k 2000 --parts auto && tune=ut; }
+exact "longer ring" 15 a g2k 1000 --parts auto && exact "longer ring" 20 a g5k 2000 --parts auto && one=a
+exact "longer ring, a tune's program" 20 at g5k 2000 --parts auto && tune=at
+exact "control: old ring, half the warps, so the places suffice" 15 old g2k 1000 --parts auto --slots 1360
+exact "control: old ring, all warps (must fail)" 10 old g2k 1000 --parts auto
+[ -n "$one" ] || {  # by the way of a game: 1 processor of each kind; then the kinds' numbers changed; then fewer games a warp; the card checks itself
+  export RG_TELL=3; exact "checks itself, 1 net, 1 moves, few warps" 10 chk s16 16 --parts 1:1 --slots 170; exact "checks itself, all" 10 chk g2k 1000 --parts auto; unset RG_TELL
+  exact "most processors for the net" 10 a g2k 1000 --parts 150:10; exact "most for the moves" 10 a g2k 1000 --parts 10:150; exact "most walk" 10 a g2k 1000 --parts 10:10
+  exact "1 game a warp, parts" 10 one g2k 1000 --parts auto; exact "old ring, a quarter of the warps" 10 old g2k 1000 --parts auto --slots 680; }
 if [ -n "$one" ]; then  # whole games, as the program checked on the CPU played them
   timeout -k 2 25 $X bin/$one --net $NET --starts data/whole.bin --nodes 1000 --lanes 512 --games 512 --dump out/whole.games --parts auto --a "$T eval=13" > out/whole.txt 2> out/whole.err; rc=$?
   cmp -s out/whole.games data/whole.games && say "exact $one: 512 whole games" || say "512 WHOLE GAMES NOT CONFIRMED, code $rc: $(tail -n 2 out/whole.err | cut -c1-200); speeds below need a second look"
