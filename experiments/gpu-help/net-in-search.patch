@@ -1,0 +1,213 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 564bb69d..e39d7570 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -2,6 +2,45 @@
+ # It is not intended for manual editing.
+ version = 4
+ 
++[[package]]
++name = "chesscore"
++version = "0.1.0"
++
++[[package]]
++name = "chesscore-nnue"
++version = "0.1.0"
++dependencies = [
++ "chesscore",
++]
++
++[[package]]
++name = "gumbel-search"
++version = "0.1.0"
++dependencies = [
++ "chesscore",
++ "chesscore-nnue",
++ "own-net",
++ "own-net-512",
++]
++
++[[package]]
++name = "own-net"
++version = "0.1.0"
++dependencies = [
++ "chesscore",
++]
++
++[[package]]
++name = "own-net-512"
++version = "0.1.0"
++dependencies = [
++ "chesscore",
++]
++
+ [[package]]
+ name = "rustduck"
+ version = "1.0.0"
++dependencies = [
++ "chesscore-nnue",
++ "gumbel-search",
++]
+diff --git a/Cargo.toml b/Cargo.toml
+index 5be01ecb..3935d257 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -17,3 +17,7 @@ lto = true
+ codegen-units = 1
+ panic = "abort"
+ strip = true
++
++[dependencies]
++gumbel-search = { path = "/private/tmp/claude-501/s/808620566713/scratchpad/gpuhelp/mcts/experiments/gumbel-search" }
++chesscore-nnue = { path = "/private/tmp/claude-501/s/808620566713/scratchpad/gpuhelp/mcts/experiments/chesscore-nnue" }
+diff --git a/src/help.rs b/src/help.rs
+index 01e5fb8f..806be879 100644
+--- a/src/help.rs
++++ b/src/help.rs
+@@ -24,6 +24,10 @@ pub(crate) struct Oracle {
+     clock: u64,
+     /// When the helper can take the next question.
+     free: u64,
++    /// Log probability and rank of every move, by position.
++    policy: HashMap<u64, Vec<(String, f64, f64)>>,
++    seen: u64,
++    spared: u64,
+     asked: u64,
+     used: u64,
+     nodes: u64,
+@@ -51,7 +55,7 @@ pub(crate) fn begin(engine: &mut EngineState) {
+         eng.tt = crate::tt::TransTable::new(crate::tunables::help_hash() as usize);
+         eng.clear_thread_tables();
+         engine.oracle = Some(Box::new(Oracle {
+-            eng, answers: HashMap::new(), clock: 0, free: 0, asked: 0, used: 0, nodes: 0, last_gap: 0, rng: 0x9e37_79b9_7f4a_7c15, log: Vec::new(),
++            eng, answers: HashMap::new(), clock: 0, free: 0, policy: HashMap::new(), seen: 0, spared: 0, asked: 0, used: 0, nodes: 0, last_gap: 0, rng: 0x9e37_79b9_7f4a_7c15, log: Vec::new(),
+         }));
+     }
+     if let Some(o) = engine.oracle.as_mut() {
+@@ -65,7 +69,7 @@ pub(crate) fn end(engine: &mut EngineState) {
+     let Some(o) = engine.oracle.as_mut() else { return };
+     o.clock += 2 * nodes;
+     if crate::tunables::help_log() == 1 {
+-        println!("info string help asked {} used {} helpnodes {} clock {}", o.asked, o.used, o.nodes, o.clock);
++        println!("info string help asked {} used {} helpnodes {} clock {} reduced {} spared {} netpos {}", o.asked, o.used, o.nodes, o.clock, o.seen, o.spared, o.policy.len());
+     } else if crate::tunables::help_log() == 2 {
+         let mut out = String::new();
+         for (k, d, n, f) in &o.log {
+@@ -183,7 +187,81 @@ pub(crate) fn label(
+         board.undo_move(mv, undo);
+         let fen = crate::datagen::board_to_fen(board);
+         let _ = board.make_move(mv);
++        if crate::tunables::help_log() == 3 {
++            let (a, b) = (score(board, undo, &mut o, 0, mv, depth, child_eval, f, 2), { o.policy.remove(&0); score(board, undo, &mut o, 0, mv, depth, child_eval, f, 1) });
++            eprintln!("T|{a}|{b}");
++        }
+         eprintln!("Q|{}|{}|{}|{}|{}|{}|{:?}", fen, crate::move_to_uci(mv), depth, alpha, v - alpha, child_eval, f);
+     }
+     engine.oracle = Some(o);
+ }
++
++fn net() -> &'static (gumbel_search::mcnet::McNet, [Vec<f64>; 2]) {
++    static N: std::sync::OnceLock<(gumbel_search::mcnet::McNet, [Vec<f64>; 2])> = std::sync::OnceLock::new();
++    N.get_or_init(|| {
++        let net = gumbel_search::mcnet::McNet::load(std::env::var("MCTS_NET").expect("MCTS_NET")).expect("policy net");
++        let t = std::fs::read_to_string(std::env::var("HELP_MODEL").expect("HELP_MODEL")).expect("model");
++        let mut m = t.lines().map(|l| l.split_whitespace().map(|x| x.parse().unwrap()).collect::<Vec<f64>>());
++        (net, [m.next().unwrap(), m.next().unwrap()])
++    })
++}
++
++/// Does the fitted score say that this quiet, about to be reduced, would beat alpha? Not counted, instant.
++#[allow(clippy::too_many_arguments)]
++#[inline(never)]
++pub(crate) fn spare(
++    board: &mut Board, undo: crate::Undo, engine: &mut EngineState, key: u64, child_key: u64, mv: Move, depth: i32, alpha: i32, f: [i32; 11],
++) -> bool {
++    if alpha.abs() > 2000 {
++        return false;
++    }
++    let Some(mut o) = engine.oracle.take() else { return false };
++    let raw = if f[10] != 0 { 0 } else { -o.eng.eval_cache.eval(board, child_key) - alpha };
++    let mode = crate::tunables::help_net() as usize;
++    let v = score(board, undo, &mut o, key, mv, depth, raw, f, mode);
++    let line = net().1[mode - 1][crate::tunables::help_net_line() as usize];
++    if crate::tunables::help_log() == 3 {
++        eprintln!("N|{v}");
++    }
++    o.seen += 1;
++    o.spared += (v > line) as u64;
++    engine.oracle = Some(o);
++    v > line
++}
++
++#[allow(clippy::too_many_arguments)]
++pub(crate) fn score(board: &mut Board, undo: crate::Undo, o: &mut Oracle, key: u64, mv: Move, depth: i32, ca: i32, f: [i32; 11], mode: usize) -> f64 {
++    let sg = |x: i32| (x.signum() as f64) * (1.0 + x.abs() as f64 / 20.0).ln();
++    let quiet_child = if f[10] != 0 { 0.0 } else { sg(ca) };
++    let mut x = vec![
++        f[2] as f64 / 8192.0, f[3] as f64 / 8192.0, (f[1] as f64).ln(), depth as f64 / 8.0, f[0] as f64, f[4] as f64, f[5] as f64,
++        f[6] as f64, sg(f[7]), f[8] as f64, f[9] as f64, f[10] as f64, quiet_child, quiet_child.max(0.0),
++    ];
++    if mode == 1 {
++        let p = o.policy.entry(key).or_insert_with(|| {
++            board.undo_move(mv, undo);
++            let fen = crate::datagen::board_to_fen(board);
++            let _ = board.make_move(mv);
++            let pos = chesscore_nnue::Position::from_fen_plain(&fen).expect("fen");
++            let mvs = pos.legal_moves();
++            let l: Vec<f64> = net().0.eval(&pos, &mvs).logits.iter().map(|x| *x as f64).collect();
++            let top = l.iter().cloned().fold(f64::MIN, f64::max);
++            let z = l.iter().map(|v| ((v - top) / 1.2).exp()).sum::<f64>().ln();
++            mvs.iter().zip(&l).map(|(m, v)| {
++                (chesscore_nnue::Position::uci(*m), (v - top) / 1.2 - z, (1 + l.iter().filter(|a| *a > v).count()) as f64)
++            }).collect()
++        });
++        let name = crate::move_to_uci(mv);
++        match p.iter().find(|e| e.0 == name) {
++            Some(e) => { x.push(e.1 / 3.0); x.push(e.2.ln()); }
++            None => return f64::MIN,
++        }
++    }
++    let m = &net().1[mode - 1][2..];
++    let mut s = m[0];
++    let mut k = 1;
++    for v in &x { s += m[k] * v; k += 1; }
++    for i in 0..x.len() { for j in i..x.len() { s += m[k] * x[i] * x[j]; k += 1; } }
++    debug_assert_eq!(k, m.len());
++    s
++}
+diff --git a/src/search.rs b/src/search.rs
+index 451e5cf2..65794271 100644
+--- a/src/search.rs
++++ b/src/search.rs
+@@ -2826,6 +2826,10 @@ fn negamax_body(
+             } else {
+                 0
+             };
++            let reduction = if quiet && reduction > 0 && depth >= 6 && crate::tunables::help_net() != 0 && !search.stop && crate::help::spare(
++                board, undo, engine, key, child_key, mv, depth, alpha,
++                [reduction, idx as i32, quiet_history, quiet_continuation, cut_node as i32, pv_node as i32, improving as i32, static_eval.unwrap_or(0) - alpha, tt_move.is_some() as i32, prune_exempt as i32, gives_check as i32],
++            ) { 0 } else { reduction };
+             if quiet && reduction > 0 && depth >= 6 && engine.oracle.is_some() && !search.stop {
+                 crate::help::label(
+                     board, undo, engine, search.nodes, rep_stack, child_key, mv, depth, alpha, !cut_node,
+diff --git a/src/tunables.rs b/src/tunables.rs
+index ab457cdf..4af98b87 100644
+--- a/src/tunables.rs
++++ b/src/tunables.rs
+@@ -214,12 +214,15 @@ tunables! {
+     help_far_plies, "HelpFarPlies", 2, 1, 6;
+     // Control: 1 = the error found at another node and a random legal move instead of the answer.
+     help_random, "HelpRandom", 0, 0, 1;
+-    help_log, "HelpLog", 0, 0, 2;
++    help_log, "HelpLog", 0, 0, 3;
+     // A real helper's limits: it takes one question every HelpGap nodes (0 = any number at once) and drops those that
+     // would wait longer than HelpDelay. HelpAgain = 1: a position whose answer was not deep enough may be asked about again.
+     help_gap, "HelpGap", 0, 0, 1000000;
+     // Of 100,000 reduced quiets with 6+ plies left, how many to label (written to stderr; the search is not touched).
+     help_label, "HelpLabel", 0, 0, 100000;
++    // Free policy net at nodes with 6+ plies left: 1 = score with the net, 2 = without; line 0 or 1 (0.3%, 1% false marks).
++    help_net, "HelpNet", 0, 0, 2;
++    help_net_line, "HelpNetLine", 1, 0, 1;
+     help_again, "HelpAgain", 0, 0, 1;
+ }
+ 

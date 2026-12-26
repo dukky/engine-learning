@@ -153,7 +153,7 @@ right ones marked: there the search agent's model found 24% and still gained not
 At 0.3% the net finds 1.52 times as many [1.31, 1.79]: over the mark of 1.5, but the interval is not. On the misses that matter it is 1.16 times [1.07, 1.29]. (A first fit gave 1.61 [1.40, 1.90] for all, and
 did not settle for the large misses; the penalty was raised for both.)
 
-## The net in the search, free and at once: fixed 26 December, 14:45 UTC, before any game
+## The net in the search, free and at once: fixed 26 December, 14:33 UTC, before any game
 
 Ranking has misled before, so games decide. The policy net runs inside Rustduck at every node with 6 or more plies left where a quiet is about to be reduced; neither its time nor its nodes count. A quiet whose fitted score is above a line is searched
 unreduced, everything else is unchanged. The lines are those that mark 0.3% and 1% of the rightly reduced quiets in the labels above. 50,000 nodes a move, 500 pairs an arm, same openings, against plain Rustduck:
