@@ -128,11 +128,15 @@ static Net make_net(const rn::Net& s, UP up) {
 #ifdef NF_CHEAP
 template <class UP>
 static Net make_cheap(ng::HostNet& s, UP up);
+template <class UP>
+static Net make_warp(ng::HostNet& s, UP up);
 #endif
 // A net of any layout in netgen.h. The rows are reordered in place of a second copy to save host memory.
 template <class UP>
 static Net make_net(ng::HostNet& s, UP up) {
-#ifdef NF_CHEAP
+#ifdef RG_WARPGAME
+    return make_warp(s, up);
+#elif defined(NF_CHEAP)
     return make_cheap(s, up);
 #endif
     Net n;
@@ -451,4 +455,7 @@ __device__ inline int evaluate(const Net& net, const Planes& pos, int stm, int p
 }  // namespace nf
 #ifdef NF_CHEAP
 #include "net_cheap.h"
+#ifdef RG_WARPGAME
+#include "net_warp.h"
+#endif
 #endif

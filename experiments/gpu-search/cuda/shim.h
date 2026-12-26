@@ -123,6 +123,7 @@ static inline unsigned atomicOr(unsigned* p, unsigned v) { unsigned old = *p; *p
 static inline unsigned atomicSub(unsigned* p, unsigned v) { unsigned old = *p; *p -= v; return old; }
 static inline unsigned stand_in_clock() { return Block::get().ticks += 100; }  // no time, only something that grows
 template <class T> static inline T __ldg(const T* p) { return *p; }
+static inline int __clz(int v) { return v ? __builtin_clz(v) : 32; }
 static inline int __ffs(int v) { return __builtin_ffs(v); }
 static inline int __popc(unsigned v) { return __builtin_popcount(v); }
 static inline int4 make_int4(int x, int y, int z, int w) { return int4{x, y, z, w}; }

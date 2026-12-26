@@ -61,6 +61,13 @@ static cudaStream_t now_stream = 0;  // where kernels go: 0, or a Device's own (
 #include "gpu_mem.h"
 #if !defined(GPU_EMU) || defined(RG_WARPGAME)  // the stand-in runs the card's net kernel too when a warp has a game
 #define RG_FASTNET
+#ifdef RG_WSUB  // cycles within a step: thread 0 adds what has passed since the last mark
+#define W_SUB_PARAM , u32* sub
+#define W_SUB(k) if (lane == 0) { const u32 t_ = (u32)clock(); sub[k] += t_ - sub[31]; sub[31] = t_; }
+#else
+#define W_SUB_PARAM
+#define W_SUB(k)
+#endif
 #include "net_fast.h"
 #endif
 
@@ -69,7 +76,16 @@ constexpr int NW = rn::H, SLOT_WORDS = 2 * NW, ACC_WORDS = RG_SLOTS * SLOT_WORDS
 #ifndef RG_FASTNET
 constexpr size_t ACC_BYTES = ACC_WORDS * 2;
 #else
-constexpr size_t ACC_BYTES = NF_STRIDE * 16 + sizeof(nf::Head);
+#ifdef RG_WARPGAME  // net_warp.h
+typedef nf::Kept NetHead;
+#define RG_STRIDE NW_STRIDE
+#define RG_HEAD_SLOTS NW_SLOTS
+#else
+typedef nf::Head NetHead;
+#define RG_STRIDE NF_STRIDE
+#define RG_HEAD_SLOTS NF_SLOTS
+#endif
+constexpr size_t ACC_BYTES = RG_STRIDE * 16 + sizeof(NetHead);
 #endif
 enum { C_REQ, C_SERVE, C_DONE, C_SPLIT, C_COUNT };  // counters
 
@@ -175,7 +191,7 @@ __device__ inline Hot hot_of(int4* all, u32 id) {  // id: a thread of the step k
 #define WHO_PASS
 #endif
 #ifdef RG_MATCH
-__global__ void start_k(const Job* jobs, int njobs, Lane* lanes HOT_PARAM WHO_PARAM, nf::Head* heads) {
+__global__ void start_k(const Job* jobs, int njobs, Lane* lanes HOT_PARAM WHO_PARAM, NetHead* heads) {
 #else
 __global__ void start_k(const Job* jobs, int njobs, Lane* lanes HOT_PARAM) {
 #endif
@@ -190,7 +206,7 @@ __global__ void start_k(const Job* jobs, int njobs, Lane* lanes HOT_PARAM) {
 #ifdef RG_MATCH
     who[jobs[j].lane] = (u32)jobs[j].who;
 #if !defined(RG_DUEL) && !defined(RG_TUNE)
-    for (int q = 0; q < 2; q++) for (int s = 0; s < NF_SLOTS; s++) heads[jobs[j].lane].ctx[q][s] = ~0u;  // the other net's accumulators
+    for (int q = 0; q < 2; q++) for (int s = 0; s < RG_HEAD_SLOTS; s++) heads[jobs[j].lane].ctx[q][s] = ~0u;  // the other net's accumulators
 #endif
 #endif
 #ifdef RG_HOT
@@ -556,16 +572,28 @@ struct Crew {
 #if defined(NF_GENERAL) && defined(RG_FASTNET)
 // Single scores of a net, each position from nothing (--scores FILE of port/scores.cpp).
 struct ScoreRef { nf::Planes p; int stm, want, pad[2]; };
-__global__ void scores_k(const ScoreRef* in, u32 n, nf::Net net, int4* acc, nf::Head* heads, int* out) {
+__global__ void scores_k(const ScoreRef* in, u32 n, nf::Net net, int4* acc, NetHead* heads, int* out) {
+#ifdef RG_WARPGAME
+    __shared__ u32 share[NF_WARPS][NW_LIST];
+    __shared__ NetHead near[NF_WARPS];
+#else
     __shared__ u32 share[NF_WARPS][768];
+#endif
     const u32 t = blockIdx.x * blockDim.x + threadIdx.x, i = t / 32, lane = t % 32;
     if (i >= n) return;
     const nf::Planes p = in[i].p;
+#ifdef RG_WARPGAME
+    NetHead* const kept = near + threadIdx.x / 32;
+    for (u32 k = lane; k < 2 * NW_SLOTS; k += 32) kept->ctx[k & 1][k >> 1] = ~0u;
+    __syncwarp();
+    const int v = nf::evaluate_warp(net, p, in[i].stm, 0, acc + (size_t)i * RG_STRIDE, kept, share[threadIdx.x / 32], lane);
+#else
     const int v = nf::evaluate(net, p, in[i].stm, 0,
 #ifdef NF_CHEAP
         p, 0,
 #endif
         acc + (size_t)i * NF_STRIDE, heads + i, share[threadIdx.x / 32], lane);
+#endif
     if (!lane) out[i] = v;
 }
 static int check_scores(const nf::Net& net, const std::string& path) {
@@ -578,9 +606,9 @@ static int check_scores(const nf::Net& net, const std::string& path) {
     if (!n) { fprintf(stderr, "no scores in %s\n", path.c_str()); return 1; }
     ScoreRef* in = (ScoreRef*)gpu_alloc(n * sizeof(ScoreRef));
     gpu_up(in, refs.data(), n * sizeof(ScoreRef));
-    int4* acc = (int4*)gpu_alloc((size_t)n * NF_STRIDE * 16);
-    nf::Head* heads = (nf::Head*)gpu_alloc(n * sizeof(nf::Head));
-    gpu_fill(heads, 0xff, n * sizeof(nf::Head));
+    int4* acc = (int4*)gpu_alloc((size_t)n * RG_STRIDE * 16);
+    NetHead* heads = (NetHead*)gpu_alloc(n * sizeof(NetHead));
+    gpu_fill(heads, 0xff, n * sizeof(NetHead));
     int* out = (int*)gpu_alloc(n * 4);
     LAUNCH_BY(NF_WARPS * 32, scores_k, n * 32, in, n, net, acc, heads, out);
     gpu_sync();
@@ -663,11 +691,11 @@ struct Device {
     rn::Net net;
     typedef rn::Net NetT;
 #ifdef RG_MATCH
-    nf::Head* heads;
+    NetHead* heads;
 #endif
 #else
     nf::Net net;
-    nf::Head* heads;
+    NetHead* heads;
     typedef nf::Net NetT;
 #endif
     int count, budget = 12, rounds = 16, keep = 0;
@@ -678,12 +706,17 @@ struct Device {
     unsigned long long* prof;
     void print_prof() {
         static const char* name[] = {"enter", "body", "net", "evaled", "probcut", "next", "move", "reduce", "after", "return", "ret", "root", "rootnext", "rootafter", "rootend", "go", "gen", "score", "futile", "fifty", "knights", "stale", "rootorder"};
-        unsigned long long c[2 * PH_COUNT];
+        unsigned long long c[2 * PH_COUNT + 32];
         gpu_down(c, prof, sizeof c);
         double sum = 0;
         for (int k = 0; k < PH_COUNT; k++) sum += (double)c[2 * k];
         const double nodes = (double)std::max(c[2 * PH_ENTER + 1], 1ull);
         printf("WPROF cycles a node: %.0f over %.0f nodes\n", sum / nodes, nodes);
+#ifdef RG_WSUB
+        static const char* part[31] = {"net: king blocks, nearest", "net: accumulator", "net: rows", "net: clip, list", "net: inputs", "net: sums", "net: tail", "go: exchange", "go: make", "go: store", "go: check", "go: call",
+                                       "gen: reach", "gen: checks", "gen: threats", "gen: sets", "gen: emit", "gen: rest", "gen: captures", "gen: frame", "body: before", "body: corrections", "body: probe", "body: after"};
+        for (int k = 0; k < 31; k++) if (part[k]) printf("  SUB %-26s %7.0f a node\n", part[k], (double)c[2 * PH_COUNT + k] / nodes);
+#endif
         for (int k = 0; k < PH_COUNT; k++) if (c[2 * k + 1]) printf("  %-10s %6.1f%%  %8.0f cycles each, %.3f a node\n", name[k], 100 * c[2 * k] / sum, (double)c[2 * k] / c[2 * k + 1], c[2 * k + 1] / nodes);
     }
 #endif
@@ -723,12 +756,12 @@ struct Device {
 #ifndef RG_FASTNET
         acc = (short*)gpu_alloc((size_t)count * ACC_BYTES);
 #ifdef RG_MATCH
-        heads = (nf::Head*)gpu_alloc((size_t)count * sizeof(nf::Head));
+        heads = (NetHead*)gpu_alloc((size_t)count * sizeof(NetHead));
 #endif
 #else
-        acc = (short*)gpu_alloc((size_t)count * NF_STRIDE * 16);
-        heads = (nf::Head*)gpu_alloc((size_t)count * sizeof(nf::Head));
-        gpu_fill(heads, 0xff, (size_t)count * sizeof(nf::Head));  // no accumulator yet
+        acc = (short*)gpu_alloc((size_t)count * RG_STRIDE * 16);
+        heads = (NetHead*)gpu_alloc((size_t)count * sizeof(NetHead));
+        gpu_fill(heads, 0xff, (size_t)count * sizeof(NetHead));  // no accumulator yet
 #endif
         ctr = (u32*)gpu_alloc(C_COUNT * 4);
         list = (u32*)gpu_alloc((size_t)count * 4);
@@ -736,7 +769,7 @@ struct Device {
         ring = (Ring*)gpu_alloc(sizeof(Ring)); ids = (u32*)gpu_alloc((size_t)count * 4);
         hand = (int*)gpu_alloc(65536 * 4); gpu_fill(hand, 0xff, 65536 * 4);
 #ifdef RG_WPROF
-        prof = (unsigned long long*)gpu_alloc(2 * PH_COUNT * 8);
+        prof = (unsigned long long*)gpu_alloc((2 * PH_COUNT + 32) * 8);
 #endif
 #endif
         // In the host's memory, where the card writes each result itself: a copy out, in whatever stream, waited for the

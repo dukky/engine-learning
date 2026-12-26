@@ -8,6 +8,13 @@
 // w_sync() before it (all have read) and after it (it is written). On the card a warp goes in step and these cost nothing.
 #pragma once
 
+#ifdef RG_WSUB
+#define W_SUB_PASS , D->sub
+#define W_SUBD(k) { u32* const sub = D->sub; W_SUB(k) }
+#else
+#define W_SUB_PASS
+#define W_SUBD(k)
+#endif
 namespace rg {
 typedef u32 __attribute__((may_alias)) Word;  // a word of any structure
 typedef u64 __attribute__((may_alias)) Word64;
@@ -48,6 +55,7 @@ constexpr int W_LIST = 256;
 struct Room {
     Frame f;         // the open node
     BPos cur;        // and its position
+    BPos next;       // the position after the move being played (PH_GO to PH_REDUCE)
     CorrAt c;        // its correction entries, from PH_BODY to PH_EVALED
     int at, after;   // PH_EVALWAIT evaluates the position at ply `at` and goes on with phase `after`
     int value;       // the evaluation it found
@@ -60,8 +68,12 @@ struct Desk {  // a warp's shared memory
 #ifndef GPU_EMU
     Room room = {};
 #endif
+#ifdef RG_WSUB
+    u32 sub[32];
+#endif
+    nf::Kept kept;  // what the game's accumulators hold
     union {
-        u32 share[768];                                  // the net's list of inputs
+        u32 share[NW_LIST];                              // the net's list of inputs
         struct { u16 mv[W_LIST]; int val[W_LIST]; };     // moves being made or sorted
     };
 };
@@ -366,6 +378,7 @@ __device__ inline WMoves w_gen(const BPos& p, bool caps, u32 ttm, Desk* D, u32* 
             if (ours) reach = r; else { foe = r; fk = kind; }
         }
     }
+    W_SUBD(12)
     // checks and pins
     u64 way = 0, pin = 0;
     if (f < 64) {
@@ -384,6 +397,7 @@ __device__ inline WMoves w_gen(const BPos& p, bool caps, u32 ttm, Desk* D, u32* 
     a.checks = __popc(checkers) + POPC(pawn_checks);
     a.pinned = w_ballot(pin != 0) ? w_or64(pin) : 0;
     a.evasion = a.checks == 0 ? ~0ull : a.checks > 1 ? 0 : pawn_checks ? pawn_checks : w_from64(way, __ffs((int)checkers) - 1);
+    W_SUBD(13)
     // what the opponent attacks
     const u64 pawn_map = pawn_att(pawns(p) & a.them, e);
     u64 all;
@@ -398,6 +412,7 @@ __device__ inline WMoves w_gen(const BPos& p, bool caps, u32 ttm, Desk* D, u32* 
         if (fk >= BISHOP && fk <= QUEEN) foe = w_reach(fk, f, a.occ & ~kb);
         unsafe = pawn_map | w_or64(foe);
     }
+    W_SUBD(14)
     // each thread's set of target squares
     const u64 target = caps ? a.them : ~own, promo_rank = us == 0 ? 0xFFull << 48 : 0xFFull << 8;
     u64 set = 0;
@@ -424,6 +439,7 @@ __device__ inline WMoves w_gen(const BPos& p, bool caps, u32 ttm, Desk* D, u32* 
         if ((p.castle & right) && k == base + 4 && (rooks(p) & own & BIT(corner)) && !(a.occ & gap) && !((all >> x | all >> y) & 1)) set = BIT(y);
         code = 0x8000u | (u32)k | 6u << 12;
     }
+    W_SUBD(15)
     WMoves o;
     o.nt = o.nu = 0; o.found = false;
     const bool rare = (pw & (promo_rank | a.pinned)) || p.ep < 64;
@@ -433,6 +449,7 @@ __device__ inline WMoves w_gen(const BPos& p, bool caps, u32 ttm, Desk* D, u32* 
         if (!part) w_pawns_rare(o, p, a, caps, ttm, D, q, room, lane);
     }
     w_sync();
+    W_SUBD(16)
     return o;
 }
 
@@ -505,7 +522,7 @@ constexpr int W_TURNS = sizeof w_order;
 
 // Runs a search on until it is finished (returns 1, L->res) or `budget` clock cycles have passed (0).
 template <class G>
-__device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Params* par, Desk* D, const nf::Net& net, int4* acc, nf::Head* head, EvalPair* evals,
+__device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Params* par, Desk* D, const nf::Net& net, int4* acc, nf::Kept* head, EvalPair* evals,
                                u32 eval_mask, u32 budget, u32* served, u32 lane, int& turn W_PROF_PARAM) {
     const u32 begun = W_NOW();
 #ifdef GPU_EMU
@@ -527,7 +544,14 @@ __device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Pa
         *(Word*)room.kill[i] = k;
     }
     w_pop(L, fp, L->F[fp].ply, f, cur, lane);
+    w_sync();
+    for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += 32) ((Word*)&D->kept)[i] = ((const Word*)head)[i];
+    w_sync();
     bool finished = false, stop = false;
+#ifdef RG_WSUB
+    for (int i = lane; i < 32; i += 32) D->sub[i] = 0;
+    w_sync();
+#endif
 #define W_PUT(x, v) { const auto v_ = (v); w_sync(); if (lane == 0) x = v_; w_sync(); }
 #define W_WANT(ply_, key_, then_) { room.at = (ply_); room.after = (then_); phase = PH_EVALWAIT; }
 #ifdef RG_WPROF
@@ -541,6 +565,9 @@ __device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Pa
             atomicAdd(prof + 2 * was, (unsigned long long)(now - since));
             atomicAdd(prof + 2 * was + 1, 1ull);
             since = now; was = phase;
+#ifdef RG_WSUB
+            D->sub[31] = now;
+#endif
         }
 #endif
 #if defined(SHIM_WHERE) || defined(SHIM_COMMON)  // the stand-in: do all threads agree on what is common?
@@ -727,10 +754,13 @@ __device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Pa
                 f.depth = (short)depth;
             }
             f.alpha0 = alpha;
+            W_SUBD(20)
             CorrAt c;
             if (!check) w_corr_index(g, cur, f.prev, c, lane);
             int had, corr;
+            W_SUBD(21)
             const u64 e = w_probe(g, tt, w, cur.key, cur.stm, check ? nullptr : &c, had, corr, lane);
+            W_SUBD(22)
             f.tt = e;
             f.tt_move = (u16)e;
             const bool pv = beta - alpha > 1;
@@ -766,23 +796,15 @@ __device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Pa
         }
         case PH_EVALWAIT: {  // the net
             const int ply = room.at;
-            nf::Planes now, before;
-            u64 key = 0;
-            u32 before_key = 0;
-            const BPos *p = L->P + ply, *q = L->P + (ply ? ply - 1 : 0);
-            w_sync();
-            now.q0 = p->q0; now.q1 = p->q1; now.q2 = p->q2; now.blk = p->blk; key = p->key;
-            const int stm = p->stm;
-            before.q0 = q->q0; before.q1 = q->q1; before.q2 = q->q2; before.blk = q->blk; before_key = (u32)q->key;
-            int v = nf::evaluate(net, now, stm, ply,
-#ifdef NF_CHEAP
-                                 before, before_key,
-#endif
-                                 acc, head, D->share, lane);
+            const BPos& p = ply == f.ply ? cur : room.next;
+            nf::Planes now;
+            now.q0 = p.q0; now.q1 = p.q1; now.q2 = p.q2; now.blk = p.blk;
+            const u64 key = p.key;
+            const int v = nf::evaluate_warp(net, now, p.stm, ply, acc, &D->kept, D->share, lane W_SUB_PASS);
             w_sync();
             room.evals++;
             if (lane == 0) eval_store(evals, eval_mask, key, v);
-            room.value = (int)w_from((u32)v, 0);
+            room.value = v;
             phase = room.after;
             break;
         }
@@ -893,6 +915,7 @@ __device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Pa
             if (base + room4(2 * n) > RG_ARENA || tbase + n > RG_TACTICS) { W_PUT(L->overflow, 2u) finished = true; break; }
             const int tactical = o.nt, nu = o.nu;
             int ng = 0, nb = 0;
+            W_SUBD(17)
             for (int r = 0; r < tactical; r += 32) {  // the captures' exchange values
                 const int i = r + lane;
                 int what = 0;  // 1 good, 2 bad, 0 left out
@@ -920,6 +943,7 @@ __device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Pa
                 ng += __popc(goods); nb += __popc(bads);
             }
             w_sync();
+            W_SUBD(18)
             f.nt = (u8)tactical;
             if (base + room4(2 * n) > room.max_arena) room.max_arena = base + room4(2 * n);
             f.nu = f.pending = (u8)nu; f.ng = (u8)ng; f.nb = (u8)nb; f.np = f.nq = 0;
@@ -1102,11 +1126,17 @@ __device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Pa
         case PH_GO: {  // plays f.cur
             const int ply = f.ply;
             const u32 mv = f.cur;
-            if (f.test && !see_ge(cur, mv, f.thr)) { phase = PH_NEXT; break; }
+            const bool lost = f.test && !see_ge(cur, mv, f.thr);
+            W_SUBD(7)
+            if (lost) { phase = PH_NEXT; break; }
             BPos d;
             w_make(cur, mv, d, lane);
+            W_SUBD(8)
+            room.next = d;
             w_put_pos(L, room.ngame, ply + 1, d, lane);
+            W_SUBD(9)
             const bool gives = w_in_check(d, lane);
+            W_SUBD(10)
             f.gives = gives;
             phase = PH_ENTER;
             const int alpha = f.alpha, beta = f.beta, depth = f.depth, idx = f.idx;
@@ -1155,7 +1185,7 @@ __device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Pa
                 red = iclamp(r, 0, imax(depth - 2, 0));
             }
             w_call_neg(L, fp, f, red ? R_RED : R_ZW, imax(depth - 1 - red, 0), -f.alpha - 1, -f.alpha, ply + 1, mv, true, gives, red || !f.cut, lane);
-            cur = L->P[ply + 1];
+            cur = room.next;
             phase = PH_ENTER;
             break;
         }
@@ -1297,6 +1327,9 @@ __device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Pa
         }
     }
 #undef W_WANT
+#ifdef RG_WSUB
+    for (int i = lane; i < 31; i += 32) atomicAdd(prof + 2 * PH_COUNT + i, (unsigned long long)D->sub[i]);
+#endif
     w_push(L, fp, f, lane);
     w_sync();
     for (int i = first; i < RG_PLY + 2; i += stride) {
@@ -1304,6 +1337,7 @@ __device__ inline int warp_run(Lane* L, const G& g, Slot* tt, short* w, const Pa
         L->se[i] = x == W_NONE ? NO_EVAL : x;
         *(Word*)L->kill[i] = *(const Word*)room.kill[i];
     }
+    for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += 32) ((Word*)head)[i] = ((const Word*)&D->kept)[i];
     if (lane == 0) {
         atomicAdd(served, (u32)room.evals);
         L->fp = fp; L->phase = phase; L->ret = ret; L->nodes = nodes;
