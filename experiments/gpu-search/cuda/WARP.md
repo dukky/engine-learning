@@ -51,7 +51,7 @@ Candidates are therefore matches and tunes at 100,000 nodes a move or more, and 
 ## On an RTX 5090, 26 December
 
 Three short runs on rented cards, 500 W limit, 444 KB player, 25,000 nodes a move; run by the coordinating session. Today's program was timed in the first run, the engine
-with parts in the third: other machines of the same type and other windows (8 to 13 s against 11 s), so not in turn. Each figure is one window; both rounds are given.
+with parts in the third: other machines of the same type and other windows (9 s in the tune and 15 s with one player, against 11 s), so not in turn. Each figure is one window; both rounds are given.
 
 | job | with parts, M nodes/s | today's | | thousand nodes a joule, parts / today's |
 |---|---|---|---|---|
