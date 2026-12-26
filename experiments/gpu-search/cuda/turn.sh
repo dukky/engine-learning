@@ -4,7 +4,9 @@
 G=$(cd "$(dirname "$0")" && pwd); n=$1; t=$2; shift 2
 [ "$t" = now ] || while [ $(date +%s) -lt $(date -u -d "$t" +%s) ]; do sleep 5; done
 exec 9> $G/card.lock; flock 9
-while pgrep -x nnue-trainer > /dev/null; do sleep 20; done
+# a trainer counts when it has the card's library loaded; one that only prepares data or trains on the CPU does not
+on_card() { local p; for p in $(pgrep nnue-trainer); do grep -q "libcuda" /proc/$p/maps 2>/dev/null && return 0; done; return 1; }
+while on_card; do sleep 20; done
 echo "$(date -u +%FT%TZ) HELD by $n, pid $$: $*" | tee -a $G/card-history.txt > $G/card-holder.txt
 "$@" 9>&-; c=$?
 echo "$(date -u +%FT%TZ) FREE (last: $n, code $c)" | tee -a $G/card-history.txt > $G/card-holder.txt

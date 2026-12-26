@@ -74,6 +74,9 @@ enum { C_REQ, C_SERVE, C_DONE, C_SPLIT, C_COUNT };  // counters
 
 #ifdef RG_MATCH  // net against net: a game has one lane, and in it tables for each player and the number of each net
 constexpr u32 PLAYERS = 2, MAX_NETS = 8;
+#if defined(GPU_EMU) && defined(RG_TUNE) && defined(RG_MATCH) && !defined(RG_SHARE) && !defined(RG_FAR) && !defined(RG_HOST)
+#error "build the stand-in for tunes with -DRG_SHARE: without it both players read the first one's constants and limits"
+#endif
 #ifdef GPU_EMU  // the stand-in has one net and finds accumulators by the position's key: both players of a tune, which share a net, can play
 struct Nets { rn::Net n[MAX_NETS]; };
 namespace nf { struct Head { u32 ctx[2][1]; }; }

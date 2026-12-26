@@ -48,3 +48,37 @@ A player without a clock counts for a clocked opponent as having the same clock 
 
 **What these runs cannot say:** whether a net gets stronger. In this project loss and label quality have predicted games badly when the target changed. A better label or
 cleaner game is a reason for the decisive test, not a substitute.
+
+## The decisive test for training data (design, 26 December; not started, the owner decides)
+
+**Question.** Is a net trained only on kind b (or c) at an average of 5,000 nodes stronger than one trained only on kind a?
+
+**What exists.** About 252M fresh positions of kind a, in two batches that must not be taken as one kind:
+
+| batch | positions | engine and net | checked by |
+|---|---|---|---|
+| 2 (20 December) | 111.4M | rustduck 4f7c4318, net blob 1c11f961, full tables | that engine makes the first 12 games of one of its files again: 1,200 of 1,200 records identical |
+| 1 (18 and 19 December) | 140.9M | an older net: it was started before the present kind of net was merged; engine not recorded | main of that morning (ba9af2ac) and 4f7c4318 do not make its games |
+
+So batch 2 is the a side. Its own engine, unchanged, can make kind b (`nodes=17500 softnodes=S`), and kind c after a change of a few lines: same net, tables, openings and filters, only the limit differs. Data from the
+card, or from today's engine, would differ in net and tables as well and would need a new a side.
+
+**Smallest size that shows 10 Elo.** 111M positions a side; three nets a side, seeds 1 to 3, 4 passes each with the 1/30 recipe otherwise; every net of one side plays every net of the other, 9 pairings of 600 pairs at 25,000 nodes.
+Error: 5,400 pairs give a standard error of 2.0 Elo (from 5,000 pairs: +-4.1 at 95%); nets of the same kind differ by about 3 Elo each from their seed (a guess from past pairs, itself uncertain), which adds 2.4; together about 3.2.
+A true +10 is then seen (interval above 0) about 88% of the time, +5 about 35%. With two seeds a side it would be about 75%.
+
+**Rule, fixed now.** The new kind wins if the pooled result is at least +5 and its interval, seeds included, lies above 0. If the interval's upper end is below +10 and it did not win: closed at this scale. Between the two: no answer, and more
+data has to be argued for anew. A win allows the same comparison at 1/10 scale or a share of new data in a full net, not a switch by itself: small scale has once ranked a change of the target wrongly.
+
+**Cost.** One kept position takes about 7,000 nodes (4,997 a search, 135.7 plies and 96.4 kept a game).
+
+| step | where | time |
+|---|---|---|
+| 111M positions of the new kind | desktop CPU, 12 threads (3,246 a second measured) | 9.5 h |
+| the same | the eight servers together, about 5,000 a second (five measured, three calculated from their speed) | about 6 h |
+| the same, with tables of the card's size and a new a side as well | GTX 1080 Ti, 10 to 15 M nodes/s | 14 to 21 h a side |
+| the same | rented RTX 5090, 75 to 86 M nodes/s | 2.5 to 2.9 h a side, both about $4 to $5 at $0.75 to $0.90 an hour (worked out from past bills, not a quote) |
+| six nets | GTX 1080 Ti, 0.45 billion samples each at about 1 M/s | under 1 h with exports |
+| 5,400 pairs | GTX 1080 Ti at 25,000 nodes, 8.8 M nodes/s | about 1.1 h |
+
+At 1/10 scale (2.17 billion positions a side) the data alone would take a rented 5090 about 50 h a side: not a test, a decision to make data.
