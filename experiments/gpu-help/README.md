@@ -180,3 +180,24 @@ unreduced searches of moves that were rightly reduced. A gain of 20 Elo is exclu
 
 **What it does not prove.** One way of using the net (sparing late quiets), one net (2,048 wide, made for the MCTS), two lines, 50,000 nodes a move. A much larger net could rank better; training one needs the owner's word, and nothing here
 suggests how much it would gain: knowing every wrong reduction at these nodes, without a single false mark and for free, is worth +46 [+30, +63] in the search agent's games at 50,000 nodes.
+
+### Second opinion, result, 26 December, 17:06 UTC: closed
+
+300 positions. Judge: 27.5 M nodes on each chosen move. Points are `1 / (1 + 10^(-cp / 300))`, in thousandths a position; 95% by resampling positions.
+
+| second opinion | differs | judged better / worse / equal | off by 20 cp or more: better / worse | always taking its move | ideal chooser between the two |
+|---|---|---|---|---|---|
+| MCTS, 233,000 simulations | 105 | 27 / 63 / 15 | 6 / 29 | -7.8 [-12.0, -4.1] | +2.7 [+1.4, +4.1] |
+| second Rustduck search, 2.75 M nodes | 63 | 31 / 26 / 6 | 7 / 4 | +1.6 [-0.2, +3.5] | +3.3 [+1.8, +5.0] |
+
+- The ideal chooser gains no more with the MCTS than with a second search of our own (difference -0.6 [-2.1, +0.9]): first mark missed.
+- The second mark, a least-squares weight beside the search's own scores, could not be computed as written: the rivals have no score from the 1-second search. In its place: where the MCTS differs, its move is judged 12 cp worse on average [-18, -6].
+- Where it disagrees the search's own move is indeed worse than elsewhere (loss 16.0 against 8.9, difference [+1.8, +12.7]), but the second search shows that as well (18.7 against 9.4), and by the results in `../gpu-playouts` so does the gap
+  between the search's own scores, for free.
+- Not proven: the judge is Rustduck and shares its blind spots, which favours Rustduck's move.
+
+### A last check at the real size of a search, fixed 26 December, 17:15 UTC, before its run
+
+All ceiling games were short searches. How much sooner does a search of 2.75 M nodes (1 s) reach its depth when a helper's answers are hash cutoffs? 40 positions (numbers 2400 to 2439), nodes to the deepest iteration both finish, geometric mean:
+`all1000` every node with 6 or more plies left, 1,000 nodes, at once; `all10000` 10 or more plies left, 10,000 nodes, at once; `card` as a 1080 Ti could do it: 1,000 nodes, one answer every 278 nodes of the CPU, 1.1 M nodes (0.4 s) late, asked again when not deep enough.
+The first two are far more than the card can do (about 30 and 55 times the CPU's nodes). **Below 1.15x in `card`: the hash route is closed at this size too.**
