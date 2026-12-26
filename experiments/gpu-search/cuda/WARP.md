@@ -48,6 +48,32 @@ The new engine's clearest lead is there: 11.6 against 7.1 M nodes/s with 2,112 g
 
 Candidates are therefore matches and tunes at 100,000 nodes a move or more, and games that must equal the engine with its real hash table. Until such a match shows a loss with 444 KB, the lead with full tables is worth nothing in practice.
 
+## On an RTX 5090, 26 December
+
+Three short runs on rented cards, 500 W limit, 444 KB player, 25,000 nodes a move; run by the coordinating session. Today's program was timed in the first run, the engine
+with parts in the third: other machines of the same type and other windows (8 to 13 s against 11 s), so not in turn. Each figure is one window; both rounds are given.
+
+| job | with parts, M nodes/s | today's | | thousand nodes a joule, parts / today's |
+|---|---|---|---|---|
+| tune (two sets of constants) | 123.0, 122.4 (25,664 games) | 69.3, 69.2 (18,368 games) | +77% | 245 / 209 |
+| one player | 121.6, 121.5 (40,000 games) | 106.7, one round (40,704 games) | +14% | 243 / 275 |
+
+- Both with an evaluation cache of 256 KB. With 128 KB and 28,608 games a tune did 116.9.
+- The engine with parts runs into the 500 W (2,460 to 2,720 MHz); today's used 330 to 390 W at 2,850 MHz. With one player it is faster but does 12% fewer nodes a joule.
+- Exact there: 1,000 and 2,000 searches, 2,000 with the tune's program, 512 whole games. The small player has not run there.
+- The split it found by itself: 86 processors for the net, 22 for the moves, 62 walkers in a tune; 72 : 21 : 77 with one player.
+
+**Why it crashed there at first.** Groups of threads wait for games in a ring, each at the place of the number it has drawn. The ring had 2 x games + 8,192 places. A
+5090 has 2,720 warps and up to 16 groups a warp, so more groups than places: two stood at one place and took the same game. A GTX 1080 Ti has too few groups for that. Shown by
+a control: with the old ring half the warps were exact and all of them crashed. Now 65,536 places (`W_PLACES`), and the program refuses to start if they do not suffice.
+
+**Two more repairs that cards from Volta on need,** though this crash had another cause (NVIDIA's PTX manual, `ld` and `bar.warp.sync`):
+- A processor's own cache does not hear of the others' stores during a launch, so a group clears it (`__threadfence`) after taking a game, not only before giving one away.
+- Threads of a warp may run apart, so a step reads the shared state, waits (`w_apart`), and only then changes it. The CPU stand-in tests this with `-DW_APART`: one
+  state a game and threads in random order. The old code crashed in it; the new one is exact in 1,000 of 1,000 searches.
+
+What the repairs cost on the 1080 Ti is not measured yet. The packs' script is `cuda/pack-parts2/run.sh`.
+
 ## Where it stands, 26 December, 13:05 UTC, and what is next
 
 | job, GTX 1080 Ti at 150 W, M nodes/s, three rounds in turn, whole moves | new engine | older program at its best | |

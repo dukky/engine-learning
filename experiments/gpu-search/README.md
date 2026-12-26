@@ -1418,6 +1418,9 @@ Taken at 55% of the time for the net; strength is another matter and would need 
 
 ## Processors with parts, several games a warp (26 December)
 
+**On an RTX 5090** (rented, 25,000 nodes a move): 123 M nodes/s in a tune against 69 for today's program, 122 with one player against 107. Not timed in turn; conditions, energy
+and why it first crashed there: [`cuda/WARP.md`](cuda/WARP.md), "On an RTX 5090".
+
 **Answer.** A second engine for the card, begun as one game a warp, does 13.85 M nodes/s at 25,000 nodes a move (444 KB player, 6,144 games) against 12.68 of the program above at its best (12,288 games, 256 KB of evaluation
 cache), 9% more at the same 150 W. With 2 MB tables it does 11.6 against 7.1 at 2,112 games. Training games of the small player at 5,000 nodes are level. Same searches and whole games, exactly. (A first
 report said 21%: it compared with 5,504 games, where the older program does 11.4. And a window must be as long as a move of every game, 24 s at 12,288 games: the start of a search is cheaper, and shorter windows gave
