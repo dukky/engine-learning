@@ -74,7 +74,16 @@ enum { C_REQ, C_SERVE, C_DONE, C_SPLIT, C_COUNT };  // counters
 
 #ifdef RG_MATCH  // net against net: a game has one lane, and in it tables for each player and the number of each net
 constexpr u32 PLAYERS = 2, MAX_NETS = 8;
+#if defined(GPU_EMU) && defined(RG_TUNE) && defined(RG_MATCH) && !defined(RG_SHARE) && !defined(RG_FAR) && !defined(RG_HOST)
+#error "build the stand-in for tunes with -DRG_SHARE: without it both players read the first one's constants and limits"
+#endif
+#ifdef GPU_EMU  // the stand-in has one net and finds accumulators by the position's key: both players of a tune, which share a net, can play
+struct Nets { rn::Net n[MAX_NETS]; };
+namespace nf { struct Head { u32 ctx[2][1]; }; }
+#define NF_SLOTS 1
+#else
 struct Nets { nf::Net n[MAX_NETS]; };
+#endif
 #else
 constexpr u32 PLAYERS = 1;
 #endif
@@ -106,8 +115,8 @@ __host__ __device__ inline u32 words_of_lane(const G& g) {
 #endif
 }
 // who: which player searches, and above bit 0 its net (matches only)
-struct Job { BPos root; u64 keys[RG_GAME]; int nkeys, lane, count, who = 0; u32 spent = 0; };  // spent: nodes of the limit used up before the start  // count: searches of this player in the game, with this one
-struct Done { Result r; int lane; u32 overflow; int max_fp, max_arena; };
+struct Job { BPos root; u64 keys[RG_GAME]; int nkeys, lane, count, who = 0; u32 spent = 0, soft = 0; };  // spent: nodes of the limit used up before the start; with `soft`, a clock's limits (Lane::plain 2)  // count: searches of this player in the game, with this one
+struct Done { Result r; int lane; u32 overflow; int max_fp, max_arena; u32 spent; };  // spent: as in the job; r.nodes counts them too
 
 #ifndef RG_HOT
 #undef RG_GAP
@@ -177,7 +186,8 @@ __global__ void start_k(const Job* jobs, int njobs, Lane* lanes HOT_PARAM) {
     Lane* L = lanes + jobs[j].lane;
     lane_start(L, jobs[j].root, jobs[j].keys, jobs[j].nkeys, jobs[j].count);
     L->nodes = jobs[j].spent;
-    L->plain = jobs[j].spent != 0;
+    L->plain = jobs[j].soft ? 2 : jobs[j].spent != 0;
+    L->spent = jobs[j].spent; L->own_soft = jobs[j].soft;
     L->state = 1;
 #ifdef RG_MATCH
     who[jobs[j].lane] = (u32)jobs[j].who;
@@ -249,6 +259,9 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
 #if defined(RG_SHARE) || (defined(RG_FAR) || defined(RG_HOST))
     StepCfg g = g_all;
     g.far = far_of(g_all, id, side);
+#if defined(RG_TUNE) && !defined(RG_HOT)
+    if (id < count) g.par += who[id] >> 16;  // the stand-in's step takes its constants from here
+#endif
 #endif
 #ifdef RG_SHARE
     g.o_eval += (1 - side) * g_all.o_eval;  // seen from this player's block
@@ -301,7 +314,7 @@ __global__ void step_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, 
     if (end == 1) {
         L->state = 0;
         Done d;
-        d.r = L->res; d.lane = (int)id; d.overflow = L->overflow; d.max_fp = L->max_fp; d.max_arena = L->max_arena;
+        d.r = L->res; d.lane = (int)id; d.overflow = L->overflow; d.max_fp = L->max_fp; d.max_arena = L->max_arena; d.spent = L->spent;
         done[atomicAdd(&ctr[C_DONE], 1u) % (2 * count)] = d;
     } else if (end == 2) list[atomicAdd(&ctr[C_REQ], 1u)] = id;
 }
@@ -317,9 +330,9 @@ __global__ void open_k(const Lane* lanes, u32 count, unsigned long long* sum HOT
     u32 id = blockIdx.x * blockDim.x + threadIdx.x;
     if (id < count && lanes[id].state == 1) {
 #ifdef RG_HOT
-        atomicAdd(sum, (unsigned long long)(u32)hot_of(hot_all, thread_of(id)).at[(HOT - 1) * 32].w);
+        atomicAdd(sum, (unsigned long long)(u32)hot_of(hot_all, thread_of(id)).at[(HOT - 1) * 32].w - lanes[id].spent);
 #else
-        atomicAdd(sum, (unsigned long long)lanes[id].nodes);
+        atomicAdd(sum, (unsigned long long)lanes[id].nodes - lanes[id].spent);
 #endif
     }
 }
@@ -640,6 +653,9 @@ struct Device {
 #ifdef GPU_EMU
     rn::Net net;
     typedef rn::Net NetT;
+#ifdef RG_MATCH
+    nf::Head* heads;
+#endif
 #else
     nf::Net net;
     nf::Head* heads;
@@ -680,6 +696,9 @@ struct Device {
         tables = (short*)gpu_alloc((size_t)count * words_a_lane(g) * 2);
 #ifdef GPU_EMU
         acc = (short*)gpu_alloc((size_t)count * ACC_BYTES);
+#ifdef RG_MATCH
+        heads = (nf::Head*)gpu_alloc((size_t)count * sizeof(nf::Head));
+#endif
 #else
         acc = (short*)gpu_alloc((size_t)count * NF_STRIDE * 16);
         heads = (nf::Head*)gpu_alloc((size_t)count * sizeof(nf::Head));
@@ -747,7 +766,7 @@ struct Device {
         u32 c[C_COUNT];
         gpu_down(c, ctr, sizeof c);
         for (u32 i = seen; i != c[C_DONE]; i++) {  // finished, but not returned by run() yet
-            sum += done[i % (2 * (u32)count)].r.nodes;
+            sum += done[i % (2 * (u32)count)].r.nodes - done[i % (2 * (u32)count)].spent;
         }
         return sum;
     }
@@ -789,7 +808,7 @@ struct Device {
             LAUNCH(prepare_k, 1, ctr PROF_PASS);
 #ifdef GPU_EMU
             LAUNCH(update_k, count * 32, lanes, ctr, net, acc, list);
-            LAUNCH(eval_k, count * 32, lanes, ctr, net, acc, list, (EvalPair*)(tables + g.o_eval), g.words / 8, g.eval_mask);
+            LAUNCH(eval_k, count * 32, lanes, ctr, net, acc, list, (EvalPair*)(tables + EVALS_AT), EVALS_STRIDE, g.eval_mask);
 #else
             c.lap(t_prep);
             net_k<<<(count + NF_WARPS - 1) / NF_WARPS, NF_WARPS * 32, 0, now_stream>>>(lanes, ctr, NET_PASS, (int4*)acc, heads, list, (EvalPair*)(tables + EVALS_AT), EVALS_STRIDE, g.eval_mask);
@@ -917,7 +936,7 @@ int main(int argc, char** argv) {
     bool halves = false;  // --halves 1: a tune's games in two halves with a stream each
     u32 used = 0;  // --used N: reference searches with a limit N higher that start with N nodes used up; same results expected
     size_t ballast = 0;
-    bool profile = false, gaps = false;
+    bool profile = false, gaps = false, follow = false;  // --follow 1: the list of matches may grow while they are played
     int every_gen = 1, every_list = 1, every_root = 1, skip = 0;
 #ifndef GPU_EMU
     cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);  // wait asleep, not spinning a CPU core
@@ -925,7 +944,7 @@ int main(int argc, char** argv) {
     Player a_side, b_side;  // --a "tt=9 keep=7 ...", --b for a match
     Cfg& g = a_side.g;
     bool match = false;
-    std::string judge_path;
+    std::string judge_path, end_text;  // --end WIN:PLIES:DRAW:PLIES:FROM (EndRule)
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         size_t eq = a.find('=');
@@ -941,6 +960,12 @@ int main(int argc, char** argv) {
             continue;
         }
         if (a == "--judge") { judge_path = v; continue; }
+        if (a == "--end") { end_text = v; if (!Game::rule().parse(v)) { fprintf(stderr, "--end WIN:PLIES:DRAW:PLIES:FROM\n"); return 2; } continue; }
+        if (a == "--end-study") {  // other end rules, separated by commas, only counted: what they would have changed
+            std::istringstream w(v);
+            for (std::string x; std::getline(w, x, ',');) { end_study.rows.push_back({}); if (!end_study.rows.back().rule.parse(x)) { fprintf(stderr, "bad end rule: %s\n", x.c_str()); return 2; } }
+            continue;
+        }
         if (a == "--net") net_path = v; else if (a == "--net-b") net_b_path = v; else if (a == "--ref") ref_path = v; else if (a == "--starts") starts_path = v;
         else if (a == "--matches") matches_path = v;  // lines "A B pairs first-opening netfileA:layout netfileB:layout"
         else if (a == "--stop") stop_path = v;  // a file whose appearance ends the run
@@ -961,11 +986,12 @@ int main(int argc, char** argv) {
         else if (a == "--root") every_root = std::stoi(v);
         else if (a == "--nettest") nettest = std::stod(v);  // seconds a timing
         else if (a == "--threads") threads = std::stoi(v); else if (a == "--gaps") gaps = std::stoi(v);
-        else if (a == "--profile") profile = std::stoi(v);
+        else if (a == "--profile") profile = std::stoi(v); else if (a == "--follow") follow = std::stoi(v); else if (a == "--late") g.late = std::stoi(v);
         else if (a == "--ballast") ballast = std::stoul(v);  // MB of the card taken, written once and never used, to see what a full card costs
         else if (a == "--seconds") seconds = std::stod(v); else if (a == "--depth") depth = std::stoi(v);
         else return 2;
     }
+    if (end_text.empty() && !tune.empty()) Game::rule().draw = 20;  // the tune program's rule from its start; matches of nets had no draws by score
 #ifndef NF_GENERAL
     rn::HostNet host(net_path.c_str());
 #endif
@@ -982,18 +1008,7 @@ int main(int argc, char** argv) {
 #ifdef RG_MATCH
     std::vector<MatchJob> matches;
     if (!matches_path.empty()) {
-        std::ifstream in(matches_path);
-        std::string line;
-        while (std::getline(in, line)) {
-            if (line.empty() || line[0] == '#') continue;
-            std::istringstream w(line);
-            std::string x, y;
-            MatchJob m;
-            if (!(w >> x >> y >> m.pairs >> m.skip >> m.net[0] >> m.net[1])) { fprintf(stderr, "bad line: %s\n", line.c_str()); return 2; }
-            w >> m.nodes[0] >> m.nodes[1];  // may be missing
-            m.name = x + " v " + y;
-            matches.push_back(m);
-        }
+        matches = read_matches(matches_path);
         if (matches.empty()) { fprintf(stderr, "no matches in %s\n", matches_path.c_str()); return 2; }
         net_path = matches[0].net[0];
     }
@@ -1072,7 +1087,7 @@ int main(int argc, char** argv) {
     }
 #endif
     if (ballast) gpu_alloc(ballast << 20);
-#if defined(RG_TUNE) && defined(RG_MATCH)
+#if defined(RG_TUNE) && defined(RG_MATCH) && !defined(GPU_EMU)
     std::unique_ptr<Halves> both_halves;
     if (halves) { both_halves = std::make_unique<Halves>(g, net, lanes); both_halves->budget = budget; both_halves->rounds = rounds; both_halves->keep = a_side.keep; lanes = 64; }
 #endif
@@ -1082,7 +1097,9 @@ int main(int argc, char** argv) {
 #endif
     dev.keep = a_side.keep;
 #if defined(RG_TUNE) && defined(RG_MATCH)
+#ifndef GPU_EMU
     if (!tune.empty() && halves) return play_tune(*both_halves, tune, starts_path, nodes, stop_path);
+#endif
     if (!tune.empty()) {
         dev.budget = budget; dev.rounds = rounds; dev.profile = profile;
         int rc = play_tune(dev, tune, starts_path, nodes, stop_path);
@@ -1102,10 +1119,12 @@ int main(int argc, char** argv) {
     }
 #elif defined(RG_MATCH)
     if (match) { fprintf(stderr, "this program plays --matches FILE; two different players need the other build\n"); return 2; }
+#ifndef GPU_EMU
     if (!matches.empty()) {
         dev.budget = budget; dev.rounds = rounds;
-        return play_many(dev, matches, starts_path, nodes, stop_path, games_path, games);
+        return play_many(dev, matches, starts_path, nodes, stop_path, games_path, games, follow ? matches_path : "");
     }
+#endif
 #endif
     if (match) {
         Cfg& h = b_side.g;
@@ -1158,6 +1177,7 @@ int main(int argc, char** argv) {
         j.who = next & 1;  // both places for tables are tried
 #endif
         j.spent = used;
+        if (refs[next].soft) { j.soft = (u32)refs[next].soft; j.spent = g.node_limit - (u32)refs[next].hard; }  // h.nodes is above every hard limit
 #if defined(RG_TUNE) && defined(RG_MATCH)
         j.who = refs[next].set << 16 | (int)(next & 1);
 #endif
@@ -1172,14 +1192,16 @@ int main(int argc, char** argv) {
         dev.run(jobs, done);
         jobs.clear();
         for (const Done& d : done) {
-            const Result& w = refs[owner[d.lane]].want;
-            bool ok = d.r.move == w.move && d.r.score == w.score && d.r.nodes - used == w.nodes && d.r.depth == w.depth;
+            const Ref& ref = refs[owner[d.lane]];
+            const Result& w = ref.want;
+            const u32 before = ref.soft ? g.node_limit - (u32)ref.hard : used;
+            bool ok = d.r.move == w.move && d.r.score == w.score && d.r.nodes - before == w.nodes && d.r.depth == w.depth;
             same += ok;
             over += d.overflow == 1 || d.overflow == 2;
             if (!ok && shown++ < 5)
                 printf("DIFF %d: cpu %04x score %d depth %d nodes %u, here %04x score %d depth %d nodes %u overflow %u\n", owner[d.lane],
                        w.move, w.score, w.depth, w.nodes, d.r.move, d.r.score, d.r.depth, d.r.nodes, d.overflow);
-            total += d.r.nodes;
+            total += d.r.nodes - before;
             finished++;
             give(d.lane);
         }

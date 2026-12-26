@@ -1,7 +1,9 @@
+#![cfg_attr(not(target_arch = "aarch64"), allow(dead_code, unused))]
 //! Coroutines of one thread for the helper experiment (aarch64 macOS only).
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
+#[cfg(target_arch = "aarch64")]
 std::arch::global_asm!(
     ".globl _lab_switch", ".p2align 2", "_lab_switch:",
     "sub sp, sp, #160",
@@ -13,7 +15,12 @@ std::arch::global_asm!(
     "add sp, sp, #160", "ret",
     ".globl _lab_start", ".p2align 2", "_lab_start:", "mov x0, x19", "bl _lab_entry", "brk #1",
 );
+#[cfg(target_arch = "aarch64")]
 extern "C" { fn lab_switch(from: *mut *mut u8, to: *mut u8); fn lab_start(); }
+#[cfg(not(target_arch = "aarch64"))]
+unsafe fn lab_switch(_: *mut *mut u8, _: *mut u8) { panic!("helpers= needs aarch64") }
+#[cfg(not(target_arch = "aarch64"))]
+unsafe extern "C" fn lab_start() {}
 
 const STACK: usize = 4 << 20;
 struct Set { sp: Vec<*mut u8>, alive: Vec<bool>, now: usize }

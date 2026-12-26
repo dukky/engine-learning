@@ -24,7 +24,36 @@ static bool dead_material(const Pos& p) {
     return !knights && (!(p.bb[BISHOP] & light) || !(p.bb[BISHOP] & ~light));
 }
 
+// When a match game ends before the rules of chess end it. Scores are the engine's units, about 200 a pawn; both players' scores count, as
+// each speaks every second ply. `from`: plies after the opening before a game may be called a draw.
+struct EndRule {
+    int win = 1200, win_plies = 8, draw = -1, draw_plies = 16, from = 80;
+    bool parse(const std::string& text) { return sscanf(text.c_str(), "%d:%d:%d:%d:%d", &win, &win_plies, &draw, &draw_plies, &from) == 5 && win > 0 && win_plies > 0 && draw_plies > 0; }
+    std::string text() const { return std::to_string(win) + ":" + std::to_string(win_plies) + ":" + std::to_string(draw) + ":" + std::to_string(draw_plies) + ":" + std::to_string(from); }
+    // After the first n moves of `trace`, White or Black (stm) having made the first: +1 / -1 won by White / Black, 0 a draw, NOT_YET.
+    static constexpr int NOT_YET = 2;
+    int verdict(const std::vector<SearchResult>& trace, size_t n, int stm) const {
+        if (n >= (size_t)win_plies) {
+            int side = 0;
+            for (int j = 1; j <= win_plies; j++) {
+                const size_t i = n - j;
+                const int s = trace[i].score * ((stm ^ (int)(i & 1)) ? -1 : 1), x = s >= win ? 1 : s <= -win ? -1 : 0;
+                if (!x || (side && x != side)) { side = 0; break; }
+                side = x;
+            }
+            if (side) return side;
+        }
+        if (draw >= 0 && n >= (size_t)std::max(from, draw_plies)) {
+            int j = 1;
+            while (j <= draw_plies && std::abs(trace[n - j].score) <= draw) j++;
+            if (j > draw_plies) return 0;
+        }
+        return NOT_YET;
+    }
+};
+
 struct Game {
+    static EndRule& rule() { static EndRule r; return r; }  // of the whole program
     Pos pos;
     std::vector<u64> history;
     std::vector<u64> keys;  // raw keys of the positions before the current one, oldest first
@@ -45,19 +74,6 @@ struct Game {
 
     bool adjudicate = false;  // strength matches: decided and overlong games are scored
 
-    // +1 / -1 when the last 8 scores, both sides', agree that White / Black is far ahead
-    int decided() const {
-        if (trace.size() < 8) return 0;
-        int side = 0;
-        for (size_t j = 1; j <= 8; ++j) {
-            int score = trace[trace.size() - j].score * ((pos.stm ^ (int)(j & 1)) ? -1 : 1);
-            int s = score >= 1200 ? 1 : score <= -1200 ? -1 : 0;
-            if (!s || (side && s != side)) return 0;
-            side = s;
-        }
-        return side;
-    }
-
     explicit Game(const Pos& p) : start(p), pos(p), history{repetition_key(p)} {}
 
     void prepare(size_t max_plies) {
@@ -76,7 +92,7 @@ struct Game {
         else {
             size_t start = history.size() - std::min(history.size(), (size_t)pos.hm + 1);
             if (std::count(history.begin() + start, history.end(), history.back()) >= 3) outcome = Repetition;
-            else if (adjudicate && decided()) outcome = decided() > 0 ? WhiteWin : BlackWin;
+            else if (const int v = adjudicate ? Game::rule().verdict(trace, trace.size(), this->start.stm) : EndRule::NOT_YET; v != EndRule::NOT_YET) outcome = v > 0 ? WhiteWin : v < 0 ? BlackWin : DeadMaterial;
             else if (trace.size() >= max_plies) outcome = adjudicate ? DeadMaterial : PlyCap;
         }
     }
@@ -95,6 +111,32 @@ struct Game {
         history.push_back(repetition_key(pos));
     }
 };
+
+// What other end rules would have done with the games as they were played: they must be bolder than the rule in force.
+struct EndStudy {
+    struct Row { EndRule rule; unsigned long long early = 0, changed = 0, plies = 0; double points = 0; };  // points: what the changes gave A
+    std::vector<Row> rows;
+    unsigned long long games = 0, plies = 0;
+    void add(const Game& g, bool a_is_black) {
+        const int result = g.outcome == WhiteWin ? 1 : g.outcome == BlackWin ? -1 : 0;
+        games++; plies += g.trace.size();
+        for (Row& r : rows) {
+            size_t n = 1;
+            int v = EndRule::NOT_YET;
+            while (n < g.trace.size() && (v = r.rule.verdict(g.trace, n, g.start.stm)) == EndRule::NOT_YET) n++;
+            r.plies += n;
+            if (v == EndRule::NOT_YET) continue;
+            r.early++;
+            if (v != result) { r.changed++; r.points += (a_is_black ? -1 : 1) * (v - result) / 2.0; }
+        }
+    }
+    void print() const {
+        for (const Row& r : rows)
+            printf("END RULE %s: %.1f%% of the plies, %.1f%% of %llu games end earlier, result changed in %.1f of 10,000, A's points by %+.2f of 10,000\n", r.rule.text().c_str(),
+                   100.0 * r.plies / std::max(plies, 1ull), 100.0 * r.early / std::max(games, 1ull), games, 1e4 * r.changed / std::max(games, 1ull), 1e4 * r.points / std::max(games, 1ull));
+    }
+};
+static EndStudy end_study;
 
 static bool same_search(const SearchResult& a, const SearchResult& b) {
     return a.move == b.move && a.score == b.score && a.nodes == b.nodes && a.depth == b.depth;

@@ -1,0 +1,16 @@
+# f0d05c5, 2026-12-25T12:01:51Z
+small tables nodes=1000: 11.521 M nodes/s, 0.38 evaluations a node, 0.44 of the games in each net batch, 153 W, 1916 MHz, 2983 MB
+small tables nodes=25000: 8.586 M nodes/s, 0.73 evaluations a node, 0.66 of the games in each net batch, 150 W, 1830 MHz, 2983 MB
+444 KB tables nodes=25000: 9.017 M nodes/s, 0.65 evaluations a node, 0.62 of the games in each net batch, 150 W, 1828 MHz, 5051 MB
+with two players nodes=25000: 8.464 M nodes/s, 0.65 evaluations a node, 0.61 of the games in each net batch, 150 W, 1803 MHz, 7659 MB
+with constants a game nodes=25000: 8.377 M nodes/s, 0.64 evaluations a node, 0.61 of the games in each net batch, 151 W, 1812 MHz, 7659 MB
+hash 16 KB nodes=25000: 9.008 M nodes/s, 0.64 evaluations a node, 0.61 of the games in each net batch, 149 W, 1811 MHz, 3641 MB
+hash 1 MB nodes=25000: 8.948 M nodes/s, 0.65 evaluations a node, 0.61 of the games in each net batch, 151 W, 1822 MHz, 9563 MB
+evaluation cache 16 KB nodes=25000: 8.274 M nodes/s, 0.76 evaluations a node, 0.68 of the games in each net batch, 150 W, 1795 MHz, 4769 MB
+evaluation cache 256 KB nodes=25000: 9.510 M nodes/s, 0.58 evaluations a node, 0.56 of the games in each net batch, 149 W, 1816 MHz, 6179 MB
+small tables nodes=1000 kernels: kernel seconds: step 13.80, prepare 2.57, net 12.27
+small tables nodes=25000 kernels: kernel seconds: step 12.20, prepare 2.60, net 14.90
+444 KB tables nodes=25000 kernels: kernel seconds: step 12.83, prepare 2.65, net 14.20
+with constants a game nodes=25000 kernels: kernel seconds: step 12.32, prepare 2.50, net 14.87
+444 KB tables nodes=25000: 8.956 M nodes/s, 0.65 evaluations a node, 0.61 of the games in each net batch, 149 W, 1802 MHz, 5051 MB
+end 12:09:08, 763 s left

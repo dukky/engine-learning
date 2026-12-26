@@ -294,6 +294,24 @@ struct MatchJob {
     int pairs, skip;
     u32 nodes[2] = {0, 0};  // a move, for each player; at most the program's limit (0: that)
 };
+#ifndef GPU_EMU
+static std::vector<MatchJob> read_matches(const std::string& path) {  // up to the first line that is not whole
+    std::vector<MatchJob> list;
+    std::ifstream in(path);
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        if (in.eof()) break;  // still being written
+        std::istringstream w(line);
+        std::string x, y;
+        MatchJob m;
+        if (!(w >> x >> y >> m.pairs >> m.skip >> m.net[0] >> m.net[1])) { fprintf(stderr, "bad line: %s\n", line.c_str()); break; }
+        w >> m.nodes[0] >> m.nodes[1];  // may be missing
+        m.name = x + " v " + y;
+        list.push_back(m);
+    }
+    return list;
+}
 struct NetStore {  // the nets on the card; `prepare` reads the next ones in the background
     struct Slot { std::string spec; int users = 0; nf::Net net; std::vector<void*> memory; };
     Device& dev;
@@ -345,6 +363,7 @@ struct NetStore {  // the nets on the card; `prepare` reads the next ones in the
         }
     }
 };
+#endif
 static std::string elo_line(const std::vector<double>& score, int pairs) {
     double sum = 0, squares = 0;
     int n = 0, five[5] = {0, 0, 0, 0, 0};  // pairs by A's points: 0, 1/2, 1, 3/2, 2
@@ -357,8 +376,18 @@ static std::string elo_line(const std::vector<double>& score, int pairs) {
              elo(mean), elo(mean - err), elo(mean + err), five[0], five[1], five[2], five[3], five[4]);
     return line;
 }
-static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::string& starts_path, u32 nodes, const std::string& stop_file,
-                     const std::string& dump = "", int dumped = 0) {  // dump: the first `dumped` games of match k go to DUMP.k, for port/tunereplay.cpp
+// Of a match that was cut short: the pairs before the first one that is not finished. What has finished so far is no fair sample, as short games
+// end first; the first pairs dealt are one, whatever came of them.
+static std::string first_pairs(const std::vector<double>& score) {
+    int n = 0;
+    while (2 * n + 1 < (int)score.size() && score[2 * n] >= 0 && score[2 * n + 1] >= 0) n++;
+    return n > 1 ? "the first " + std::to_string(n) + " pairs dealt: " + elo_line(score, n) : "too few pairs";
+}
+#ifndef GPU_EMU
+// list_path, if given, is read again whenever the last match has been dealt: lines added since are played on the lanes that fall free, so a queue
+// kept filled never has idle lanes. A program that finds nothing new ends when its last game does.
+static int play_many(Device& dev, std::vector<MatchJob> list, const std::string& starts_path, u32 nodes, const std::string& stop_file,
+                     const std::string& dump = "", int dumped = 0, const std::string& list_path = "") {  // dump: the first `dumped` games of match k go to DUMP.k, for port/tunereplay.cpp
     auto starts = read_starts(starts_path.c_str());
     for (const MatchJob& m : list)
         if ((int)starts.size() < m.pairs + m.skip || m.pairs <= 0) { fprintf(stderr, "%s: not enough openings\n", m.name.c_str()); return 1; }
@@ -374,6 +403,20 @@ static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::
     int next = 0, playing = 0;
     unsigned long long total = 0;
     const auto begin = RawClock::now();
+    double asked = 0;
+    auto more = [&]() {  // new lines of the list
+        if (list_path.empty() || seconds_since(begin) - asked < 5) return;
+        asked = seconds_since(begin);
+        const std::vector<MatchJob> now = read_matches(list_path);
+        for (size_t i = list.size(); i < now.size(); i++) {
+            const MatchJob& m = now[i];
+            if (m.pairs <= 0 || (int)starts.size() < m.pairs + m.skip || m.nodes[0] > nodes || m.nodes[1] > nodes) { fprintf(stderr, "%s: not enough openings or too many nodes; nothing after it is read\n", m.name.c_str()); return; }
+            list.push_back(m);
+            printf("ADDED %s after %.0fs\n", m.name.c_str(), seconds_since(begin));
+        }
+        live.resize(list.size());
+        fflush(stdout);
+    };
     auto open = [&]() {  // gets match `at` ready, if its nets fit beside those still in use
         Live& m = live[at];
         if (m.net[0] >= 0) return true;
@@ -388,6 +431,7 @@ static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::
     };
     auto deal = [&](int lane) {  // a new game for the lane, or none for now
         while (at < list.size() && next >= list[at].pairs * 2) { at++; next = 0; }
+        if (at >= list.size()) more();
         if (at >= list.size() || !open()) return false;
         Seat s{Game(starts[list[at].skip + next / 2]), {}, (int)at, next, {0, 0}};
         s.game.adjudicate = true;
@@ -413,6 +457,7 @@ static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::
             return true;
         }
         const Outcome o = s.game.outcome;
+        end_study.add(s.game, s.index & 1);
         if (o != Illegal) m.score[s.index] = o == WhiteWin ? !(s.index & 1) : o == BlackWin ? s.index & 1 : 0.5;
         if (m.dump && s.index < dumped) {
             const u32 head[4] = {(u32)(list[s.match].skip + s.index / 2), (u32)s.index & 1, (u32)s.game.trace.size(), nodes};
@@ -468,13 +513,21 @@ static int play_many(Device& dev, const std::vector<MatchJob>& list, const std::
         if (now - told > 60) {
             told = now;
             fprintf(stderr, "%.0fs: %.3f M nodes/s, %d games running, match %zu of %zu\n", now, total / now / 1e6, playing, at + 1, list.size());
-            if (!stop_file.empty()) if (FILE* f = fopen(stop_file.c_str(), "r")) { fclose(f); printf("stopped by %s\n", stop_file.c_str()); return 3; }
+            if (!stop_file.empty()) if (FILE* f = fopen(stop_file.c_str(), "r")) {
+                fclose(f);
+                printf("stopped by %s\n", stop_file.c_str());
+                for (size_t k = 0; k < list.size(); k++) if (live[k].left) printf("%s NOT FINISHED: %s\n", list[k].name.c_str(), first_pairs(live[k].score).c_str());
+                end_study.print();
+                return 3;
+            }
         }
     }
     const double took = seconds_since(begin);
+    end_study.print();
     printf("ALL %zu matches: %llu nodes in %.0fs, %.3f M nodes/s; every lane busy for the first %.0fs\n", list.size(), total, took, total / took / 1e6, busy);
     return 0;
 }
+#endif
 #endif
 
 // The judge of search_main.mm on the card: every position of the first `limit` games searched afresh by `dev`'s player.

@@ -1,0 +1,9 @@
+    Finished `release` profile [optimized] target(s) in 11.36s
+    Finished `release` profile [optimized] target(s) in 11.30s
+load before: 3.61 5.45 5.83
+nodes=5000 hash=16 MB: datagen: games 1824/1000000 positions 172185 (94.4/game, 133.5 plies/game, 1552 adjudicated) 50s 36.82 games/s 3476 pos/s  W/D/L 507/802/515  4997 nodes/move depth 8.05
+nodes=5000 hash=1 MB: datagen: games 1776/1000000 positions 166295 (93.6/game, 132.7 plies/game, 1507 adjudicated) 50s 35.65 games/s 3338 pos/s  W/D/L 508/775/493  4996 nodes/move depth 8.06
+nodes=25000 hash=16 MB: datagen: games 324/1000000 positions 32160 (99.3/game, 138.2 plies/game, 286 adjudicated) 50s 6.52 games/s 647 pos/s  W/D/L 69/169/86  24983 nodes/move depth 11.38
+nodes=25000 hash=1 MB: datagen: games 324/1000000 positions 32490 (100.3/game, 139.9 plies/game, 286 adjudicated) 49s 6.59 games/s 661 pos/s  W/D/L 79/157/88  24977 nodes/move depth 11.25
+nodes=50000 hash=16 MB: datagen: games 156/1000000 positions 14919 (95.6/game, 134.7 plies/game, 140 adjudicated) 48s 3.23 games/s 309 pos/s  W/D/L 41/79/36  49970 nodes/move depth 12.71
+nodes=50000 hash=1 MB: datagen: games 144/1000000 positions 15032 (104.4/game, 143.6 plies/game, 125 adjudicated) 47s 3.05 games/s 318 pos/s  W/D/L 39/77/28  49972 nodes/move depth 12.55

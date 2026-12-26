@@ -1,0 +1,70 @@
+07:46:00 ./labh memlab match --n 1500 --nodes 5000 --seed 81 --a tt8=65536,ways=8,cont=16384,corr=12,helpers=1 --b tt8=65536,ways=8,cont=16384,corr=12 
+helpers' nodes: 5002 for every main search of the helped side
+nodes a move: A 4967, B 4967; plies a game 130.2
+A tt8=65536,ways=8,cont=16384,corr=12,helpers=1 (700 KB) v B tt8=65536,ways=8,cont=16384,corr=12 (700 KB), 5000 nodes, 1500 pairs: Elo +30.5 (+21.7 to +39.4); 338 s, 5.74 M nodes/s
+07:51:37 ./labh memlab match --n 1500 --nodes 5000 --seed 81 --a tt8=65536,ways=8,cont=16384,corr=12,helpers=1,hshare=0 --b tt8=65536,ways=8,cont=16384,corr=12 
+helpers' nodes: 5006 for every main search of the helped side
+nodes a move: A 4965, B 4967; plies a game 129.8
+A tt8=65536,ways=8,cont=16384,corr=12,helpers=1,hshare=0 (700 KB) v B tt8=65536,ways=8,cont=16384,corr=12 (700 KB), 5000 nodes, 1500 pairs: Elo +109.7 (+100.6 to +118.9); 493 s, 3.92 M nodes/s
+07:59:51 ./labh memlab match --n 1000 --nodes 5000 --seed 81 --a tt8=65536,ways=8,cont=16384,corr=12,helpers=3 --b tt8=65536,ways=8,cont=16384,corr=12 
+helpers' nodes: 14971 for every main search of the helped side
+nodes a move: A 4967, B 4966; plies a game 129.2
+A tt8=65536,ways=8,cont=16384,corr=12,helpers=3 (700 KB) v B tt8=65536,ways=8,cont=16384,corr=12 (700 KB), 5000 nodes, 1000 pairs: Elo +46.8 (+35.4 to +58.4); 334 s, 3.84 M nodes/s
+08:05:25 ./labh memlab match --n 1000 --nodes 5000 --seed 81 --a tt8=65536,ways=8,cont=16384,corr=12,helpers=3,hshare=0 --b tt8=65536,ways=8,cont=16384,corr=12 
+helpers' nodes: 14968 for every main search of the helped side
+nodes a move: A 4963, B 4965; plies a game 125.6
+A tt8=65536,ways=8,cont=16384,corr=12,helpers=3,hshare=0 (700 KB) v B tt8=65536,ways=8,cont=16384,corr=12 (700 KB), 5000 nodes, 1000 pairs: Elo +182.4 (+170.5 to +194.7); 533 s, 2.34 M nodes/s
+08:14:18 ./labh memlab match --n 1500 --nodes 5000 --seed 82 --a tt8=65536,ways=8,cont=16384,corr=12,helpers=1,hshare=0 --b tt8=65536,ways=8,cont=16384,corr=12,nodes=2000 
+helpers' nodes: 5004 for every main search of the helped side
+nodes a move: A 4966, B 9920; plies a game 129.5
+A tt8=65536,ways=8,cont=16384,corr=12,helpers=1,hshare=0 (700 KB) v B tt8=65536,ways=8,cont=16384,corr=12,nodes=2000 (700 KB), 5000 nodes, 1500 pairs: Elo -109.6 (-118.6 to -100.7); 618 s, 4.68 M nodes/s
+08:24:36 ./labh memlab match --n 1000 --nodes 5000 --seed 82 --a tt8=65536,ways=8,cont=16384,corr=12,helpers=3,hshare=0 --b tt8=65536,ways=8,cont=16384,corr=12,nodes=4000 
+helpers' nodes: 14960 for every main search of the helped side
+nodes a move: A 4964, B 19814; plies a game 125.0
+A tt8=65536,ways=8,cont=16384,corr=12,helpers=3,hshare=0 (700 KB) v B tt8=65536,ways=8,cont=16384,corr=12,nodes=4000 (700 KB), 5000 nodes, 1000 pairs: Elo -205.0 (-217.0 to -193.5); 942 s, 3.29 M nodes/s
+08:40:18 ./proxym.sh 50000 tt8=65536,ways=8,cont=16384,corr=12
+50000 tt8=65536,ways=8,cont=16384,corr=12: depth -0.131 +-0.030, same move 71.6%
+08:41:39 ./proxym.sh 50000 tt8=32768,ways=8,cont=16384,corr=12
+50000 tt8=32768,ways=8,cont=16384,corr=12: depth -0.132 +-0.031, same move 71.9%
+08:43:07 ./proxym.sh 50000 tt8=16384,ways=8,cont=16384,corr=12
+50000 tt8=16384,ways=8,cont=16384,corr=12: depth -0.211 +-0.032, same move 70.8%
+08:44:18 ./proxym.sh 50000 tt8=16384,ways=8,cont=16384,corr=12,age=4
+50000 tt8=16384,ways=8,cont=16384,corr=12,age=4: depth -0.217 +-0.031, same move 71.5%
+08:45:41 ./proxym.sh 50000 tt8=16384,ways=8,cont=16384,corr=12,age=20
+50000 tt8=16384,ways=8,cont=16384,corr=12,age=20: depth -0.226 +-0.034, same move 71.1%
+08:46:48 ./proxym.sh 50000 tt8=16384,ways=8,cont=16384,corr=12,qs=1
+50000 tt8=16384,ways=8,cont=16384,corr=12,qs=1: depth -0.223 +-0.032, same move 72.0%
+08:47:53 ./proxym.sh 50000 tt8=16384,ways=8,cont=16384,corr=12,qs=3
+50000 tt8=16384,ways=8,cont=16384,corr=12,qs=3: depth -0.219 +-0.032, same move 71.3%
+08:48:56 ./proxym.sh 50000 tt8=16384,ways=8,cont=16384,corr=12,l2=65536,l2k=3
+50000 tt8=16384,ways=8,cont=16384,corr=12,l2=65536,l2k=3: depth -0.195 +-0.033, same move 71.0%
+08:49:59 ./proxym.sh 50000 tt8=8192,ways=8,cont=16384,corr=12,l2=65536,l2k=3
+50000 tt8=8192,ways=8,cont=16384,corr=12,l2=65536,l2k=3: depth -0.276 +-0.033, same move 70.7%
+08:51:28 ./proxym.sh 50000 tt8=8192,ways=8,cont=16384,corr=12,l2=65536,l2k=2
+50000 tt8=8192,ways=8,cont=16384,corr=12,l2=65536,l2k=2: depth -0.250 +-0.032, same move 71.4%
+08:53:14 ./proxym.sh 50000 tt8=65536,ways=8,cont=16384,corr=12,tag=14
+50000 tt8=65536,ways=8,cont=16384,corr=12,tag=14: depth -0.136 +-0.030, same move 71.2%
+08:55:53 ./proxym.sh 50000 tt8=65536,ways=8,cont=16384,corr=12,tag=14,coarse=8
+50000 tt8=65536,ways=8,cont=16384,corr=12,tag=14,coarse=8: depth -0.129 +-0.032, same move 71.0%
+08:58:09 ./labm memlab replay --games r/games25000.txt --seed 78 --nodes 25000 --a tt8=65536,ways=8,cont=16384,corr=12,l2=8,l2k=-9 --count 1 --out /dev/null
+a node: probes 1.009, hits by age [0.1558, 0.0766, 0.0269, 0.0126, 0.0067, 0.0038, 0.0023, 0.0014], second level asked 0.3975 found 0.0000 written 0.3051
+tt8=65536,ways=8,cont=16384,corr=12,l2=8,l2k=-9 (700 KB): 8113 searches, mean depth 10.670, 4.31 M nodes/s
+08:58:56 ./labm memlab match --n 1500 --nodes 50000 --seed 22 --a tt8=32768,ways=8,cont=16384,corr=12 --b ref 
+nodes a move: A 49662, B 49653; plies a game 127.2
+A tt8=32768,ways=8,cont=16384,corr=12 (444 KB) v B ref (17308 KB), 50000 nodes, 1500 pairs: Elo -1.6 (-8.7 to +5.4); 5568 s, 3.40 M nodes/s
+10:31:45 ./labm memlab match --n 1500 --nodes 25000 --seed 21 --a tt8=32768,ways=8,cont=16384,corr=12,tag=14,coarse=8 --b ref 
+nodes a move: A 24817, B 24813; plies a game 131.3
+A tt8=32768,ways=8,cont=16384,corr=12,tag=14,coarse=8 (444 KB) v B ref (17308 KB), 25000 nodes, 1500 pairs: Elo -7.6 (-15.3 to +0.0); 4493 s, 2.18 M nodes/s
+11:46:38 ./labh memlab match --n 10000 --nodes 1000 --seed 83 --a tt8=2048,ways=8,cont=0,corr=9,threat=0,counter=0 --b tt=9,cont=0,corr=10 
+nodes a move: A 996, B 997; plies a game 121.1
+A tt8=2048,ways=8,cont=0,corr=9,threat=0,counter=0 (52 KB) v B tt=9,cont=0,corr=10 (140 KB), 1000 nodes, 10000 pairs: Elo -10.1 (-14.2 to -6.1); 359 s, 6.71 M nodes/s
+11:52:38 ./labh memlab match --n 3000 --nodes 5000 --seed 84 --a tt8=2048,ways=8,cont=0,corr=9,threat=0,counter=0 --b tt=9,cont=0,corr=10 
+nodes a move: A 4966, B 4967; plies a game 129.0
+A tt8=2048,ways=8,cont=0,corr=9,threat=0,counter=0 (52 KB) v B tt=9,cont=0,corr=10 (140 KB), 5000 nodes, 3000 pairs: Elo -17.6 (-24.1 to -11.1); 556 s, 6.91 M nodes/s
+12:01:54 ./labh memlab match --n 3000 --nodes 5000 --seed 84 --a tt8=8192,ways=8,cont=0,corr=10 --b tt=9,cont=0,corr=10 
+nodes a move: A 4967, B 4967; plies a game 130.4
+A tt8=8192,ways=8,cont=0,corr=10 (172 KB) v B tt=9,cont=0,corr=10 (140 KB), 5000 nodes, 3000 pairs: Elo -0.6 (-6.9 to +5.8); 554 s, 7.01 M nodes/s
+12:11:08 ./labm memlab match --n 600 --nodes 25000 --seed 52 --a tt=14 --b tt=14 --ca SeMinDepth=99 --onetable 1 
+nodes a move: A 24841, B 24847; plies a game 134.1
+A tt=14 (1948 KB) v B tt=14 (1948 KB), 25000 nodes, 600 pairs: Elo +2.3 (-8.0 to +12.7); 625 s, 6.39 M nodes/s
+12:21:34 ./labh memlab match --n 400 --nodes 25000 --seed 85 --a tt8=65536,ways=8,cont=16384,corr=12,helpers=3,hshare=0 --b tt8=65536,ways=8,cont=16384,corr=12 

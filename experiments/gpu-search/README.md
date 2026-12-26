@@ -799,7 +799,9 @@ small player with 30,000 games.
 - **Node count matters.** By the engine on the CPU a futility margin of 20 beats 75 by 28 Elo at 2,000 nodes a move, and loses 13.5 at 25,000
   (-1 to +28) and about 8.5 at 100,000 (0 to 17). Tunes at a few thousand nodes would mislead.
 - **Result.** Q, the mean of z squared, is 1.30 (chance gives 1, and this much in 1 of 5 cases). Only LmrChildEval1024 stands out: 1056 to 1212,
-  z +2.8. Candidate: rustduck branch `spsa-gpu-1225`; no games with it yet.
+  z +2.8. Candidate: rustduck branch `spsa-gpu-1225`. **Match on the card against
+  the old values** (`cuda/match-1225.sh`, search of ca0e1d1e, 444 KB of tables, 50,000 nodes, 5,000 pairs): **+1.2 Elo (-2.5 to +4.9)**, no gain shown. 120
+  of its games replayed by the engine are identical; these are the games that ended first.
 
 ## Which engine this search equals
 
@@ -1032,7 +1034,7 @@ tables, both places for tables and the shared cache in use; 40 of 40 whole games
 | 316 KB | 8,192 / 11,680 | 7.09 / 7.48 |
 
 So smaller tables make a tune 1.32 times as fast, and more than about 6,000 games add almost nothing. An earlier run (`gamemem.txt`) counted finished
-searches only and is of no use for speed; the forecast of 12.5 M was wrong. Why the speed levels off is being measured (`cuda/why.sh`).
+searches only and is of no use for speed; the forecast of 12.5 M was wrong. Why the speed levels off: "What limits the card" below.
 
 A tune with more games at once also learns later: at 8 pairs a step and 6,000 games a step's result arrives about 375 steps after its values
 were dealt. More pairs a step, or more steps, are needed to make use of the games.
@@ -1191,6 +1193,140 @@ replayed by the engine, and a net against itself, exactly level. One difference 
 - Average nodes: hard limit 24,793 to 24,841, sides within 0.05%. Node rules 26,087 to 26,869, 5 to 8% more than the hard limit, sides up to 2.7% apart (schC 26,153 v 26,869, and it won): the averages asked for were not quite met.
 - Exact: 7,200 searches, 80 whole games before the matches and 24 of each match (288), all identical to the engine. At most 26 overflows a match of 3,200 games.
 - 7.0 to 7.4 M nodes/s, 26 minutes a match, four at a time.
+
+## What limits the card at 25,000 nodes a move (25 December)
+
+`cuda/why.sh`, f0d05c5, GTX 1080 Ti at 150 W, always 6,016 games, 2 passes a launch, one thing changed at a time:
+
+| changed | nodes a move | M nodes/s | evaluations a node | GB in use |
+|---|---|---|---|---|
+| small tables | 1,000 | 11.52 | 0.38 | 3.0 |
+| small tables | 25,000 | 8.59 | 0.73 | 3.0 |
+| 444 KB tables | 25,000 | 9.02 / 8.96 | 0.65 | 5.1 |
+| and two players | 25,000 | 8.46 | 0.65 | 7.7 |
+| and constants a game (a tune) | 25,000 | 8.38 | 0.64 | 7.7 |
+| 444 KB, hash of 16 KB / 1 MB instead | 25,000 | 9.01 / 8.95 | 0.64 / 0.65 | 3.6 / 9.6 |
+| 444 KB, evaluation cache of 16 / 256 KB instead of 64 | 25,000 | 8.27 / 9.51 | 0.76 / 0.58 | 4.8 / 6.2 |
+
+So it is the net: deep searches ask for nearly twice as many evaluations a node. Memory in use makes no difference up to 9.6 GB. Two passes a launch
+instead of six give about 13% more (measured on gpu-few-games).
+
+**A tune's complete new setup** (`cuda/setup.sh`, 9dc601b): 444 KB a player, one evaluation cache for both, constants a game, 2 passes. Exact with and without
+the node rules (4,700 of 4,700 searches; 200 of 200 whole games with the rules replayed by the engine). M nodes/s, searches under way counted:
+
+| games | evaluation cache, entries | rules | 25,000 nodes | 50,000 nodes |
+|---|---|---|---|---|
+| 6,016 | 8,192 | off | 8.48 | |
+| 4,096 / 6,016 / 7,552 | 32,768 | off | 8.16 / 9.40 / 9.03 | |
+| 4,096 / **6,016** | **65,536** | off | 8.34 / **9.61, 9.60, 9.59** | 8.85 |
+| 6,016 | 65,536 | on | 9.11 | 8.89 |
+| 4,096 | 131,072 | off | 8.44 | |
+
+That is 1.65 times the full tables with 2,112 games (5.80 and 5.77 at 25,000 nodes). `cuda/tune-next.sh` has the settings for the next tune and the reasons; it has not been
+run. A simulation (`cuda/spsasim.py`) says that steps which arrive 6,016 games late do no harm at the usual step size.
+
+**The hash table in the PC's memory** (`-DRG_HOST`, `cuda/host.sh`): exact (4,300 of 4,300 searches, 200 of 200 games) but 4.43 M nodes/s against 7.17 and
+7.13 with 5,600 games, and the same 4.4 to 4.5 with 8,000 and 9,984: a fixed rate of about 6 million small reads a second on PCIe 3 x16. Not used.
+
+**Helper lanes** on one position with one hash, their own histories, 5,000 nodes a lane (laptop): two lanes +109.7 (+100.6 to +118.9) against one, but
+-109.6 against one lane with the same nodes in all; four +182.4 and -205.0. With shared histories +30.5 and +46.8. Not worth a lane.
+
+**One hash for both players of a tune** hides what is tuned: singular extensions off cost 36.0 Elo at 25,000 nodes, with a shared table the same games
+give +2.3 (-8.0 to +12.7). **Smaller still**, against the 140 KB player: 52 KB -10.1 (-14.2 to -6.1) at 1,000 nodes, -17.6 (-24.1 to -11.1) at 5,000.
+Hash entries with a 14-bit key and scores in steps of 8: -7.6 (-15.3 to 0.0) at 25,000 against full tables, where whole entries gave -3.1.
+
+## Self-play speed against a CPU (25 December)
+
+M nodes/s for training games. Card: 2 passes, single runs of 40 to 60 s from openings, times 0.93, as whole games were about 7% slower in earlier runs
+(`budgets.txt` has the raw figures and more sizes). CPU: Ryzen 5 9600X, 12 threads, `rustduck datagen` of ca0e1d1e, 50 s each, finished games only,
+which makes it a few per cent low at 50,000 nodes.
+
+| nodes a move | 1080 Ti, 2 MB, 4,320 games | 1080 Ti, 700 KB, 10,720 games | 1080 Ti, 140 KB, 38,240 games | 9600X, 16 MB / 1 MB of hash |
+|---|---|---|---|---|
+| 1,000 | - | - | 13.0 | - |
+| 5,000 | - | 10.5 | 11.1 | 23.0 / 22.1 |
+| 25,000 | 7.5 | 8.9 | - | 21.1 / 21.6 |
+| 50,000 | 7.4 | 8.4 | - | 20.4 / 20.6 |
+
+**RTX 5090, extrapolated,** except 95.6 at 5,000 and 111 at 1,000 nodes, measured with small tables and 110,000 games. Assumed: 31 GB for games; speed
+grows as games / (games + H) with H between 8,000 and 18,300 (the latter fitted to 65,536 and 110,000 games on a rented card, the former a guess); it
+falls with depth as on the 1080 Ti. Nothing is measured below 32,000 games.
+
+| nodes a move | 2 MB, 14,700 games | 700 KB, 35,400 games | 444 KB and a 256 KB evaluation cache, 38,200 games |
+|---|---|---|---|
+| 5,000 | 50 to 66 | 73 to 84 | 75 to 85 |
+| 25,000 | 42 to 57 | 63 to 71 | 64 to 72 |
+| 50,000 | 40 to 53 | 59 to 67 | 60 to 68 |
+
+## More decided games an hour (26 December)
+
+Four changes outside the search. None alters a search's result.
+
+### Ending games earlier: `--end WIN:PLIES:DRAW:PLIES:FROM`
+
+A game is won when both players' last PLIES scores agree on WIN or more, drawn when the last PLIES are all within DRAW, not before FROM plies after the opening
+(`EndRule` in `selfplay.h`). Without the option a tune keeps 1200:8:20:16:80 and matches of nets 1200:8 without draws. `--end-study RULE,RULE...` only counts what bolder rules
+would have changed in the games being played; every match can pay for its own check that way.
+
+Finished games replayed (results as the games really ended; the 45,665 games at 5,000 nodes had ended at 1,000 for 4 plies or as draws within 10 for 10 plies):
+
+| rule | 5,000 nodes: plies kept | results changed in 10,000 | 25,000 and 50,000 nodes, 888 games: plies kept | changed |
+|---|---|---|---|---|
+| win 600 for 8 | 88.1% | 26 | 82.7% | 0 |
+| win 600 for 4 | 85.6% | 30 | 80.5% | 0 |
+| win 500 for 8 | 83.8% | 43 | 80.8% | 0 |
+| win 400 for 8 | 77.8% | 122 | 78.4% | 0 |
+| draw 20 for 16 from 80 | 98.4% | 4 | 97.7% | 0 |
+| draw 20 for 16 from 60 | 97.5% | 9 | 96.7% | 0 |
+| draw 20 for 8 from 60 | 93.1% | 53 | 93.9% | 11 |
+
+600 of the 888 are the games that ended first in their matches, so too short; **the choice waits for the 25,000-node games of 26 December.** At most 30 of 10,000 results may change.
+
+### Openings: `port/openings.cpp --search 20000 LOW HIGH`
+
+Openings are chosen by the net alone (at most 80). Searched for 20,000 nodes, 7.7% turn out beyond 170. 10,860 pairs of the tune of 24 December, 50,000 nodes a move:
+
+| size of the searched score | pairs | not level |
+|---|---|---|
+| 0 to 80 | 7,816 | 47.2% |
+| 80 to 130 | 1,465 | 54.5% |
+| 130 to 170 | 420 | 49.3% |
+| 170 to 250 | 312 | 43.9% |
+| 250 to 350 | 96 | 17.7% |
+| beyond 350 | 742 | 1.2% |
+
+So openings beyond 170 are left out: 8% more information a pair, about 5% more an hour, as such games are short. 60 to 140 would give some 15% more a pair than today by a simple model of wins and draws;
+**not tested.**
+
+### No idle lanes: `--matches FILE --follow 1`
+
+The list of matches is read again whenever the last one has been dealt; new lines are played on the lanes that fall free. Last night's three blocks of 12,800 games ran at 7.0 to 7.4 M nodes/s, against 7.6 M while full.
+A match cut short now reports the first pairs dealt up to the first unfinished one, a fair sample; games that finished are not, since short games finish first.
+
+### A clock check before a warp's next pass: `--late CYCLES`
+
+The step kernel waits for its slowest warp (36% longer than the mean at 2,112 games). A warp now begins another pass only while it is less than CYCLES into the launch. 0, the default, is as before. To be timed (`cuda/late.sh`).
+
+### A test that stops early, with thousands of games in flight (not built)
+
+The first games to finish are short and decided, so they are no fair sample, and a rule that looks at them may stop on it. The test we would use:
+
+1. A match is dealt in **batches of 500 pairs**, fixed by their numbers in the opening file. Only whole batches count, whichever games end first.
+2. Several matches are open at once, and each has at most one batch in play; lanes that fall free take the next batch of another match (`--follow`). Nothing waits and nothing is thrown away.
+   With one open question alone this gains nothing: 5,504 games hold more than five batches.
+3. After each batch: S = sum over the pairs of (Elo of the pair's score), LLR = 2 x 4 x S / 135 squared, for +4 against -4 Elo. 135 Elo is the spread of one pair here; it is measured anew from the match's own pairs.
+   Stop at +2.94 or more (A is better) or -2.94 or less (B is better), else the next batch, at most 10. After 10 without a bound: undecided, the Elo is reported.
+4. An Elo from a match that stopped early is too large in size on average; it is reported as such and not used in fits. Where the size matters (calibrations, slopes), a fixed number of pairs stays the rule.
+
+Simulated (20,000 matches each): pairs needed on average against 5,000 fixed, and the share of wrong answers:
+
+| true Elo | pairs | wrong sign | undecided |
+|---|---|---|---|
+| 0 | 3,156 | - | 25% |
+| 2 | 2,785 | 11% | 16% |
+| 4 | 2,090 | 2.4% | 3.6% |
+| 8 | 1,200 | 0.1% | 0% |
+| 15 | 709 | 0% | 0% |
 
 ## A cheaper net kernel (25 December)
 

@@ -77,3 +77,6 @@ static inline void* gpu_alloc(size_t n) { return calloc(n, 1); }
 static inline void gpu_up(void* d, const void* s, size_t n) { memcpy(d, s, n); }
 static inline void gpu_down(void* d, const void* s, size_t n) { memcpy(d, s, n); }
 static inline void gpu_sync() {}
+// What the host's side of a tune calls by its CUDA name; here everything happens at once.
+enum { cudaMemcpyHostToDevice, cudaMemcpyDeviceToHost };
+static inline int cudaMemcpyAsync(void* d, const void* s, size_t n, int) { memcpy(d, s, n); return 0; }
