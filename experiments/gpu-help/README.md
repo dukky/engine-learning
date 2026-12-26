@@ -84,8 +84,23 @@ the nodes; the same factor is 33 to 41 Elo here. An arm that has +20 but less th
 **Mark.** Worth a match only if the ideal chooser with the MCTS gains clearly more than with the control (95% interval of the difference above zero), or if the least-squares weight of the MCTS's
 opinion beside the search's own score is above zero with its whole interval.
 
-**Changed 26 December, 09:55 UTC, while `leaf` was running and stood at -64 [-87, -40] after 199 pairs.** The Mac is shared and games take twice as long as planned. From here every arm is
+**Changed 26 December, 09:51 UTC, while `leaf` was running and stood at -64 [-87, -40] after 199 pairs.** The Mac is shared and games take twice as long as planned. From here every arm is
 read at 250 pairs; it goes on to 500 only if the upper end of its interval is +10 or more. `leaf` was stopped. The controls come last.
 
-**10:10 UTC: that `leaf` result is void.** A fault: a node's correction stayed in place for its siblings and added up. Mended in the engine branch; `leaf` is played again, and with 20%
+**09:52 UTC: that `leaf` result is void.** A fault: a node's correction stayed in place for its siblings and added up. Mended in the engine branch; `leaf` is played again, and with 20%
 instead of 50% (`leaf20`, new). The other arms do not use this correction and are not affected.
+
+## Round one, results so far (26 December, 14:25 UTC)
+
+20,000 nodes a move, instant and free answers at nodes with 6 or more plies left. Twice the nodes: +148 [+134, +162].
+
+| arm | nodes an answer | pairs | Elo (95%) |
+|---|---|---|---|
+| `both` | 1,000 | 500 | -3 [-16, +10] |
+| `rest` | 1,000 | 500 | +4 [-10, +18] |
+| `leaf`, repaired | 1,000 | 250 | -13 [-32, +6] |
+| `cut` | 1,000 | 500 | +16 [+4, +29] |
+
+The 1,000-node answers cost about 8 times the CPU's own nodes; the 1080 Ti makes 4 to 5 times as many nodes as one 9600X thread, and each search takes it some 0.2 to 0.4 s.
+
+Order changed at 11:15 UTC, after `both` and `cut`: the arms with 10,000 nodes an answer (150 pairs, `cut10k` and `both10k`) come before the remaining single uses.
