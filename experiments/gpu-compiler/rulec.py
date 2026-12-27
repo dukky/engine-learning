@@ -127,15 +127,16 @@ class Sig:
     """One thing the runtime offers."""
     def __init__(s, **a): s.__dict__.update(a)
 class Runtime:
-    def __init__(s, path):
+    def __init__(s, path, staged=False):
         s.types, s.ops = {}, {}
         for line in open(path):
             w = line.split('#')[0].split()
             if not w: continue
             if w[0] == 'type': s.types[w[1]] = (int(w[2]), w[3]); continue
             m = re.match(r'(\w+) (\w+)\(([^)]*)\)(?: -> (\w+))?(.*)', ' '.join(w))
-            o = Sig(kind=m.group(1), name=m.group(2), args=[a.strip() for a in m.group(3).split(',') if a.strip()], ret=m.group(4), state=m.group(2), gate=None, stops=None, **{'as': None})
+            o = Sig(kind=m.group(1), name=m.group(2), args=[a.strip() for a in m.group(3).split(',') if a.strip()], ret=m.group(4), state=m.group(2), gate=None, stops=None, **{'as': None, 'staged': None, 'part': 'walk', 'each': None})
             for x in m.group(5).split(): setattr(o, *x.split('='))
+            if staged and o.staged: o.kind = o.staged
             o.full, o.given = o.args, o.ret  # as written; below without what takes no room
             none = lambda ty: s.types.get(ty.lstrip('&'), (1, ''))[0] == 0
             o.keep = [not none(x) for x in o.args]; o.args = [x for x in o.args if not none(x)]; o.ret = None if o.ret and none(o.ret) else o.ret
@@ -193,6 +194,7 @@ class Program:
             for y in walk(x):
                 if y.k == 'var': y.v = ren[y.v]
                 elif y.k in ('let', 'for'): y.name = ren[y.name]
+        changed = {y.to.v for x in f.body for y in walk(x) if y.k == 'assign' and y.to.k == 'var'}
         for g in s.fns.values():
             def into(ss):
                 out = []
@@ -200,8 +202,11 @@ class Program:
                     for a in ('a', 'b', 'body'):
                         if isinstance(getattr(x, a, None), list): setattr(x, a, into(getattr(x, a)))
                     if x.k in ('let', 'assign') and x.e and x.e.k == 'rec' and x.e.name == name:
-                        out += [N('let', name=ren[p], type=ty, e=a, line=x.line) for (p, ty), a in zip(f.params, x.e.args) if p != 'ply']
-                        out += f.body[:-1]; x.e = f.body[-1].e; g.types.update({ren[v]: ty for v, ty in f.types.items() if v != 'ply'})
+                        given = [(p, ty, a) for (p, ty), a in zip(f.params, x.e.args) if p != 'ply']
+                        plain = {ren[p]: a for p, ty, a in given if a.k == 'var' and ren[p] not in changed}  # one variable, not two
+                        inner = [put_in(y, plain) for y in f.body]
+                        out += [N('let', name=ren[p], type=ty, e=a, line=x.line) for p, ty, a in given if ren[p] not in plain]
+                        out += inner[:-1]; x.e = inner[-1].e; g.types.update({ren[v]: ty for v, ty in f.types.items() if v != 'ply'})
                     out.append(x)
                 return out
             if g is not f and g.search: g.body = into(g.body)
@@ -287,6 +292,11 @@ def strip(t):
         d += (c == '(') - (c == ')')
         if d == 0 and i < len(t) - 1: return t
     return t[1:-1]
+EACH = [False]  # the staged form shares the work of a `for` out to the threads of a game
+def each_of(x):
+    """`for i in a..b { s.OP(..) }` whose OP can be done by a thread each."""
+    b = x.body[0] if len(x.body) == 1 else None
+    return b.e if EACH[0] and b and b.k == 'do' and b.e.k == 'op' and b.e.o.each else None
 WIDE = lambda ty: {'Entry': 'u64', 'Board': 'u64', 'u64': 'u64', 'bool': 'bool', 'Picker': 'Picker', 'Move': 'u32'}.get(ty, 'int')
 
 def write(ss, ind, var, op, rec, types, ret=None, declare=True):
@@ -306,6 +316,10 @@ def write(ss, ind, var, op, rec, types, ret=None, declare=True):
         elif x.k in ('break', 'continue'): out.append(f'{pad}{x.k};')
         elif x.k == 'loop': out.append(f'{pad}for (;;) {{'); out += write(x.body, ind + 1, var, op, rec, types, ret, declare); out.append(pad + '}')
         elif x.k == 'for':
+            one = each_of(x)
+            if one:
+                i = var(x.name); n = e_(x.b); text = strip(cxx(one, var, lambda e, a: f'X.{e.o.name}_each(on_, imin(n_ - r_, N), {", ".join(a)})' if e is one else f'(on_ ? {op(e, a)} : 0)', rec))
+                out.append(f'{pad}for (int r_ = 0, n_ = {n}; r_ < n_; r_ += N) {{ const int {i} = r_ + (int)lane; const bool on_ = {i} < n_; {text}; }}'); continue
             i = var(x.name); out.append(f'{pad}for (int {i} = {e_(x.a)}, {i}_end = {e_(x.b)}; {i} < {i}_end; {i}++) {{')
             out += write(x.body, ind + 1, var, op, rec, types, ret, declare); out.append(pad + '}')
         elif x.k == 'if':
@@ -910,6 +924,178 @@ class Machine:
         print(f'frame: {fb} bytes of content; registers: {len(s.places)} variables')
 def helpers_in(prog): return ['namespace rg {'] + helpers(prog) + ['}']
 
+class Staged(Machine):
+    """The same states for a program whose processors have a part each: some evaluate, some make lists (`part=moves` in ops.txt), the rest walk the trees.
+    N threads work on one game; the open node stands in shared memory (`V`). A step reads what it needs, waits for the others and writes what is
+    still wanted behind it."""
+    def __init__(s, prog, order, dup, group, went):
+        s.went = went; s.direct = False; EACH[0] = True
+        super().__init__(prog, order, dup, group); s.divide(); s.fresh()
+    def divide(s):
+        """Which part each step belongs to: the shared steps as ops.txt says, the pieces of the rules so that games change hands as seldom as possible."""
+        s.part = {n: 'walk' for n in s.all}; s.part['S_WAIT'] = 'net'; free = [n for n in s.name.values()]
+        for o in s.ops:
+            if s.kind(o) != 'wait': s.part['S_op_' + o] = s.p.rt.ops[o].part
+        w = [(a, b, n) for a, b, n in s.went if a in s.part and b in s.part and a != b]
+        near = {}
+        for a, b, n in w: near.setdefault(a, []).append((b, n)); near.setdefault(b, []).append((a, n))
+        change = True
+        while change:
+            change = False
+            for x in free:
+                cost = {p: sum(n for y, n in near.get(x, []) if s.part[y] != p) for p in ('walk', 'moves')}
+                best = 'moves' if cost['moves'] < cost['walk'] else 'walk'
+                if best != s.part[x] and cost[best] < cost[s.part[x]]: s.part[x] = best; change = True
+        s.handed = sum(n for a, b, n in w if s.part[a] != s.part[b])
+    def fresh(s):
+        """Where the position after the move is still at hand (`R.next`): from the making of the move to the first call."""
+        s.near = {}
+        for fn, L in s.low.items():
+            at = {b.i: True for b in L.blocks}; at[L.entry.i] = False; change = True
+            while change:
+                change = False
+                for b in L.blocks:
+                    made = b.term[0] == 'op' and b.term[1].o.state == 'make' or any(y.k == 'op' and y.o.name == 'make_null' for x in b.stmts for y in walk(x))
+                    out = True if made else False if b.term[0] == 'rec' else at[b.i]
+                    for n in b.next():
+                        if at[n.i] and not out: at[n.i] = False; change = True
+            for b in L.blocks: s.near[fn, b.i] = at[b.i] or any(y.k == 'op' and y.o.name == 'make_null' for x in b.stmts for y in walk(x))
+    # --- names: a register's copy in the step, or the register itself
+    def var(s, fn):
+        def f(v):
+            if (fn, v) not in s.slot: return 'l_' + v
+            n = s.slot[fn, v]
+            return 'V.' + n if s.direct or s.places[n][0] == 'Picker' or n == 'ply' and v == 'ply' and False else 'x_' + n
+        return f
+    def slots_of(s, fn, vs): return {s.slot[fn, v] for v in vs if (fn, v) in s.slot and s.places.get(s.slot[fn, v], ('',))[0] != 'Picker'}
+    def back(s, *a, **k): return super().back(*a, **k)
+    def keep(s, fn, wanted, ind):
+        """Changed registers that are wanted behind this step."""
+        return [f'{"    " * ind}V.{n} = x_{n};' for n in sorted(s.changed & s.slots_of(fn, wanted))]
+    def go(s, fn, b, ind): return s.keep(fn, s.live[fn][b.i], ind) + ['    ' * ind + f'phase = {s.name[fn, b.i]}; break;']
+    def jump(s, fn, b, ind):
+        if s.direct or not s.small(fn, b) or b.stmts: return s.go(fn, b, ind) if not s.direct else ['    ' * ind + f'phase = {s.name[fn, b.i]}; break;']
+        return s.request(fn, b, ind)
+    def request(s, fn, b, ind):
+        pad = '    ' * ind; e = b.term[1]; o = e.o; nxt = s.name[fn, b.term[4].i]; live = s.live[fn][b.term[4].i]
+        if o.kind == 'wait':
+            at = 1 if o.name == 'eval_child' else 0
+            kept = s.keep(fn, live, ind)
+            return [f'{pad}{{ const bool had_ = X.remembered({at}, ret);', f'{pad}if (!had_) {{ X.want({at}); room.after = {nxt}; }}'] + kept + [f'{pad}phase = had_ ? {nxt} : S_WAIT; }} break;']
+        out = []
+        for i, a in enumerate(s.args[o.state]):
+            if a == 'reg': out.append(f'{pad}V.a{i} = {s.value(o.state, e, i, fn)};')
+        if len(s.ops[o.state]) > 1: out.append(f'{pad}V.next = {nxt};')
+        return out + s.keep(fn, live | reads(e), ind) + [f'{pad}phase = S_op_{o.state}; break;']
+    def plan_args(s):
+        s.direct = True; super().plan_args(); s.direct = False
+    def call(s, fn, b, ind):
+        pad = '    ' * ind; e = b.term[1]; f = s.fns[e.name]; tail = b.term[0] == 'tail'; out = [pad + '{']
+        ply = strip(cxx(e.args[0], lambda v: v)); up = {'ply': 0, 'ply + 1': 1}[ply]
+        used = s.live[e.name][s.low[e.name].entry.i]
+        give = [(p, a) for (p, _), a in zip(f.params, e.args) if p in used and p != 'ply']
+        same = [p for p, a in give if s.text(a, fn) == 'x_' + s.slot[e.name, p] and s.slot[e.name, p] not in s.changed]
+        give = [x for x in give if x[0] not in same]
+        for i, (p, a) in enumerate(give): out.append(f'{pad}    const {WIDE(f.types[p])} p{i} = {s.text(a, fn)};')
+        if not tail:
+            out += s.keep(fn, s.live[fn][b.term[4].i], ind + 1)
+            out.append(f'{pad}    V.resume = {s.name[fn, b.term[4].i]}; w_sync<N>(); gen_push<N>(L, fp++, V, lane); w_sync<N>();')
+            if e.open: out.append(f'{pad}    X.open_lists(); w_sync<N>();')
+            out.append(f'{pad}    V.up = {up};')
+            if up: out.append(f'{pad}    V.ply = x_ply + 1; w_sync<N>(); cur = {"room.next" if s.near[fn, b.i] else "L->P[x_ply + 1]"};')
+        for i, (p, a) in enumerate(give): out.append(f'{pad}    V.{s.slot[e.name, p]} = p{i};')
+        out.append(pad + '    w_sync<N>();')
+        s.direct = True; known = {p: a.v for (p, _), a in zip(f.params, e.args) if a.k == 'bool'}
+        kept, s.changed = s.changed, set(); out += s.enter(e.name, s.low[e.name].entry, known, ind + 1); s.changed = kept; s.direct = False
+        return out + [pad + '}']
+    def enter(s, fn, b, known, ind):
+        """The callee's first pieces as far as they are only constants put away and a shared step asked for."""
+        ahead, at = [], b
+        for _ in range(4):
+            t = at.term
+            if t[0] != 'if' or any(x.k != 'assign' or x.op != '=' or reads(x.e) for x in at.stmts): break
+            c, no = t[1], False
+            while c.k == 'un' and c.op == '!': c, no = c.a, not no
+            if c.k != 'var' or c.v not in known or any(c.v in writes(x) for x in at.stmts): break
+            ahead += at.stmts; at = t[2] if known[c.v] != no else t[3]
+        plain = all(x.k == 'assign' and x.op == '=' and not reads(x.e) for x in at.stmts) and all((fn, v) in s.slot for x in ahead + at.stmts for v in writes(x))
+        if plain and at.term[0] == 'op' and at.term[1].o.kind != 'wait': return write(ahead + at.stmts, ind, s.var(fn), s.op, None, s.fns[fn].types, None, False) + s.request(fn, at, ind)
+        return ['    ' * ind + f'phase = {s.name[fn, b.i]}; break;']
+    def region(s, fn, h):
+        by = {b.i: b for b in s.low[fn].blocks}; seen, todo = {h}, [h]
+        while todo:
+            for n in by[todo.pop()].next():
+                if n.i not in s.head[fn] and n.i not in seen: seen.add(n.i); todo.append(n.i)
+        w, r = set(), {'ply'}
+        for i in seen:
+            for x in by[i].stmts: w |= writes(x); r |= reads(x)
+            if by[i].term[0] in ('if', 'return', 'tail', 'rec', 'op'): r |= reads(by[i].term[1])
+        given = {b.term[2] for b in s.low[fn].blocks if b.term[0] in ('op', 'rec') and b.term[4].i == h and b.term[2] and b.term[2] in s.live[fn][h]}
+        s.changed = s.slots_of(fn, w | given)
+        # what may be kept although this way through the step did not change it has to be read as well
+        load = s.slots_of(fn, r | w | given | s.fns[fn].types.keys() & set())
+        decl = [f'        {WIDE(s.places[n][0]) if n != "ply" else "int"} x_{n} = V.{n};' for n in sorted(load | {'ply'})]
+        if given: decl += [f'        const u64 ret64 = V.ret64;']
+        body = super().region(fn, h)
+        return decl + ['        (void)x_ply; w_apart<N>();'] + body
+    def shared(s, o):
+        R = s.p.rt.ops[o]; sites = s.ops[o]; a = [('V.pk' if x == 'pk' else f'V.a{i}' if x == 'reg' else x) for i, x in enumerate(s.args[o])]
+        nxt = 'V.next' if len(sites) > 1 else s.name[sites[0][0], sites[0][1].term[4].i]
+        nm = [f'g{i}' if x != 'V.pk' else x for i, x in enumerate(a)]
+        out = [f'if (W_AT(S_op_{o})) {{ W_PASS(phase)'] + (['    if (w_from<N>(W_NOW() - begun, 0) >= budget) stop = true; else {'] if o == 'enter' else ['    {'])
+        out += [f'    const {WIDE(R.args[i].lstrip("&"))} g{i} = {re.sub(r"(?<![_a-z])next ==", "V.next ==", x)};' for i, x in enumerate(a) if x != 'V.pk'] + [f'    const int next_ = {nxt};', '    w_apart<N>();']
+        call = f'X.{o}({", ".join(nm)}' + (', n_)' if o == 'gen' else ')')
+        if o == 'gen': out += [f'    int n_ = 0; const u64 r_ = {call}; w_apart<N>(); V.ret64 = r_; ret = n_;']
+        elif not R.ret: out += [f'    {call};']
+        elif WIDE(R.ret) == 'u64': out += [f'    const u64 r_ = {call}; w_apart<N>(); V.ret64 = r_;']
+        else: out += [f'    ret = {call};']
+        return out + ['    phase = next_; }', '}']
+    def cxx(s):
+        s.plan_args(); s.places.setdefault('ply', ('Ply', []))
+        once = list(dict.fromkeys(s.order)); s.all = once + [n for n in s.all if n not in s.order]
+        ctype = lambda n: s.p.rt.types[s.places[n][0]][1]; fr = [n for n in s.frame if n != 'ply']; rest = [n for n in s.places if n not in fr and n != 'ply']
+        size = lambda n: -min(8, s.bytes(n)) if s.places[n][0] != 'Picker' else -3
+        regs = sorted({i for a in s.args.values() for i, x in enumerate(a) if x == 'reg'})
+        out = ['namespace rg {', 'enum GenPhase { ' + ', '.join(s.all) + ', GEN_STATES };', '#define GEN_NAMES {' + ', '.join(f'"{n[2:]}"' for n in s.all) + '}']
+        for d in ('struct alignas(16) GenFrame {  // what a waiting node keeps',): out.append(d)
+        out += [f'    {ctype(n)} {n};' for n in sorted(fr, key=size)] + ['    short base, tbase;', '    u8 ply, up, resume;  // up: 1 if this node is a ply below its caller', '};']
+        out += ['struct alignas(16) Regs : GenFrame {', '    u64 ret64;'] + [f'    {ctype(n)} {n};' for n in sorted(rest, key=size)] + [f'    int a{i};' for i in regs] + ['    u8 next;', '};']
+        out += ['struct alignas(16) Room {  // a game that is being searched', '    Regs v;', '    BPos cur, next;  // the open position, and the one after the move just made', '    CorrAt c;', '    int corr, had, se2;  // what `probe` found besides the entry',
+                '    int at, after, value;  // the ply whose position the net evaluates, the step after that', '    int put_score; u16 put_move; short put_depth, put_raw; u8 put, put_eval, put_bound, put_pv;  // the entry the node leaves when it returns',
+                '    int live, fp, phase, ret;', '    u32 nodes;', '    int ngame, null_idx, age, max_fp, max_arena, evals;', '};']
+        begin = [f'    V.{s.slot["root", p]} = L->F[0].{f};' for p, f in (('n', 'n'), ('check', 'known')) if ('root', p) in s.slot]
+        out += ['#define GEN_BEGIN(V, L) { ' + ' '.join(x.strip() for x in begin) + ' }', f'#define GEN_FIRST {s.name["root", s.low["root"].entry.i]}']
+        for p in ('moves', 'net'): out.append(f'#define GEN_IS_{p.upper()}(p) (' + (' || '.join(f'(p) == {n}' for n in s.all if s.part.get(n) == p) or 'false') + ')')
+        out.append('#define GEN_PARTS {' + ', '.join({'walk': 'W_WALK', 'moves': 'W_MOVES', 'net': 'W_NET'}[s.part.get(n, 'walk')] for n in s.all) + '}')
+        out += ['}  // namespace rg', '#endif', '#ifdef GEN_STEPS', '#undef GEN_STEPS']; text = {}
+        for st in s.order:
+            if st.startswith('S_op_'): text[st] = s.shared(st[5:])
+            elif st == 'S_RET': text[st] = ['if (W_AT(S_RET)) { W_PASS(phase)', '    gen_return<N>(L, g, w, room, fp, lane); phase = V.resume;', '}']
+            elif st != 'S_WAIT': fn, h = next(k for k, n in s.name.items() if n == st); text[st] = [f'if (W_AT({st})) {{ W_PASS(phase) do {{'] + s.region(fn, h) + ['} while (0); }']
+        root = s.name['root', s.low['root'].entry.i]
+        while True:
+            all_ = '\n'.join('\n'.join(b) for b in text.values())
+            gone = [st for st in text if st != root and len(re.findall(st + r'\b', all_)) == len(re.findall(st + r'\b', '\n'.join(text[st])))]
+            if not gone: break
+            for st in gone: del text[st]
+        for part in ('walk', 'moves'):
+            mine = [st for st in s.order if st in text and s.part[st] == part]
+            out.append(f'if (PART == {"W_WALK" if part == "walk" else "W_MOVES"}) {{')
+            for g in range(0, len(mine), s.group):
+                few = mine[g:g + s.group]; ids = sorted({s.all.index(x) for x in few}); runs = [ids[0]]
+                for i in ids[1:]:
+                    if i == runs[-1] + 1: runs.append(i)
+                more = [i for i in ids if i not in runs]
+                out.append(f'GEN_GROUP_IF((unsigned)(phase - {runs[0]}) < {len(runs)}u' + ''.join(f' || phase == {i}' for i in more) + ')')
+                for k, st in enumerate(few): out += ['GEN_MEET(phase)'] + [re.sub(r'\bL(\d+_\d+)', rf'L{part}{g + k}_\1', l) for l in text[st]]
+                out.append('GEN_GROUP_END')
+            out.append('}')
+        out.append('#endif')
+        return '\n'.join(['// Made by rulec.py: the staged form.', '#ifndef GEN_RULES_H', '#define GEN_RULES_H'] + out) + '\n'
+    def report(s):
+        n = {p: sum(1 for x in set(s.order) if s.part[x] == p) for p in ('walk', 'moves', 'net')}
+        print(f'staged: {n["walk"]} steps for the walkers, {n["moves"]} for the makers of moves; frame {[x for x in s.frame]}, {len(s.places)} registers; games change hands {s.handed} times in the recorded searches')
+
 def read_options(path):
     out = {}
     for line in open(path):
@@ -920,13 +1106,19 @@ def read_options(path):
 if __name__ == '__main__':
     a = sys.argv[1:]; take = lambda n, d=None: a[a.index(n) + 1] if n in a else d
     here = os.path.dirname(os.path.abspath(__file__)); text = open(a[0]).read(); out = a[1]; os.makedirs(out, exist_ok=True)
-    rt = Runtime(os.path.join(here, 'ops.txt')); options = read_options(take('--options', os.path.join(here, 'rules/options.txt')))
-    plain = Program(text, rt, options); prog = Program(text, rt, options)
-    for n in take('--inline', 'search_window,aspiration').split(','):
-        if n in prog.fns: prog.inline(n)
-    GIVEN[0] = prog.uses
-    m = Machine(prog, take('--order'), int(take('--dup', 14)), int(take('--group', 5))); sm = m.cxx()
+    staged = '--staged' in a; rt = Runtime(os.path.join(here, 'ops.txt'), staged); options = read_options(take('--options', os.path.join(here, 'rules/options.txt')))
+    plain = Program(text, rt, options)
+    def fresh():
+        q = Program(text, rt, options)
+        for n in take('--inline', 'search_window,aspiration').split(','):
+            if n in q.fns: q.inline(n)
+        return q
+    prog = fresh(); GIVEN[0] = prog.uses; order, dup, group = take('--order'), int(take('--dup', 14)), int(take('--group', 5))
+    m = Machine(prog, order, dup, group); sm = m.cxx()
     open(os.path.join(out, 'rules_sm.h'), 'w').write(sm); open(os.path.join(out, 'rules_cpu.h'), 'w').write(cpu(plain))
+    if staged:
+        went = json.load(open(take('--went')))['went'] if take('--went') else []
+        q = Staged(fresh(), take('--order2'), dup, group, went); open(os.path.join(out, 'rules_staged.h'), 'w').write(q.cxx()); q.report(); EACH[0] = False
     open(os.path.join(out, 'rules_fns.h'), 'w').write('\n'.join(['// Made by rulec.py: the functions of numbers.', '#pragma once', 'namespace rg { constexpr int RULE50_DIV = %s, ESCAPE_BONUS = %s, CORR_LIMIT = %s, CAPTURE_DIV = %s; }' % tuple(options[n] for n in ('rule50_div', 'threat_escape_bonus', 'corr_limit', 'capture_history_div'))] + helpers_in(plain)) + '\n')
     names = ', '.join(f'"{n[2:]}"' for n in m.order)
     open(os.path.join(out, 'rules_names.h'), 'w').write(f'#define GEN_MARKS {len(m.order)}\n#define GEN_ORDER {names}\n')

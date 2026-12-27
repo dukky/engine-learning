@@ -123,7 +123,7 @@ pub(crate) fn quiescence(s: &mut Search, ply: Ply, mut alpha: Score, beta: Score
         }
     }
     let alpha0: Score = alpha;
-    let tt = s.probe();
+    let tt = s.probe(check, prev);
     let tt_move: Move = tt_best(tt);
     if tt != 0 && tt_cuts(tt, ply, alpha, beta) && s.fits(tt) { return lift(from_tt(tt_score(tt), ply), floor); }
     // Fail-soft: `best` is the highest score seen, standing pat included, and what a fail-low node returns.
@@ -205,7 +205,7 @@ pub(crate) fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Sco
     }
     let alpha0: Score = alpha;
     let pv = beta - alpha > 1;
-    let tt = s.probe();
+    let tt = s.probe(check, prev);
     let tt_move: Move = tt_best(tt);
     let tt_pv = pv || tt_was_pv(tt);
     // Without a stored move this node takes the ply below, so its search is exactly as deep as an entry one ply shallower.
@@ -441,7 +441,7 @@ pub(crate) fn lmp_with_history(p: &SearchParams, depth: i32, coupled: i32) -> i3
 
 /// The root's moves, once, in the window `low` to `high`. The best move is kept by the runtime (`set_window_move`).
 pub(crate) fn search_window(s: &mut Search, ply: Ply, n: Count, check: bool, depth: Depth, low: Score, high: Score) -> Score {
-    let tt = s.probe();
+    let tt = s.probe(check, 0);
     let tt_move: Move = s.root_move_first(tt_best(tt));
     if check { s.set_eval(NO_EVAL); }
     else {
