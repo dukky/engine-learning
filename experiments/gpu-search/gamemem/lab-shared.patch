@@ -1,0 +1,493 @@
+diff -ruN a/src/evalcache.rs src/evalcache.rs
+--- a/src/evalcache.rs	2026-12-27 20:56:50
++++ b/src/evalcache.rs	2026-12-27 20:56:50
+@@ -38,6 +38,7 @@
+ }
+ 
+ pub(crate) struct EvalCache {
++    pub(crate) sim: Option<Box<crate::memlab::Sim>>,
+     /// 32 MB (4M entries), probed at random: on 2 MB pages where the OS
+     /// allows it (see `hugemem`), so a probe (and its prefetch) does not also
+     /// miss the TLB. At 8 MB, 8.4% of NNUE evals in 12M-node searches
+@@ -51,7 +52,7 @@
+ impl EvalCache {
+     pub(crate) fn new() -> Self {
+         // SAFETY: the all-zero `Entry` is `Entry::EMPTY`.
+-        Self { entries: unsafe { crate::hugemem::HashTable::zeroed(EVAL_CACHE_SIZE) }, pawns: PawnTable::new() }
++        Self { sim: None, entries: unsafe { crate::hugemem::HashTable::zeroed(EVAL_CACHE_SIZE) }, pawns: PawnTable::new() }
+     }
+ 
+     pub(crate) fn clear(&mut self) {
+@@ -81,6 +82,7 @@
+     /// `key` must be the zobrist key of `board` (as maintained by search).
+     #[inline(always)]
+     pub(crate) fn eval(&mut self, board: &Board, key: u64) -> i32 {
++        if let Some(s) = &mut self.sim { s.ask(key); }
+         match self.entries.at(key).get(key) {
+             Some(eval) => eval,
+             None => self.miss(board, key),
+diff -ruN a/src/main.rs src/main.rs
+--- a/src/main.rs	2026-12-27 20:56:50
++++ b/src/main.rs	2026-12-27 20:56:50
+@@ -5,6 +5,8 @@
+ mod emit;
+ mod eval;
+ mod evalcache;
++mod memlab;
++mod coro;
+ mod eval_params;
+ mod hugebox;
+ mod hugemem;
+@@ -1198,6 +1200,11 @@
+ }
+ 
+ struct EngineState {
++    /// `NodeClock`: clocks count nodes (reference for the card's node clock).
++    node_clock: bool,
++    mem: memlab::Mem,
++    small_cont: Vec<i16>,
++    small_counter: [Option<Move>; 768],
+     zobrist: Zobrist,
+     tt: TransTable,
+     eval_cache: evalcache::EvalCache,
+@@ -1282,6 +1289,7 @@
+         let nnue_net = Some(std::sync::Arc::new(nnue::Network::embedded()));
+         let eval_cache = evalcache::EvalCache::new();
+         Self {
++            node_clock: false, mem: memlab::Mem::default(), small_cont: Vec::new(), small_counter: [None; 768],
+             zobrist,
+             tt: TransTable::new(hash_mb),
+             eval_cache,
+@@ -1351,7 +1359,8 @@
+ 
+     /// The per-thread search state (everything but the shared TT).
+     fn clear_thread_tables(&mut self) {
+-        self.eval_cache.clear();
++        self.small_cont.fill(0); self.small_counter = [None; 768];
++        if self.mem.memlab == 0 { self.eval_cache.clear(); }
+         self.history = [[[[[0; 64]; 64]; 2]; 2]; 2];
+         self.counter_moves = [[[None; 64]; 64]; 2];
+         self.continuation_history = [[[0; 64]; 6]; 768];
+@@ -1384,17 +1393,12 @@
+     // Halves every entry once; walked in memory order (the 2 MB
+     // continuation table used to be strided, ~4% of a 5000-node search).
+     fn decay_history(&mut self) {
+-        let history = self.history.as_flattened_mut().as_flattened_mut().as_flattened_mut().as_flattened_mut();
+-        let cont = self.continuation_history.as_flattened_mut().as_flattened_mut();
+-        for e in history.iter_mut() {
+-            *e /= 2;
+-        }
+-        for e in cont.iter_mut() {
+-            *e /= 2;
+-        }
+-        for e in self.capture_history.as_flattened_mut().as_flattened_mut().as_flattened_mut() {
+-            *e /= 2;
+-        }
++        let (h8, c8, p8) = (self.mem.hist8, self.mem.cont8, self.mem.cap8);
++        let q = |e: &mut i16, u: i32| { *e /= 2; if u > 0 { *e = (*e as i32 / u * u) as i16; } };
++        for e in self.history.as_flattened_mut().as_flattened_mut().as_flattened_mut().as_flattened_mut() { q(e, h8); }
++        if self.mem.cont < 0 { for e in self.continuation_history.as_flattened_mut().as_flattened_mut() { q(e, c8); } }
++        for e in self.small_cont.iter_mut() { q(e, c8); }
++        for e in self.capture_history.as_flattened_mut().as_flattened_mut().as_flattened_mut() { q(e, p8); }
+     }
+ 
+     fn prepare_for_search(&mut self) {
+@@ -1414,6 +1418,7 @@
+     /// history and correction tables, and has its own (empty) eval cache.
+     fn helper_clone(&self) -> Self {
+         Self {
++            node_clock: self.node_clock, mem: self.mem, small_cont: self.small_cont.clone(), small_counter: self.small_counter,
+             zobrist: self.zobrist.clone(),
+             tt: self.tt.clone(),
+             eval_cache: evalcache::EvalCache::new(),
+@@ -1482,6 +1487,7 @@
+ }
+ 
+ fn uci_main() {
++    if std::env::args().nth(1).as_deref() == Some("memlab") { return memlab::run(); }
+     let input = spawn_input_reader();
+     let mut board = Board::new();
+     board.set_startpos();
+diff -ruN a/src/search.rs src/search.rs
+--- a/src/search.rs	2026-12-27 20:56:50
++++ b/src/search.rs	2026-12-27 20:57:16
+@@ -160,6 +160,9 @@
+ 
+ #[derive(Clone, Copy)]
+ pub(crate) struct CorrectionHistory {
++    pub(crate) shift: u32,  // table of 2^(14 - shift) entries
++    pub(crate) unit: i32,
++    pub(crate) off: u32,
+     /// [side to move][CK_* slice][key slot]
+     tables: [[[i16; CORR_SIZE]; CK_COUNT]; 2],
+     /// [side to move][piece_index(moved piece) * 64 + to]
+@@ -177,11 +180,13 @@
+         self.cont.as_flattened_mut().fill(0);
+     }
+ 
++    pub(crate) fn used(&self) -> usize { self.tables.as_flattened().as_flattened().iter().filter(|x| **x != 0).count() }
+     /// Correction in centipawns for the side to move.
+     #[inline]
+     fn correction(&self, idx: &CorrIdx) -> i32 {
+         let t = &self.tables[idx.stm];
+-        let at = |k: usize| t[k][idx.slots[k] as usize] as i32;
++        if self.off != 0 { return 0; }
++        let at = |k: usize| t[k][(idx.slots[k] >> self.shift) as usize] as i32;
+         let cont = idx.cont.map_or(0, |i| self.cont[idx.stm][i as usize] as i32);
+         correction(at(CK_PAWN), at(CK_NONPAWN[0]), at(CK_NONPAWN[1]), at(CK_MINOR), cont)
+     }
+@@ -206,17 +211,19 @@
+     fn update(&mut self, idx: &CorrIdx, depth: i32, residual: i32) {
+         let bonus = correction_step(residual, depth);
+         #[inline(always)]
+-        fn gravity(e: &mut i16, bonus: i32) {
++        fn gravity(e: &mut i16, bonus: i32, unit: i32) {
+             let limit = crate::tunables::corr_limit();
+             let v = *e as i32;
+-            *e = aged(v, bonus, limit).clamp(-limit, limit) as i16;
++            let n = aged(v, bonus, limit).clamp(-limit, limit);
++            *e = if unit == 0 { n as i16 } else { (((n + unit / 2 * n.signum()) / unit).clamp(-127, 127) * unit) as i16 };
+         }
++        let (unit, sh) = (self.unit, self.shift);
+         let t = &mut self.tables[idx.stm];
+         for k in 0..CK_COUNT {
+-            gravity(&mut t[k][idx.slots[k] as usize], bonus);
++            gravity(&mut t[k][(idx.slots[k] >> sh) as usize], bonus, unit);
+         }
+         if let Some(i) = idx.cont {
+-            gravity(&mut self.cont[idx.stm][i as usize], bonus);
++            gravity(&mut self.cont[idx.stm][i as usize], bonus, unit);
+         }
+     }
+ }
+@@ -387,6 +394,7 @@
+     /// searching alone), and how many of `nodes` were already added to it.
+     smp: Option<Arc<SmpShared>>,
+     flushed_nodes: u64,
++    pub(crate) lab_helper: bool,
+ }
+ 
+ /// What the threads of one multi-threaded `go` share besides the TT.
+@@ -429,6 +437,7 @@
+             null_idx: 0,
+             smp: None,
+             flushed_nodes: 0,
++            lab_helper: false,
+         }
+     }
+ 
+@@ -472,6 +481,10 @@
+             self.stop = true;
+             return true;
+         }
++        if crate::coro::on() {
++            crate::coro::pause();
++            if self.lab_helper && crate::coro::stopping() { self.stop = true; return true; }
++        }
+         if self.nodes & 2047 == 0 {
+             cold_path();
+             if stop_requested()
+@@ -575,7 +588,7 @@
+     mv: Move,
+ ) -> i32 {
+     cont_row(board, prev_move)
+-        .map(|row| engine.continuation_history[row][mover_kind(board, mv)][mv.to() as usize] as i32)
++        .map(|row| engine.cont_get(row, mover_kind(board, mv), mv.to() as usize))
+         .unwrap_or(0)
+ }
+ 
+@@ -585,12 +598,12 @@
+ /// "Gravity" update: h += delta - h * |delta| / HISTORY_MAX. Large values
+ /// move less in their own direction and more against it, so entries
+ /// self-limit to [-HISTORY_MAX, HISTORY_MAX] without a hard clamp.
+-fn apply_gravity(h: &mut i16, delta: i32) {
++fn apply_gravity(h: &mut i16, delta: i32) { apply_gravity_unit(h, delta, 0) }
++/// `unit` > 0: the entry is a signed byte in that unit.
++fn apply_gravity_unit(h: &mut i16, delta: i32, unit: i32) {
+     let delta = delta.clamp(-HISTORY_MAX, HISTORY_MAX);
+-    let v = *h as i32;
+-    // |v| <= HISTORY_MAX and |delta| <= HISTORY_MAX keep the result within
+-    // +-HISTORY_MAX, so the i16 store is exact.
+-    *h = aged(v, delta, HISTORY_MAX) as i16;
++    let n = aged(*h as i32, delta, HISTORY_MAX);
++    *h = if unit == 0 { n as i16 } else { (((n + (unit / 2) * n.signum()) / unit).clamp(-127, 127) * unit) as i16 };
+ }
+ 
+ /// Pawn-structure history slots (1.5 MB of i16).
+@@ -622,8 +635,9 @@
+ 
+ fn apply_history_delta(engine: &mut EngineState, side: Color, threats: u64, mv: Move, delta: i32) {
+     let (tf, tt) = threat_slot(threats, mv);
++    let unit = engine.mem.hist8;
+     let h = &mut engine.history[color_index(side)][tf][tt][mv.from() as usize][mv.to() as usize];
+-    apply_gravity(h, delta);
++    apply_gravity_unit(h, delta, unit);
+ }
+ 
+ fn apply_continuation_history_delta(
+@@ -636,8 +650,8 @@
+     let Some(row) = cont_row(board, prev_move) else {
+         return;
+     };
+-    let h = &mut engine.continuation_history[row][mover_kind(board, mv)][mv.to() as usize];
+-    apply_gravity(h, delta);
++    let unit = engine.mem.cont8;
++    if let Some(h) = engine.cont_mut(row, mover_kind(board, mv), mv.to() as usize) { apply_gravity_unit(h, delta, unit); }
+ }
+ 
+ /// Capture-history slot of a capture: (moving kind, to, victim kind).
+@@ -664,7 +678,8 @@
+ 
+ fn apply_capture_history_delta(engine: &mut EngineState, side: Color, board: &Board, mv: Move, delta: i32) {
+     let (m, t, v) = capture_slot(board, mv);
+-    apply_gravity(&mut engine.capture_history[color_index(side)][m][t][v], delta);
++    let unit = engine.mem.cap8;
++    apply_gravity_unit(&mut engine.capture_history[color_index(side)][m][t][v], delta, unit);
+ }
+ 
+ // Capture history counts tunables::capture_history_div() times less than one
+@@ -681,8 +696,26 @@
+     (3 * (count(1) + count(2)) + 5 * count(3) + 9 * count(4) - 40).clamp(-FULL_SPAN, FULL_SPAN)
+ }
+ 
++impl EngineState {
++    #[inline(always)]
++    fn cont_get(&self, row: usize, kind: usize, to: usize) -> i32 {
++        if self.mem.cont < 0 { self.continuation_history[row][kind][to] as i32 }
++        else if self.mem.cont == 0 { 0 }
++        else { self.small_cont[self.mem.cont_slot(row, kind, to)] as i32 }
++    }
++    #[inline(always)]
++    fn cont_mut(&mut self, row: usize, kind: usize, to: usize) -> Option<&mut i16> {
++        if self.mem.cont < 0 { Some(&mut self.continuation_history[row][kind][to]) }
++        else if self.mem.cont == 0 { None }
++        else { let i = self.mem.cont_slot(row, kind, to); Some(&mut self.small_cont[i]) }
++    }
++}
++fn counter_at(engine: &EngineState, board: &Board, side: Color, prev_move: Option<Move>) -> Option<Move> {
++    if engine.mem.counter == 2 { cont_row(board, prev_move).and_then(|r| engine.small_counter[r]) } else { counter_move_for(engine, side, prev_move) }
++}
++
+ fn counter_move_for(engine: &EngineState, side: Color, prev_move: Option<Move>) -> Option<Move> {
+-    prev_move.and_then(|mv| engine.counter_moves[color_index(side)][mv.from() as usize][mv.to() as usize])
++    prev_move.and_then(|mv| engine.counter_moves[color_index(side)][mv.from() as usize][mv.to() as usize]).filter(|_| engine.mem.counter == 1)
+ }
+ 
+ struct PickerBufs {
+@@ -891,7 +924,7 @@
+         let lesser = [0, maps.pawn, maps.pawn, maps.minor, maps.rook, 0, 0, 0];
+         let PickerBufs { priority_quiets, quiets, unscored_quiets, .. } = &mut **self.bufs;
+         #[cfg(target_arch = "x86_64")]
+-        if pawn_slot.is_none() && kernel != Kernel::Scalar {
++        if pawn_slot.is_none() && kernel != Kernel::Scalar && engine.mem.cont < 0 {
+             // What the scalar loop below adds for promotions and castling.
+             let value = |kind| piece_value(kind) - piece_value(PieceType::Pawn);
+             let plain = -piece_value(PieceType::Pawn);
+@@ -923,7 +956,7 @@
+             return;
+         }
+         // No previous move: a row of zeros, so that the loop need not ask.
+-        let cont_row = row.map_or(&crate::picklist::NO_ROW, |r| &engine.continuation_history[r]);
++
+         // Off by default, which the compiler then knows.
+         let pawn_history = crate::tunables::pawn_hist_order_pct() != 0 && pawn_slot.is_some();
+         let lists = [&mut *priority_quiets, &mut *quiets];
+@@ -932,7 +965,7 @@
+             let (from, to, kind) = (mv.from() as usize, mv.to() as usize, mover_kind(board, mv));
+             let (tf, tt) = threat_slot(threats, mv);
+             let h = side_hist[tf][tt][from][to] as i32;
+-            let ch = cont_row[kind][to] as i32;
++            let ch = row.map_or(0, |r| engine.cont_get(r, kind, to));
+             let is_k0 = Some(mv) == killers[0];
+             let is_k1 = Some(mv) == killers[1];
+             let is_counter = Some(mv) == counter_move;
+@@ -1253,6 +1286,8 @@
+         Color::White => (wtime, winc, btime, binc),
+         Color::Black => (btime, binc, wtime, winc),
+     };
++    // `NodeClock`: the clock of the `go` command counts nodes, not milliseconds; the same rules spend it.
++    let mut clock_nodes = None::<u64>;
+     // soft_ms is checked between iterations; the deadline aborts mid-iteration.
+     let (soft_ms, deadline) = if infinite {
+         (None, None)
+@@ -1264,12 +1299,17 @@
+             t,
+             inc,
+             movestogo,
+-            engine.move_overhead,
++            if engine.node_clock { 0 } else { engine.move_overhead },
+             engine.search_params.tm_base_pct,
+             opponent_time.map(|ms| (ms, opponent_inc)),
+             engine.search_params.tm_opponent_clock_pct,
+         );
+-        (Some(soft), Some(Instant::now() + Duration::from_millis(hard)))
++        if engine.node_clock {
++            clock_nodes = Some(hard);
++            (Some(soft), None)
++        } else {
++            (Some(soft), Some(Instant::now() + Duration::from_millis(hard)))
++        }
+     } else {
+         (None, None)
+     };
+@@ -1278,7 +1318,7 @@
+ 
+     let start = Instant::now();
+     let mut search = Search::new(deadline);
+-    search.node_limit = node_limit.unwrap_or(u64::MAX);
++    search.node_limit = node_limit.unwrap_or(u64::MAX).min(clock_nodes.unwrap_or(u64::MAX));
+     search.stop_on_input_close = infinite;
+     let mut root_moves = Vec::new();
+     board.generate_legal_moves(false, &mut root_moves);
+@@ -1295,7 +1335,7 @@
+     }
+     // Clock management proper: fixed depth, node, movetime and infinite
+     // searches (bench, datagen) are left alone by the two rules below.
+-    let on_clock = soft_ms.is_some() && !depth_given && node_limit.is_none();
++    let on_clock = soft_ms.is_some() && (!depth_given || engine.node_clock) && node_limit.is_none();
+     let mut soft_ms = soft_ms;
+     let mut root_tables = None;
+     if let Some(tb) = engine.syzygy.as_ref().filter(|_| syzygy::piece_count(board) <= engine.syzygy_probe_limit) {
+diff -ruN a/src/shared/runtime.rs src/shared/runtime.rs
+--- a/src/shared/runtime.rs	2026-12-27 20:56:50
++++ b/src/shared/runtime.rs	2026-12-27 20:57:16
+@@ -515,8 +515,20 @@
+             print_info(d, score, nodes, elapsed, self.best);
+             *reported_nodes = nodes;
+         }
+-        *over = nodes >= SOFT_NODE_LIMIT.with(|s| s.get())
+-            || soft_ms.is_some_and(|soft| elapsed >= soft_target(soft, self.stable, d, score, before, self.best, search, engine));
++        let soft_nodes = if engine.mem.soft_abs > 0 { engine.mem.soft_abs as u64 } else { SOFT_NODE_LIMIT.with(|s| s.get()) };
++        if soft_nodes != u64::MAX {  // the clock's rules, with nodes for time
++            let tm = engine.mem.tm;
++            let mut target = soft_nodes;
++            if tm & 1 != 0 { target = target * STABILITY_SCALE[self.stable.min(STABILITY_SCALE.len() - 1)] / 100; }
++            if tm & 2 != 0 && d >= 4 && score < before - score_drop_margin() { target = target * score_drop_extend_pct() as u64 / 100; }
++            if let (true, Some(m)) = (tm & 4 != 0 && d >= NODE_TM_MIN_DEPTH && search.nodes > 0, self.best) {
++                let frac = search.root_nodes[root_node_index(m)] * 100 / search.nodes;
++                target = target * (engine.search_params.node_tm_base.saturating_sub(frac) * engine.search_params.node_tm_scale / 100) / 100;
++            }
++            if tm & 8 != 0 { let a = score.abs(); target = target * if a >= 800 { 30 } else if a >= 400 { 60 } else { 115 } / 100; }
++            *over |= nodes >= target;
++        }
++        *over |= soft_ms.is_some_and(|soft| (if engine.node_clock { nodes } else { elapsed }) >= soft_target(soft, self.stable, d, score, before, self.best, search, engine));
+     }
+ }
+ 
+diff -ruN a/src/tt.rs src/tt.rs
+--- a/src/tt.rs	2026-12-27 20:56:50
++++ b/src/tt.rs	2026-12-27 20:57:16
+@@ -43,12 +43,10 @@
+     }
+ 
+     /// The entry as the table's word, which the search rules read.
+-    #[cfg(test)]
+     pub(crate) fn word(self) -> u64 {
+         pack_data(self.depth as i32, self.score, self.static_eval(), self.bound, self.best, 0, self.pv)
+     }
+ 
+-    #[cfg(test)]
+     pub(crate) fn static_eval(self) -> Option<i32> {
+         if self.static_eval == i16::MIN {
+             None
+@@ -91,6 +89,7 @@
+ }
+ 
+ struct TransTableInner {
++    small: Option<crate::memlab::SmallTT>,
+     buckets: crate::hugemem::HashTable<Bucket>,
+     current_age: AtomicU8,
+ }
+@@ -200,6 +199,7 @@
+         let n = if n.is_power_of_two() { n } else { n.next_power_of_two() / 2 };
+         Self {
+             inner: Arc::new(TransTableInner {
++                small: None,
+                 // SAFETY: a Bucket is atomics only; all-zero = Bucket::default().
+                 buckets: unsafe { crate::hugemem::HashTable::zeroed(n) },
+                 current_age: AtomicU8::new(0),
+@@ -207,7 +207,18 @@
+         }
+     }
+ 
++    /// 2^bits buckets of the engine's own 16-byte entries, or a table of 8-byte ones.
++    pub(crate) fn sized(bits: u32, small: Option<crate::memlab::SmallTT>) -> Self {
++        Self { inner: Arc::new(TransTableInner { small,
++            buckets: unsafe { crate::hugemem::HashTable::zeroed(1 << bits) }, current_age: AtomicU8::new(0) }) }
++    }
++    pub(crate) fn filled(&self) -> usize {
++        if let Some(s) = &self.inner.small { return s.filled(); }
++        self.inner.buckets.all().iter().map(|b| b.slots.iter().filter(|s| data_depth(s.data.load(Ordering::Relaxed)) >= 0).count()).sum()
++    }
++
+     pub(crate) fn clear(&mut self) {
++        if let Some(s) = &self.inner.small { s.clear(); }
+         for bucket in self.inner.buckets.all() {
+             for slot in bucket.slots.iter() {
+                 slot.key.store(0, Ordering::Relaxed);
+@@ -240,6 +251,7 @@
+     /// `probe`, but the entry as it stands in the table; 0 for none.
+     #[inline(always)]
+     pub(crate) fn probe_word(&self, key: u64) -> u64 {
++        if let Some(s) = &self.inner.small { return s.probe(key).map_or(0, |e| e.word()); }
+         for slot in self.bucket(key).slots.iter() {
+             let data = slot.data.load(Ordering::Relaxed);
+             let check = slot.key.load(Ordering::Relaxed);
+@@ -251,7 +263,13 @@
+     }
+ 
+     #[inline(always)]
++    pub(crate) fn probe_deep(&self, key: u64, depth: i32) -> Option<TTEntry> {
++        if let Some(s) = &self.inner.small { return s.probe_deep(key, depth); }
++        self.probe(key)
++    }
++    #[inline(always)]
+     pub(crate) fn probe(&self, key: u64) -> Option<TTEntry> {
++        if let Some(s) = &self.inner.small { return s.probe(key); }
+         for slot in self.bucket(key).slots.iter() {
+             let data = slot.data.load(Ordering::Relaxed);
+             let check = slot.key.load(Ordering::Relaxed);
+@@ -273,6 +291,7 @@
+         pv: bool,
+     ) {
+         let current_age = self.inner.current_age.load(Ordering::Relaxed);
++        if let Some(s) = &self.inner.small { return s.store(key, depth, score, bound, best, pv, current_age); }
+         let bucket = self.bucket(key);
+ 
+         // Pick the slot: the one already holding this key, else an empty one,
+diff -ruN a/src/tunables.rs src/tunables.rs
+--- a/src/tunables.rs	2026-12-27 20:56:50
++++ b/src/tunables.rs	2026-12-27 20:56:50
+@@ -26,26 +26,28 @@
+                 false
+             }
+             pub(crate) fn print_uci_options() {}
++            pub(crate) fn reset() {}
+         }
+ 
+         #[cfg(feature = "tune")]
+         mod imp {
+             #[allow(non_upper_case_globals)]
+             mod cell {
+-                use std::sync::atomic::AtomicI32;
+-                $(pub(crate) static $name: AtomicI32 = AtomicI32::new($default);)*
++                use std::cell::Cell;
++                thread_local! { $(pub(crate) static $name: Cell<i32> = const { Cell::new($default) };)* }
+             }
+             $(
+                 #[inline(always)]
+                 pub(crate) fn $name() -> i32 {
+-                    cell::$name.load(std::sync::atomic::Ordering::Relaxed)
++                    cell::$name.with(|c| c.get())
+                 }
+             )*
++            pub(crate) fn reset() { $(cell::$name.with(|c| c.set($default));)* }
+             /// `name` is the UCI name in lower case; returns whether it was ours.
+             pub(crate) fn set(name: &str, value: i32) -> bool {
+                 $(
+                     if name == $uci.to_ascii_lowercase() {
+-                        cell::$name.store(value.clamp($min, $max), std::sync::atomic::Ordering::Relaxed);
++                        cell::$name.with(|c| { let _ = ($min, $max); c.set(value) });
+                         return true;
+                     }
+                 )*
