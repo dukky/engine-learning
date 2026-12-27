@@ -135,7 +135,7 @@ pub(crate) const UNDOS: usize = MAX_PLY + 128;
 
 impl Search<'_> {
     #[inline(always)]
-    pub(crate) fn stopped(&self) -> bool { self.of.stop }
+    pub(crate) fn stopped(&self) -> bool { if self.of.stop { cold_path(); true } else { false } }
     #[inline(always)]
     pub(crate) fn enter(&mut self, below: bool, ex: Move) -> i32 {
         self.of.nodes += 1;
@@ -215,6 +215,7 @@ impl Search<'_> {
     pub(crate) fn gen(&mut self, pk: &mut Picker, kind: i32, tt_move: Move) -> Board {
         let (board, engine, buf) = (&*self.board, &*self.engine, &mut self.of.move_buf);
         debug_assert!(!pk.made);
+        if kind == PROBCUT { cold_path(); }
         let captures = kind == CAPTURES || kind == PROBCUT;
         let maps = if captures { None } else if kind == ALL { Some(node_threat_maps(board, &engine.search_params)) } else { None };
         self.board.generate_legal_moves_with(captures, maps.and_then(|m| (m.all != 0).then_some(m.all)), buf);
@@ -275,7 +276,16 @@ impl Search<'_> {
         let undo = self.board.make_move(mv);
         let child = prefetched_child_key(pk.early, self.key, self.board, mv, undo, self.engine);
         if let Some(st) = self.board.nnue.as_deref() { st.prefetch_pending(); }
-        self.undo[self.ply].write((undo, mv, self.key));
+        // Part by part, as `make_move` has just written it: one wide load of it would wait for all those stores (a stall at every node).
+        let part = |k: usize| unsafe { (&raw const undo).cast::<u8>().add(k) };
+        let at = self.undo[self.ply].as_mut_ptr();
+        unsafe {
+            use std::mem::offset_of;
+            macro_rules! copy { ($($f:ident: $t:ty),*) => { $( (&raw mut (*at).0).cast::<u8>().add(offset_of!(Undo, $f)).cast::<$t>().write(part(offset_of!(Undo, $f)).cast::<$t>().read_volatile()); )* } }
+            copy!(captured: Option<Piece>, captured_sq: u8, castling: u8, en_passant: u8, halfmove_clock: u32, fullmove_number: u32, moved_piece: Piece);
+            (*at).1 = mv;
+            (*at).2 = self.key;
+        }
         self.down(child);
         self.board.is_in_check(self.board.side_to_move)
     }
