@@ -52,6 +52,11 @@ int main(int argc, char** argv) {
         for (int s = 0; s < h.sets; s++) for (int k = 0; k < TP_COUNT; k++) { r ^= r << 13; r ^= r >> 7; r ^= r << 17; const int w = r >> 33 & 7; values[s * TP_COUNT + k] = w < 3 ? TUNE[k].low : w < 6 ? TUNE[k].high : TUNE[k].start; }
         for (int i = 0; i < h.n; i++) refs[i].set = i % h.sets;
     }
+    {  // the futility bound stands in 16 bits: the largest evaluation and the widest margin a tune may ask for have to fit (depth 8 is FutilityMaxDepth)
+        const int margin = TUNE[TP_FUT].high * 8 / 2, most = CORR_BOUND + margin + margin * std::max(TUNE[TP_FULLPCT].high, -TUNE[TP_FULLPCT].low) / 100;
+        if (most > 32767) { fprintf(stderr, "a futility bound of %d would not fit\n", most); return 1; }
+        printf("largest futility bound of a tune: %d\n", most);
+    }
     Params par; set_params(par, h.sets > 1 ? values.data() : TP_DEFAULT);
     par.limit = h.nodes; par.soft = 0; par.rule = 0; g.par = &par; g.node_limit = h.nodes; g.max_depth = h.depth;
     cfg_layout(g);
