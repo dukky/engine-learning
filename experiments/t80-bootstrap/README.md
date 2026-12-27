@@ -8,7 +8,9 @@ result): `PLAN.md`. Data licence: `CREDITS.md` (Lc0 test80, ODbL 1.0 / DbCL 1.0)
 **Best engine: policy net policy-2048-long + value net own-B** (since 23 Dec; the ratings below are with p1b + v1; p1b is p1 trained longer: +23 Elo [+11, +35] over p1 at equal simulations, same
 cost; question 3). The numbers below were measured with p1. Read them with their caveats:
 
-- **Rating of today's head (policy-18, own-B, value spread): 3242 [3212, 3272] with 1 thread, 3326 [3295, 3357] with 4** at 10+0.1 (question 25, 23 Dec,
+- **Rating of today's head (policy-2048-long, own-B): 3295 [3267, 3325] with 1 thread, 3369 [3336, 3404] with 4** at 10+0.1 (question 35, evening of 23 Dec, 700 games
+  each, the same anchors and openings; +54 [+20, +90] and +42 [+6, +80] since the morning). CCRL Blitz scale, not an official CCRL rating.
+- In the morning (policy-18, own-B, value spread): 3242 [3212, 3272] with 1 thread, 3326 [3295, 3357] with 4 (question 25, 23 Dec,
   700 games each, seven anchors, CCRL Blitz scale, not an official CCRL rating). Against other engines the day's gains show less than in games against ourselves.
 - Rating before those three changes: **3233 [3205, 3261]** at 10+0.1, one thread (question 13, 22 Dec, 700 games, same anchors and openings as below; change +24 [-14, +62]).
   Played again for question 15, one game at a time: 3213 [3185, 3241]. Read the two together: about 3225, before question 18's +18.
@@ -60,8 +62,9 @@ Parked, one line each on how to resume (branches of this repository):
 - **Transposition graph** (`MCTS_GRAPH`): closed; 9-10% of visits go to second copies up to ply 80, and equal time showed nothing.
 - **Exploration growing with visits** (`MCTS_CGROW=0.4`): +22 [+13, +32] at 16k (question 16), not tried on top of the value spread, which was adopted. Never tested: `MCTS_BEST`, `MCTS_LCB`.
 - **Root hybrid with Rustduck** (`hybrid-parked`): dropped, not to be resumed: Rustduck would make the final choice, and the engine is meant to be its own thing.
-- **GPU search** (`mcts-gpu`, branch to be pushed): with today's nets about 1.3x the simulations on Metal against a batching cost of about the same size; the CPU half is the
-  limit. Resume only with a policy net 10x larger or more (4096/1024 ran at 153k positions/s).
+- **GPU search** (`mcts-gpu-1080`: evaluator, scripts, figures and verdict in `experiments/gpu-eval/README.md` there): with today's net the GTX 1080 Ti search reaches 233,000 positions/s
+  against 318,000 on one CPU thread and 1,000,000 on six; the CPU half is the limit, only a fifth of the leaves needs the net. It could only pay with a net of 4 times the width or a
+  convolution and a multi-threaded tree. Collecting 128 leaves at once cost 61 Elo at 16k simulations (G1). Dropped if it still costs over 40 at 64k (G3).
 - **Multi-threaded search** (`MCTS_THREADS`, `par.rs`): merged 22 Dec after an independent review with a race detector. A shared tree with virtual loss; one
   thread by default and unchanged. An option the shared tree cannot do is refused with a message. Rated in question 15. Known and small, only with UCI
   `Hash` set (our matches do not set it): with 4 threads the pruning of a full tree takes 5-8% of the time and often frees nothing because one thread alone ran out of nodes

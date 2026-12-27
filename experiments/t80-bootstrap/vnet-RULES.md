@@ -108,3 +108,22 @@ is only 9% slower, so it plays one timed match (question 32). policy-18-xl was s
 other result weights are closed at this shape and at 0.35 of the leaf value. What is left untried: training on positions our own search evaluates (T80 has the positions of
 games, not those of a search tree), and a net that is to replace the NNUE's 0.65, not v1's 0.35. Both need a plan before any run.
 
+## Night of 23 to 24 December: policy-2048-xl, approved by the owner, rule written before the start
+
+2048/256, 18 states, 800,000 steps (twice policy-2048-long), on about 840 M positions: the 420 M so far and 80 further hourly files (84.9 GB, drawn by lot with a fixed seed from
+April to June and August to December 2024; none used before, none of March or July 2024, so nothing of the held-out hour or of the openings of 26 July). About 2.2 GPU
+hours. Expected loss about 2.15, +8 to +14 Elo; no cost in speed.
+
+- To games at a held-out loss of **2.154 or less** (policy-2048-long 2.1759), inputs and float logits as in the trainer; the activation limit is chosen by the agreement of
+  int8 and float as before.
+- 1,000 games at 16,000 simulations against the head: +10 Elo or more. Then 1,200 at 10+0.1: adopted if the lower bound is above 0.500.
+
+**21:59 UTC: download stopped, nothing trained.** 18 of the first 24 files failed (the server answered HEAD requests with an error, code not logged; the same links worked again minutes later),
+6 arrived (about 30 M positions). The server's robots.txt disallows all automated access; the data is ODbL and offered for download, but no more is fetched before this has been
+decided. The run stays armed only for the complete data and ends by itself at 06:00.
+
+**22:05 UTC: the owner decided to go on, slowly**, knowing the robots.txt line and that the README of the Lc0 training repository tells people to fetch these files with wget: one connection,
+one file at a time, at least 60 seconds between files; a refusal is waited out once, a second one ends it (`fetch/fetch_slow.py`). About 13 hours. The run follows in the night of
+24 to 25 December with the rule above. What the 18 failures were stays unknown (only curl's exit 22, an HTTP error, was kept); the server's addresses are not blocked, the
+same requests got status 200 from the same machine later.
+
