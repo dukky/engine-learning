@@ -11,7 +11,7 @@ namespace nf {
 #define NW_SLOTS 8                       // plies kept, a power of two, at most 16
 #endif
 #ifndef NW_FAR
-#define NW_FAR 4        // a side's accumulators kept by king block besides those by ply, 0 or a power of two: a king that goes from block to block, or a new
+#define NW_FAR 0        // (4: 10% fewer rows and yet 1.3% slower on a GTX 1080 Ti) a side's accumulators kept by king block besides those by ply, 0 or a power of two: a king that goes from block to block, or a new
 #endif                  // search, then starts from an old position of that block and not from nothing. They stay from move to move and from game to game.
 #ifndef NW_FAR_FROM
 #define NW_FAR_FROM 10  // looked at only when the nearest by ply is at least so many rows away
@@ -30,7 +30,7 @@ static struct NwCount { unsigned long long sides[2] = {}, rows[2] = {}, waits = 
 #ifndef NW_CLIP
 #define NW_CLIP 14  // bits: 1, all biases asked for at once (no gain); 2, the card's own conversion with saturation (+0.6% where the net limits);
 #endif              // 4, both halves of a word get their bias in one addition; 8, the products that are not zero counted four at a time
-struct Kept { Planes at[NW_SLOTS]; u32 ctx[2][NW_SLOTS]; int early[NW_ANY ? 32 : 16]; };  // ctx ~0: none
+struct alignas(16) Kept { Planes at[NW_SLOTS]; u32 ctx[2][NW_SLOTS]; int early[NW_ANY ? 32 : 16]; };  // ctx ~0: none
 struct alignas(16) Far { Planes at; u32 tag, pad[3]; };  // tag: king block and mirror, and which net's it is (Net::serial); 0 none
 #ifdef GPU_EMU
 static u8 nw_layouts[8][760];
