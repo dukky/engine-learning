@@ -208,20 +208,17 @@ struct Wt {
         pk.stage = (u8)stage;
         return mv;
     }
-    __device__ inline int any_move() {
-        const WMoves o = w_gen<N>(R.cur, false, 0, nullptr, moves, L->Q, 0, nullptr, lane);
-        return o.nt + o.nu + o.found;
-    }
+    // kind ANY: only, is there a legal move at all? One call of the generator for both, it is large.
     __device__ inline u64 gen(Picker& pk, int kind, u32 tt_move, int& count) {
-        if (kind == ANY) { count = any_move(); return 0; }
-        const bool caps = kind == CAPTURES || kind == PROBCUT;
+        const bool list = kind != ANY, caps = kind == CAPTURES || kind == PROBCUT;
         const BPos p = R.cur;
         const int base = R.v.base, tbase = R.v.tbase;
         u64 lost[3] = {0, 0, 0};
         WMaps m;
         m.all = 0;
-        const WMoves o = w_gen<N>(p, caps, tt_move, nullptr, moves, L->Q + base, RG_ARENA - base, caps ? nullptr : &m, lane);
+        const WMoves o = w_gen<N>(p, caps, list ? tt_move : 0, nullptr, moves, L->Q + base, list ? RG_ARENA - base : 0, list && !caps ? &m : nullptr, lane);
         const int n = count = o.nt + o.nu + o.found;
+        if (!list) return 0;
         if (caps) {
             const u64 them = side_of(p, p.stm ^ 1), guarded = pawn_att(pawns(p) & them, p.stm ^ 1) & them;
             lost[0] = guarded & pawns(p);
