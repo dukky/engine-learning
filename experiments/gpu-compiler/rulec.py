@@ -924,6 +924,7 @@ if __name__ == '__main__':
     plain = Program(text, rt, options); prog = Program(text, rt, options)
     for n in take('--inline', 'search_window,aspiration').split(','):
         if n in prog.fns: prog.inline(n)
+    GIVEN[0] = prog.uses
     m = Machine(prog, take('--order'), int(take('--dup', 14)), int(take('--group', 5))); sm = m.cxx()
     open(os.path.join(out, 'rules_sm.h'), 'w').write(sm); open(os.path.join(out, 'rules_cpu.h'), 'w').write(cpu(plain))
     open(os.path.join(out, 'rules_fns.h'), 'w').write('\n'.join(['// Made by rulec.py: the functions of numbers.', '#pragma once', 'namespace rg { constexpr int RULE50_DIV = %s, ESCAPE_BONUS = %s, CORR_LIMIT = %s, CAPTURE_DIV = %s; }' % tuple(options[n] for n in ('rule50_div', 'threat_escape_bonus', 'corr_limit', 'capture_history_div'))] + helpers_in(plain)) + '\n')
