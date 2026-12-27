@@ -7,5 +7,6 @@ s=s[:a]+'unsafe fn lab_switch(_: *mut *mut u8, _: *mut u8) { unreachable!() }\n#
 open(p,'w').write(s)
 p='src/search.rs'; s=open(p).read()
 a='if pawn_slot.is_none() && kernel != Kernel::Scalar {'
-assert s.count(a)==1
-open(p,'w').write(s.replace(a,a[:-1]+'&& engine.mem.cont < 0 {'))
+if '&& engine.mem.cont < 0 {' not in s:  # lab.patch has had it itself since release 1.1
+    assert s.count(a)==1
+    open(p,'w').write(s.replace(a,a[:-1]+'&& engine.mem.cont < 0 {'))
