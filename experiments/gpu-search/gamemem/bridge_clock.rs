@@ -176,6 +176,7 @@ pub extern "C" fn rd_full_new(hash_mb: u32) -> *mut Full {
     if hash_mb != engine.hash_mb as u32 {
         engine.set_hash(hash_mb as usize);
     }
+    memlab::from_env(&mut engine); // the tables of RD_MEM, if it is set
     Box::into_raw(Box::new(Full {
         board: Board::new(),
         engine,
