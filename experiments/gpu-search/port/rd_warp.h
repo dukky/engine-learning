@@ -732,6 +732,13 @@ __device__ inline int w_take(u32* ids, u32 count, int part, u32 number, u32 lane
     return (int)got - 1;
 }
 
+#define W_EVALUATE_SHIPPED(ply_) nf::evaluate_warp(net, now, p.stm, ply_, accs + (size_t)id * NW_STRIDE, &D->kept, D->net.share, lane W_SUB_PASS)
+#if NW_ANY
+#define W_EVALUATE(ply_) (net.any ? nf::evaluate_any(net, now, p.stm, ply_, accs + (size_t)id * NW_STRIDE, &D->kept, D->net.share, lane) : W_EVALUATE_SHIPPED(ply_))
+#else
+#define W_EVALUATE(ply_) W_EVALUATE_SHIPPED(ply_)
+#endif
+
 // Games of one part's ring, played by N threads until `budget` clock cycles have passed: a game is taken, goes on until its next phase is another part's
 // or its search has ended, and is given away. PART: W_WALK or W_MOVES, or -1 for all of it (then N is 32 and no processor has a part).
 __host__ __device__ constexpr int w_part_of(int phase) {  // w_part for the compiler
@@ -1455,7 +1462,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 #ifdef RG_MATCH
             const nf::Net& net = nets.n[who[id] >> 1 & (MAX_NETS - 1)];
 #endif
-            const int v = nf::evaluate_warp(net, now, p.stm, ply, accs + (size_t)id * NW_STRIDE, &D->kept, D->net.share, lane W_SUB_PASS);
+            const int v = W_EVALUATE(ply);
             w_sync<N>();
             { const int n_ = room.evals; w_apart<N>(); room.evals = n_ + 1; }
             if (lane == 0) eval_store(cache + w_cache_of(id WHO_PASS) * stride, eval_mask, key, v);
@@ -1775,7 +1782,7 @@ __device__ inline void warp_net(u32 count, const StepCfg& STEP_CFG, u32* ctr, u3
         const u32 mine = who[id];
         const nf::Net& net = nets.n[mine >> 1 & (MAX_NETS - 1)];
 #endif
-        const int v = nf::evaluate_warp(net, now, p.stm, at, accs + (size_t)id * NW_STRIDE, &D->kept, D->net.share, lane W_SUB_PASS);
+        const int v = W_EVALUATE(at);
         number = w_draw<32>(rings, W_NET, lane);
         for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += 32) ((Word*)(heads + id))[i] = ((const Word*)&D->kept)[i];
         if (lane == 0) {

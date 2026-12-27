@@ -23,6 +23,25 @@ inline void fill_half(uint8_t* t, const int (&half)[32], int first = 0) {
 }
 inline bool make_layout(const std::string& name, Layout& l) {
     memset(&l, 0, sizeof l);
+    if (!name.empty() && name[0] == '@') {  // @FILE: numbers apart by blanks, # to the end of a line is a remark: blocks; 208 of `side`; 40 of `count`; 64 of `block` a selector
+        FILE* f = fopen(name.c_str() + 1, "r");
+        std::vector<int> v;
+        for (int c = 0; f && (c = fgetc(f)) != EOF;) {
+            if (c == '#') { while (c != '\n' && c != EOF) c = fgetc(f); continue; }
+            if (c < '0' || c > '9') continue;
+            int x = 0;
+            for (; c >= '0' && c <= '9'; c = fgetc(f)) x = x * 10 + c - '0';
+            v.push_back(x);
+        }
+        if (f) fclose(f);
+        if (v.size() < 1 + 208 + 40 + 64 || (v.size() - 249) % 64 || v.size() > 249 + 512) return false;
+        l.blocks = v[0];
+        for (size_t i = 1; i < v.size(); i++) (i < 209 ? &l.side[0][0] : i < 249 ? l.count - 208 : &l.block[0][0] - 248)[i - 1] = (uint8_t)v[i];
+        const int selectors = (int)(v.size() - 249) / 64;
+        for (int a = 0; a < 208; a++) for (int c = 0; c < 40; c++) if ((&l.side[0][0])[a] + l.count[c] >= selectors) return false;
+        for (int i = 0; i < selectors * 64; i++) if ((&l.block[0][0])[i] >= l.blocks) return false;
+        return l.blocks > 0;
+    }
     static const int kb16[32] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 14, 14, 15, 15, 15, 15, 15, 15, 15, 15};
     int kb32[32];
     for (int i = 0; i < 32; i++) kb32[i] = i;

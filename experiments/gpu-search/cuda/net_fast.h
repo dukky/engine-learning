@@ -77,6 +77,7 @@ struct Net {
     int wide;          // 1, rows of 16-bit weights: ft is then [rows][3][2][32], ordered as the bias. 2, the same weights in ten
                        // bits (the trainer clips at 505): ft is [rows][4][32], the low bytes of weight + 512 as in the 8-bit
                        // form, then the two bits above them, 48 a thread. A third less to fetch.
+    int table, any;    // net_warp.h: number of its layout in nw_layouts; 1: evaluate_any's form
 #endif
 };
 
@@ -133,12 +134,19 @@ static Net make_warp(ng::HostNet& s, UP up);
 #endif
 // A net of any layout in netgen.h. The rows are reordered in place of a second copy to save host memory.
 template <class UP>
+static Net make_any(ng::HostNet& s, UP up);
+template <class UP>
 static Net make_net(ng::HostNet& s, UP up) {
 #ifdef NF_WARPNET
     return make_warp(s, up);
 #elif defined(NF_CHEAP)
     return make_cheap(s, up);
+#else
+    return make_any(s, up);
 #endif
+}
+template <class UP>
+static Net make_any(ng::HostNet& s, UP up) {
     Net n;
     n.shift = s.shift;
     n.wide = s.wide;
