@@ -6,7 +6,7 @@
 #   4 the staged program repeats them on a CPU, its threads apart and in shuffled order, and plays GAMES whole games of a tune, which the engine repeats
 # With PROGRAMS="staged-A:k staged-B:s staged-C:t" the card repeats them too (inside a turn, see turn.sh).
 # N, GAMES, NET, STARTS, CPUS (a taskset list) and JOBS can be set.
-cd "$(dirname "$0")"; repo=$(cd "$1" && pwd) || exit 2; ref=$(git -C "$repo" rev-parse --verify "${2:-HEAD}^{commit}") || exit 2; N=${N:-1000}; GAMES=${GAMES:-200}
+repo=$(cd "$1" && pwd) || exit 2; cd "$(dirname "$0")"; ref=$(git -C "$repo" rev-parse --verify "${2:-HEAD}^{commit}") || exit 2; N=${N:-1000}; GAMES=${GAMES:-200}
 net=${NET:-$HOME/agent-runs/gpu-search-speed/day2/n3/A.nnue}; G=${STARTS:-$HOME/agent-runs/gpu-search-speed/day2/starts40k.bin}; r="nice -n 19 taskset -c ${CPUS:-0-3}"; w=$PWD/out/engine-${ref:0:8}; mkdir -p $w bin; bad=0
 K="tt=0 tt8=4096 cont=14 corr=12"; S="tt=9 cont=0 corr=10"; KM=tt8=32768,ways=8,cont=16384,corr=12; SM=tt=9,cont=0,corr=10; s=../gpu-search
 say() { echo "$1: $2"; [ "$2" = "${2#WRONG}" ] || bad=1; }
