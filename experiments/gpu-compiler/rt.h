@@ -26,6 +26,19 @@ static_assert(MAX_PLY == MAXP, "the engine's limit of plies");
 INL int own_option(const Params* par, int k) { return PAR(k); }  // a game's own value of an option
 #define PAR_(par, k) own_option(par, k)
 typedef signed char schar;
+// The recursive form holds every number in an int, the machine in as few bytes as ops.txt says. -DGEN_CHECKED: a register that is given a value it cannot hold stops the program.
+#ifdef GEN_CHECKED
+template <class T> struct Narrow {
+    T v;
+    operator int() const { return (int)v; }
+    void operator=(int x) { v = (T)x; if ((int)v != x) { fprintf(stderr, "NARROW: %d does not fit into %zu bytes\n", x, sizeof(T)); __builtin_trap(); } }
+    void operator+=(int x) { *this = (int)v + x; }
+    void operator-=(int x) { *this = (int)v - x; }
+};
+#define NARROW(T) Narrow<T>
+#else
+#define NARROW(T) T
+#endif
 struct Picker {  // the moves of the open node: quiets at Q[base], captures at A[tbase] (as Frame in rd_lane.h)
     short n;
     u8 nt, nu, pending, np, nq, ng, nb, tt_pending, stage, pad;

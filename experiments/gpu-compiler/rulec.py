@@ -824,7 +824,7 @@ class Machine:
         out = ['namespace rg {', 'enum GenPhase { ' + ', '.join(s.all) + ', S_DONE, S_IDLE };']
         out.append('#define GEN_NAMES {' + ', '.join(f'"{n[2:]}"' for n in s.all) + '}')
         if s.slot.get(('root', 'n')) is None: sys.exit('root has to use n')
-        ctype = lambda n: s.p.rt.types[s.places[n][0]][1]
+        ctype = lambda n: s.p.rt.types[s.places[n][0]][1] if n == 'ply' or s.bytes(n) >= 4 else f'NARROW({s.p.rt.types[s.places[n][0]][1]})'
         s.places.setdefault('ply', ('Ply', []))
         rest = [n for n in s.places if n not in s.frame and n != 'ply']
         regs = sorted(s.places, key=lambda n: -min(8, s.bytes(n)) if s.places[n][0] != 'Picker' else -3)

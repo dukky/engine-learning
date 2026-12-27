@@ -302,8 +302,8 @@ pub(crate) fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Sco
     let mut idx: Count = 0;
     let mut quiets: Count = 0;
     let mut captures: Count = 0;
-    // What a quiet can reach at most, by the futility rule: one value for the node (none in check).
-    let reach: Eval = if check { 0 } else { se + futility_base() + by_fullness(s.params().futility_margin_d1 * depth / 2, full) };
+    // What a quiet can reach at most, by the futility rule: one value for the node, worked out only where the rule may apply.
+    let reach: Eval = if check || depth > futility_max_depth() { 0 } else { se + futility_base() + by_fullness(s.params().futility_margin_d1 * depth / 2, full) };
     // Without a history in that value and with a fixed alpha, once a move has been searched either no ordinary quiet passes or
     // all do. Where none does, only checks, killers and the counter move are left to look at.
     let mut futile = !check && beta - alpha <= 1 && depth <= futility_max_depth() && futility_hist_mul() == 0 && lmp_hist_mul_16() == 0 && reach <= alpha;
