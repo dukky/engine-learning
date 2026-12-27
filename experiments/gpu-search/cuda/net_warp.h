@@ -16,6 +16,11 @@ constexpr u32 SUM_UP = 0x2000;           // 32 rows of -128..127 stay within
 #ifndef NW_ANY
 #define NW_ANY 0  // 1: also nets of other shapes (evaluate_any): the first small layer up to 32 wide, a linear output, rows of 10 or 16 bits
 #endif
+#ifdef NW_COUNT
+static struct NwCount { unsigned long long sides[2] = {}, rows[2] = {}, waits = 0, by[32] = {};
+    ~NwCount() { const double n = sides[0] + sides[1]; fprintf(stderr, "ROWS a side: %.2f, waits %.2f; from nothing %.1f%% of the sides with %.1f rows, else %.2f; share of sides by rows:", (rows[0] + rows[1]) / n, waits / n, 100 * sides[1] / n, (double)rows[1] / sides[1], (double)rows[0] / sides[0]);
+        for (int i = 0; i < 32; i++) fprintf(stderr, " %d:%.1f", i, 100 * by[i] / n); fprintf(stderr, "\n"); } } nw_count;
+#endif
 struct Kept { Planes at[NW_SLOTS]; u32 ctx[2][NW_SLOTS]; int early[NW_ANY ? 32 : 16]; };  // ctx ~0: none
 #ifdef GPU_EMU
 static u8 nw_layouts[8][760];
@@ -122,6 +127,9 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
         const u64 d = changed(pos, from);
         u64 add = d & occ, sub = d & (from.q0 | from.q1 | from.q2);
         const u32 off = (128u * POPC(add) + 127u * POPC(sub)) * 0x10001u;
+#ifdef NW_COUNT  // the stand-in counts the rows a side of an evaluation needs
+        if (!lane) { const int n = POPC(add) + POPC(sub); nw_count.sides[!known]++; nw_count.rows[!known] += n; nw_count.waits += (n + 1) / 2; nw_count.by[min(n, 31)]++; }
+#endif
         const u32 base = (ctx & 255) * 768, flip = (q ? 56 : 0) ^ (ctx & 256 ? 7 : 0);
         W_SUB(1)
         while (add | sub) {  // two rows at a time; an odd one left over is paired with none
