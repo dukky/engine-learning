@@ -127,7 +127,7 @@ struct Wt {
         w_apart<N>();
         R.v.base = (short)base; R.v.tbase = (short)tbase;
     }
-    __device__ inline bool make(u32 mv) {
+    __device__ inline bool make(Picker&, u32 mv) {
         BPos d;
         w_make<N>(R.cur, mv, d, g.table, lane);
         w_apart<N>();
