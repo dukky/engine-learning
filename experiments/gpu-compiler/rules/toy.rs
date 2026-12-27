@@ -1,6 +1,6 @@
 // A small but real search, to test the translation: alpha-beta with quiescence, hash table, null move, late move reductions, killers,
 // a history, and a singular extension that calls the search on the same node. The numbers are simple ones; nobody has tuned them.
-use crate::runtime::*;
+use super::runtime::*;
 
 fn tt_cuts(tt: u64, ply: i32, alpha: i32, beta: i32) -> bool {
     let v = from_tt(tt_score(tt), ply);
@@ -9,7 +9,7 @@ fn tt_cuts(tt: u64, ply: i32, alpha: i32, beta: i32) -> bool {
 }
 
 fn quiescence(s: &mut Search, ply: Ply, mut alpha: Score, beta: Score, check: bool) -> Score {
-    if s.enter(false, 0) != 0 { return 0; }
+    if s.enter(false, 0, false) != 0 { return 0; }
     if s.stopped() { return 0; }
     let mut best: Score = ply - MATE;
     let mut pk: Picker = lists();
@@ -39,9 +39,9 @@ fn quiescence(s: &mut Search, ply: Ply, mut alpha: Score, beta: Score, check: bo
 fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Score, beta: Score, check: bool, allow_null: bool, ex: Move) -> Score {
     if check { depth += 1; }
     if depth <= 0 { return quiescence(s, ply, alpha, beta, check); }
-    if s.enter(false, ex) != 0 { return 0; }
+    if s.enter(false, ex, true) != 0 { return 0; }
     if s.stopped() { return 0; }
-    let tt = s.probe();
+    let tt = s.probe(false, 0);
     let tt_move: Move = tt_best(tt);
     let pv = beta - alpha > 1;
     if tt != 0 && ex == 0 && !pv && tt_depth(tt) >= depth && tt_cuts(tt, ply, alpha, beta) { return from_tt(tt_score(tt), ply); }
@@ -88,7 +88,7 @@ fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Score, beta: S
         if v > best { best = v; best_move = mv; }
         if v > alpha { alpha = v; bound = EXACT; }
         if alpha >= beta {
-            if quiet { s.set_killer(mv); s.add_quiet(mv, 0, thr, min(depth * depth, 400)); }
+            if quiet { s.set_killer(mv); s.add_quiet(&pk, mv, 0, thr, min(depth * depth, 400), min(depth * depth, 400)); }
             bound = LOWER;
             break;
         }
@@ -103,7 +103,7 @@ fn root(s: &mut Search, ply: Ply, n: Count, check: bool) -> Score {
     loop {
         let depth = s.next_depth(n);
         if depth == 0 { return 0; }
-        let tt = s.probe();
+        let tt = s.probe(false, 0);
         s.order_root(tt_best(tt), n);
         let mut alpha: Score = -INF;
         let mut best_move: Move = 0;
