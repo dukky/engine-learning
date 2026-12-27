@@ -17,21 +17,21 @@ static unsigned long long asked, went[256][256];
 #include "rt.h"
 #include "rules_sm.h"
 #define GEN_RULES "rules_sm.h"
-#define GEN_COUNT if (phase != was_) { went[was_][phase]++; was_ = phase; }
-static int was_;
+static int was_; static FILE* traced;
+#define GEN_COUNT if (phase != was_) { went[was_][phase]++; was_ = phase; if (traced) fputc(phase, traced); }
 #include "step.h"
 #include "rules_cpu.h"
 static std::unique_ptr<ng::HostNet> host;
 static int net_value(const rg::BPos& p) { asked++; return plain_net(*host, p); }
 int main(int argc, char** argv) {
     using namespace rg;
-    std::string ref, out, count;
+    std::string ref, out, count, trace;
     int n = 1 << 30, only = -1; bool hand = false; u32 nodes = 0;
     Cfg g = {};
     g.tt_bits = 14; g.cont_bits = -1; g.corr_bits = 14; g.counter = g.capture = g.threat = g.singular = g.probcut = 1; g.eval_bits = 11;
     for (int i = 2; i < argc; i++) {
         const std::string a = argv[i]; const size_t eq = a.find('=');
-        if (a == "--ref") ref = argv[++i]; else if (a == "--write") out = argv[++i]; else if (a == "--count") count = argv[++i];
+        if (a == "--ref") ref = argv[++i]; else if (a == "--write") out = argv[++i]; else if (a == "--trace") trace = argv[++i]; else if (a == "--count") count = argv[++i];
         else if (a == "--hand") hand = atoi(argv[++i]); else if (a == "--only") only = atoi(argv[++i]); else if (a == "--n") n = atoi(argv[++i]); else if (a == "--nodes") nodes = atoi(argv[++i]);
         else { const std::string k = a.substr(0, eq); const int v = std::stoi(a.substr(eq + 1));
             if (k == "tt") g.tt_bits = v; else if (k == "tt8") g.tt8 = v; else if (k == "cont") g.cont_bits = v; else if (k == "corr") g.corr_bits = v; else if (k == "eval") g.eval_bits = v; else return 2; }
@@ -53,6 +53,8 @@ int main(int argc, char** argv) {
     auto filter = cycle_filter(cycles); g.cycles.filter = filter.data();
     std::vector<Slot> block((g.words + 7) / 8);
     auto L = std::make_unique<Lane>();
+    static const char* names[] = GEN_NAMES;
+    if (!trace.empty()) { traced = fopen(trace.c_str(), "wb"); for (const char* x : names) fprintf(traced, "%s ", x); fputc('\n', traced); }
     int both = 0, known = 0, over = 0, deepest = 0; unsigned long long total = 0; double t_cpu = 0, t_sm = 0;
     auto now = [] { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     printf("frame %zu bytes (hand-written %zu), at hand %zu (%zu), lane %zu\n", sizeof(GenFrame), sizeof(Frame), sizeof(Regs), sizeof(Frame), sizeof(Lane));

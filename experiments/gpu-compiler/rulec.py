@@ -61,6 +61,7 @@ class Parser:
         if s.take('let'):
             s.take('mut'); n = s.name(); ty = s.type() if s.take(':') else None
             e = s.expr() if s.take('=') else None
+            if e and e.k == 'call' and e.name == 'lists': e = None  # Picker = lists(): empty, filled by gen
             s.need(';'); return N('let', name=n, type=ty, e=e)
         if s.peek('if'): return s.if_()
         if s.take('while'): c = s.expr(); return N('loop', body=[N('if', c=c, a=[], b=[N('break', line=0)], line=0)] + s.block())
@@ -525,9 +526,10 @@ class Machine:
         base = lambda v: re.sub(r'_\d+$', '', v)
         saved = {(fn, v) for fn in s.saved for v in s.saved[fn]}
         for fn in order:
-            for v in sorted(s.cross[fn], key=lambda v: ((fn, v) not in saved, v)):
+            for v in sorted(s.cross[fn], key=lambda v: ((fn, v) not in saved, -sum(v in s.live[fn][h] for h in s.head[fn]), v)):  # the longest needed first
                 ty = s.fns[fn].types[v]; free = []
                 for name, (t, users) in places.items():
+                    if (name == 'ply') != (v == 'ply'): continue  # kept by the runtime in every function
                     if WIDE(t) == WIDE(ty) and s.p.rt.types[t] == s.p.rt.types[ty] and not any(frozenset(((fn, v), u)) in clash for u in users if u[0] == fn): free.append(name)
                 same = [n for n in free if n == base(v)]
                 keep = [n for n in free if any(u in saved for u in places[n][1]) == ((fn, v) in saved)]
@@ -551,7 +553,7 @@ class Machine:
         names = ['S_WAIT', 'S_RET'] + [n for n in s.name.values()] + ['S_op_' + o for o in s.ops if s.kind(o) != 'wait']
         s.all = names
         if order and os.path.exists(order):
-            o = [n for n in json.load(open(order)) if n in names]; names = o + [n for n in names if n not in o]
+            o = [n for n in json.load(open(order)) if n in names]; names = o + [n for n in names if n not in o]  # an order may hold a step more than once
         s.order = names
     def kind(s, o): return s.p.rt.ops[o].kind if o in s.p.rt.ops else 'meet'
     # --- writing
@@ -664,7 +666,22 @@ class Machine:
             if e.open: out.append(f'{pad}    X.open_lists(v.pk);')
             out.append(f'{pad}    v.up = {up};' + (' v.ply++;' if up else ''))
         for i, (p, a) in enumerate(give): out.append(f'{pad}    v.{s.slot[e.name, p]} = p{i};')
-        return out + s.jump(e.name, s.low[e.name].entry, ind + 1) + [pad + '}']
+        known = {p: a.v for (p, _), a in zip(f.params, e.args) if a.k == 'bool'}
+        return out + s.enter(e.name, s.low[e.name].entry, known, ind + 1) + [pad + '}']
+    def enter(s, fn, b, known, ind):
+        """Into a function some of whose arguments are plainly true or false: questions about them are answered here."""
+        ahead, at = [], b
+        for _ in range(4):
+            t = at.term
+            if t[0] != 'if' or any((fn, v) not in s.slot for x in at.stmts for v in writes(x) | reads(x)): break
+            c, no = t[1], False
+            while c.k == 'un' and c.op == '!': c, no = c.a, not no
+            if c.k != 'var' or c.v not in known or any(c.v in writes(x) for x in at.stmts): break
+            ahead += at.stmts; at = t[2] if known[c.v] != no else t[3]
+        if at is not b and s.small(fn, at) and all((fn, v) in s.slot for x in at.stmts for v in writes(x) | reads(x)):
+            return write(ahead + at.stmts, ind, s.var(fn), s.op, None, s.fns[fn].types, None, False) + s.request(fn, at, ind)
+        if at is not b and at.i in s.head[fn]: return write(ahead, ind, s.var(fn), s.op, None, s.fns[fn].types, None, False) + s.jump(fn, at, ind)
+        return s.jump(fn, b, ind)
     def cxx(s):
         s.plan_args()
         out = ['namespace rg {', 'enum GenPhase { ' + ', '.join(s.all) + ', S_DONE, S_IDLE };']
@@ -733,7 +750,7 @@ class Machine:
             if st == 'S_WAIT': out.append('if (phase == S_WAIT && !waiting) { ret = X.arrived(v.at); phase = next; }')
             elif st == 'S_RET':
                 out += ['if (phase == S_RET) {', '    const int back = v.ply - v.up;', '    const BPos q = L->P[back];', '    phase = pop(L, fp, v); v.ply = (u8)back; cur = q;', '}']
-            else: out += text[st]
+            else: out += [re.sub(r'\bL(\d+_\d+)', rf'L{k}_\1', l) for l in text[st]]  # labels of its own at each place
             out.append('GEN_COUNT'); group += 1
             if group == 5 or k == len(s.order) - 1: out.append('GEN_GROUP_END'); group = 0
         out.append('#endif')
@@ -751,7 +768,8 @@ class Machine:
     def report(s):
         fb = sum(s.bytes(n) for n in s.frame if s.places[n][0] != 'bool') + 5 + (sum(1 for n in s.frame if s.places[n][0] == 'bool') + 8) // 8
         ops = sum(1 for st in s.order if st.startswith('S_op_'))
-        print(f'states: {len(s.order)} ({len(s.order) - ops - 2} pieces of the rules, {ops} shared steps, waiting, returning)')
+        once = set(s.order); ops = sum(1 for st in once if st.startswith('S_op_'))
+        print(f'states: {len(once)}, places in a pass: {len(s.order)} ({len(once) - ops - 2} pieces of the rules, {ops} shared steps, waiting, returning)')
         for fn, L in s.low.items(): print(f'  {fn}: {len(L.blocks)} blocks, {len(s.head[fn])} states, {sum(1 for f, _ in s.calls if f == fn)} calls that come back, {len(s.cross[fn])} of {len(s.fns[fn].types)} variables outlive a stop, {len(s.saved.get(fn, ()))} a call')
         print(f'frame: {fb} bytes of content; registers: {len(s.places)} variables')
 def helpers_in(prog): return ['namespace rg {'] + helpers(prog) + ['}']

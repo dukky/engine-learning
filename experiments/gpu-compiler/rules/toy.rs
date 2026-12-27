@@ -12,7 +12,7 @@ fn quiescence(s: &mut Search, ply: Ply, mut alpha: Score, beta: Score, check: bo
     if s.enter(false, 0) != 0 { return 0; }
     if s.stopped() { return 0; }
     let mut best: Score = ply - MATE;
-    let mut pk: Picker;
+    let mut pk: Picker = lists();
     let thr: Board;
     if check { thr = s.gen(&mut pk, EVASIONS, 0); }
     else {
@@ -52,7 +52,7 @@ fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Score, beta: S
         if s.stopped() { return 0; }
         if v >= beta { return beta; }
     }
-    let mut pk: Picker;
+    let mut pk: Picker = lists();
     let thr = s.gen(&mut pk, ALL, tt_move);
     if pk.n == 0 { return if check { ply - MATE } else { 0 }; }
     let k0 = s.killer(0);

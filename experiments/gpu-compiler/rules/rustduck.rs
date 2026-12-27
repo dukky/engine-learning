@@ -33,7 +33,7 @@ fn quiescence(s: &mut Search, ply: Ply, mut alpha: Score, beta: Score, prev: Mov
     let mut best: Score = if floor { 0 } else { -INF };
     let mut best_move: Move = 0;
     let mut raw: Eval = 0;
-    let mut pk: Picker;
+    let mut pk: Picker = lists();
     let thr: Board;
     if check {
         thr = s.gen(&mut pk, EVASIONS, tt_move);
@@ -130,14 +130,15 @@ fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Score, mut bet
         if tt_move == 0 && depth >= 4 { depth -= 1; }
         if allow_null && ex == 0 && depth >= 3 && !pv && se >= beta + 7 && s.has_pieces() {
             let null_save: Depth = s.make_null();
-            let v = -negamax(s, ply + 1, depth - 1 - (s.tuned(NMP) + depth * 259) / 1024, -beta, -beta + 1, 0, false, false, !cut, 0, xs);
+            let less = 1 + (s.tuned(NMP) + depth * 259) / 1024;
+            let v = -negamax(s, ply + 1, depth - less, -beta, -beta + 1, 0, false, false, !cut, 0, xs);
             s.unmake_null(null_save);
             if s.stopped() { return 0; }
             if v >= beta { return lift(if v >= MATE - 128 { beta } else { v }, floor); }
         }
         if ex == 0 && !pv && depth >= 5 && abs(beta) < MATE - 256
             && !(tt != 0 && tt_depth(tt) >= depth - 3 && from_tt(tt_score(tt), ply) < beta + 223) {  // probcut
-            let mut pk: Picker;
+            let mut pk: Picker = lists();
             s.gen(&mut pk, PROBCUT, tt_move);
             loop {
                 if pk.n == 0 { break; }
@@ -159,7 +160,7 @@ fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Score, mut bet
         }
     }
 
-    let mut pk: Picker;
+    let mut pk: Picker = lists();
     let thr = s.gen(&mut pk, ALL, tt_move);
     if pk.n == 0 { return lift(if check { ply - MATE } else { 0 }, floor); }
     let counter = s.counter(prev);
@@ -186,8 +187,8 @@ fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Score, mut bet
         let mut ext: Ext = 0;
         if pk.stage == TT && ex == 0 && xs * 8 < 4 * ply && depth >= 7 && tt_bound(tt) != UPPER && tt_depth(tt) >= depth - 3
             && abs(from_tt(tt_score(tt), ply)) < MATE - 128 {  // singular: is any other move as good?
-            let v = negamax(s, ply, (depth - 1) / 2 - (check as i32), from_tt(tt_score(tt), ply) - s.tuned(SEM) * depth / 16 - 1,
-                            from_tt(tt_score(tt), ply) - s.tuned(SEM) * depth / 16, prev, false, check, cut, mv, xs);
+            let below = from_tt(tt_score(tt), ply) - s.tuned(SEM) * depth / 16;
+            let v = negamax(s, ply, (depth - 1) / 2 - (check as i32), below - 1, below, prev, false, check, cut, mv, xs);
             if s.stopped() { return 0; }
             let far = from_tt(tt_score(tt), ply);
             let edge = far - s.tuned(SEM) * depth / 16;
@@ -294,7 +295,8 @@ fn root(s: &mut Search, ply: Ply, n: Count, check: bool) -> Score {
                 s.corrections(0);
                 let mut raw: Eval = if tt != 0 { tt_eval(tt) } else { NONE };
                 if raw == NONE { raw = s.eval(); }
-                s.set_eval(refine(tt, s.corrected(raw), 0));
+                let se: Eval = refine(tt, s.corrected(raw), 0);
+                s.set_eval(se);
             }
             s.order_root(tt_move, n);
             let mut alpha: Score = low;
