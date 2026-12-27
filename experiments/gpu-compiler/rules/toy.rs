@@ -8,8 +8,8 @@ fn tt_cuts(tt: u64, ply: i32, alpha: i32, beta: i32) -> bool {
     b == EXACT || (b == LOWER && v >= beta) || (b == UPPER && v <= alpha)
 }
 
-fn quiescence(s: &mut Search, ply: Ply, mut alpha: Score, beta: Score, check: bool) -> Score {
-    if s.enter(false, 0, false) != 0 { return 0; }
+fn quiescence(s: &mut Searcher, ply: Ply, mut alpha: Score, beta: Score, check: bool) -> Score {
+    if s.enter(false, None, false) != Draw::No { return 0; }
     if s.stopped() { return 0; }
     let mut best: Score = ply - MATE;
     let mut pk: Picker = lists();
@@ -22,7 +22,7 @@ fn quiescence(s: &mut Search, ply: Ply, mut alpha: Score, beta: Score, check: bo
         thr = s.gen(&mut pk, CAPTURES, 0);
     }
     while pk.n > 0 {
-        if pk.quiets_wait() { s.score(&mut pk, 0, 0, 0, 0, thr); }
+        if pk.quiets_wait() { s.score(&mut pk, None, None, None, None); }
         let mv = s.pick(&mut pk, 0);
         if mv == 0 { break; }
         let gives = s.make(&mut pk, mv);
@@ -36,12 +36,12 @@ fn quiescence(s: &mut Search, ply: Ply, mut alpha: Score, beta: Score, check: bo
     return best;
 }
 
-fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Score, beta: Score, check: bool, allow_null: bool, ex: Move) -> Score {
+fn negamax(s: &mut Searcher, ply: Ply, mut depth: Depth, mut alpha: Score, beta: Score, check: bool, allow_null: bool, ex: Move) -> Score {
     if check { depth += 1; }
     if depth <= 0 { return quiescence(s, ply, alpha, beta, check); }
-    if s.enter(false, ex, true) != 0 { return 0; }
+    if s.enter(false, ex, true) != Draw::No { return 0; }
     if s.stopped() { return 0; }
-    let tt = s.probe(false, 0);
+    let tt = s.probe();
     let tt_move: Move = tt_best(tt);
     let pv = beta - alpha > 1;
     if tt != 0 && ex == 0 && !pv && tt_depth(tt) >= depth && tt_cuts(tt, ply, alpha, beta) { return from_tt(tt_score(tt), ply); }
@@ -98,12 +98,12 @@ fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Score, beta: S
     return best;
 }
 
-fn root(s: &mut Search, ply: Ply, n: Count, check: bool) -> Score {
+fn root(s: &mut Searcher, ply: Ply, n: Count, check: bool) -> Score {
     if n == 0 { s.no_move(check); return 0; }
     loop {
         let depth = s.next_depth(n);
         if depth == 0 { return 0; }
-        let tt = s.probe(false, 0);
+        let tt = s.probe();
         s.order_root(tt_best(tt), n);
         let mut alpha: Score = -INF;
         let mut best_move: Move = 0;

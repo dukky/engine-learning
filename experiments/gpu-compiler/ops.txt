@@ -4,6 +4,7 @@
 #   wide   the same, and all 32 threads of a warp help with the work (rt.h: wide_NAME)
 #   wait   may need the net: the game stops until the evaluation is there
 # staged=K: this kind in the staged form; part=moves: done there by the processors that make lists; each=1: a loop over it is shared out to a game's threads
+# with=a,b: its last values, which the rules do not write: the card is given the variables of these names, or 0 where there are none
 # as=a,b: what it hands to that step ($0: its own first value). gate=G: only in launches that allow it; stops=1: may end the search; state=S: done by the step of S
 #   never  only in the engine: a question with the answer no, or nothing to do; the card's forms leave it out with all that hangs on it
 # types and how many bytes they take in a frame
@@ -17,8 +18,13 @@ type Move 2 u16
 type Entry 8 u64
 type Board 8 u64
 type bool 1 u8
+enum Bound Exact=EXACT Lower=LOWER Upper=UPPER
+enum Stage Tt=TT GoodCapture=GOOD PriorityQuiet=PRIORITY Quiet=QUIET BadCapture=BAD
+enum Draw No=0 Now=DRAW CanRepeat=UPCOMING Fifty=FIFTY TwoKnights=KNIGHTS
+enum Wanted Captures=CAPTURES Evasions=EVASIONS ProbCut=PROBCUT All=ALL
 type i32 4 int
 type Picker 12 Picker
+type Mark 2 short       # what a null move wants back
 type Main 0 -          # of no use to the card
 type Corr 0 -          # no bytes: the runtime keeps it by frame; the recursive form in an engine holds it as a value
 
@@ -34,23 +40,23 @@ never probe_tables() -> i32
 never quiet_history(&Picker, Move, Move, Board) -> i32
 never unmake()
 never expect_null()
-meet enter(bool, Move, Main) -> i32 stops=1
-meet probe(bool, Move) -> Entry                  # check and the last move: the staged runtime fetches what the static evaluation needs on the same way
+meet enter(bool, Move, Main) -> Draw stops=1
+meet probe(bool, Move) -> Entry with=check,prev  # the staged runtime fetches what the static evaluation needs on the same way
 meet corrections(Move) -> Corr staged=now
 wait eval() -> Eval
 wait eval_child() -> Eval
-wide gen(&Picker, i32, Move) -> Board gate=GEN stops=1 part=moves
+wide gen(&Picker, Wanted, Move) -> Board gate=GEN stops=1 part=moves
 wide any_move() -> bool state=gen as=pk,ANY,0 gate=GEN part=moves
 meet two_knights() -> Score gate=ROOT part=moves
-wide score(&Picker, Move, Move, Move, Move, Board) gate=LISTS part=moves
+wide score(&Picker, Move, Move, Move, Move) gate=LISTS part=moves
 meet any_special(&Picker, Move, Move, Move, Move) -> bool gate=LISTS part=moves
 meet gives_check(&Picker, Move) -> bool gate=LISTS part=moves
 meet retain(&Picker, Move, Move, Move) gate=LISTS part=moves
-meet pick(&Picker, Move) -> Move
+meet pick(&Picker, Move) -> Move with=tt_move
 meet see_ge(Move, Score) -> bool
 meet make(&Picker, Move) -> bool
 meet make_root(Move) -> bool state=make as=pk,$0
-meet order_root(Move, i32) gate=ROOT part=moves
+meet order_root(Move, i32) gate=ROOT with=n part=moves
 
 now has_pieces() -> bool
 now clock() -> i32
@@ -62,28 +68,28 @@ now killer(i32) -> Move
 now counter(Move) -> Move
 now is_capture(Move) -> bool
 now rook_takes_minor(Move) -> bool
-now safe(&Picker, Board, Move) -> bool
+now safe(&Picker, Move, Board) -> bool with=thr
 now capture_history(Move) -> i32
 now quiet_is_good(Move, Move, Board) -> bool
-now lmr(i32, i32) -> i32
-now make_null() -> i32
-now unmake_null(i32)
+now lmr(Depth, i32) -> i32
+now make_null() -> Mark
+now unmake_null(Mark)
 now set_tried(&Picker, i32, Move)
 now tried(&Picker, i32) -> Move
 now add_capture(Move, i32) each=1
 now add_quiet(&Picker, Move, Move, Board, i32, i32) each=1
 now set_counter(Move, Move)
 now set_killer(Move)
-now correct(&Corr, i32, Score, Move, i32)
-now store(i32, Score, bool, Eval, i32, Move, bool)
-now next_depth(i32) -> Depth
+now correct(&Corr, Depth, Score, Move, Bound)
+now store(Depth, Score, bool, Eval, Bound, Move, bool)
+now next_depth(i32) -> Depth with=n
 now last_score() -> Score
 now root_move_first(Move) -> Move
 now root_move(i32) -> Move
 now root_mark()
-now root_count(Move, i32)
+now root_count(Move, i32) with=n
 now set_window_move(Move)
 now window_move() -> Move
-now store_root(i32, Score, i32, Move)
-now depth_done(Score, Move, i32)
-now no_move(bool)
+now store_root(Depth, Score, Bound, Move)
+now depth_done(Score, Move, i32) with=n
+now no_move(bool) with=check

@@ -42,6 +42,7 @@ template <class T> struct Narrow {
 struct Picker {  // the moves of the open node: quiets at Q[base], captures at A[tbase] (as Frame in rd_lane.h)
     short n;
     u8 nt, nu, pending, np, nq, ng, nb, tt_pending, stage, pad;
+    INM int count() const { return n; }
     INM bool quiets_wait() const { return pending && !tt_pending && !ng; }
     INM void drop_waiting() { pending = 0; }
     INM void drop_quiets() { nq = 0; }
@@ -150,7 +151,7 @@ struct Rt {
     INM void set_counter(u32 prev, u32 mv) { if (prev && g.counter) w[counter_at(prev)] = (short)mv; }
     INM bool is_capture(u32 mv) { return rg::is_capture(cur, mv); }
     INM bool rook_takes_minor(u32 mv) { const int k = kind_at(cur, mto(mv)); return kind_at(cur, mfrom(mv)) == ROOK && (k == KNIGHT || k == BISHOP); }
-    INM bool safe(const Picker&, u64 thr, u32 mv) { return (thr & (BIT(mfrom(mv)) | BIT(mto(mv)))) == 0; }
+    INM bool safe(const Picker&, u32 mv, u64 thr) { return (thr & (BIT(mfrom(mv)) | BIT(mto(mv)))) == 0; }
     INM int capture_history(u32 mv) { return g.capture ? w[cap_at(g, cur, mv)] : 0; }
     INM bool quiet_is_good(u32 mv, u32 prev, u64 thr) {
         if (w[hist_at(g, cur.stm, g.threat ? thr : 0, mv)] > 0) return true;
@@ -257,7 +258,7 @@ struct Rt {
         if (!list || caps) return 0;
         const Maps m = threat_maps(cur, cur.stm ^ 1);
         Threats t;
-        t.pawn = m.pawn; t.minor = m.minor; t.rook = m.rook; t.pad = 0;
+        t.pawn = m.pawn; t.minor = m.minor; t.rook = m.rook; t.pad = m.all;
         L->T[fp] = t;
         return m.all;
     }
@@ -339,7 +340,7 @@ struct Rt {
     bool any_move() { u16 buf[256]; return a_move(buf); }
 #endif
     u64 gen_(bool count_only, Picker& pk, int kind, u32 tt_move, int& ret);
-    void score(Picker& pk, u32 k0, u32 k1, u32 counter, u32 prev, u64 threats);
+    void score(Picker& pk, u32 k0, u32 k1, u32 counter, u32 prev);
     u64 gen(Picker& pk, int kind, u32 tt_move) { int n; return gen_(false, pk, kind, tt_move, n); }
 };
 #ifndef __CUDACC__
@@ -387,7 +388,8 @@ u64 Rt<G>::gen_(bool, Picker& pk, int kind, u32 tt_move, int& ret) {
     return thr;
 }
 template <class G>
-void Rt<G>::score(Picker& pk, u32 k0_, u32 k1_, u32 counter_, u32 prev, u64 threats) {
+void Rt<G>::score(Picker& pk, u32 k0_, u32 k1_, u32 counter_, u32 prev) {
+    u64 threats = L->T[fp].pad;
     u32* list = L->Q + base;
     if (!g.threat) threats = 0;
     const int us = cur.stm, count = pk.pending, row = g.cont_bits ? cont_row(cur, prev) : -1;
@@ -495,14 +497,14 @@ __device__ inline void wide_gen(bool on, Rt<G>& X, const Mate& mate, u16* buf, i
     }
 }
 template <class G>
-__device__ inline void wide_score(bool on, Rt<G>& X, const Mate& mate, u16*, Picker& pk, u32 k0_, u32 k1_, u32 counter_, u32 prev, u64 threats) {
+__device__ inline void wide_score(bool on, Rt<G>& X, const Mate& mate, u16*, Picker& pk, u32 k0_, u32 k1_, u32 counter_, u32 prev) {
     const G& g = X.g;
     int quiets = 0;
     if (on) {
         const Threats t = X.L->T[X.fp];
         Own& o = mate.t->o[mate.lane];
         o.q0 = X.cur.q0; o.q1 = X.cur.q1; o.q2 = X.cur.q2; o.blk = X.cur.blk;
-        o.a = t.pawn; o.b = t.minor; o.c = t.rook; o.d = g.threat ? threats : 0;
+        o.a = t.pawn; o.b = t.minor; o.c = t.rook; o.d = g.threat ? t.pad : 0;
         o.k01 = k0_ | k1_ << 16; o.rest = counter_ | (u32)X.cur.stm << 16 | RG_SIDE_BIT(mate);
         o.base = X.base; o.second = X.base + room4(pk.nu);
         o.row = g.cont_bits ? cont_row(X.cur, prev) : -1;
@@ -552,6 +554,6 @@ __device__ inline void wide_score(bool on, Rt<G>& X, const Mate& mate, u16*, Pic
 #define GEN_WIDE(f) if (on) plain_##f
 #define GEN_TEAM
 #define plain_wide_gen(on, X, ret, ret64, pk, kind, tt) ret64 = X.gen_(false, pk, kind, tt, ret)
-#define plain_wide_score(on, X, pk, k0, k1, counter, prev, thr) X.score(pk, k0, k1, counter, prev, thr)
+#define plain_wide_score(on, X, pk, k0, k1, counter, prev) X.score(pk, k0, k1, counter, prev)
 #endif
 }  // namespace rg

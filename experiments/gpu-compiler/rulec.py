@@ -4,123 +4,7 @@
   OUT/rules_sm.h   the same search as a state machine without recursion that can stop at every net evaluation, for a graphics card.
 usage: rulec.py RULES.rs OUT [--order FILE] [--dup N] [--report]      Only Python's standard library."""
 import copy, json, os, re, sys
-
-# ---------------------------------------------------------------- reading
-class N:
-    """A piece of the program: kind k and whatever belongs to it."""
-    def __init__(s, k, **a): s.k = k; s.__dict__.update(a)
-    def __repr__(s): return s.k + str({a: b for a, b in s.__dict__.items() if a != 'k'})
-
-TOKEN = re.compile(r'\s+|//[^\n]*|(0x[0-9a-fA-F_]+|\d[\d_]*)|([A-Za-z_]\w*)|(->|=>|::|\.\.|&&|\|\||==|!=|<=|>=|<<=|>>=|<<|>>|[-+*/%&|^]=|[-+*/%&|^!<>=(){}\[\],;:.#])')
-def tokens(text):
-    out, at, line = [], 0, 1
-    while at < len(text):
-        m = TOKEN.match(text, at)
-        if not m: sys.exit(f'line {line}: what is {text[at:at+20]!r}?')
-        for kind, g in (('num', 1), ('id', 2), ('op', 3)):
-            if m.group(g) is not None: out.append((kind, m.group(g), line))
-        line += m.group(0).count('\n'); at = m.end()
-    return out + [('end', '', line)]
-
-LEVELS = [['||'], ['&&'], ['==', '!=', '<', '>', '<=', '>='], ['|'], ['^'], ['&'], ['<<', '>>'], ['+', '-'], ['*', '/', '%']]
-class Parser:
-    def __init__(s, text): s.t = tokens(text); s.i = 0
-    def peek(s, v): return s.t[s.i][1] == v and s.t[s.i][0] != 'end'
-    def take(s, v):
-        if s.peek(v): s.i += 1; return True
-        return False
-    def need(s, v):
-        if not s.take(v): s.fail(f'{v!r} expected')
-    def fail(s, what): sys.exit(f'line {s.t[s.i][2]}: {what}, not {s.t[s.i][1]!r}')
-    def name(s):
-        if s.t[s.i][0] != 'id': s.fail('a name expected')
-        s.i += 1; return s.t[s.i - 1][1]
-    def file(s):
-        fns = []; s.consts = {}
-        while s.t[s.i][0] != 'end':
-            if s.take('use'):
-                while not s.take(';'): s.i += 1
-                continue
-            if s.take('pub') and s.take('('):
-                while not s.take(')'): s.i += 1
-            if s.take('const'): n = s.name(); s.need(':'); s.type(); s.need('='); s.consts[n] = s.expr(); s.need(';')
-            else: s.need('fn'); fns.append(s.fn())
-        return fns
-    def type(s):
-        s.take('&'); s.take('mut'); return s.name()
-    def fn(s):
-        name, params = s.name(), []
-        s.need('(')
-        while not s.take(')'):
-            mut = s.take('mut'); p = s.name(); s.need(':'); params.append((p, s.type())); s.take(',')
-        ret = s.type() if s.take('->') else None
-        return N('fn', name=name, given=params, params=[p for p in params if p[1] not in ('Search', 'SearchParams')], search=any(p[1] == 'Search' for p in params), ret=ret, body=s.block())
-    def block(s):
-        s.need('{'); out = []
-        while not s.take('}'): out.append(s.stmt())
-        return out
-    def stmt(s):
-        line = s.t[s.i][2]; r = s.stmt_(); r.line = line; return r
-    def stmt_(s):
-        if s.take('let'):
-            s.take('mut'); n = s.name(); ty = s.type() if s.take(':') else None
-            e = s.expr() if s.take('=') else None
-            if e and e.k == 'call' and e.name in ('lists', 'no_corr'): e = None  # empty until gen or corrections fill it
-            s.need(';'); return N('let', name=n, type=ty, e=e)
-        if s.peek('if'): return s.if_()
-        if s.take('while'): c = s.expr(); return N('loop', body=[N('if', c=c, a=[], b=[N('break', line=0)], line=0)] + s.block())
-        if s.take('loop'): return N('loop', body=s.block())
-        if s.take('for'):
-            n = s.name(); s.need('in'); a = s.expr(); s.need('..'); b = s.expr(); return N('for', name=n, a=a, b=b, body=s.block())
-        if s.take('return'): e = s.expr(); s.need(';'); return N('return', e=e)
-        if s.take('break'): s.need(';'); return N('break')
-        if s.take('continue'): s.need(';'); return N('continue')
-        e = s.expr()
-        if s.peek('}'): return N('return', e=e)  # a function's last expression
-        for o in ('=', '+=', '-=', '*=', '/='):
-            if s.take(o): v = s.expr(); s.need(';'); return N('assign', to=e, op=o, e=v)
-        s.need(';'); return N('do', e=e)
-    def if_(s):
-        s.need('if'); c = s.expr(); a = s.block(); b = []
-        if s.take('else'): b = [s.if_()] if s.peek('if') else s.block()
-        # Rust's `if` as the value of a function
-        return N('if', c=c, a=a, b=b)
-    def expr(s, level=0):
-        if level == len(LEVELS): return s.unary()
-        a = s.expr(level + 1)
-        while s.t[s.i][1] in LEVELS[level] and s.t[s.i][0] == 'op':
-            o = s.t[s.i][1]; s.i += 1; a = N('bin', op=o, a=a, b=s.expr(level + 1))
-        return a
-    def unary(s):
-        for o in ('-', '!'):
-            if s.take(o): return N('un', op=o, a=s.unary())
-        if s.take('&'): s.take('mut'); return s.unary()
-        e = s.primary()
-        while True:
-            if s.take('.'):
-                n = s.name()
-                if s.take('('): e = N('method', on=e, name=n, args=s.args())
-                else: e = N('field', on=e, name=n)
-            elif s.take('as'): e = N('cast', a=e, type=s.type())
-            else: return e
-    def args(s):
-        out = []
-        while not s.take(')'): out.append(s.expr()); s.take(',')
-        return out
-    def primary(s):
-        kind, v, _ = s.t[s.i]
-        if s.take('('): e = s.expr(); s.need(')'); return e
-        if s.take('if'):
-            c = s.expr(); s.need('{'); a = s.expr(); s.need('}'); s.need('else')
-            if s.peek('if'): b = s.primary()
-            else: s.need('{'); b = s.expr(); s.need('}')
-            return N('cond', c=c, a=a, b=b)
-        s.i += 1
-        if kind == 'num': return N('num', v=v.replace('_', ''))
-        if v in ('true', 'false'): return N('bool', v=v == 'true')
-        if kind != 'id': s.i -= 1; s.fail('a value expected')
-        if s.take('('): return N('call', name=v, args=s.args())
-        return N('name', v=v)
+from rules_subset import N, Parser, walk, parts
 
 # ---------------------------------------------------------------- what the runtime offers
 class Sig:
@@ -128,37 +12,29 @@ class Sig:
     def __init__(s, **a): s.__dict__.update(a)
 class Runtime:
     def __init__(s, path, staged=False):
-        s.types, s.ops = {}, {}
+        s.types, s.ops, s.enums = {}, {}, {}
         for line in open(path):
             w = line.split('#')[0].split()
             if not w: continue
             if w[0] == 'type': s.types[w[1]] = (int(w[2]), w[3]); continue
+            if w[0] == 'enum': s.enums.update({f'{w[1]}::{a}': b for a, b in (x.split('=') for x in w[2:])}); s.types[w[1]] = (1, 'u8'); continue
             m = re.match(r'(\w+) (\w+)\(([^)]*)\)(?: -> (\w+))?(.*)', ' '.join(w))
-            o = Sig(kind=m.group(1), name=m.group(2), args=[a.strip() for a in m.group(3).split(',') if a.strip()], ret=m.group(4), state=m.group(2), gate=None, stops=None, **{'as': None, 'staged': None, 'part': 'walk', 'each': None})
+            o = Sig(kind=m.group(1), name=m.group(2), args=[a.strip() for a in m.group(3).split(',') if a.strip()], ret=m.group(4), state=m.group(2), gate=None, stops=None, **{'as': None, 'staged': None, 'part': 'walk', 'each': None, 'with': ''})
             for x in m.group(5).split(): setattr(o, *x.split('='))
             if staged and o.staged: o.kind = o.staged
+            o.extra = [x for x in getattr(o, 'with').split(',') if x]
             o.full, o.given = o.args, o.ret  # as written; below without what takes no room
             none = lambda ty: s.types.get(ty.lstrip('&'), (1, ''))[0] == 0
             o.keep = [not none(x) for x in o.args]; o.args = [x for x in o.args if not none(x)]; o.ret = None if o.ret and none(o.ret) else o.ret
             s.ops[o.name] = o
 
-def parts(x):
-    """The program pieces directly inside x."""
-    for a, b in x.__dict__.items():
-        if isinstance(b, N): yield b
-        elif isinstance(b, list):
-            for y in b:
-                if isinstance(y, N): yield y
-def walk(x):
-    yield x
-    for y in parts(x): yield from walk(y)
-
 class Program:
     """The rules, with what the card leaves out left out: OPTIONS gives each option its value or, if every game may have its own, a place in the game's list."""
     def __init__(s, text, rt, options):
         s.rt, s.options = rt, options; q = Parser(text); fns = q.file(); s.consts = q.consts
-        s.fns = {f.name: f for f in fns}
+        s.fns = {f.name: f for f in fns}; s.records(q.structs)
         for f in s.fns.values(): s.names(f)
+        for f in s.fns.values(): f.body = s.split(f.body)
         s.uses = set()  # functions of numbers that read a game's own options
         change = True
         while change:
@@ -166,6 +42,30 @@ class Program:
             s.uses |= {f.name for f in s.fns.values() if not f.search and any(e.k == 'opt' or e.k == 'call' and e.name[2:] in s.uses for x in f.body for e in walk(x))}
             change = len(s.uses) > n
         for f in s.fns.values(): f.body = s.tidy(f.body)
+    def records(s, structs):
+        """A record handed to a function of numbers becomes its fields, one after the other."""
+        for f in s.fns.values():
+            mine = {p: structs[ty] for p, ty in f.given if ty in structs}
+            f.given = [z for p, ty in f.given for z in ([(f'{p}_{a}', t) for a, t in structs[ty]] if ty in structs else [(p, ty)])]
+            f.params = [(p, ty) for p, ty in f.given if ty not in ('Searcher', 'SearchParams')]
+            for x in f.body:
+                for y in walk(x):
+                    if y.k == 'field' and y.on.k == 'name' and y.on.v in mine: y.__dict__ = N('name', v=f'{y.on.v}_{y.name}').__dict__
+                    if y.k == 'call' and any(a.k == 'record' for a in y.args): y.args = [z for a in y.args for z in (a.given if a.k == 'record' else [a])]
+    def split(s, ss):
+        """`return f(search(..), flag)` where f gives its first value back unless the flag is set: a call in the last position then, and only else one that comes back."""
+        out = []
+        for x in ss:
+            for a in ('a', 'b', 'body'):
+                if isinstance(getattr(x, a, None), list): setattr(x, a, s.split(getattr(x, a)))
+            e = getattr(x, 'e', None)
+            if x.k == 'return' and e.k == 'call' and e.name[2:] in s.fns and len(e.args) == 2 and e.args[0].k == 'rec' and e.args[1].k == 'var':
+                f = s.fns[e.name[2:]]; (v, _), (flag, _) = f.params
+                off = flat([fold(put_in(copy.deepcopy(y), {flag: N('bool', v=False)})) for y in f.body])
+                if len(off) == 1 and off[0].k == 'return' and off[0].e.k == 'var' and off[0].e.v == v:
+                    out.append(N('if', c=copy.deepcopy(e.args[1]), a=[copy.deepcopy(x)], b=[], line=x.line)); x.e = e.args[0]
+            out.append(x)
+        return out
     def option(s, name, line=0):
         if name not in s.options: sys.exit(f'the option {name} is unknown')
         v = s.options[name]
@@ -221,17 +121,20 @@ class Program:
         given = {p for p, ty in f.given if ty == 'SearchParams'}
         def ex(e, env):
             if e.k == 'name' and e.v in env: e.v = env[e.v]; e.k = 'var'
+            elif e.k == 'name' and '::' in e.v: e.v = s.rt.enums.get(e.v) or sys.exit(f'ops.txt has no {e.v}')
             elif e.k == 'name' and e.v in s.consts: c = copy.deepcopy(s.consts[e.v]); e.__dict__ = c.__dict__; ex(e, env); return
             elif e.k == 'field' and (e.on.k == 'name' and e.on.v in given or e.on.k == 'method' and e.on.name == 'params'): e.__dict__ = s.option(e.name).__dict__; return
             elif e.k == 'method' and e.on.k == 'name' and e.on.v == 's' and f.search:
                 o = s.rt.ops.get(e.name) or sys.exit(f'the runtime has no {e.name}')
-                if len(o.full) != len(e.args): sys.exit(f'{e.name} takes {len(o.full)} values')
+                if len(o.full) - len(o.extra) != len(e.args): sys.exit(f'{e.name} takes {len(o.full) - len(o.extra)} values')
+                e.args += [N('name', v=x) if x in env else N('num', v='0') for x in o.extra]  # what only the card wants to know, by its name in the rules
                 e.args = [a for a, k in zip(e.args, o.keep) if k]
                 e.k = 'op'; e.o = o; e.on = None
             elif e.k == 'call' and e.name in s.fns:
                 g = s.fns[e.name]
                 if g.search: e.k = 'rec'; e.args = e.args[1:]; e.open = env.get(' picker', False)
                 else: e.args = [a for a, (_, ty) in zip(e.args, g.given) if ty != 'SearchParams']; e.name = 'r_' + e.name; e.ret = g.ret  # a name of its own beside the runtime's
+            elif e.k == 'call' and e.name in s.rt.types and len(e.args) == 1: ex(e.args[0], env); e.__dict__ = e.args[0].__dict__; return  # Depth(1)
             elif e.k == 'call' and not e.args: e.__dict__ = s.option(e.name).__dict__; return
             for y in parts(e): ex(y, env)
         def body(ss, env):

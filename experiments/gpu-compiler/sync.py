@@ -16,6 +16,8 @@ if gone: sys.exit(f'rules/card.txt names options the rules do not use: {sorted(g
 text = '# Made by sync.py from the engine: every option the rules read, its value on the card, or its place in a game\'s own list and the default.\n'
 text += ''.join(f'{n} {own.get(n, values[n])}{"  # " + values[n] if n in own else ""}\n' for n in sorted(used))
 bad = 0
+parser = os.path.join(engine, 'scripts/diag/rules_subset.py')
+if os.path.exists(parser) and read(parser) != read(os.path.join(here, 'rules_subset.py')): bad = 1; print('rules_subset.py is not the one in the engine: copy the newer one to the other place')
 for name, new in (('rules/rustduck.rs', rules), ('rules/options.txt', text)):
     p = os.path.join(here, name); same = os.path.exists(p) and read(p) == new
     if '--check' in sys.argv: bad += not same; print(f'{name}: {"up to date" if same else "NOT the engine\'s"}')

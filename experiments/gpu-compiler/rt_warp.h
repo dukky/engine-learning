@@ -64,7 +64,7 @@ struct Wt {
     __device__ inline void set_counter(u32 prev, u32 mv) { if (prev && g.counter && lane == 0) w[counter_at(prev)] = (short)mv; }
     __device__ inline bool is_capture(u32 mv) { return rg::is_capture(R.cur, mv); }
     __device__ inline bool rook_takes_minor(u32 mv) { const int k = kind_at(R.cur, mto(mv)); return kind_at(R.cur, mfrom(mv)) == ROOK && (k == KNIGHT || k == BISHOP); }
-    __device__ inline bool safe(const Picker&, u64 thr, u32 mv) { return (thr & (BIT(mfrom(mv)) | BIT(mto(mv)))) == 0; }
+    __device__ inline bool safe(const Picker&, u32 mv, u64 thr) { return (thr & (BIT(mfrom(mv)) | BIT(mto(mv)))) == 0; }
     __device__ inline int capture_history(u32 mv) { return g.capture ? w[cap_at(g, R.cur, mv)] : 0; }
     __device__ inline bool quiet_is_good(u32 mv, u32 prev, u64 thr) {
         const BPos& p = R.cur;
@@ -226,7 +226,7 @@ struct Wt {
             lost[2] = lost[1] | (guarded & rooks(p));
         } else {
             Threats t;
-            t.pawn = m.pawn; t.minor = m.minor; t.rook = m.rook; t.pad = 0;
+            t.pawn = m.pawn; t.minor = m.minor; t.rook = m.rook; t.pad = m.all;
             W_LANE0(L->T[fp] = t)
         }
         w_apart<N>();
@@ -265,12 +265,12 @@ struct Wt {
         pk.nt = (u8)o.nt; pk.nu = pk.pending = (u8)o.nu; pk.ng = (u8)ng; pk.nb = (u8)nb; pk.np = pk.nq = 0; pk.stage = 0; pk.tt_pending = o.found;
         return m.all;
     }
-    __device__ inline void score(Picker& pk, u32 k0, u32 k1, u32 counter, u32 prev, u64 threats) {
+    __device__ inline void score(Picker& pk, u32 k0, u32 k1, u32 counter, u32 prev) {
         const BPos p = R.cur;
         const int us = p.stm, count = pk.pending, base = R.v.base, second = base + room4(pk.nu), row = g.cont_bits ? cont_row(p, prev) : -1;
         u32* list = L->Q;
         const Threats t = L->T[fp];
-        const u64 all = g.threat ? threats : 0;
+        const u64 all = g.threat ? t.pad : 0;
         int np = 0, nq = 0;
         w_sync<N>();
         for (int r = 0; r < count; r += N) {
