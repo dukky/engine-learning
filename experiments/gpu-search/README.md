@@ -805,12 +805,12 @@ small player with 30,000 games.
 
 ## Which engine this search equals
 
-Since 25 December: **rustduck main ca0e1d1e** (`port/rd_lane.h`, constants `TP_VALUES`), move, score, depth and nodes, at Hash=1 and full
-histories. The two full-board terms of 1a657d23 are in the code too but off, as they are not on main. Older states of the search:
+Since 27 December: **rustduck release 1.1**, engine commit ddd1b1a1 (`port/rd_lane.h`, constants `TP_VALUES`), move, score, depth and nodes, with full and with small tables, on the CPU stand-in and on a card. How it was checked: `cuda/WARP.md`,
+"Release 1.1's search". Of the two full-board terms the margins' is on (-8%), the reductions' off, as in 1.1. Older states of the search:
 
 | engine | what to set or check out |
 |---|---|
-| ca0e1d1e | nothing; constant `SeDoubleMargin` 48 |
+| ca0e1d1e | commit 66188cd of this repository |
 | 1a657d23, b8b47ba6 | `SeDoubleMargin` 100000 (`SEDBL_OFF`): no double extension. Reference files from before have no such value and are read that way |
 | e9f66702 | commit 998d1ba of this repository, with `port/rd_search.h`, the recursive port, which has not been brought forward |
 
@@ -1417,6 +1417,9 @@ Taken at 55% of the time for the net; strength is another matter and would need 
 | rows that fit 6 bits | rows by a quarter, more arithmetic | 0 to +5% |
 
 ## Processors with parts, several games a warp (26 December)
+
+**Since 27 December this is the program to use for everything** (tune, matches of nets, training data at 5,000 nodes): speeds, checks, settings and the rule for ending won games early are in [`cuda/WARP.md`](cuda/WARP.md), "Release 1.1's search". Settings: `--parts 13:5 --slice 25000`
+at 25,000 nodes, `--parts 12:6 --slice 25000 --lanes 10240` with `eval=15` for the small player at 5,000. The table of "What a change costs" below is of 26 December.
 
 **On an RTX 5090** (rented, 25,000 nodes a move): 123 M nodes/s in a tune against 69 for today's program, 122 with one player against 107. Not timed in turn; conditions, energy
 and why it first crashed there: [`cuda/WARP.md`](cuda/WARP.md), "On an RTX 5090".
