@@ -25,7 +25,7 @@ fn quiescence(s: &mut Search, ply: Ply, mut alpha: Score, beta: Score, check: bo
         if pk.quiets_wait() { s.score(&mut pk, 0, 0, 0, 0, thr); }
         let mv = s.pick(&mut pk, 0);
         if mv == 0 { break; }
-        let gives = s.make(mv);
+        let gives = s.make(&mut pk, mv);
         let v = -quiescence(s, ply + 1, -beta, -alpha, gives);
         s.unmake();
         if s.stopped() { return 0; }
@@ -74,7 +74,7 @@ fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Score, beta: S
             if v < edge { ext = 1; }
         }
         let quiet = !s.is_capture(mv);
-        let gives = s.make(mv);
+        let gives = s.make(&mut pk, mv);
         let mut v: Score;
         if idx == 0 { v = -negamax(s, ply + 1, depth - 1 + ext, -beta, -alpha, gives, true, 0); }
         else {
@@ -110,7 +110,7 @@ fn root(s: &mut Search, ply: Ply, n: Count, check: bool) -> Score {
         let mut idx: Count = 0;
         while idx < n {
             let mv = s.root_move(idx);
-            let gives = s.make(mv);
+            let gives = s.make_root(mv);
             let mut v: Score = alpha + 1;
             if idx > 0 { v = -negamax(s, ply + 1, depth - 1, -alpha - 1, -alpha, gives, true, 0); }
             if v > alpha && !s.stopped() { v = -negamax(s, ply + 1, depth - 1, -INF, -alpha, gives, true, 0); }

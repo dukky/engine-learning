@@ -18,13 +18,14 @@ int main(int argc, char** argv) {
     vector<string> name; { istringstream s(line); for (string x; s >> x;) name.push_back(x); }
     string t((istreambuf_iterator<char>(f)), {}); t.erase(remove_if(t.begin(), t.end(), [&](char c) { return (unsigned char)c >= name.size(); }), t.end()); if (t.size() > 400000) t.resize(200000);
     const int n = name.size(), B = atoi(argv[3]); const size_t most = argc > 5 ? atoi(argv[5]) : 20;
-    vector<double> cost(n, 150); vector<char> used(n); int wait = 0; long nodes = 0;
+    vector<double> cost(n, 1500); vector<char> used(n); int wait = 0; long nodes = 0;
     for (int i = 0; i < n; i++) { if (name[i] == "WAIT") { wait = i; cost[i] = 400; } if (name[i].substr(0, 3) == "op_") cost[i] = 800; if (name[i] == "op_gen") cost[i] = 5000; if (name[i] == "op_pick" || name[i] == "op_enter" || name[i] == "op_score" || name[i] == "RET") cost[i] = 1500; }
     if (strcmp(argv[2], "-")) { ifstream c(argv[2]); string a; double x; while (c >> a >> x) for (int i = 0; i < n; i++) if (name[i] == a) cost[i] = x; }
     int enter = find(name.begin(), name.end(), "op_enter") - name.begin();
     for (unsigned char c : t) { used[c] = 1; nodes += c == enter; }
     double passes = 0, launches = 0, length = 0;
-    const double empty = 12;  // cycles of a step nobody takes
+    const double empty = 200, ask = 30;  // cycles of a step nobody takes, and of the question that spares a whole group of five its steps
+    vector<char> wide(n); for (int i = 0; i < n; i++) wide[i] = name[i] == "op_gen" || name[i] == "op_score";
     auto judge = [&](const vector<int>& o) {
         const int m = o.size(); static vector<vector<short>> next; next.assign(n, vector<short>(m + 1, -1));
         for (int s = 0; s < n; s++) { int k = -1; for (int i = m - 1; i >= 0; i--) { if (o[i] == s) k = i; next[s][i] = k; } }
@@ -37,7 +38,12 @@ int main(int argc, char** argv) {
                 while (i < t.size()) { const int k = next[(unsigned char)t[i]][p]; if (k < 0) break; at[k]++; p = k + 1; i++; if (i < t.size() && (unsigned char)t[i] == wait) { stop = true; break; } }
             }
         }
-        double T = 0; for (int k = 0; k < m; k++) T += empty + cost[o[k]] * (1 - pow(1 - at[k] / (La * B), 32));
+        double T = 0; for (int k = 0; k < m; k++) T += cost[o[k]] * (1 - pow(1 - at[k] / (La * B), 32));
+        for (int k = 0; k < m;) {  // as rulec.py makes the groups
+            if (wide[o[k]]) { T += empty; k++; continue; }
+            double in = 0; int g = 0; for (; g < 5 && k < m && !wide[o[k]]; g++, k++) in += at[k];
+            T += ask + g * empty * (1 - pow(1 - min(1.0, in / (La * B)), 32));
+        }
         passes = (double)P / nodes; launches = (double)La / nodes; length = T;
         return launches * B * T / 32;
     };

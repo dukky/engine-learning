@@ -1,0 +1,14 @@
+op_gen 46000
+op_score 14000
+op_pick 12000
+op_enter 12000
+RET 8000
+op_probe 3000
+op_make 9000
+op_see_ge 8000
+op_corrections 3000
+op_order_root 60000
+op_retain 35000
+op_any_special 9000
+op_gives_check 4000
+WAIT 3000

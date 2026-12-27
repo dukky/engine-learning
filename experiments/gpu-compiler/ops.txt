@@ -3,7 +3,7 @@
 #   meet   a step of its own: all games that want it do it together, whichever place in the rules they come from
 #   wide   the same, and all 32 threads of a warp help with the work (rt.h: wide_NAME)
 #   wait   may need the net: the game stops until the evaluation is there
-# gate=G: only in launches that allow it; stops=1: may end the search; state=S: done by the step of S
+# as=a,b: what it hands to that step ($0: its own first value). gate=G: only in launches that allow it; stops=1: may end the search; state=S: done by the step of S
 #   never  only true or needed in the recursive form; the state machine leaves it out
 # types and how many bytes they take in a frame
 type Score 4 int
@@ -18,31 +18,34 @@ type Board 8 u64
 type bool 1 u8
 type i32 4 int
 type Picker 12 Picker
+type Corr 0 -          # no bytes: the runtime keeps it by frame; the recursive form in an engine holds it as a value
 
 never stopped() -> bool
 never unmake()
+never expect_null()
 meet enter(bool, Move) -> i32 stops=1
 meet probe() -> Entry
-meet corrections(Move)
+meet corrections(Move) -> Corr
 wait eval() -> Eval
 wait eval_child() -> Eval
 wide gen(&Picker, i32, Move) -> Board gate=GEN stops=1
-wide any_move() -> bool state=gen gate=GEN
+wide any_move() -> bool state=gen as=pk,ANY,0 gate=GEN
 meet two_knights() -> Score gate=ROOT
 wide score(&Picker, Move, Move, Move, Move, Board) gate=LISTS
 meet any_special(&Picker, Move, Move, Move, Move) -> bool gate=LISTS
-meet gives_check(Move) -> bool gate=LISTS
+meet gives_check(&Picker, Move) -> bool gate=LISTS
 meet retain(&Picker, Move, Move, Move) gate=LISTS
 meet pick(&Picker, Move) -> Move
 meet see_ge(Move, Score) -> bool
-meet make(Move) -> bool
+meet make(&Picker, Move) -> bool
+meet make_root(Move) -> bool state=make as=pk,$0
 meet order_root(Move, i32) gate=ROOT
 
 now tuned(i32) -> i32
 now has_pieces() -> bool
 now fits(Entry) -> bool
-now corrected(Eval) -> Score
-now by_fullness(i32) -> i32
+now corrected(&Corr, Eval) -> Score
+now fullness() -> i32
 now set_eval(Score)
 now is_improving(Score) -> bool
 now killer(i32) -> Move
@@ -55,13 +58,13 @@ now quiet_is_good(Move, Move, Board) -> bool
 now lmr(i32, i32) -> i32
 now make_null() -> i32
 now unmake_null(i32)
-now set_tried(i32, Move)
-now tried(i32) -> Move
+now set_tried(&Picker, i32, Move)
+now tried(&Picker, i32) -> Move
 now add_capture(Move, i32)
 now add_quiet(Move, Move, Board, i32)
 now set_counter(Move, Move)
 now set_killer(Move)
-now correct(i32, Score, Move, i32)
+now correct(&Corr, i32, Score, Move, i32)
 now store(i32, Score, bool, Eval, i32, Move, bool)
 now next_depth(i32) -> Depth
 now last_score() -> Score

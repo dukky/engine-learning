@@ -5,8 +5,14 @@
 #ifdef __CUDA_ARCH__
 #define GEN_MEET(p) asm volatile("" : "+r"(p) : : "memory");
 #define GEN_GROUP { int once_ = 1; asm volatile("" : "+r"(once_)); while (once_ > 0) { once_--; asm volatile("" : "+r"(once_));
+#ifdef GEN_NOASK
+#define GEN_GROUP_IF(c) GEN_GROUP
+#else
+#define GEN_GROUP_IF(c) { int once_ = (c) ? 1 : 0; asm volatile("" : "+r"(once_)); while (once_ > 0) { once_--; asm volatile("" : "+r"(once_));
+#endif
 #define GEN_GROUP_END } }
 #else
+#define GEN_GROUP_IF(c) {
 #define GEN_MEET(p)
 #define GEN_GROUP {
 #define GEN_GROUP_END }
@@ -16,12 +22,14 @@ constexpr int CAPTURES = 0, EVASIONS = 1, PROBCUT = 2, ALL = 3, ANY = 4;        
 constexpr int TT = SG_TT, GOOD = SG_GOOD, PRIORITY = SG_PRIORITY, QUIET = SG_QUIET, BAD = SG_BAD;  // where a move comes from
 constexpr int DRAW = 1, UPCOMING = 2, FIFTY = 3, KNIGHTS = 4, NONE = -32768;
 constexpr int ASP = TP_ASP, CUT = TP_CUT, PRIO = TP_PRIO, NMP = TP_NMP, RFP2 = TP_RFP2, RFP3 = TP_RFP3, FUT = TP_FUT, SEEQ = TP_SEEQ, SEM = TP_SEM, TTPV = TP_TTPV,
-              CHILD = TP_CHILD, EXTRA = TP_EXTRA, SEDBL = TP_SEDBL;
+              CHILD = TP_CHILD, EXTRA = TP_EXTRA, SEDBL = TP_SEDBL, FULLPCT = TP_FULLPCT;
 typedef signed char schar;
 struct Picker {  // the moves of the open node: quiets at Q[base], captures at A[tbase] (as Frame in rd_lane.h)
     short n;
     u8 nt, nu, pending, np, nq, ng, nb, tt_pending, stage, pad;
     INM bool quiets_wait() const { return pending && !tt_pending && !ng; }
+    INM void drop_waiting() { pending = 0; }
+    INM void drop_quiets() { nq = 0; }
 };
 #ifndef GEN_MAXMIN
 #define GEN_MAXMIN
@@ -83,7 +91,7 @@ struct Rt {
     INM void want(int at) { L->rq = 1; L->rq_ply = ply + at; }
     INM bool has_pieces() { return (side_of(cur, cur.stm) & ~(pawns(cur) | kings(cur))) != 0; }
     INM int tuned(int k) { return PAR(k); }
-    INM int by_fullness(int m) { return rg::by_fullness(m, PAR(TP_FULLPCT), cur); }
+    INM int fullness() { return rg::fullness(cur); }
     INM void set_eval(int v) { L->se[ply] = v; }
     INM bool is_improving(int v) { return ply >= 2 && L->se[ply - 2] != NO_EVAL && v > L->se[ply - 2]; }
     INM u32 killer(int k) { return L->kill[ply][k]; }
@@ -103,7 +111,7 @@ struct Rt {
     }
     INM int lmr(int depth, int idx) {
         int r = GEN_LMR(depth * 64 + idx);
-        if (PAR(TP_FULL)) r += PAR(TP_FULL) * fullness(cur) / 22;
+        if (PAR(TP_FULL)) r += PAR(TP_FULL) * rg::fullness(cur) / 22;
         return r;
     }
     INM void store(int depth, int score, bool has_eval, int raw, int bound, u32 mv, bool pv) {
@@ -112,8 +120,8 @@ struct Rt {
 #endif
         tt_store(g, tt, L->age, cur.key, depth, to_tt(score, ply), has_eval, raw, bound, mv, pv);
     }
-    INM void set_tried(int i, u32 mv) { L->tried[base + i] = (u16)mv; }
-    INM u32 tried(int i) { return L->tried[base + i]; }
+    INM void set_tried(Picker&, int i, u32 mv) { L->tried[base + i] = (u16)mv; }
+    INM u32 tried(const Picker&, int i) { return L->tried[base + i]; }
     INM void add_capture(u32 mv, int d) { if (g.capture) gravity(w[cap_at(g, cur, mv)], d); }
     INM void add_quiet(u32 mv, u32 prev, u64 thr, int d) {
         gravity(w[hist_at(g, cur.stm, g.threat ? thr : 0, mv)], d);
@@ -131,7 +139,8 @@ struct Rt {
         L->P[ply + 1] = d;
         L->K[L->ngame + ply + 1] = d.key; L->KT[L->ngame + ply + 1] = (u16)(d.key >> 48);
     }
-    INM bool make(u32 mv) { BPos d; rg::make(cur, mv, d); put(d); return in_check(d); }
+    INM bool make_root(u32 mv) { Picker pk; return make(pk, mv); }
+    INM bool make(Picker&, u32 mv) { BPos d; rg::make(cur, mv, d); put(d); return in_check(d); }
     INM int make_null() { BPos d; rg::make_null(cur, d); put(d); const int was = L->null_idx; L->null_idx = L->ngame + ply + 1; return was; }
     INM void unmake_null(int was) { L->null_idx = was; }
     INM bool see_ge(u32 mv, int t) {
@@ -140,7 +149,7 @@ struct Rt {
 #endif
         return rg::see_ge(cur, mv, t); }
     INM int two_knights() { u16 buf[256]; return rg::two_knights(cur, ply, buf); }
-    INM bool gives_check(u32 mv) { return rg::gives_check(cur, check_info(cur), mv); }
+    INM bool gives_check(Picker&, u32 mv) { return rg::gives_check(cur, check_info(cur), mv); }
     INM bool any_special(const Picker& pk, u32 k0, u32 k1, u32 counter, u32 ex) {  // a move among the unscored quiets that the futility rule spares
         const CheckInfo ci = check_info(cur);
         const u32* list = L->Q + base;

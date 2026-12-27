@@ -5,7 +5,7 @@
 #   card   bin/card-NAME: for the card (nvcc)        hand  bin/hand-NAME: the hand-written program with the same flags
 set -e
 cd "$(dirname "$0")"; what=$1; rules=$2; name=${3:-$2}; order=$4; g=gen/$name; mkdir -p bin $g
-[ $what = hand ] || { python3 rulec.py rules/$rules.rs $g ${order:+--order $order} ${DUP:+--dup $DUP} --report; python3 patch_program.py $g/program.cu; }
+[ $what = hand ] || { python3 rulec.py rules/$rules.rs $g ${order:+--order $order} ${DUP:+--dup $DUP} ${GROUP:+--group $GROUP} --report; python3 patch_program.py $g/program.cu; }
 C="${CXX:-g++} -std=c++17 -w -ffp-contract=off -fno-strict-aliasing"; I="-I$g -I. -I../gpu-search/cuda"
 case $what in
   check) $C -O3 -march=native $DEFS $I check.cpp -o bin/check-$name ;;

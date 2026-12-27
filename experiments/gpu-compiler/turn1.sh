@@ -10,7 +10,7 @@ speed() {  # program player passes games eval
   [ -n "${bad[$1]}" ] && return; [ $(left) -gt 45 ] || { echo "no time: $*"; return; }
   local n=5000 w=${WARM:-8} s=${COUNT:-12}; [ $2 = k ] && { n=25000; w=${WARM:-12}; }
   nvidia-smi --query-gpu=power.draw,clocks.sm --format=csv,noheader,nounits -l 1 > out/watts.txt 2>/dev/null & local k=$!
-  timeout -k 3 $((w + s + 40)) nice taskset -c 8,9 bin/$1 --net $NET --starts $D/bin/desk/starts.bin --resume $D/q-small5000.games --lanes $4 --budget $3 --warm $w --seconds $((w + s)) --a "$(args $2) eval=$5 nodes=$n" > out/run.log 2>&1
+  timeout -k 3 $((w + s + 40)) nice taskset -c 8,9 bin/$1 --net $NET --starts ~/agent-runs/gpu-net-cheaper/ref/starts.bin --resume $D/q-small5000.games --lanes $4 --budget $3 --warm $w --seconds $((w + s)) --a "$(args $2) eval=$5 nodes=$n" > out/run.log 2>&1
   kill $k; wait $k 2>/dev/null
   local x=$(sed -n 's/^RESULT.*mnps=\([0-9.]*\).*evals_node=\([0-9.]*\) fill=.*overflows=\([0-9]*\).*/\1 M nodes\/s, \2 evals a node, \3 overflows/p' out/run.log)
   echo "$1 nodes=$n eval=$5 games=$4 passes=$3: ${x:-FAILED $(tail -1 out/run.log)}; $(awk -F, 'NR > 8 {a += $1; b += $2; n++} END {if (n) printf "%.0f W %.0f MHz", a / n, b / n}' out/watts.txt)" | tee -a $O

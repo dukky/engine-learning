@@ -61,7 +61,7 @@ class Parser:
         if s.take('let'):
             s.take('mut'); n = s.name(); ty = s.type() if s.take(':') else None
             e = s.expr() if s.take('=') else None
-            if e and e.k == 'call' and e.name == 'lists': e = None  # Picker = lists(): empty, filled by gen
+            if e and e.k == 'call' and e.name in ('lists', 'no_corr'): e = None  # empty until gen or corrections fill it
             s.need(';'); return N('let', name=n, type=ty, e=e)
         if s.peek('if'): return s.if_()
         if s.take('while'): c = s.expr(); return N('loop', body=[N('if', c=c, a=[], b=[N('break', line=0)], line=0)] + s.block())
@@ -130,8 +130,11 @@ class Runtime:
             if not w: continue
             if w[0] == 'type': s.types[w[1]] = (int(w[2]), w[3]); continue
             m = re.match(r'(\w+) (\w+)\(([^)]*)\)(?: -> (\w+))?(.*)', ' '.join(w))
-            o = Sig(kind=m.group(1), name=m.group(2), args=[a.strip() for a in m.group(3).split(',') if a.strip()], ret=m.group(4), state=m.group(2), gate=None, stops=None)
+            o = Sig(kind=m.group(1), name=m.group(2), args=[a.strip() for a in m.group(3).split(',') if a.strip()], ret=m.group(4), state=m.group(2), gate=None, stops=None, **{'as': None})
             for x in m.group(5).split(): setattr(o, *x.split('='))
+            o.full, o.given = o.args, o.ret  # as written; below without what takes no room
+            none = lambda ty: s.types.get(ty.lstrip('&'), (1, ''))[0] == 0
+            o.keep = [not none(x) for x in o.args]; o.args = [x for x in o.args if not none(x)]; o.ret = None if o.ret and none(o.ret) else o.ret
             s.ops[o.name] = o
 
 def parts(x):
@@ -160,7 +163,8 @@ class Program:
             if e.k == 'name' and e.v in env: e.v = env[e.v]; e.k = 'var'
             elif e.k == 'method' and e.on.k == 'name' and e.on.v == 's' and f.search:
                 o = s.rt.ops.get(e.name) or sys.exit(f'the runtime has no {e.name}')
-                if len(o.args) != len(e.args): sys.exit(f'{e.name} takes {len(o.args)} values')
+                if len(o.full) != len(e.args): sys.exit(f'{e.name} takes {len(o.full)} values')
+                e.args = [a for a, k in zip(e.args, o.keep) if k]
                 e.k = 'op'; e.o = o; e.on = None
             elif e.k == 'call' and e.name in s.fns:
                 if s.fns[e.name].search: e.k = 'rec'; e.args = e.args[1:]; e.open = False
@@ -168,6 +172,10 @@ class Program:
             for y in parts(e): ex(y, env)
         def body(ss, env):
             env = dict(env)
+            # a variable without room: only what is done for it stays
+            void = {x.name for x in ss if x.k == 'let' and s.rt.types.get(x.type, (1, ''))[0] == 0} | env.get(' void', set()); env[' void'] = void
+            for i, x in enumerate(ss):
+                if x.k == 'let' and x.name in void or x.k == 'assign' and x.to.k == 'name' and x.to.v in void: ss[i] = N('do', e=x.e or N('num', v='0'), line=x.line)
             for x in ss:
                 if x.k == 'let':
                     if x.e: ex(x.e, env)
@@ -259,7 +267,7 @@ def cpu(prog):
     """The recursive form."""
     out = ['// Made by rulec.py: the recursive form.', '#pragma once', 'namespace rg { namespace rules_cpu {'] + helpers(prog)
     out += ['template <class G> struct Recursive {', '    Rt<G>& X;']
-    op = lambda e, a: '' if e.o.name == 'unmake' else f'X.{e.o.name}({", ".join(a)})' if e.o.name != 'stopped' else 'X.stop'
+    op = lambda e, a: '' if e.o.kind == 'never' and not e.o.ret else f'X.{e.o.name}({", ".join(a)})' if e.o.name != 'stopped' else 'X.stop'
     for f in prog.fns.values():
         if not f.search: continue
         def rec(e, a):
@@ -425,8 +433,8 @@ def writes(x):
 def size(x): return sum(1 for _ in walk(x))
 
 class Machine:
-    def __init__(s, prog, order, dup):
-        s.p, s.dup = prog, dup
+    def __init__(s, prog, order, dup, group=5):
+        s.p, s.dup, s.group = prog, dup, group
         s.fns = {f.name: f for f in prog.fns.values() if f.search}
         s.low = {}
         for f in s.fns.values(): f.body = [fold(x) for x in f.body]; s.low[f.name] = Lower(prog, f)
@@ -631,8 +639,9 @@ class Machine:
         if len(s.ops[o.state]) > 1: out.append(f'{pad}next = {nxt};')
         return out + [f'{pad}phase = S_op_{o.state}; break;']
     def value(s, o, e, i, fn):
-        """What the place e hands to step o as its i-th value; any_move is generation (gen) of the kind ANY."""
-        return s.text(e.args[i], fn) if e.o.name == o else 'ANY' if i == 1 else '0'
+        """What the place e hands to step o as its i-th value; any_move, say, is generation (gen) of the kind ANY."""
+        if e.o.name == o: return s.text(e.args[i], fn)
+        v = getattr(e.o, 'as').split(',')[i]; return s.text(e.args[int(v[1:])], fn) if v[0] == '$' else v
     def plan_args(s):
         """How a shared step gets its values: read where they stand if few places ask for it, else by registers."""
         s.args = {}
@@ -684,6 +693,7 @@ class Machine:
         return s.jump(fn, b, ind)
     def cxx(s):
         s.plan_args()
+        s.all = list(dict.fromkeys(s.order)) + [n for n in s.all if n not in s.order]
         out = ['namespace rg {', 'enum GenPhase { ' + ', '.join(s.all) + ', S_DONE, S_IDLE };']
         out.append('#define GEN_NAMES {' + ', '.join(f'"{n[2:]}"' for n in s.all) + '}')
         if s.slot.get(('root', 'n')) is None: sys.exit('root has to use n')
@@ -731,8 +741,7 @@ class Machine:
         out += [f'    return {s.name["root", s.low["root"].entry.i]};', '}', '}  // namespace rg', '#endif']
         out.append('#define GEN_ARGS_IN ' + ' '.join(f'a{i} = v.a{i};' for i in s.regargs)); out.append('#define GEN_ARGS_OUT ' + ' '.join(f'v.a{i} = a{i};' for i in s.regargs))
         # the steps
-        out += ['#ifdef GEN_STEPS', '#undef GEN_STEPS']; group = 0
-        text = {}
+        out += ['#ifdef GEN_STEPS', '#undef GEN_STEPS']; text = {}
         for st in s.order:
             if st.startswith('S_op_'): text[st] = s.shared(st[5:])
             elif st not in ('S_WAIT', 'S_RET'):
@@ -744,15 +753,29 @@ class Machine:
             if not gone: break
             for st in gone: del text[st]
         s.order = [st for st in s.order if st in text or st in ('S_WAIT', 'S_RET')]
+        # Groups of steps: a game that is in none of a group's steps passes them all with one question. Steps in which the whole warp helps stand alone.
+        wide = lambda st: st.startswith('S_op_') and s.kind(st[5:]) == 'wide'
+        groups, now = [], []
         for k, st in enumerate(s.order):
-            if group == 0: out.append('GEN_GROUP')
-            out.append(f'GEN_MEET(phase) GEN_MARK({k})')
-            if st == 'S_WAIT': out.append('if (phase == S_WAIT && !waiting) { ret = X.arrived(v.at); phase = next; }')
-            elif st == 'S_RET':
-                out += ['if (phase == S_RET) {', '    const int back = v.ply - v.up;', '    const BPos q = L->P[back];', '    phase = pop(L, fp, v); v.ply = (u8)back; cur = q;', '}']
-            else: out += [re.sub(r'\bL(\d+_\d+)', rf'L{k}_\1', l) for l in text[st]]  # labels of its own at each place
-            out.append('GEN_COUNT'); group += 1
-            if group == 5 or k == len(s.order) - 1: out.append('GEN_GROUP_END'); group = 0
+            if wide(st):
+                if now: groups.append(now); now = []
+                groups.append([(k, st)]); continue
+            now.append((k, st))
+            if len(now) == s.group: groups.append(now); now = []
+        if now: groups.append(now)
+        for g in groups:
+            ids = [s.all.index(st) for _, st in g]; lo = s.all.index(g[0][1]); runs, rest = [], []
+            for i in sorted(set(ids)): (runs if runs and i == runs[-1] + 1 or not runs else rest).append(i)
+            ask = f'(unsigned)(phase - {runs[0]}) < {len(runs)}u' + ''.join(f' || phase == {i}' for i in rest)
+            out.append('GEN_GROUP' if wide(g[0][1]) else f'GEN_GROUP_IF({ask})')
+            for k, st in g:
+                out.append(f'GEN_MEET(phase) GEN_MARK({k})')
+                if st == 'S_WAIT': out.append('if (phase == S_WAIT && !waiting) { ret = X.arrived(v.at); phase = next; }')
+                elif st == 'S_RET':
+                    out += ['if (phase == S_RET) {', '    const int back = v.ply - v.up;', '    const BPos q = L->P[back];', '    phase = pop(L, fp, v); v.ply = (u8)back; cur = q;', '}']
+                else: out += [re.sub(r'\bL(\d+_\d+)', rf'L{k}_\1', l) for l in text[st]]  # labels of its own at each place
+                out.append('GEN_COUNT')
+            out.append('GEN_GROUP_END')
         out.append('#endif')
         return '\n'.join(['// Made by rulec.py: the state machine.', '#ifndef GEN_RULES_H', '#define GEN_RULES_H'] + helpers_in(s.p) + out) + '\n'
     def shared(s, o):
@@ -778,7 +801,8 @@ if __name__ == '__main__':
     a = sys.argv[1:]; order = a[a.index('--order') + 1] if '--order' in a else None; dup = int(a[a.index('--dup') + 1]) if '--dup' in a else 14
     here = os.path.dirname(os.path.abspath(__file__)); text = open(a[0]).read(); out = a[1]; os.makedirs(out, exist_ok=True)
     rt = Runtime(os.path.join(here, 'ops.txt'))
-    m = Machine(Program(text, rt), order, dup); sm = m.cxx()
+    group = int(a[a.index('--group') + 1]) if '--group' in a else 5
+    m = Machine(Program(text, rt), order, dup, group); sm = m.cxx()
     plain = Program(text, rt)  # the recursive form is written from the rules as they are; which lists are open at a call comes from the machine
     # calls are matched by their place in the text: Lower keeps the nodes, so go through the machine's own copy of the body
     for fn, f in m.fns.items():

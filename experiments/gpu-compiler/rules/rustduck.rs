@@ -3,6 +3,7 @@
 use crate::runtime::*;
 
 fn lmp_limit(d: i32) -> i32 { if d == 1 { 6 } else if d == 2 { 9 } else if d == 3 { 13 } else { 2147483647 } }
+fn by_fullness(m: i32, full: i32, pct: i32) -> i32 { m + m * pct * full / 2200 }  // more or less by how full the board is
 fn lift(v: i32, floor: bool) -> i32 { if floor { max(v, 0) } else { v } }
 fn tt_cuts(tt: u64, ply: i32, alpha: i32, beta: i32) -> bool {
     let v = from_tt(tt_score(tt), ply);
@@ -33,16 +34,17 @@ fn quiescence(s: &mut Search, ply: Ply, mut alpha: Score, beta: Score, prev: Mov
     let mut best: Score = if floor { 0 } else { -INF };
     let mut best_move: Move = 0;
     let mut raw: Eval = 0;
+    let mut corr: Corr = no_corr();
     let mut pk: Picker = lists();
     let thr: Board;
     if check {
         thr = s.gen(&mut pk, EVASIONS, tt_move);
         if pk.n == 0 { return ply - MATE; }
     } else {
-        s.corrections(prev);
+        corr = s.corrections(prev);
         raw = if tt != 0 { tt_eval(tt) } else { NONE };
         if raw == NONE { raw = s.eval(); }
-        let se: Eval = refine(tt, s.corrected(raw), ply);
+        let se: Eval = refine(tt, s.corrected(&mut corr, raw), ply);
         if se >= beta { return if s.has_pieces() || s.any_move() { se } else { 0 }; }
         best = max(best, se);
         alpha = max(alpha, se);
@@ -54,7 +56,7 @@ fn quiescence(s: &mut Search, ply: Ply, mut alpha: Score, beta: Score, prev: Mov
         let mv = s.pick(&mut pk, tt_move);
         if mv == 0 { break; }
         if !check && pk.stage == TT && !s.see_ge(mv, 0) { continue; }
-        let gives = s.make(mv);
+        let gives = s.make(&mut pk, mv);
         let v = -quiescence(s, ply + 1, -beta, -alpha, mv, gives, false);
         s.unmake();
         if s.stopped() { return 0; }
@@ -105,14 +107,17 @@ fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Score, mut bet
     let mut raw: Eval = 0;
     let mut se: Eval = 0;
     let mut improving = false;
+    let mut corr: Corr = no_corr();
+    if allow_null && ex == 0 && depth >= 3 && !check && !pv { s.expect_null(); }
+    let full: Ext = s.fullness();
     if check {
         s.set_eval(NO_EVAL);
         if tt_move == 0 && depth >= 4 { depth -= 1; }
     } else {
-        s.corrections(prev);
+        corr = s.corrections(prev);
         raw = if tt != 0 { tt_eval(tt) } else { NONE };
         if raw == NONE { raw = s.eval(); }
-        se = refine(tt, s.corrected(raw), ply);
+        se = refine(tt, s.corrected(&mut corr, raw), ply);
         s.set_eval(se);
         improving = s.is_improving(se);
         if ex == 0 && !pv {
@@ -124,7 +129,7 @@ fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Score, mut bet
             if depth <= 7 && abs(beta) < MATE - 1000 {  // reverse futility
                 let mut margin = if depth == 1 { 43 } else if depth == 2 { s.tuned(RFP2) } else { s.tuned(RFP3) + (depth - 3) * 91 };
                 if improving { margin -= margin / 4; }
-                if se - s.by_fullness(margin) >= beta { return lift(se, floor); }
+                if se - by_fullness(margin, full, s.tuned(FULLPCT)) >= beta { return lift(se, floor); }
             }
         }
         if tt_move == 0 && depth >= 4 { depth -= 1; }
@@ -145,7 +150,7 @@ fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Score, mut bet
                 let mv = s.pick(&mut pk, tt_move);
                 if mv == 0 { break; }
                 if !s.see_ge(mv, beta + 223 - se) { continue; }
-                let gives = s.make(mv);
+                let gives = s.make(&mut pk, mv);
                 let mut v = -quiescence(s, ply + 1, -(beta + 223), -(beta + 223) + 1, mv, gives, false);
                 if v >= beta + 223 && !s.stopped() {
                     v = -negamax(s, ply + 1, depth - 4, -(beta + 223), -(beta + 223) + 1, mv, true, gives, !cut, 0, xs);
@@ -171,12 +176,12 @@ fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Score, mut bet
     let mut idx: Count = 0;
     let mut quiets: Count = 0;
     let mut captures: Count = 0;
-    let mut futile = !check && beta - alpha <= 1 && depth <= 8 && se + s.by_fullness(s.tuned(FUT) * depth / 2) <= alpha;
+    let mut futile = !check && beta - alpha <= 1 && depth <= 8 && se + by_fullness(s.tuned(FUT) * depth / 2, full, s.tuned(FULLPCT)) <= alpha;
     loop {
         if pk.quiets_wait() {
             if futile && idx > 0 && !s.any_special(&mut pk, k0, k1, counter, ex) {
-                pk.pending = 0;
-                if best <= 1000 - MATE || idx < lmp_limit(depth) { best = max(best, se + s.by_fullness(s.tuned(FUT) * depth / 2)); }
+                pk.drop_waiting();
+                if best <= 1000 - MATE || idx < lmp_limit(depth) { best = max(best, se + by_fullness(s.tuned(FUT) * depth / 2, full, s.tuned(FULLPCT))); }
             } else {
                 s.score(&mut pk, k0, k1, counter, prev, thr);
             }
@@ -201,10 +206,10 @@ fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Score, mut bet
         let exempt = quiet && (mv == k0 || mv == k1 || mv == counter);
         if !check && beta - alpha <= 1 {
             if quiet && !exempt {
-                if depth <= 3 && best > 1000 - MATE && idx >= lmp_limit(depth) { pk.nq = 0; continue; }
+                if depth <= 3 && best > 1000 - MATE && idx >= lmp_limit(depth) { pk.drop_quiets(); continue; }
                 if depth <= 8 && idx > 0 {
-                    if se + s.by_fullness(s.tuned(FUT) * depth / 2) <= alpha && !s.gives_check(mv) {
-                        best = max(best, se + s.by_fullness(s.tuned(FUT) * depth / 2));
+                    if se + by_fullness(s.tuned(FUT) * depth / 2, full, s.tuned(FULLPCT)) <= alpha && !s.gives_check(&mut pk, mv) {
+                        best = max(best, se + by_fullness(s.tuned(FUT) * depth / 2, full, s.tuned(FULLPCT)));
                         if futile {
                             futile = false;
                             s.retain(&mut pk, k0, k1, counter);
@@ -217,20 +222,22 @@ fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Score, mut bet
             if stage == BAD && depth <= 6 && idx > 0 && best > 1000 - MATE && !(depth == 1 && s.rook_takes_minor(mv))
                 && !s.see_ge(mv, -96 * depth - s.capture_history(mv) / 64) { continue; }
         }
-        let gives = s.make(mv);
+        let late = quiet && !check && depth >= 3 && idx >= 3;
+        let good = late && (exempt || s.quiet_is_good(mv, prev, thr));  // read before the move is made
+        let gives = s.make(&mut pk, mv);
         let mut v: Score;
         let path: Count = if ext > 0 { min(255, xs + ext) } else { xs };
         if idx == 0 {
             v = -negamax(s, ply + 1, depth - 1 + ext, -beta, -alpha, mv, true, gives, beta - alpha0 <= 1 && !cut, 0, path);
         } else {
             let mut red: Depth = 0;
-            if quiet && !check && depth >= 3 && idx >= 3 {
+            if late {
                 let mut near = false;  // the position after the move is not far below alpha
                 if !gives { near = -s.eval_child() > alpha - 13; }
                 let mut r = s.lmr(min(depth, 63), min(idx, 63));
                 if depth >= 5 && idx >= 7 { r += s.tuned(EXTRA); }
                 if gives { r -= 963; }
-                if exempt || s.quiet_is_good(mv, prev, thr) { r -= s.tuned(PRIO); }
+                if good { r -= s.tuned(PRIO); }
                 if cut { r += s.tuned(CUT); }
                 if tt_pv && beta - alpha0 <= 1 { r -= s.tuned(TTPV); }
                 if !improving { r += 304; }
@@ -253,26 +260,26 @@ fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Score, mut bet
             let bonus = min(154 * depth, 1132);
             let taken = !quiet && s.is_capture(mv);
             if taken { s.add_capture(mv, bonus); }
-            for i in 0..captures { s.add_capture(s.tried(pk.n - 1 - i), -bonus); }
+            for i in 0..captures { s.add_capture(s.tried(&pk, pk.n - 1 - i), -bonus); }
             if quiet {
                 s.set_counter(prev, mv);
                 s.set_killer(mv);
                 s.add_quiet(mv, prev, thr, bonus);
-                for i in 0..quiets { s.add_quiet(s.tried(i), prev, thr, -bonus); }
+                for i in 0..quiets { s.add_quiet(s.tried(&pk, i), prev, thr, -bonus); }
             }
             if ex == 0 {
-                if !check { s.correct(depth, best, best_move, LOWER); }
+                if !check { s.correct(&corr, depth, best, best_move, LOWER); }
                 s.store(depth, alpha, !check, raw, LOWER, best_move, tt_pv);
             }
             return lift(alpha, floor);
         }
-        if quiet { s.set_tried(quiets, mv); quiets += 1; }
-        else if s.is_capture(mv) { s.set_tried(pk.n - 1 - captures, mv); captures += 1; }
+        if quiet { s.set_tried(&mut pk, quiets, mv); quiets += 1; }
+        else if s.is_capture(mv) { let at = pk.n - 1 - captures; s.set_tried(&mut pk, at, mv); captures += 1; }
         idx += 1;
     }
     if ex != 0 { return lift(if best == -INF { alpha } else { best }, floor); }
     let bound = if best <= alpha0 { UPPER } else { EXACT };
-    if !check { s.correct(depth, best, best_move, bound); }
+    if !check { s.correct(&corr, depth, best, best_move, bound); }
     s.store(depth, best, !check, raw, bound, if bound == UPPER { 0 } else { best_move }, tt_pv);
     return lift(best, floor);
 }
@@ -292,10 +299,10 @@ fn root(s: &mut Search, ply: Ply, n: Count, check: bool) -> Score {
             let tt_move: Move = tt_best(tt);
             if check { s.set_eval(NO_EVAL); }
             else {
-                s.corrections(0);
+                let mut corr: Corr = s.corrections(0);
                 let mut raw: Eval = if tt != 0 { tt_eval(tt) } else { NONE };
                 if raw == NONE { raw = s.eval(); }
-                let se: Eval = refine(tt, s.corrected(raw), 0);
+                let se: Eval = refine(tt, s.corrected(&mut corr, raw), 0);
                 s.set_eval(se);
             }
             s.order_root(tt_move, n);
@@ -307,7 +314,7 @@ fn root(s: &mut Search, ply: Ply, n: Count, check: bool) -> Score {
             loop {
                 let mv = s.root_move(idx);
                 s.root_mark();
-                let gives = s.make(mv);
+                let gives = s.make_root(mv);
                 let mut v: Score;
                 if idx == 0 { v = -negamax(s, ply + 1, depth - 1, -beta, -alpha, mv, true, gives, false, 0, 0); }
                 else {
