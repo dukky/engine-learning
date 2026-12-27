@@ -185,7 +185,7 @@ struct alignas(16) Threats { u64 pawn, minor, rook, pad; };             // squar
 // Where an edge of the root's window goes when `score` has failed it for the `fails`-th time at this depth (the upper edge; the lower one with
 // all signs turned): one step on, or wide open when either is a mate's or so far away that steps would take hundreds of searches.
 INL int root_edge(int edge, int score, int step, int fails) {
-    return score >= 22500 || edge >= 22500 || edge <= -22500 || fails > 40 ? INF : imin(edge + step, INF);
+    return score >= 22500 || edge >= 22500 || edge <= -22500 || fails > 40 || edge + step > INF ? INF : edge + step;
 }
 INL int fullness(const BPos& p) { const int c = 3 * POPC(knights(p) | bishops(p)) + 5 * POPC(rooks(p)) + 9 * POPC(queens(p)) - 40; return c < -22 ? -22 : c > 22 ? 22 : c; }
 INL int by_fullness(int margin, int pct, const BPos& p) { return pct ? margin + margin * pct * fullness(p) / (100 * 22) : margin; }
