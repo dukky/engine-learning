@@ -10,6 +10,7 @@ into the program that plays thousands of games on a graphics card. How a change 
 | `rules/rustduck.rs`, `rules/options.txt` | The rules and the options' values, taken from the engine by `sync.py`; `rules/card.txt` names the options every game may have its own value of |
 | `rules/toy.rs` | A small search with the same features, for testing the tool |
 | `ops.txt` | What the rules may ask the runtime for: which of it is a shared step, which part of the card does it, what the card leaves out |
+| `rules_subset.py` | Its parser, and by itself a check that a file stays inside the subset; the engine has the same file in its CI |
 | `rulec.py` | The compiler: Rust subset in; recursive C++, a state machine and the staged form out. Python's standard library only |
 | `rt.h`, `step.h` | Runtime of the state machine: a thread a game (program 1 of `../gpu-search`) |
 | `rt_warp.h`, `patch_staged.py` | Runtime of the staged form: several threads a game, processors with a part each (program 2), and the script that puts the generated steps into that program |

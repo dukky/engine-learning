@@ -16,10 +16,14 @@ The search is one file: `src/shared/rules.rs` in the engine. The engine compiles
 | Margins, conditions, reductions, extensions, another use of what is known | nothing |
 | A new option | `tunables.rs`; if a tune on the card is to move it: a line in `rules/card.txt`, its place in `rd_lane.h` and its range in `tune_sets.h` |
 | A new number that has to outlive a call | nothing; with a type that is wide enough (`ops.txt` says how many bytes each has) |
+| A new record for a function of numbers, a new enum | nothing for the record; a line `enum` in `ops.txt` |
 | A new question about the board (`s.something()`) | a line in `ops.txt`; the function in `runtime.rs`, `rt.h` and `rt_warp.h` |
 | A new history | the table in the engine and on the card, its place in the scoring of quiets (the engine has AVX-512 and AVX2 kernels for that), the functions as above |
+| Something only the card wants to know | `with=` in `ops.txt`: it is given the variable of that name; the rules do not mention it |
 | Something only the engine needs | `never` in `ops.txt`: the card leaves it out with everything that hangs on it |
 | Another net | the card's net kernel; not a matter of the rules |
+
+Rust outside the subset is refused with its line, here and in the engine's CI (`rules_subset.py`, the compiler's own parser; the same file in both places, which `sync.py --check` compares).
 
 ## An example
 
