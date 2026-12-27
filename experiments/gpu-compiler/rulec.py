@@ -245,7 +245,7 @@ def helpers(prog):
     for f in prog.fns.values():
         if not f.search: first(f)
     for f in done:
-        ps = ', '.join(['const Params* par'] * (f.name in prog.uses) + [f'{ {"i32": "int"}.get(t, t) } {p}' for p, t in f.params])
+        ps = ', '.join(['const Params* par'] * (f.name in prog.uses) + [f'{WIDE(t)} {p}' for p, t in f.params])
         out.append(f'INL {"bool" if f.ret == "bool" else "int"} r_{f.name}({ps}) {{')
         out += write(f.body, 1, lambda v: v, None, None, f.types); out.append('}')
     GIVEN[1] = 'X.par'
