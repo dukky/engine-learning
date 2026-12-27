@@ -123,10 +123,32 @@ struct Desk {  // a warp's shared memory
     };
 };
 
-// ---- frames and positions, a word a thread ----
+// The futility bound (futility_of) is worked out once a node, in PH_GEN, and kept in Frame::est, which this search does not use otherwise: W_ONCE.
+#ifndef W_ONCE
+#define W_ONCE 1
+#endif
+#if W_ONCE
+#define W_FUTILITY(p) ((int)f.est)
+#else
+#define W_FUTILITY(p) futility_of(f, p, par)
+#endif
+// ---- frames and positions, 16 bytes a thread and load (W_QUADS), or a word ----
+#ifndef W_QUADS
+#define W_QUADS 1
+#endif
+struct alignas(16) Word4 { u32 a, b, c, d; } __attribute__((may_alias));
+#if W_QUADS
+typedef Word4 Piece;
+#else
+typedef Word Piece;
+#endif
+template <int N>
+__device__ inline void w_copy(void* to, const void* from, u32 bytes, u32 lane) {
+    for (u32 i = lane; i < bytes / sizeof(Piece); i += N) ((Piece*)to)[i] = ((const Piece*)from)[i];
+}
 template <int N>
 __device__ inline void w_push(Lane* L, int fp, const Frame& f, u32 lane) {
-    for (u32 i = lane; i < sizeof(Frame) / 4; i += N) ((Word*)(L->F + fp))[i] = ((const Word*)&f)[i];
+    w_copy<N>(L->F + fp, &f, sizeof(Frame), lane);
 }
 template <int N>
 __device__ inline void w_pop(const Lane* L, int fp, int ply, Frame& f, BPos& p, u32 lane) {
@@ -135,8 +157,8 @@ __device__ inline void w_pop(const Lane* L, int fp, int ply, Frame& f, BPos& p, 
     f = L->F[fp]; p = L->P[ply];
     w_sync<N>();
 #else
-    for (u32 i = lane; i < sizeof(Frame) / 4; i += N) ((Word*)&f)[i] = ((const Word*)(L->F + fp))[i];
-    for (u32 i = lane; i < 12; i += N) ((Word*)&p)[i] = ((const Word*)(L->P + ply))[i];
+    w_copy<N>(&f, L->F + fp, sizeof(Frame), lane);
+    w_copy<N>(&p, L->P + ply, sizeof(BPos), lane);
     w_sync<N>();
 #endif
 }
@@ -768,7 +790,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
     Room& room = PART == W_WALK ? D->walkers[group] : PART == W_MOVES ? D->movers.room[group] : D->room;
 #endif
     u16* const moves = PART == W_MOVES ? D->movers.moves[group].mv : D->moves[0].mv;
-    constexpr u32 ROOM = sizeof(Room) / 4;
+    static_assert(sizeof(Room) % 16 == 0 && sizeof(Frame) % 16 == 0 && sizeof(BPos) == 48 && sizeof(nf::Kept) % 16 == 0, "copied 16 bytes at a time");
     Frame& f = room.f;
     BPos& cur = room.cur;
     int id = -1, fp = 0, phase = PH_COUNT, ret = 0;
@@ -872,7 +894,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             w_sync<N>();
             if (!room.live) room = {};
 #else
-            for (u32 i = lane; i < ROOM; i += N) ((Word*)&room)[i] = ((const Word*)(rooms + id))[i];
+            w_copy<N>(&room, rooms + id, sizeof(Room), lane);
             w_sync<N>();
 #endif
             const bool unborn = !room.live;
@@ -974,12 +996,12 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             const BPos before = L->P[back];
             w_sync<N>();
 #else
-            constexpr u32 OF_FRAME = sizeof(Frame) / 4, ROUNDS = (OF_FRAME + N - 1) / N, OF_POS = (12 + N - 1) / N;
-            u32 up[ROUNDS], before[OF_POS];
+            constexpr u32 OF_FRAME = sizeof(Frame) / sizeof(Piece), ROUNDS = (OF_FRAME + N - 1) / N, IN_POS = sizeof(BPos) / sizeof(Piece), OF_POS = (IN_POS + N - 1) / N;
+            Piece up[ROUNDS], before[OF_POS];
 #pragma unroll
-            for (u32 k = 0; k < ROUNDS; k++) up[k] = lane + k * N < OF_FRAME ? ((const Word*)(L->F + fp))[lane + k * N] : 0;
+            for (u32 k = 0; k < ROUNDS; k++) if (lane + k * N < OF_FRAME) up[k] = ((const Piece*)(L->F + fp))[lane + k * N];
 #pragma unroll
-            for (u32 k = 0; k < OF_POS; k++) before[k] = lane + k * N < 12 ? ((const Word*)(L->P + back))[lane + k * N] : 0;
+            for (u32 k = 0; k < OF_POS; k++) if (lane + k * N < IN_POS) before[k] = ((const Piece*)(L->P + back))[lane + k * N];
 #endif
             if (put) w_store<N>(g, set, x, room.age, cur.key, room.put_depth, room.put_score, !f.check, f.raw, room.put_bound, room.put_move, room.put_pv, lane);
             if (f.floor0) ret = imax(ret, 0);
@@ -988,9 +1010,9 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             f = up; cur = before;
 #else
 #pragma unroll
-            for (u32 k = 0; k < ROUNDS; k++) if (lane + k * N < OF_FRAME) ((Word*)&f)[lane + k * N] = up[k];
+            for (u32 k = 0; k < ROUNDS; k++) if (lane + k * N < OF_FRAME) ((Piece*)&f)[lane + k * N] = up[k];
 #pragma unroll
-            for (u32 k = 0; k < OF_POS; k++) if (lane + k * N < 12) ((Word*)&cur)[lane + k * N] = before[k];
+            for (u32 k = 0; k < OF_POS; k++) if (lane + k * N < IN_POS) ((Piece*)&cur)[lane + k * N] = before[k];
             w_sync<N>();
 #endif
             phase = PH_RET;
@@ -1276,7 +1298,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             phase = PH_NEXT;  // when the move is left out
             if (quiet && !exempt && prunable) {
                 if (depth <= 3 && f.best > -(MATE - 1000) && idx >= lmp_limit(depth)) { f.nq = 0; break; }
-                if (depth <= 8 && idx > 0 && !f.passed && futility_of(f, cur, par) <= f.alpha) { phase = PH_FUTILE; break; }
+                if (depth <= 8 && idx > 0 && !f.passed && W_FUTILITY(cur) <= f.alpha) { phase = PH_FUTILE; break; }
                 if (idx > 0 && depth <= 8 && f.best > -(MATE - 1000)) {
                     const bool safe = !(f.thr_all & (BIT(mfrom(mv)) | BIT(mto(mv))));
                     if (!safe) { f.test = 1; f.thr = -(PAR(TP_SEEQ) * depth * depth); }
@@ -1455,7 +1477,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             const u64 key = p.key;
             if (!holds) {
                 w_sync<N>();
-                for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += 32) ((Word*)&D->kept)[i] = ((const Word*)(heads + id))[i];
+                w_copy<32>(&D->kept, heads + id, sizeof(nf::Kept), lane);
                 w_sync<N>();
                 holds = true;
             }
@@ -1600,7 +1622,9 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 { const u32 k = *(const Word*)L->kill[ply]; f.k0 = (u16)k; f.k1 = (u16)(k >> 16); }
                 f.best = -INF;
                 f.best_move = 0;
-                f.futile = !f.check && f.beta - f.alpha <= 1 && f.depth <= 8 && futility_of(f, p, par) <= f.alpha;
+                const int bound = f.check ? 0 : futility_of(f, p, par);  // fits: no evaluation is beyond CORR_BOUND, and the margin adds some hundreds
+                f.est = (short)bound;
+                f.futile = !f.check && f.beta - f.alpha <= 1 && f.depth <= 8 && bound <= f.alpha;
             }
             phase = PH_NEXT;
         } while (0);
@@ -1623,7 +1647,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                     special |= m == f.k0 || m == f.k1 || m == f.counter || m == f.ex || gives_check(p, ci, m);
                 }
                 if (!w_ballot<N>(special)) {
-                    if (best_ <= -(MATE - 1000) || f.idx < lmp_limit(f.depth)) f.best = imax(best_, futility_of(f, p, par));
+                    if (best_ <= -(MATE - 1000) || f.idx < lmp_limit(f.depth)) f.best = imax(best_, W_FUTILITY(p));
                     break;
                 }
             }
@@ -1665,7 +1689,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             phase = PH_NEXT;
             const bool futile = f.futile;
             w_apart<N>();
-            f.best = imax(f.best, futility_of(f, p, par));
+            f.best = imax(f.best, W_FUTILITY(p));
             if (!futile) break;
             f.futile = 0;  // of the quiets left, only refutations and checks can still matter
             for (int l = 0; l < 2; l++) {
@@ -1704,14 +1728,14 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
         } while (0);
         if (!finished && !stop && (PART < 0 || w_part_of_now(phase) == PART)) break;  // on it goes, in the next round
         // the game is written back and goes to whom it concerns
-        if (holds) for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += N) ((Word*)(heads + id))[i] = ((const Word*)&D->kept)[i];
+        if (holds) w_copy<N>(heads + id, &D->kept, sizeof(nf::Kept), lane);
         number = w_draw<N>(rings, HOME, lane);
         room.fp = fp; room.phase = phase; room.ret = ret; room.nodes = nodes;
         w_sync<N>();
 #ifdef W_OWN
         if (lane == 0) rooms[id] = room;
 #else
-        for (u32 i = lane; i < ROOM; i += N) ((Word*)(rooms + id))[i] = ((const Word*)&room)[i];
+        w_copy<N>(rooms + id, &room, sizeof(Room), lane);
 #endif
         if (lane == 0) {
             if (PART < 0) atomicAdd(&ctr[C_SPLIT], (u32)room.evals);
@@ -1772,8 +1796,13 @@ __device__ inline void warp_net(u32 count, const StepCfg& STEP_CFG, u32* ctr, u3
         W_VISIT(PH_EVALWAIT)
         Room* const R = rooms + id;
         const int at = R->at, ply = R->f.ply, after = R->after;
+#if W_QUADS
+        BPos here, there;
+        for (int i = 0; i < 3; i++) { ((Word4*)&here)[i] = ((const Word4*)&R->cur)[i]; ((Word4*)&there)[i] = ((const Word4*)&R->next)[i]; }
+#else
         const BPos here = R->cur, there = R->next;
-        for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += 32) ((Word*)&D->kept)[i] = ((const Word*)(heads + id))[i];
+#endif
+        w_copy<32>(&D->kept, heads + id, sizeof(nf::Kept), lane);
         w_sync<32>();
         const BPos& p = at == ply ? here : there;
         nf::Planes now;
@@ -1784,7 +1813,7 @@ __device__ inline void warp_net(u32 count, const StepCfg& STEP_CFG, u32* ctr, u3
 #endif
         const int v = W_EVALUATE(at);
         number = w_draw<32>(rings, W_NET, lane);
-        for (u32 i = lane; i < sizeof(nf::Kept) / 4; i += 32) ((Word*)(heads + id))[i] = ((const Word*)&D->kept)[i];
+        w_copy<32>(heads + id, &D->kept, sizeof(nf::Kept), lane);
         if (lane == 0) {
             eval_store(cache + w_cache_of(id WHO_PASS) * stride, eval_mask, p.key, v);
             R->value = v; R->phase = after;

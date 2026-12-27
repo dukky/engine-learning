@@ -1241,6 +1241,9 @@ int main(int argc, char** argv) {
         for (int k = 0; k < h.sets; k++) if (fread(&values[(size_t)k * TP_COUNT], sizeof(int), ints, f) != (size_t)ints) return 1;
         sets.resize(h.sets);
         for (int k = 0; k < h.sets; k++) set_params(sets[k], &values[(size_t)k * TP_COUNT]);
+#if defined(RG_WARPGAME) && defined(RG_TUNE) && !defined(RG_MATCH)
+        if (h.sets != 1) { fprintf(stderr, "without -DRG_MATCH every game has the first set of constants\n"); return 1; }
+#endif
 #ifndef RG_TUNE
         if (h.sets != 1 || memcmp(values.data(), TP_DEFAULT, sizeof TP_DEFAULT)) { fprintf(stderr, "this program knows only the default constants\n"); return 1; }
 #endif

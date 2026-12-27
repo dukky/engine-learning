@@ -10,13 +10,28 @@ namespace nf {
 #ifndef NW_SLOTS
 #define NW_SLOTS 8                       // plies kept, a power of two, at most 16
 #endif
-#define NW_STRIDE (NW_SLOTS * 2 * 192)   // int4s a game
+#ifndef NW_FAR
+#define NW_FAR 0        // (4: 10% fewer rows and yet 1.3% slower on a GTX 1080 Ti) a side's accumulators kept by king block besides those by ply, 0 or a power of two: a king that goes from block to block, or a new
+#endif                  // search, then starts from an old position of that block and not from nothing. They stay from move to move and from game to game.
+#ifndef NW_FAR_FROM
+#define NW_FAR_FROM 10  // looked at only when the nearest by ply is at least so many rows away
+#endif
+#define NW_STRIDE ((NW_SLOTS + NW_FAR) * 2 * 192 + NW_FAR * 2 * 3)   // int4s a game: accumulators by ply, by block, and what the latter are of (Far)
 #define NW_LIST 1024
 constexpr u32 SUM_UP = 0x2000;           // 32 rows of -128..127 stay within
 #ifndef NW_ANY
 #define NW_ANY 0  // 1: also nets of other shapes (evaluate_any): the first small layer up to 32 wide, a linear output, rows of 10 or 16 bits
 #endif
-struct Kept { Planes at[NW_SLOTS]; u32 ctx[2][NW_SLOTS]; int early[NW_ANY ? 32 : 16]; };  // ctx ~0: none
+#ifdef NW_COUNT
+static struct NwCount { unsigned long long sides[2] = {}, rows[2] = {}, waits = 0, by[32] = {};
+    ~NwCount() { const double n = sides[0] + sides[1]; fprintf(stderr, "ROWS a side: %.2f, waits %.2f; from nothing %.1f%% of the sides with %.1f rows, else %.2f; share of sides by rows:", (rows[0] + rows[1]) / n, waits / n, 100 * sides[1] / n, (double)rows[1] / sides[1], (double)rows[0] / sides[0]);
+        for (int i = 0; i < 32; i++) fprintf(stderr, " %d:%.1f", i, 100 * by[i] / n); fprintf(stderr, "\n"); } } nw_count;
+#endif
+#ifndef NW_CLIP
+#define NW_CLIP 14  // bits: 1, all biases asked for at once (no gain); 2, the card's own conversion with saturation (+0.6% where the net limits);
+#endif              // 4, both halves of a word get their bias in one addition; 8, the products that are not zero counted four at a time
+struct alignas(16) Kept { Planes at[NW_SLOTS]; u32 ctx[2][NW_SLOTS]; int early[NW_ANY ? 32 : 16]; };  // ctx ~0: none
+struct alignas(16) Far { Planes at; u32 tag, pad[3]; };  // tag: king block and mirror, and which net's it is (Net::serial); 0 none
 #ifdef GPU_EMU
 static u8 nw_layouts[8][760];
 #else
@@ -43,14 +58,20 @@ static Net make_warp(ng::HostNet& s, UP up) {
 #endif
     }
     if (any) { Net n = make_any(s, up); n.table = (int)which; n.any = 1; return n; }
-    for (int16_t& b : s.ft_b) b = (int16_t)(b - (int)(SUM_UP << s.shift));  // takes SUM_UP off again
+    int most = 0;
+    for (int16_t b : s.ft_b) most = std::max(most, std::abs((int)b));
+    if ((NW_CLIP & 4) && (s.shift > 2 || most + (32 * 128 << s.shift) >= 32768)) { fprintf(stderr, "this net's biases need a program built with -DNW_CLIP=10\n"); exit(1); }
+    for (size_t j = 0; j + 1 < s.ft_b.size(); j += 2) {  // two neighbours share a word
+        // SUM_UP is taken off again. NW_CLIP & 4: and 0x8000 added, so that a sum is never negative; then the lower half always carries into the upper one if its
+        // bias is negative and never if not, whatever is added to it, and one plain addition does both halves.
+        const int up = (NW_CLIP & 4 ? 0x8000 : 0) - (int)(SUM_UP << s.shift), low = s.ft_b[j] + up;
+        s.ft_b[j] = (int16_t)low; s.ft_b[j + 1] = (int16_t)(s.ft_b[j + 1] + up - ((NW_CLIP & 4) && low < 0));
+    }
     Net n = make_cheap(s, up);
-    n.table = (int)which; n.any = 0;
+    static int nets = 0;
+    n.table = (int)which; n.any = 0; n.serial = ++nets & 0x3fff;
     return n;
 }
-#ifndef NW_CLIP
-#define NW_CLIP 2  // bits: 1, all biases asked for at once (no gain); 2, the card's own conversion with saturation (+0.6% where the net limits)
-#endif
 __device__ inline int nw_clip(short v) {
 #if (NW_CLIP & 2) && !defined(GPU_EMU)
     u32 r;
@@ -108,10 +129,20 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
     for (int q = 0; q < 2; q++) {
         const u32 ctx = __shfl_sync(NF_ALL, my_ctx, q * 16), pick = __shfl_sync(NF_ALL, best, q * 16);
         const int slot = pick & 255;
-        const bool known = pick >> 8 != 255;
+        bool known = pick >> 8 != 255;
         Planes from = {0, 0, 0, 0};
         if (known) from = kept->at[slot];
         const int4 *src = acc + (slot * 2 + q) * 192 + lane, *bias = net.bias + lane;
+#if NW_FAR
+        const bool look = pick >> 8 >= NW_FAR_FROM;
+        const u32 far_tag = 1u << 31 | (u32)net.serial << 16 | ctx;
+        const int far_at = (int)((ctx ^ ctx >> 8 ^ (u32)net.serial) & (NW_FAR - 1)) + q * NW_FAR;
+        Far* const far = (Far*)(acc + (NW_SLOTS + NW_FAR) * 2 * 192) + far_at;
+        if (look && far->tag == far_tag) {
+            const Planes there = far->at;
+            if (rows_between(pos, there) < min(pick >> 8, (u32)count)) { known = true; from = there; src = acc + (NW_SLOTS * 2 + far_at) * 192 + lane; }
+        }
+#endif
         u32 a[3][8];
         if (known)
             for (int r = 0; r < 3; r++) {
@@ -122,6 +153,9 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
         const u64 d = changed(pos, from);
         u64 add = d & occ, sub = d & (from.q0 | from.q1 | from.q2);
         const u32 off = (128u * POPC(add) + 127u * POPC(sub)) * 0x10001u;
+#ifdef NW_COUNT  // the stand-in counts the rows a side of an evaluation needs
+        if (!lane) { const int n = POPC(add) + POPC(sub); nw_count.sides[!known]++; nw_count.rows[!known] += n; nw_count.waits += (n + 1) / 2; nw_count.by[min(n, 31)]++; }
+#endif
         const u32 base = (ctx & 255) * 768, flip = (q ? 56 : 0) ^ (ctx & 256 ? 7 : 0);
         W_SUB(1)
         while (add | sub) {  // two rows at a time; an odd one left over is paired with none
@@ -163,6 +197,13 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
             for (int w = 0; w < 8; w++) a[r][w] -= off;
             dst[r * 64] = make_int4(a[r][0], a[r][1], a[r][2], a[r][3]);
             dst[r * 64 + 32] = make_int4(a[r][4], a[r][5], a[r][6], a[r][7]);
+#if NW_FAR
+            if (look) {
+                int4* const also = acc + (NW_SLOTS * 2 + far_at) * 192 + lane;
+                also[r * 64] = make_int4(a[r][0], a[r][1], a[r][2], a[r][3]);
+                also[r * 64 + 32] = make_int4(a[r][4], a[r][5], a[r][6], a[r][7]);
+            }
+#endif
 #if NW_CLIP & 1
             const int4 b0 = bi[2 * r], b1 = bi[2 * r + 1];
 #else
@@ -171,14 +212,19 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
             const u32 b[8] = {(u32)b0.x, (u32)b0.y, (u32)b0.z, (u32)b0.w, (u32)b1.x, (u32)b1.y, (u32)b1.z, (u32)b1.w};
             xs[2 * r] = xs[2 * r + 1] = 0;
             for (int w = 0; w < 4; w++) {
+#if NW_CLIP & 4
+                const u32 l2 = (a[r][w] << net.shift) + b[w] ^ 0x80008000u, m2 = (a[r][w + 4] << net.shift) + b[w + 4] ^ 0x80008000u;
+#else
                 const u32 l2 = add16((a[r][w] & room) << net.shift, b[w]), m2 = add16((a[r][w + 4] & room) << net.shift, b[w + 4]);
+#endif
                 for (int h = 0; h < 2; h++) {
                     const int l = nw_clip((short)(l2 >> (16 * h))), m = nw_clip((short)(m2 >> (16 * h)));
                     const u32 x = ((u32)(unsigned short)l * (unsigned short)m + 256) >> 9;
                     xs[2 * r + (w >> 1)] |= x << (8 * ((w & 1) * 2 + h));
-                    found += x != 0;
+                    if (!(NW_CLIP & 8)) found += x != 0;
                 }
             }
+            if (NW_CLIP & 8) found += __popc((xs[2 * r] + 0x7f7f7f7fu & 0x80808080u) | (xs[2 * r + 1] + 0x7f7f7f7fu & 0x80808080u) >> 1);  // a product is at most 127
         }
         W_SUB(28)
         // the non-zero pairs, behind those of the other side
@@ -196,6 +242,9 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
             }
         listed += total;
         __syncwarp();
+#if NW_FAR
+        if (look && lane == 0) { far->at = pos; far->tag = far_tag; }  // all have read it: they met in between
+#endif
         W_SUB(3)
         if (!q && listed > NW_LIST - 768) { nw_early(w1, list, listed, kept->early, lane); listed = 0; split = true; }
     }
