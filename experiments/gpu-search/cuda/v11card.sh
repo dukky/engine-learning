@@ -8,3 +8,4 @@ one() { local n=$1; shift; [ -n "$ONLY" ] && [[ " $ONLY " != *" $n "* ]] && retu
 ONLY="$*"
 one wk $W $T; one ws $W -DRG_SMALL; one wt $W $T $M      # program 2: one player of 444 KB, the small player, a tune
 one gk -DNF_CHEAP=5 $T; one gs -DNF_CHEAP=5 -DRG_SMALL; one gt -DNF_CHEAP=5 $T $M  # program 1
+one wa $W $T -DNW_ANY=1; one gg $T  # nets of any shape: program 2 and program 1

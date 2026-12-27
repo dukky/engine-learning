@@ -1,0 +1,6 @@
+shipped a+skip ~/agent-runs/gpu-search-speed/day2/n3/A.nnue
+shipped-file @a.layout+skip ~/agent-runs/gpu-search-speed/day2/n3/A.nnue
+kb64a-full a ~/agent-runs/gpu-search/bin/kb64a-full.nnue
+a-s1 a ~/agent-runs/net-night/a-s1/attempt-_605cvej/net.bin
+q4-s1 q4 ~/agent-runs/net-night/q4-s1/attempt-r7c5n17l/net.bin
+s4 s4 ~/agent-runs/gpu-search/bin/rustduck.nnue
