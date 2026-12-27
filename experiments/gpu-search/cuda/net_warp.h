@@ -10,7 +10,13 @@ namespace nf {
 #ifndef NW_SLOTS
 #define NW_SLOTS 8                       // plies kept, a power of two, at most 16
 #endif
-#define NW_STRIDE (NW_SLOTS * 2 * 192)   // int4s a game
+#ifndef NW_FAR
+#define NW_FAR 4        // a side's accumulators kept by king block besides those by ply, 0 or a power of two: a king that goes from block to block, or a new
+#endif                  // search, then starts from an old position of that block and not from nothing. They stay from move to move and from game to game.
+#ifndef NW_FAR_FROM
+#define NW_FAR_FROM 10  // looked at only when the nearest by ply is at least so many rows away
+#endif
+#define NW_STRIDE ((NW_SLOTS + NW_FAR) * 2 * 192 + NW_FAR * 2 * 3)   // int4s a game: accumulators by ply, by block, and what the latter are of (Far)
 #define NW_LIST 1024
 constexpr u32 SUM_UP = 0x2000;           // 32 rows of -128..127 stay within
 #ifndef NW_ANY
@@ -22,6 +28,7 @@ static struct NwCount { unsigned long long sides[2] = {}, rows[2] = {}, waits = 
         for (int i = 0; i < 32; i++) fprintf(stderr, " %d:%.1f", i, 100 * by[i] / n); fprintf(stderr, "\n"); } } nw_count;
 #endif
 struct Kept { Planes at[NW_SLOTS]; u32 ctx[2][NW_SLOTS]; int early[NW_ANY ? 32 : 16]; };  // ctx ~0: none
+struct alignas(16) Far { Planes at; u32 tag, pad[3]; };  // tag: king block and mirror, and which net's it is (Net::serial); 0 none
 #ifdef GPU_EMU
 static u8 nw_layouts[8][760];
 #else
@@ -50,7 +57,8 @@ static Net make_warp(ng::HostNet& s, UP up) {
     if (any) { Net n = make_any(s, up); n.table = (int)which; n.any = 1; return n; }
     for (int16_t& b : s.ft_b) b = (int16_t)(b - (int)(SUM_UP << s.shift));  // takes SUM_UP off again
     Net n = make_cheap(s, up);
-    n.table = (int)which; n.any = 0;
+    static int nets = 0;
+    n.table = (int)which; n.any = 0; n.serial = ++nets & 0x3fff;
     return n;
 }
 #ifndef NW_CLIP
@@ -113,10 +121,20 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
     for (int q = 0; q < 2; q++) {
         const u32 ctx = __shfl_sync(NF_ALL, my_ctx, q * 16), pick = __shfl_sync(NF_ALL, best, q * 16);
         const int slot = pick & 255;
-        const bool known = pick >> 8 != 255;
+        bool known = pick >> 8 != 255;
         Planes from = {0, 0, 0, 0};
         if (known) from = kept->at[slot];
         const int4 *src = acc + (slot * 2 + q) * 192 + lane, *bias = net.bias + lane;
+#if NW_FAR
+        const bool look = pick >> 8 >= NW_FAR_FROM;
+        const u32 far_tag = 1u << 31 | (u32)net.serial << 16 | ctx;
+        const int far_at = (int)((ctx ^ ctx >> 8 ^ (u32)net.serial) & (NW_FAR - 1)) + q * NW_FAR;
+        Far* const far = (Far*)(acc + (NW_SLOTS + NW_FAR) * 2 * 192) + far_at;
+        if (look && far->tag == far_tag) {
+            const Planes there = far->at;
+            if (rows_between(pos, there) < min(pick >> 8, (u32)count)) { known = true; from = there; src = acc + (NW_SLOTS * 2 + far_at) * 192 + lane; }
+        }
+#endif
         u32 a[3][8];
         if (known)
             for (int r = 0; r < 3; r++) {
@@ -171,6 +189,13 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
             for (int w = 0; w < 8; w++) a[r][w] -= off;
             dst[r * 64] = make_int4(a[r][0], a[r][1], a[r][2], a[r][3]);
             dst[r * 64 + 32] = make_int4(a[r][4], a[r][5], a[r][6], a[r][7]);
+#if NW_FAR
+            if (look) {
+                int4* const also = acc + (NW_SLOTS * 2 + far_at) * 192 + lane;
+                also[r * 64] = make_int4(a[r][0], a[r][1], a[r][2], a[r][3]);
+                also[r * 64 + 32] = make_int4(a[r][4], a[r][5], a[r][6], a[r][7]);
+            }
+#endif
 #if NW_CLIP & 1
             const int4 b0 = bi[2 * r], b1 = bi[2 * r + 1];
 #else
@@ -204,6 +229,9 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
             }
         listed += total;
         __syncwarp();
+#if NW_FAR
+        if (look && lane == 0) { far->at = pos; far->tag = far_tag; }  // all have read it: they met in between
+#endif
         W_SUB(3)
         if (!q && listed > NW_LIST - 768) { nw_early(w1, list, listed, kept->early, lane); listed = 0; split = true; }
     }

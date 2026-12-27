@@ -77,6 +77,7 @@ struct Net {
     int wide;          // 1, rows of 16-bit weights: ft is then [rows][3][2][32], ordered as the bias. 2, the same weights in ten
                        // bits (the trainer clips at 505): ft is [rows][4][32], the low bytes of weight + 512 as in the 8-bit
                        // form, then the two bits above them, 48 a thread. A third less to fetch.
+    int serial;        // net_warp.h: every net made in this run has its own
     int table, any;    // net_warp.h: number of its layout in nw_layouts; 1: evaluate_any's form
 #endif
 };

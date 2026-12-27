@@ -11,3 +11,4 @@ one gk -DNF_CHEAP=5 $T; one gs -DNF_CHEAP=5 -DRG_SMALL; one gt -DNF_CHEAP=5 $T $
 one wa $W $T -DNW_ANY=1; one gg $T  # nets of any shape: program 2 and program 1
 one wkp $W $T -DRG_WPROF -DRG_WSUB; one wsp $W -DRG_SMALL -DRG_WPROF -DRG_WSUB  # where the cycles go
 one n19 ${W/-DW_GROUPS/-DW_WARPS=19 -DW_GROUPS} $T; one n24 ${W/-DW_GROUPS/-DW_WARPS=24 -DW_GROUPS} $T; one ns16 $W $T -DNW_SLOTS=16  # idea B: more warps a processor; more plies' accumulators kept
+one nf0 $W $T -DNW_FAR=0; one nf4 $W $T; one nf8 $W $T -DNW_FAR=8; one sf0 $W -DRG_SMALL -DNW_FAR=0; one sf4 $W -DRG_SMALL  # accumulators kept by king block
