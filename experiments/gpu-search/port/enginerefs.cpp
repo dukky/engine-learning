@@ -1,6 +1,7 @@
 // Searches by the engine itself, each with one of several sets of constants, for the card to repeat (rdsearch --ref).
 //   RD_BRIDGE=library built with the engine's `tune` feature
 //   enginerefs OUT.ref --n 500 --nodes 5000 --sets 8 --seed 1 [--plies 160] [--lone 1]     set 0: the defaults (not with --lone); others random in range
+//     --small 1: with the tables of the small player (needs an engine of rustduck branch small-tables-v11)
 //   enginerefs --uci: does the engine list every constant with the start value used here? (reads `uci` from stdin)
 #include <memory>
 #include <string>
@@ -16,7 +17,7 @@
 #include "../selfplay.h"
 static_assert(TUNED == rg::TP_COUNT, "one entry a constant");
 int main(int argc, char** argv) {
-    int n = 200, sets = 1, plies = 0, lone = 0, on_clock = 0, only = -1, full = 1, twice = -1;
+    int n = 200, sets = 1, plies = 0, lone = 0, on_clock = 0, only = -1, full = 1, twice = -1, small = 0;
     u32 nodes = 1000;
     u64 seed = 1;
     if (argc < 2 || !getenv("RD_BRIDGE")) return 2;
@@ -24,7 +25,7 @@ int main(int argc, char** argv) {
     for (int i = 2; i + 1 < argc; i += 2) {
         const std::string a = argv[i];
         const u64 v = std::stoull(argv[i + 1]);
-        if (a == "--n") n = (int)v; else if (a == "--nodes") nodes = (u32)v; else if (a == "--sets") sets = (int)v; else if (a == "--seed") seed = v; else if (a == "--plies") plies = (int)v; else if (a == "--lone") lone = (int)v; else if (a == "--clock") on_clock = (int)v; else if (a == "--only") only = (int)v; else if (a == "--full") full = (int)v; else if (a == "--double") twice = (int)v; else return 2;
+        if (a == "--n") n = (int)v; else if (a == "--nodes") nodes = (u32)v; else if (a == "--sets") sets = (int)v; else if (a == "--seed") seed = v; else if (a == "--plies") plies = (int)v; else if (a == "--lone") lone = (int)v; else if (a == "--clock") on_clock = (int)v; else if (a == "--only") only = (int)v; else if (a == "--full") full = (int)v; else if (a == "--double") twice = (int)v; else if (a == "--small") small = (int)v; else return 2;
     }
     rng_s ^= seed * 0x9E3779B97F4A7C15ull;
     RustduckApi api(getenv("RD_BRIDGE"));
@@ -46,6 +47,7 @@ int main(int argc, char** argv) {
     fwrite(&h, sizeof h, 1, f);
     fwrite(values.data(), sizeof(int), values.size(), f);
     FullRustduck engine(api, 1);
+    if (small) { engine.option("SmallHashKB", 32); engine.option("NoContHist", 1); engine.option("CorrBits", 10); }  // rustduck branch small-tables-v11: the player tt=9 cont=0 corr=10
     auto positions = make_positions(n, plies);
     std::vector<rg::Ref> refs(n);
     unsigned long long total = 0;

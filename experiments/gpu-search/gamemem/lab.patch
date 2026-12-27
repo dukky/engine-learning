@@ -1,6 +1,37 @@
+diff --git a/src/evalcache.rs b/src/evalcache.rs
+index 490b0d90..70cd8738 100644
+--- a/src/evalcache.rs
++++ b/src/evalcache.rs
+@@ -38,6 +38,7 @@ impl Entry {
+ }
+ 
+ pub(crate) struct EvalCache {
++    pub(crate) sim: Option<Box<crate::memlab::Sim>>,
+     /// 32 MB (4M entries), probed at random: on 2 MB pages where the OS
+     /// allows it (see `hugemem`), so a probe (and its prefetch) does not also
+     /// miss the TLB. At 8 MB, 8.4% of NNUE evals in 12M-node searches
+@@ -51,7 +52,7 @@ pub(crate) struct EvalCache {
+ impl EvalCache {
+     pub(crate) fn new() -> Self {
+         // SAFETY: the all-zero `Entry` is `Entry::EMPTY`.
+-        Self { entries: unsafe { crate::hugemem::HashTable::zeroed(EVAL_CACHE_SIZE) }, pawns: PawnTable::new() }
++        Self { sim: None, entries: unsafe { crate::hugemem::HashTable::zeroed(EVAL_CACHE_SIZE) }, pawns: PawnTable::new() }
+     }
+ 
+     pub(crate) fn clear(&mut self) {
+@@ -81,6 +82,7 @@ impl EvalCache {
+     /// `key` must be the zobrist key of `board` (as maintained by search).
+     #[inline(always)]
+     pub(crate) fn eval(&mut self, board: &Board, key: u64) -> i32 {
++        if let Some(s) = &mut self.sim { s.ask(key); }
+         match self.entries.at(key).get(key) {
+             Some(eval) => eval,
+             None => self.miss(board, key),
+diff --git a/src/main.rs b/src/main.rs
+index bbabef05..c669443a 100644
 --- a/src/main.rs
 +++ b/src/main.rs
-@@ -5,6 +5,8 @@
+@@ -5,6 +5,8 @@ mod datagen;
  mod emit;
  mod eval;
  mod evalcache;
@@ -9,7 +40,7 @@
  mod eval_params;
  mod hugebox;
  mod hugemem;
-@@ -1198,6 +1200,11 @@
+@@ -1198,6 +1200,11 @@ impl Default for SearchParams {
  }
  
  struct EngineState {
@@ -21,7 +52,7 @@
      zobrist: Zobrist,
      tt: TransTable,
      eval_cache: evalcache::EvalCache,
-@@ -1282,6 +1289,7 @@
+@@ -1282,6 +1289,7 @@ impl EngineState {
          let nnue_net = Some(std::sync::Arc::new(nnue::Network::embedded()));
          let eval_cache = evalcache::EvalCache::new();
          Self {
@@ -29,7 +60,7 @@
              zobrist,
              tt: TransTable::new(hash_mb),
              eval_cache,
-@@ -1351,7 +1359,8 @@
+@@ -1351,7 +1359,8 @@ impl EngineState {
  
      /// The per-thread search state (everything but the shared TT).
      fn clear_thread_tables(&mut self) {
@@ -39,7 +70,7 @@
          self.history = [[[[[0; 64]; 64]; 2]; 2]; 2];
          self.counter_moves = [[[None; 64]; 64]; 2];
          self.continuation_history = [[[0; 64]; 6]; 768];
-@@ -1384,17 +1393,12 @@
+@@ -1384,17 +1393,12 @@ impl EngineState {
      // Halves every entry once; walked in memory order (the 2 MB
      // continuation table used to be strided, ~4% of a 5000-node search).
      fn decay_history(&mut self) {
@@ -63,7 +94,7 @@
      }
  
      fn prepare_for_search(&mut self) {
-@@ -1414,6 +1418,7 @@
+@@ -1414,6 +1418,7 @@ impl EngineState {
      /// history and correction tables, and has its own (empty) eval cache.
      fn helper_clone(&self) -> Self {
          Self {
@@ -71,7 +102,7 @@
              zobrist: self.zobrist.clone(),
              tt: self.tt.clone(),
              eval_cache: evalcache::EvalCache::new(),
-@@ -1482,6 +1487,7 @@
+@@ -1482,6 +1487,7 @@ fn main() {
  }
  
  fn uci_main() {
@@ -79,9 +110,11 @@
      let input = spawn_input_reader();
      let mut board = Board::new();
      board.set_startpos();
+diff --git a/src/search.rs b/src/search.rs
+index aa4ff213..a3066abc 100644
 --- a/src/search.rs
 +++ b/src/search.rs
-@@ -164,6 +164,9 @@
+@@ -164,6 +164,9 @@ impl CorrIdx {
  
  #[derive(Clone, Copy)]
  pub(crate) struct CorrectionHistory {
@@ -91,7 +124,7 @@
      /// [side to move][CK_* slice][key slot]
      tables: [[[i16; CORR_SIZE]; CK_COUNT]; 2],
      /// [side to move][piece_index(moved piece) * 64 + to]
-@@ -181,14 +184,16 @@
+@@ -181,14 +184,16 @@ impl CorrectionHistory {
          self.cont.as_flattened_mut().fill(0);
      }
  
@@ -109,7 +142,7 @@
          }
          if let Some(i) = idx.cont {
              sum += crate::tunables::corr_weight_cont() * self.cont[idx.stm][i as usize] as i32;
-@@ -217,17 +222,19 @@
+@@ -217,17 +222,19 @@ impl CorrectionHistory {
          let limit = crate::tunables::corr_limit();
          let bonus = (residual * depth / crate::tunables::corr_bonus_depth_div()).clamp(-limit / 4, limit / 4);
          #[inline(always)]
@@ -133,7 +166,7 @@
          }
      }
  }
-@@ -413,6 +420,7 @@
+@@ -413,6 +420,7 @@ pub(crate) struct Search {
      /// searching alone), and how many of `nodes` were already added to it.
      smp: Option<Arc<SmpShared>>,
      flushed_nodes: u64,
@@ -141,7 +174,7 @@
  }
  
  /// What the threads of one multi-threaded `go` share besides the TT.
-@@ -453,6 +461,7 @@
+@@ -453,6 +461,7 @@ impl Search {
              null_idx: 0,
              smp: None,
              flushed_nodes: 0,
@@ -149,7 +182,7 @@
          }
      }
  
-@@ -496,6 +505,10 @@
+@@ -496,6 +505,10 @@ impl Search {
              self.stop = true;
              return true;
          }
@@ -160,7 +193,7 @@
          if self.nodes & 2047 == 0 {
              cold_path();
              if stop_requested()
-@@ -599,7 +612,7 @@
+@@ -599,7 +612,7 @@ fn continuation_history_score(
      mv: Move,
  ) -> i32 {
      cont_row(board, prev_move)
@@ -169,7 +202,7 @@
          .unwrap_or(0)
  }
  
-@@ -627,12 +640,15 @@
+@@ -627,12 +640,15 @@ fn history_bonus(depth: i32) -> i32 {
  /// "Gravity" update: h += delta - h * |delta| / HISTORY_MAX. Large values
  /// move less in their own direction and more against it, so entries
  /// self-limit to [-HISTORY_MAX, HISTORY_MAX] without a hard clamp.
@@ -187,7 +220,7 @@
  }
  
  /// Pawn-structure history slots (1.5 MB of i16).
-@@ -664,8 +680,9 @@
+@@ -664,8 +680,9 @@ fn apply_pawn_history_delta(engine: &mut EngineState, board: &Board, slot: Optio
  
  fn apply_history_delta(engine: &mut EngineState, side: Color, threats: u64, mv: Move, delta: i32) {
      let (tf, tt) = threat_slot(threats, mv);
@@ -198,7 +231,7 @@
  }
  
  fn apply_continuation_history_delta(
-@@ -678,8 +695,8 @@
+@@ -678,8 +695,8 @@ fn apply_continuation_history_delta(
      let Some(row) = cont_row(board, prev_move) else {
          return;
      };
@@ -209,7 +242,7 @@
  }
  
  /// Capture-history slot of a capture: (moving kind, to, victim kind).
-@@ -706,7 +723,8 @@
+@@ -706,7 +723,8 @@ fn capture_history_score(engine: &EngineState, side: Color, board: &Board, mv: M
  
  fn apply_capture_history_delta(engine: &mut EngineState, side: Color, board: &Board, mv: Move, delta: i32) {
      let (m, t, v) = capture_slot(board, mv);
@@ -219,12 +252,10 @@
  }
  
  // Capture history counts tunables::capture_history_div() times less than one
-@@ -767,10 +785,28 @@
-     (r + crate::tunables::lmr_round_1024())
-         .div_euclid(crate::tunables::LMR_ONE)
+@@ -783,8 +801,26 @@ fn whole_plies(r: i32, depth: i32) -> i32 {
          .clamp(0, (depth - 2).max(0))
-+}
-+
+ }
+ 
 +impl EngineState {
 +    #[inline(always)]
 +    fn cont_get(&self, row: usize, kind: usize, to: usize) -> i32 {
@@ -241,15 +272,15 @@
 +}
 +fn counter_at(engine: &EngineState, board: &Board, side: Color, prev_move: Option<Move>) -> Option<Move> {
 +    if engine.mem.counter == 2 { cont_row(board, prev_move).and_then(|r| engine.small_counter[r]) } else { counter_move_for(engine, side, prev_move) }
- }
- 
++}
++
  fn counter_move_for(engine: &EngineState, side: Color, prev_move: Option<Move>) -> Option<Move> {
 -    prev_move.and_then(|mv| engine.counter_moves[color_index(side)][mv.from() as usize][mv.to() as usize])
 +    prev_move.and_then(|mv| engine.counter_moves[color_index(side)][mv.from() as usize][mv.to() as usize]).filter(|_| engine.mem.counter == 1)
  }
  
  /// Tightens a static eval with the TT entry's score bound, if not a mate score.
-@@ -995,7 +1031,7 @@
+@@ -1009,7 +1045,7 @@ impl MovePicker {
          let lesser = [0, maps.pawn, maps.pawn, maps.minor, maps.rook, 0, 0, 0];
          let PickerBufs { priority_quiets, quiets, unscored_quiets, .. } = &mut **self.bufs;
          #[cfg(target_arch = "x86_64")]
@@ -258,7 +289,7 @@
              // What the scalar loop below adds for promotions and castling.
              let value = |kind| piece_value(kind) - piece_value(PieceType::Pawn);
              let plain = -piece_value(PieceType::Pawn);
-@@ -1023,7 +1059,7 @@
+@@ -1037,7 +1073,7 @@ impl MovePicker {
              return;
          }
          // No previous move: a row of zeros, so that the loop need not ask.
@@ -267,7 +298,7 @@
          // Off by default, which the compiler then knows.
          let pawn_history = crate::tunables::pawn_hist_order_pct() != 0 && pawn_slot.is_some();
          let lists = [&mut *priority_quiets, &mut *quiets];
-@@ -1032,7 +1068,7 @@
+@@ -1046,7 +1082,7 @@ impl MovePicker {
              let (from, to, kind) = (mv.from() as usize, mv.to() as usize, mover_kind(board, mv));
              let (tf, tt) = threat_slot(threats, mv);
              let h = side_hist[tf][tt][from][to] as i32;
@@ -276,7 +307,7 @@
              let is_k0 = Some(mv) == killers[0];
              let is_k1 = Some(mv) == killers[1];
              let is_counter = Some(mv) == counter_move;
-@@ -1389,6 +1425,8 @@
+@@ -1403,6 +1439,8 @@ pub(crate) fn handle_go(cmd: &str, board: &mut Board, engine: &mut EngineState)
          Color::White => (wtime, winc, btime, binc),
          Color::Black => (btime, binc, wtime, winc),
      };
@@ -285,7 +316,7 @@
      // soft_ms is checked between iterations; the deadline aborts mid-iteration.
      let (soft_ms, deadline) = if infinite {
          (None, None)
-@@ -1400,12 +1438,17 @@
+@@ -1414,12 +1452,17 @@ pub(crate) fn handle_go(cmd: &str, board: &mut Board, engine: &mut EngineState)
              t,
              inc,
              movestogo,
@@ -305,7 +336,7 @@
      } else {
          (None, None)
      };
-@@ -1414,7 +1457,7 @@
+@@ -1428,7 +1471,7 @@ pub(crate) fn handle_go(cmd: &str, board: &mut Board, engine: &mut EngineState)
  
      let start = Instant::now();
      let mut search = Search::new(deadline);
@@ -314,16 +345,16 @@
      search.stop_on_input_close = infinite;
      let mut best_score = -INF;
  
-@@ -1440,7 +1483,7 @@
-     // one ply (so a score and PV are still reported) and play it. Fixed
-     // depth, node, movetime and infinite searches (bench, datagen) are left
-     // alone.
--    let depth = if root_moves.len() == 1 && soft_ms.is_some() && !depth_given && node_limit.is_none() {
-+    let depth = if root_moves.len() == 1 && soft_ms.is_some() && (!depth_given || engine.node_clock) && node_limit.is_none() {
-         1
-     } else {
-         depth
-@@ -1494,6 +1537,8 @@
+@@ -1447,7 +1490,7 @@ pub(crate) fn handle_go(cmd: &str, board: &mut Board, engine: &mut EngineState)
+     }
+     // Clock management proper: fixed depth, node, movetime and infinite
+     // searches (bench, datagen) are left alone by the two rules below.
+-    let on_clock = soft_ms.is_some() && !depth_given && node_limit.is_none();
++    let on_clock = soft_ms.is_some() && (!depth_given || engine.node_clock) && node_limit.is_none();
+     let mut soft_ms = soft_ms;
+     let mut root_tables = None;
+     if let Some(tb) = engine.syzygy.as_ref().filter(|_| syzygy::piece_count(board) <= engine.syzygy_probe_limit) {
+@@ -1519,6 +1562,8 @@ pub(crate) fn handle_go(cmd: &str, board: &mut Board, engine: &mut EngineState)
      let smp = search.smp.clone();
      let restricted_root = search.restricted_root;
  
@@ -332,7 +363,7 @@
      let mut run_main = || {
          for d in 1..=depth.max(1) {
              if search.should_stop() {
-@@ -1521,6 +1566,7 @@
+@@ -1546,6 +1591,7 @@ pub(crate) fn handle_go(cmd: &str, board: &mut Board, engine: &mut EngineState)
              }
  
              completed_depth = d;
@@ -340,7 +371,7 @@
              if let Some(smp) = &search.smp {
                  smp.main_depth.store(d, Ordering::Relaxed);
              }
-@@ -1530,8 +1576,23 @@
+@@ -1555,8 +1601,23 @@ pub(crate) fn handle_go(cmd: &str, board: &mut Board, engine: &mut EngineState)
                  print_info(d, best_score, nodes, elapsed, best_move);
                  reported_nodes = nodes;
              }
@@ -366,7 +397,7 @@
              }
  
              if let Some(soft) = soft_ms {
-@@ -1550,7 +1611,7 @@
+@@ -1575,7 +1636,7 @@ pub(crate) fn handle_go(cmd: &str, board: &mut Board, engine: &mut EngineState)
                          target = target * pct / 100;
                      }
                  }
@@ -375,7 +406,7 @@
                      break;
                  }
              }
-@@ -1577,6 +1638,8 @@
+@@ -1602,6 +1663,8 @@ pub(crate) fn handle_go(cmd: &str, board: &mut Board, engine: &mut EngineState)
              smp.stop.store(true, Ordering::Relaxed);
          });
          engine.helpers = helpers;
@@ -384,7 +415,7 @@
      } else {
          run_main();
      }
-@@ -1674,6 +1737,40 @@
+@@ -1726,6 +1789,40 @@ fn take_helpers(engine: &mut EngineState) -> Vec<crate::hugebox::HugeBox<EngineS
  /// the main thread's last completed depth, odd-numbered helpers one ply
  /// further ahead, so the threads spread over two depths instead of all
  /// repeating the same one.
@@ -425,7 +456,7 @@
  fn helper_search(
      board: &mut Board,
      engine: &mut EngineState,
-@@ -2116,7 +2213,7 @@
+@@ -2203,7 +2300,7 @@ fn negamax_body(
  
      let alpha_orig = alpha;
      let pv_node = beta - alpha > 1;
@@ -434,7 +465,7 @@
      let mut tt_move = None;
      // The position is or was on the principal variation (sticky TT bit).
      let tt_pv = pv_node || tt_entry.is_some_and(|e| e.pv);
-@@ -2194,6 +2291,7 @@
+@@ -2282,6 +2379,7 @@ fn negamax_body(
          if excluded.is_none()
              && beta - alpha <= 1
              && depth <= RFP_MAX_DEPTH
@@ -442,7 +473,7 @@
              && beta.abs() < MATE_SCORE - 1000
          {
              let mut margin = match depth {
-@@ -2219,7 +2317,7 @@
+@@ -2308,7 +2406,7 @@ fn negamax_body(
          depth -= 1;
      }
  
@@ -451,7 +482,7 @@
          let side_c = color_index(board.side_to_move);
          let side_pcs = &board.bb.pieces[side_c];
          let has_non_pawn = (side_pcs[1] | side_pcs[2] | side_pcs[3] | side_pcs[4]) != 0;
-@@ -2372,7 +2470,7 @@
+@@ -2461,7 +2559,7 @@ fn negamax_body(
          }
      }
  
@@ -460,7 +491,7 @@
      let killers = search.killers[ply];
      let pawn_slot = pawn_slot(board);
      // All enemy attacks together also settle the king's moves in the generator
-@@ -2714,7 +2812,7 @@
+@@ -2803,7 +2901,7 @@ fn negamax_body(
          } else {
              let reduction = if quiet
                  && !in_check
@@ -469,7 +500,7 @@
                  && idx >= engine.search_params.lmr_min_move_index
              {
                  let d = (depth as usize).min(LMR_MAX_DEPTH - 1);
-@@ -2750,7 +2848,7 @@
+@@ -2839,7 +2937,7 @@ fn negamax_body(
              } else if !quiet
                  && crate::tunables::lmr_capture_1024() > 0
                  && !in_check
@@ -478,7 +509,7 @@
                  && idx >= engine.search_params.lmr_min_move_index
                  && (stage == Stage::BadCapture
                      || (crate::tunables::lmr_capture_bad_only() == 0 && stage == Stage::GoodCapture))
-@@ -2856,6 +2954,7 @@
+@@ -2945,6 +3043,7 @@ fn negamax_body(
                  }
              }
              if quiet {
@@ -486,9 +517,11 @@
                  if let Some(prev) = prev_move {
                      engine.counter_moves[color_index(side)][prev.from() as usize][prev.to() as usize] =
                          Some(mv);
+diff --git a/src/tt.rs b/src/tt.rs
+index 1718b499..eb36bb89 100644
 --- a/src/tt.rs
 +++ b/src/tt.rs
-@@ -86,6 +86,7 @@
+@@ -86,6 +86,7 @@ struct Bucket {
  }
  
  struct TransTableInner {
@@ -496,7 +529,7 @@
      buckets: crate::hugemem::HashTable<Bucket>,
      current_age: AtomicU8,
  }
-@@ -195,14 +196,26 @@
+@@ -195,6 +196,7 @@ impl TransTable {
          let n = if n.is_power_of_two() { n } else { n.next_power_of_two() / 2 };
          Self {
              inner: Arc::new(TransTableInner {
@@ -504,10 +537,10 @@
                  // SAFETY: a Bucket is atomics only; all-zero = Bucket::default().
                  buckets: unsafe { crate::hugemem::HashTable::zeroed(n) },
                  current_age: AtomicU8::new(0),
-             }),
+@@ -202,7 +204,18 @@ impl TransTable {
          }
-+    }
-+
+     }
+ 
 +    /// 2^bits buckets of the engine's own 16-byte entries, or a table of 8-byte ones.
 +    pub(crate) fn sized(bits: u32, small: Option<crate::memlab::SmallTT>) -> Self {
 +        Self { inner: Arc::new(TransTableInner { small,
@@ -516,28 +549,29 @@
 +    pub(crate) fn filled(&self) -> usize {
 +        if let Some(s) = &self.inner.small { return s.filled(); }
 +        self.inner.buckets.all().iter().map(|b| b.slots.iter().filter(|s| data_depth(s.data.load(Ordering::Relaxed)) >= 0).count()).sum()
-     }
- 
++    }
++
      pub(crate) fn clear(&mut self) {
 +        if let Some(s) = &self.inner.small { s.clear(); }
          for bucket in self.inner.buckets.all() {
              for slot in bucket.slots.iter() {
                  slot.key.store(0, Ordering::Relaxed);
-@@ -233,7 +246,13 @@
+@@ -232,8 +245,14 @@ impl TransTable {
+         prefetch_line(self.bucket(key));
      }
  
-     #[inline(always)]
++    #[inline(always)]
 +    pub(crate) fn probe_deep(&self, key: u64, depth: i32) -> Option<TTEntry> {
 +        if let Some(s) = &self.inner.small { return s.probe_deep(key, depth); }
 +        self.probe(key)
 +    }
-+    #[inline(always)]
+     #[inline(always)]
      pub(crate) fn probe(&self, key: u64) -> Option<TTEntry> {
 +        if let Some(s) = &self.inner.small { return s.probe(key); }
          for slot in self.bucket(key).slots.iter() {
              let data = slot.data.load(Ordering::Relaxed);
              let check = slot.key.load(Ordering::Relaxed);
-@@ -255,6 +274,7 @@
+@@ -255,6 +274,7 @@ impl TransTable {
          pv: bool,
      ) {
          let current_age = self.inner.current_age.load(Ordering::Relaxed);
@@ -545,36 +579,11 @@
          let bucket = self.bucket(key);
  
          // Pick the slot: the one already holding this key, else an empty one,
---- a/src/evalcache.rs
-+++ b/src/evalcache.rs
-@@ -38,6 +38,7 @@
- }
- 
- pub(crate) struct EvalCache {
-+    pub(crate) sim: Option<Box<crate::memlab::Sim>>,
-     /// 32 MB (4M entries), probed at random: on 2 MB pages where the OS
-     /// allows it (see `hugemem`), so a probe (and its prefetch) does not also
-     /// miss the TLB. At 8 MB, 8.4% of NNUE evals in 12M-node searches
-@@ -51,7 +52,7 @@
- impl EvalCache {
-     pub(crate) fn new() -> Self {
-         // SAFETY: the all-zero `Entry` is `Entry::EMPTY`.
--        Self { entries: unsafe { crate::hugemem::HashTable::zeroed(EVAL_CACHE_SIZE) }, pawns: PawnTable::new() }
-+        Self { sim: None, entries: unsafe { crate::hugemem::HashTable::zeroed(EVAL_CACHE_SIZE) }, pawns: PawnTable::new() }
-     }
- 
-     pub(crate) fn clear(&mut self) {
-@@ -81,6 +82,7 @@
-     /// `key` must be the zobrist key of `board` (as maintained by search).
-     #[inline(always)]
-     pub(crate) fn eval(&mut self, board: &Board, key: u64) -> i32 {
-+        if let Some(s) = &mut self.sim { s.ask(key); }
-         match self.entries.at(key).get(key) {
-             Some(eval) => eval,
-             None => self.miss(board, key),
+diff --git a/src/tunables.rs b/src/tunables.rs
+index 7374aa78..8ce46be7 100644
 --- a/src/tunables.rs
 +++ b/src/tunables.rs
-@@ -26,26 +26,28 @@
+@@ -26,26 +26,28 @@ macro_rules! tunables {
                  false
              }
              pub(crate) fn print_uci_options() {}

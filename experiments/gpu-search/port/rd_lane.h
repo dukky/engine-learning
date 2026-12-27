@@ -35,8 +35,8 @@ constexpr int HISTORY_MAX = 16384, CORR_BOUND = MATE - 2 * MAXP - 1;
 #ifndef RG_OPT
 #define RG_OPT 15  // TIMING: each bit a change of 24 December; 16: a child's table lines asked for when its move is played
 #endif
-// The search's constants that a tune moves, with the engine's defaults: main ca0e1d1e, which this search equals, and the two
-// full-board terms of 1a657d23, which are off and not on main. TP_SEDBL at SEDBL_OFF gives the search before ca0e1d1e. Built with -DRG_TUNE each game reads its own set; else the compiler knows them.
+// The search's constants that a tune moves, with the engine's defaults: release 1.1 (engine commit ddd1b1a1), which this search equals.
+// TP_FULL is off there. TP_SEDBL at SEDBL_OFF: no double extension. Built with -DRG_TUNE each game reads its own set; else the compiler knows them.
 enum { TP_ASP, TP_CUT, TP_PRIO, TP_NMP, TP_RFP2, TP_RFP3, TP_FUT, TP_SEEQ, TP_SEM, TP_TTPV, TP_FULL, TP_FULLPCT, TP_CHILD, TP_EXTRA, TP_DIV, TP_BASE, TP_SEDBL, TP_COUNT };
 constexpr int SEDBL_OFF = 100000;
 struct Params {
@@ -44,7 +44,7 @@ struct Params {
     short lmr[4096];  // [depth][move], 1/1024 ply: from TP_DIV and TP_BASE (lmr_fill)
     u32 limit, soft; int rule;  // with RG_TUNE: this player's node_limit, soft_limit and soft_rule (see CfgBase)
 };
-#define TP_VALUES {21, 2240, 1040, 4608, 90, 249, 75, 17, 28, 1024, 0, 0, 1056, 1143, 1940, -260, 48}
+#define TP_VALUES {20, 2240, 1016, 4704, 94, 235, 74, 16, 29, 1104, 0, -8, 1168, 1112, 1920, -250, 44}
 constexpr int TP_DEFAULT[TP_COUNT] = TP_VALUES;
 INL constexpr int tp_default(int k) { constexpr int v[TP_COUNT] = TP_VALUES; return v[k]; }  // a card's code cannot read the array above
 #ifdef RG_TUNE
@@ -182,6 +182,11 @@ struct alignas(16) CorrAt { u16 slot[4]; int eval; short cont, pad; };  // corre
 struct alignas(16) Threats { u64 pawn, minor, rook, pad; };             // squares attacked by pieces up to this kind
 // The best a quiet move can promise by the futility rule.
 // How full the board is: pieces of both sides, minor 3, rook 5, queen 9, against 40, held to 22 either way.
+// Where an edge of the root's window goes when `score` has failed it for the `fails`-th time at this depth (the upper edge; the lower one with
+// all signs turned): one step on, or wide open when either is a mate's or so far away that steps would take hundreds of searches.
+INL int root_edge(int edge, int score, int step, int fails) {
+    return score >= 22500 || edge >= 22500 || edge <= -22500 || fails > 40 ? INF : imin(edge + step, INF);
+}
 INL int fullness(const BPos& p) { const int c = 3 * POPC(knights(p) | bishops(p)) + 5 * POPC(rooks(p)) + 9 * POPC(queens(p)) - 40; return c < -22 ? -22 : c > 22 ? 22 : c; }
 INL int by_fullness(int margin, int pct, const BPos& p) { return pct ? margin + margin * pct * fullness(p) / (100 * 22) : margin; }
 INL int futility_of(const Frame& f, const BPos& p, const Params* par) { return f.check ? 2147483647 : f.se + by_fullness(PAR(TP_FUT) * f.depth / 2, PAR(TP_FULLPCT), p); }
@@ -222,6 +227,7 @@ struct alignas(16) Lane {
     int stable, before, plain;  // plain: 1, this search takes the hard limit only (one that starts with nodes used up); 2, it has limits of its own
     // from a node clock (port/nodeclock.h): `own_soft`, with the engine's rules, and the hard one by starting the counter at `spent`
     u32 spent, own_soft;
+    int fails;  // of the window at this depth
     u32 root_from, RN[256];
     u16 RM[256];
 };
@@ -239,7 +245,7 @@ INL u32 soft_target(const Lane* L, u32 soft, int n, u32 nodes) {
     if (L->D >= 4 && L->best_score < L->before - 40) target = target * 125 / 100;
     if (L->D >= 8 && nodes) {
         const int share = (int)((u64)L->RN[root_slot(L, n, L->best_move)] * 100 / nodes);
-        target = target * (u32)((share < 168 ? 168 - share : 0) * 75 / 100) / 100;
+        target = target * (u32)((share < 160 ? 160 - share : 0) * 75 / 100) / 100;
     }
     return (u32)target;
 }
@@ -685,7 +691,7 @@ INL void lane_start(Lane* L, const BPos& root, const u64* keys, int nkeys, int c
     u16 buf[256];
     int n = gen(root, false, 0, buf);
     for (int i = 0; i < n; i++) { L->R[i] = buf[i]; L->RM[i] = buf[i]; L->RN[i] = 0; }
-    L->stable = 0; L->before = -INF; L->root_from = 0; L->plain = 0; L->spent = L->own_soft = 0;
+    L->stable = 0; L->before = -INF; L->root_from = 0; L->plain = 0; L->fails = 0; L->spent = L->own_soft = 0;
     f.n = (short)n;
     f.known = in_check(root);
     L->phase = PH_ROOT;
@@ -1392,8 +1398,8 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             int s = f.best, bound = s <= f.alpha0 ? UPPER : s >= f.beta ? LOWER : EXACT;
             tt_store(g, tt, L->age, cur.key, f.depth, to_tt(s, 0), false, 0, bound, bound == UPPER ? 0 : f.best_move, true);
             phase = PH_ROOT;
-            if (L->D >= 4 && s <= L->wa) { L->wa = imax(L->wa - 2 * PAR(TP_ASP), -INF); break; }
-            if (L->D >= 4 && s >= L->wb) { L->wb = imin(L->wb + 2 * PAR(TP_ASP), INF); break; }
+            if (L->D >= 4 && s <= L->wa) { L->wa = -root_edge(-L->wa, -s, 2 * PAR(TP_ASP), ++L->fails); break; }
+            if (L->D >= 4 && s >= L->wb) { L->wb = root_edge(L->wb, s, 2 * PAR(TP_ASP), ++L->fails); break; }
             L->before = L->best_score;
             L->best_score = s;
             L->stable = f.best_move && f.best_move != L->best_move ? 0 : L->stable + 1;
@@ -1419,6 +1425,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 if (L->D >= g.max_depth || (L->D && L->plain != 1 && (L->plain ? f.n == 1 || over_soft(L, L->own_soft, 1, f.n, nodes - L->spent)  // a forced move gets one depth
                                                                          : over_soft(L, RG_LIMIT(soft, soft_limit), RG_LIMIT(rule, soft_rule), f.n, nodes)))) { finished = true; break; }
                 L->D++;
+                L->fails = 0;
                 L->wa = -INF; L->wb = INF;
                 if (L->D >= 4 && L->best_score > -INF) { L->wa = L->best_score - PAR(TP_ASP); L->wb = L->best_score + PAR(TP_ASP); }
             }

@@ -1135,8 +1135,9 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             w_sync<N>();
             phase = PH_ROOT;
             const int depth = L->D, wa = L->wa, wb = L->wb;
-            if (depth >= 4 && s <= wa) { W_PUT(L->wa, imax(wa - 2 * PAR(TP_ASP), -INF)) break; }
-            if (depth >= 4 && s >= wb) { W_PUT(L->wb, imin(wb + 2 * PAR(TP_ASP), INF)) break; }
+            const int fails = L->fails + 1;
+            if (depth >= 4 && s <= wa) { W_PUT(L->fails, fails) W_PUT(L->wa, -root_edge(-wa, -s, 2 * PAR(TP_ASP), fails)) break; }
+            if (depth >= 4 && s >= wb) { W_PUT(L->fails, fails) W_PUT(L->wb, root_edge(wb, s, 2 * PAR(TP_ASP), fails)) break; }
             const int stable = L->stable, had = L->best_score;
             const u32 old = L->best_move, bm = f.best_move;
             W_PUT(L->before, had)
@@ -1171,6 +1172,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 const int before = L->best_score;
                 if (depth >= 4 && before > -INF) { wa = before - PAR(TP_ASP); wb = before + PAR(TP_ASP); }
                 W_PUT(L->D, depth)
+                W_PUT(L->fails, 0)
                 W_PUT(L->wa, wa)
                 W_PUT(L->wb, wb)
             }

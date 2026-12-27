@@ -60,7 +60,7 @@ static int play_tune(D& dev, const std::vector<std::string>& words, const std::s
     for (int p = 0; p < 2; p++)
         if (!spends[p].empty() && (!fixed || sscanf(spends[p].c_str(), "%d:%d:%d", &spend[p][0], &spend[p][1], &spend[p][2]) != 3 || spend[p][0] < 1)) { fprintf(stderr, "spendA and spendB are LIMIT:SOFT:RULE, for a match\n"); return 2; }
     // clock=BANK:INC[:BASEPCT]: every player has a clock that counts nodes (port/nodeclock.h) instead of limits a move; clockA and clockB give
-    // the two sides of a match clocks of their own. BASEPCT is the engine's TmBasePct, 120.
+    // the two sides of a match clocks of their own. BASEPCT is the engine's TmBasePct, 131.
     NodeClock clocks[2];
     const bool on_clock = !clock_words[0].empty() || !clock_words[1].empty();
     constexpr int CLOCK_TOP = 1 << 30;  // the common hard limit; a search starts with what its own clock does not allow counted as used

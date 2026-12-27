@@ -39,6 +39,17 @@ static inline void context_make(Context& c, char* stack, size_t size, void (*ent
     at[11] = (void*)entry;
     c.sp = at;
 }
+#elif defined(__x86_64__) && defined(__linux__)
+struct Context { void* sp; };
+__asm__(".text\n.p2align 4\n.globl shim_switch\nshim_switch:\npush %rbp\npush %rbx\npush %r12\npush %r13\npush %r14\npush %r15\nmov %rsp, (%rdi)\n"
+        "mov (%rsi), %rsp\npop %r15\npop %r14\npop %r13\npop %r12\npop %rbx\npop %rbp\nret\n");
+extern "C" void shim_switch(Context* from, Context* to);
+static inline void context_make(Context& c, char* stack, size_t size, void (*entry)()) {
+    void** at = (void**)(((size_t)(stack + size) & ~(size_t)15) - 64);
+    memset(at, 0, 64);
+    at[6] = (void*)entry;
+    c.sp = at;
+}
 #else
 #include <ucontext.h>
 typedef ucontext_t Context;

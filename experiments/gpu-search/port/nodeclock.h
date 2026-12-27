@@ -6,7 +6,7 @@
 #include <algorithm>
 struct NodeClock {
     long long bank = 0, inc = 0;  // 0: off
-    int base_pct = 120, opponent_pct = 25;  // TmBasePct, TmOpponentClockPct
+    int base_pct = 131, opponent_pct = 29;  // TmBasePct, TmOpponentClockPct
     static constexpr long long MOVES = 20, HARD = 3;
     struct Limits { long long soft, hard; };
     Limits limits(long long own, long long other, long long other_inc) const {
