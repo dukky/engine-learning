@@ -18,6 +18,11 @@ pub(crate) const DECIDED_SCORE: i32 = 22_500;
 pub(crate) const ASPIRATION_STEP_FAILS: i32 = 40;
 /// Bound of the quiet, continuation and capture histories, and the unit of the options that read them (*HistMul*).
 pub(crate) const HIST_UNIT: i32 = 16_384;
+/// Tablebase results, also with a pruning margin taken off. Above TB_WIN, below the mates, lie only mates less such a margin.
+pub(crate) const TB_FLOOR: i32 = 24_000;
+/// Highest fifty-move clock at which a stored tablebase score is reused. Half the count is more than most wins need, and refusing
+/// them at every clock would throw away the savings of the tables.
+pub(crate) const TB_CLOCK: i32 = 50;
 /// Non-pawn material against its middle is held to this either way (`fullness`).
 pub(crate) const FULL_SPAN: i32 = 22;
 
@@ -43,12 +48,19 @@ pub(crate) fn tt_cuts(tt: u64, ply: i32, alpha: i32, beta: i32) -> bool {
     let b = tt_bound(tt);
     b == EXACT || (b == LOWER && v >= beta) || (b == UPPER && v <= alpha)
 }
-/// Tightens a static eval with the table entry's score, if that is not a mate.
-pub(crate) fn refined(tt: u64, v: i32, ply: i32) -> i32 {
+/// Whether a stored mate or tablebase score can still be trusted at this fifty-move clock, which the position's key leaves out.
+/// `score` is as stored: a mate's distance counts from this position, not from the root. An entry cannot prove a zeroing move on
+/// the line, so a mate that would run past 100 is searched again; mate exactly on the hundredth halfmove still takes precedence.
+/// A tablebase score comes from a table read at clock zero and does not say how long the win takes: not reused above TB_CLOCK.
+pub(crate) fn fits_clock(score: i32, clock: i32) -> bool {
+    abs(score) < TB_FLOOR || (if abs(score) >= MATE - 1000 { MATE - abs(score) <= 100 - clock } else { abs(score) > TB_WIN || clock <= TB_CLOCK })
+}
+/// Tightens a static eval with the table entry's score, if that is not a mate or a tablebase score the clock has overtaken.
+pub(crate) fn refined(tt: u64, v: i32, ply: i32, clock: i32) -> i32 {
     if tt == 0 { return v; }
     let t = from_tt(tt_score(tt), ply);
     let b = tt_bound(tt);
-    if abs(t) >= MATE - 1000 { v } else if b == LOWER { max(v, t) } else if b == UPPER { min(v, t) } else { t }
+    if abs(t) >= MATE - 1000 || !fits_clock(tt_score(tt), clock) { v } else if b == LOWER { max(v, t) } else if b == UPPER { min(v, t) } else { t }
 }
 /// Plies to extend a singular move whose alternatives stayed `gap` below the singular beta: two when far below, not at PV nodes.
 pub(crate) fn singular_plies(gap: i32, pv: bool) -> i32 { if !pv && gap > se_double_margin() { 2 } else { 1 } }
@@ -125,7 +137,7 @@ pub(crate) fn quiescence(s: &mut Search, ply: Ply, mut alpha: Score, beta: Score
     let alpha0: Score = alpha;
     let tt = s.probe(check, prev);
     let tt_move: Move = tt_best(tt);
-    if tt != 0 && tt_cuts(tt, ply, alpha, beta) && s.fits(tt) { return lift(from_tt(tt_score(tt), ply), floor); }
+    if tt != 0 && tt_cuts(tt, ply, alpha, beta) && fits_clock(tt_score(tt), s.clock()) { return lift(from_tt(tt_score(tt), ply), floor); }
     // Fail-soft: `best` is the highest score seen, standing pat included, and what a fail-low node returns.
     let mut best: Score = if floor { 0 } else { -INF };
     let mut best_move: Move = 0;
@@ -140,7 +152,7 @@ pub(crate) fn quiescence(s: &mut Search, ply: Ply, mut alpha: Score, beta: Score
         raw = if tt != 0 { tt_eval(tt) } else { NONE };
         if raw == NONE { raw = s.eval(); }
         // Stand pat on the corrected eval; the table keeps the raw one.
-        let se: Eval = refined(tt, s.corrected(&mut corr, raw), ply);
+        let se: Eval = refined(tt, s.corrected(&mut corr, raw), ply, s.clock());
         // Stalemate: only a side left with king and pawns is examined.
         if se >= beta { return if s.has_pieces() || s.any_move() { se } else { 0 }; }
         best = max(best, se);
@@ -210,7 +222,7 @@ pub(crate) fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Sco
     let tt_pv = pv || tt_was_pv(tt);
     // Without a stored move this node takes the ply below, so its search is exactly as deep as an entry one ply shallower.
     if tt != 0 && ex == 0 && !pv && tt_depth(tt) >= (if tt_move == 0 && depth >= iir_min_depth() { depth - 1 } else { depth })
-        && tt_cuts(tt, ply, alpha, beta) && s.fits(tt) { return lift(from_tt(tt_score(tt), ply), floor); }
+        && tt_cuts(tt, ply, alpha, beta) && fits_clock(tt_score(tt), s.clock()) { return lift(from_tt(tt_score(tt), ply), floor); }
     // Endgame tables, only right after a zeroing move, where their fifty-move rule is exact.
     if ex == 0 && s.tables() {
         let wdl = s.probe_tables();
@@ -238,7 +250,7 @@ pub(crate) fn negamax(s: &mut Search, ply: Ply, mut depth: Depth, mut alpha: Sco
         corr = s.corrections(prev);
         raw = if tt != 0 { tt_eval(tt) } else { NONE };
         if raw == NONE { raw = s.eval(); }
-        se = refined(tt, s.corrected(&mut corr, raw), ply);
+        se = refined(tt, s.corrected(&mut corr, raw), ply, s.clock());
         s.set_eval(se);
         improving = s.is_improving(se);
         if ex == 0 && !pv {
@@ -448,7 +460,7 @@ pub(crate) fn search_window(s: &mut Search, ply: Ply, n: Count, check: bool, dep
         let mut corr: Corr = s.corrections(0);
         let mut raw: Eval = if tt != 0 { tt_eval(tt) } else { NONE };
         if raw == NONE { raw = s.eval(); }
-        let se: Eval = refined(tt, s.corrected(&mut corr, raw), 0);
+        let se: Eval = refined(tt, s.corrected(&mut corr, raw), 0, s.clock());
         s.set_eval(se);
     }
     s.order_root(tt_move, n);

@@ -41,7 +41,7 @@ struct Wt {
         R.had = had;
         return e;
     }
-    __device__ inline bool fits(u64 e) { return e_fits(e, R.cur.hm); }
+    __device__ inline int clock() { return R.cur.hm; }
     __device__ inline void corrections(u32) {}
     __device__ inline int corrected(int raw) {
         const int v = iclamp(r_faded(raw, R.cur.hm, RULE50_DIV) + R.corr, -CORR_BOUND, CORR_BOUND);

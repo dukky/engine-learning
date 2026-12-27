@@ -126,7 +126,7 @@ struct Rt {
         return past ? UPCOMING : 0;
     }
     INM u64 probe(bool = false, u32 = 0) { return tt_probe(g, tt, cur.key); }
-    INM bool fits(u64 e) { return e_fits(e, cur.hm); }
+    INM int clock() { return cur.hm; }
     INM void corrections(u32 prev) { CorrAt c; corr_index(g, cur, prev, c); c.eval = c.pad = 0; L->C[fp] = c; }
     INM int corrected(int raw) {
         const int v = corrected_eval(g, w, L->C[fp], cur, raw);

@@ -560,6 +560,7 @@ def writes(x):
 def size(x): return sum(1 for _ in walk(x))
 
 class Machine:
+    END = 'stop'  # what the root sets when a search is over
     def __init__(s, prog, order, dup, group=5):
         s.p, s.dup, s.group = prog, dup, group
         s.fns = {f.name: f for f in prog.fns.values() if f.search}
@@ -729,7 +730,7 @@ class Machine:
             if t[0] == 'jump': out += to(t[1], ind)
             elif t[0] == 'if':
                 out.append(f'{pad}if ({s.text(t[1], fn)}) {{'); out += to(t[2], ind + 1); out.append(pad + '}'); out += to(t[3], ind)
-            elif t[0] == 'return': out.append(f'{pad}ret = {s.text(t[1], fn)};'); out.append(pad + ('stop = true; break;' if fn == 'root' else 'phase = S_RET; break;'))
+            elif t[0] == 'return': out.append(f'{pad}ret = {s.text(t[1], fn)};'); out.append(pad + (f'{s.END} = true; break;' if fn == 'root' else 'phase = S_RET; break;'))
             elif t[0] == 'op': out += s.request(fn, b, ind)
             else: out += s.call(fn, b, ind)
             return out
@@ -928,6 +929,7 @@ class Staged(Machine):
     """The same states for a program whose processors have a part each: some evaluate, some make lists (`part=moves` in ops.txt), the rest walk the trees.
     N threads work on one game; the open node stands in shared memory (`V`). A step reads what it needs, waits for the others and writes what is
     still wanted behind it."""
+    END = 'finished'  # there `stop` is only the end of a launch
     def __init__(s, prog, order, dup, group, went):
         s.went = went; s.direct = False; EACH[0] = True
         super().__init__(prog, order, dup, group); s.divide(); s.fresh()

@@ -53,7 +53,7 @@ meet make_root(Move) -> bool state=make as=pk,$0
 meet order_root(Move, i32) gate=ROOT part=moves
 
 now has_pieces() -> bool
-now fits(Entry) -> bool
+now clock() -> i32
 now corrected(&Corr, Eval) -> Score
 now fullness() -> i32
 now set_eval(Score)
