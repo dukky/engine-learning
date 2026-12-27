@@ -11,6 +11,4 @@ one gk -DNF_CHEAP=5 $T; one gs -DNF_CHEAP=5 -DRG_SMALL; one gt -DNF_CHEAP=5 $T $
 one wa $W $T -DNW_ANY=1; one gg $T  # nets of any shape: program 2 and program 1
 one wkp $W $T -DRG_WPROF -DRG_WSUB; one wsp $W -DRG_SMALL -DRG_WPROF -DRG_WSUB  # where the cycles go
 one n19 ${W/-DW_GROUPS/-DW_WARPS=19 -DW_GROUPS} $T; one n24 ${W/-DW_GROUPS/-DW_WARPS=24 -DW_GROUPS} $T; one ns16 $W $T -DNW_SLOTS=16  # idea B: more warps a processor; more plies' accumulators kept
-Q0="-DW_QUADS=0 -DW_ONCE=0"; L="-DW_PLACES=8192"  # second round: state copied 16 bytes at a time, the futility bound once a node, a ring no longer than this card needs, fewer plies kept
-one k0 $W $T $Q0; one kq $W $T -DW_ONCE=0; one ko $W $T -DW_QUADS=0; one kqo $W $T; one kqol $W $T $L; one kqol4 $W $T $L -DNW_SLOTS=4
-one s0 $W -DRG_SMALL $Q0; one sq $W -DRG_SMALL -DW_ONCE=0; one so $W -DRG_SMALL -DW_QUADS=0; one sqo $W -DRG_SMALL; one sqol $W -DRG_SMALL $L; one sqol4 $W -DRG_SMALL $L -DNW_SLOTS=4
+one wm $W $T -DRG_MATCH -DRG_SHARE  # a net match
