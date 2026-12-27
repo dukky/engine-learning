@@ -27,6 +27,9 @@ static struct NwCount { unsigned long long sides[2] = {}, rows[2] = {}, waits = 
     ~NwCount() { const double n = sides[0] + sides[1]; fprintf(stderr, "ROWS a side: %.2f, waits %.2f; from nothing %.1f%% of the sides with %.1f rows, else %.2f; share of sides by rows:", (rows[0] + rows[1]) / n, waits / n, 100 * sides[1] / n, (double)rows[1] / sides[1], (double)rows[0] / sides[0]);
         for (int i = 0; i < 32; i++) fprintf(stderr, " %d:%.1f", i, 100 * by[i] / n); fprintf(stderr, "\n"); } } nw_count;
 #endif
+#ifndef NW_CLIP
+#define NW_CLIP 14  // bits: 1, all biases asked for at once (no gain); 2, the card's own conversion with saturation (+0.6% where the net limits);
+#endif              // 4, both halves of a word get their bias in one addition; 8, the products that are not zero counted four at a time
 struct Kept { Planes at[NW_SLOTS]; u32 ctx[2][NW_SLOTS]; int early[NW_ANY ? 32 : 16]; };  // ctx ~0: none
 struct alignas(16) Far { Planes at; u32 tag, pad[3]; };  // tag: king block and mirror, and which net's it is (Net::serial); 0 none
 #ifdef GPU_EMU
@@ -55,15 +58,20 @@ static Net make_warp(ng::HostNet& s, UP up) {
 #endif
     }
     if (any) { Net n = make_any(s, up); n.table = (int)which; n.any = 1; return n; }
-    for (int16_t& b : s.ft_b) b = (int16_t)(b - (int)(SUM_UP << s.shift));  // takes SUM_UP off again
+    int most = 0;
+    for (int16_t b : s.ft_b) most = std::max(most, std::abs((int)b));
+    if ((NW_CLIP & 4) && (s.shift > 2 || most + (32 * 128 << s.shift) >= 32768)) { fprintf(stderr, "this net's biases need a program built with -DNW_CLIP=10\n"); exit(1); }
+    for (size_t j = 0; j + 1 < s.ft_b.size(); j += 2) {  // two neighbours share a word
+        // SUM_UP is taken off again. NW_CLIP & 4: and 0x8000 added, so that a sum is never negative; then the lower half always carries into the upper one if its
+        // bias is negative and never if not, whatever is added to it, and one plain addition does both halves.
+        const int up = (NW_CLIP & 4 ? 0x8000 : 0) - (int)(SUM_UP << s.shift), low = s.ft_b[j] + up;
+        s.ft_b[j] = (int16_t)low; s.ft_b[j + 1] = (int16_t)(s.ft_b[j + 1] + up - ((NW_CLIP & 4) && low < 0));
+    }
     Net n = make_cheap(s, up);
     static int nets = 0;
     n.table = (int)which; n.any = 0; n.serial = ++nets & 0x3fff;
     return n;
 }
-#ifndef NW_CLIP
-#define NW_CLIP 2  // bits: 1, all biases asked for at once (no gain); 2, the card's own conversion with saturation (+0.6% where the net limits)
-#endif
 __device__ inline int nw_clip(short v) {
 #if (NW_CLIP & 2) && !defined(GPU_EMU)
     u32 r;
@@ -204,14 +212,19 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
             const u32 b[8] = {(u32)b0.x, (u32)b0.y, (u32)b0.z, (u32)b0.w, (u32)b1.x, (u32)b1.y, (u32)b1.z, (u32)b1.w};
             xs[2 * r] = xs[2 * r + 1] = 0;
             for (int w = 0; w < 4; w++) {
+#if NW_CLIP & 4
+                const u32 l2 = (a[r][w] << net.shift) + b[w] ^ 0x80008000u, m2 = (a[r][w + 4] << net.shift) + b[w + 4] ^ 0x80008000u;
+#else
                 const u32 l2 = add16((a[r][w] & room) << net.shift, b[w]), m2 = add16((a[r][w + 4] & room) << net.shift, b[w + 4]);
+#endif
                 for (int h = 0; h < 2; h++) {
                     const int l = nw_clip((short)(l2 >> (16 * h))), m = nw_clip((short)(m2 >> (16 * h)));
                     const u32 x = ((u32)(unsigned short)l * (unsigned short)m + 256) >> 9;
                     xs[2 * r + (w >> 1)] |= x << (8 * ((w & 1) * 2 + h));
-                    found += x != 0;
+                    if (!(NW_CLIP & 8)) found += x != 0;
                 }
             }
+            if (NW_CLIP & 8) found += __popc((xs[2 * r] + 0x7f7f7f7fu & 0x80808080u) | (xs[2 * r + 1] + 0x7f7f7f7fu & 0x80808080u) >> 1);  // a product is at most 127
         }
         W_SUB(28)
         // the non-zero pairs, behind those of the other side
