@@ -21,8 +21,10 @@ namespace rg {
 constexpr int CAPTURES = 0, EVASIONS = 1, PROBCUT = 2, ALL = 3, ANY = 4;                          // what is generated
 constexpr int TT = SG_TT, GOOD = SG_GOOD, PRIORITY = SG_PRIORITY, QUIET = SG_QUIET, BAD = SG_BAD;  // where a move comes from
 constexpr int DRAW = 1, UPCOMING = 2, FIFTY = 3, KNIGHTS = 4, NONE = -32768;
-constexpr int ASP = TP_ASP, CUT = TP_CUT, PRIO = TP_PRIO, NMP = TP_NMP, RFP2 = TP_RFP2, RFP3 = TP_RFP3, FUT = TP_FUT, SEEQ = TP_SEEQ, SEM = TP_SEM, TTPV = TP_TTPV,
-              CHILD = TP_CHILD, EXTRA = TP_EXTRA, SEDBL = TP_SEDBL, FULLPCT = TP_FULLPCT;
+constexpr int MAX_PLY = 128, TB_WIN = 25000;
+static_assert(MAX_PLY == MAXP, "the engine's limit of plies");
+INL int own_option(const Params* par, int k) { return PAR(k); }  // a game's own value of an option
+#define PAR_(par, k) own_option(par, k)
 typedef signed char schar;
 struct Picker {  // the moves of the open node: quiets at Q[base], captures at A[tbase] (as Frame in rd_lane.h)
     short n;
@@ -45,6 +47,41 @@ INL int tt_eval(u64 e) { return e_eval(e); }
 INL u32 tt_best(u64 e) { return (u32)(e & 0xffff); }
 INL bool tt_was_pv(u64 e) { return e >> 63; }
 INL bool is_queening(u32 m) { return mkind(m) == 4; }
+}  // namespace rg
+#include "rules_fns.h"  // the rules' functions of numbers, r_*: scores of moves, histories, correction, edges, reductions
+namespace rg {
+// ---- histories and correction: where the entries stand is the card's affair, what happens to them the rules' ----
+INL void age(short& h, int d) { h = (short)r_aged(h, d, HISTORY_MAX); }
+template <class G>
+INL u32 corr_place(const G& g, const CorrAt& c, int stm, int k) { return k == 4 ? g.o_ccorr + (u32)(stm * 768 + imax(c.cont, 0)) : corr_at(g, stm, k, c.slot[k & 3]); }
+template <class G>
+INL int corrected_eval(const G& g, const short* w, const CorrAt& c, const BPos& p, int raw) {
+    const int v = r_faded(raw, p.hm, RULE50_DIV);
+    if (!g.corr_bits) return iclamp(v, -CORR_BOUND, CORR_BOUND);
+    const auto at = [&](int k) { return (int)w[corr_place(g, c, p.stm, k)]; };
+    return iclamp(v + r_correction(at(0), at(1), at(2), at(3), c.cont >= 0 ? at(4) : 0), -CORR_BOUND, CORR_BOUND);
+}
+template <class G>
+INL void learn(const G& g, short* w, const CorrAt& c, const BPos& p, int depth, int best, u32 best_move, int bound) {
+    if (!g.corr_bits || (best_move && (promo_kind(best_move) >= 0 || is_capture(p, best_move))) || !r_teaches(best, c.eval, bound)) return;
+    const int d = r_correction_step(best - c.eval, depth);
+    u32 at[5]; int v[5];  // five different tables: read all, then write all
+    for (int k = 0; k < 5; k++) { at[k] = corr_place(g, c, p.stm, k); v[k] = w[at[k]]; }
+    for (int k = 0; k < (c.cont >= 0 ? 5 : 4); k++) w[at[k]] = (short)iclamp(r_aged(v[k], d, CORR_LIMIT), -CORR_LIMIT, CORR_LIMIT);
+}
+INL int capture_rank(const BPos& p, u32 m, int exchange) {
+    const int k = mkind(m) == 5 ? PAWN : kind_at(p, mto(m));
+    return r_capture_score(k >= 0 ? piece_value(k) : 0, piece_value(kind_at(p, mfrom(m))), exchange);
+}
+INL int move_bonus(u32 m) { const int k = promo_kind(m); return (k >= 0 ? piece_value(k) : 0) - piece_value(PAWN) + (mkind(m) == 6 ? 10 : 0); }
+INL u64 lesser_of(int kind, u64 pawn, u64 minor, u64 rook) { return kind == KNIGHT || kind == BISHOP ? pawn : kind == ROOK ? minor : kind == QUEEN ? rook : 0; }
+INL int escape_of(u64 lesser, int from, int to) { return (lesser >> from) & ~(lesser >> to) & 1 ? ESCAPE_BONUS : 0; }  // away from a lesser piece's attack
+// A quiet move's score and whether it stands in the first list, packed with the move.
+INL u32 quiet_entry(u32 m, int h, int ch, u32 k0, u32 k1, u32 counter, int escape, bool& first) {
+    const bool a = m == k0, b = m == k1, c = m == counter;
+    first = r_comes_first(a || b || c, h, ch);
+    return pack_quiet(r_quiet_score(first, h, ch, move_bonus(m) + r_refutation_bonus(a, b, c), escape), m);
+}
 
 #ifdef __CUDA_ARCH__
 #define GEN_LMR(i) __ldg(par->lmr + (i))
@@ -79,7 +116,7 @@ struct Rt {
     INM bool fits(u64 e) { return e_fits(e, cur.hm); }
     INM void corrections(u32 prev) { CorrAt c; corr_index(g, cur, prev, c); c.eval = c.pad = 0; L->C[fp] = c; }
     INM int corrected(int raw) {
-        const int v = corr_apply(g, w, L->C[fp], cur.stm, scale_eval(raw, cur.hm));
+        const int v = corrected_eval(g, w, L->C[fp], cur, raw);
         L->C[fp].eval = v;
 #ifdef GEN_TRACE
         fprintf(stderr, "  corrected %d from %d slots %d %d %d %d %d\n", v, raw, L->C[fp].slot[0], L->C[fp].slot[1], L->C[fp].slot[2], L->C[fp].slot[3], L->C[fp].cont);
@@ -90,7 +127,6 @@ struct Rt {
     INM int arrived(int at) { return eval_find(g, w, at ? L->P[ply + 1].key : cur.key); }
     INM void want(int at) { L->rq = 1; L->rq_ply = ply + at; }
     INM bool has_pieces() { return (side_of(cur, cur.stm) & ~(pawns(cur) | kings(cur))) != 0; }
-    INM int tuned(int k) { return PAR(k); }
     INM int fullness() { return rg::fullness(cur); }
     INM void set_eval(int v) { L->se[ply] = v; }
     INM bool is_improving(int v) { return ply >= 2 && L->se[ply - 2] != NO_EVAL && v > L->se[ply - 2]; }
@@ -101,7 +137,7 @@ struct Rt {
     INM void set_counter(u32 prev, u32 mv) { if (prev && g.counter) w[counter_at(prev)] = (short)mv; }
     INM bool is_capture(u32 mv) { return rg::is_capture(cur, mv); }
     INM bool rook_takes_minor(u32 mv) { const int k = kind_at(cur, mto(mv)); return kind_at(cur, mfrom(mv)) == ROOK && (k == KNIGHT || k == BISHOP); }
-    INM bool touches(u64 thr, u32 mv) { return (thr & (BIT(mfrom(mv)) | BIT(mto(mv)))) != 0; }
+    INM bool safe(const Picker&, u64 thr, u32 mv) { return (thr & (BIT(mfrom(mv)) | BIT(mto(mv)))) == 0; }
     INM int capture_history(u32 mv) { return g.capture ? w[cap_at(g, cur, mv)] : 0; }
     INM bool quiet_is_good(u32 mv, u32 prev, u64 thr) {
         if (w[hist_at(g, cur.stm, g.threat ? thr : 0, mv)] > 0) return true;
@@ -110,9 +146,7 @@ struct Rt {
         return row >= 0 && w[cont_at(g, row, kind_at(cur, mfrom(mv)), mto(mv))] > 0;
     }
     INM int lmr(int depth, int idx) {
-        int r = GEN_LMR(depth * 64 + idx);
-        if (PAR(TP_FULL)) r += PAR(TP_FULL) * rg::fullness(cur) / 22;
-        return r;
+        return GEN_LMR(depth * 64 + idx);
     }
     INM void store(int depth, int score, bool has_eval, int raw, int bound, u32 mv, bool pv) {
 #ifdef GEN_TRACE
@@ -122,13 +156,13 @@ struct Rt {
     }
     INM void set_tried(Picker&, int i, u32 mv) { L->tried[base + i] = (u16)mv; }
     INM u32 tried(const Picker&, int i) { return L->tried[base + i]; }
-    INM void add_capture(u32 mv, int d) { if (g.capture) gravity(w[cap_at(g, cur, mv)], d); }
-    INM void add_quiet(u32 mv, u32 prev, u64 thr, int d) {
-        gravity(w[hist_at(g, cur.stm, g.threat ? thr : 0, mv)], d);
+    INM void add_capture(u32 mv, int d) { if (g.capture) age(w[cap_at(g, cur, mv)], d); }
+    INM void add_quiet(const Picker&, u32 mv, u32 prev, u64 thr, int d, int continuation) {
+        age(w[hist_at(g, cur.stm, g.threat ? thr : 0, mv)], d);
         const int row = g.cont_bits ? cont_row(cur, prev) : -1;
-        if (row >= 0) gravity(w[cont_at(g, row, kind_at(cur, mfrom(mv)), mto(mv))], d);
+        if (row >= 0) age(w[cont_at(g, row, kind_at(cur, mfrom(mv)), mto(mv))], continuation);
     }
-    INM void correct(int depth, int best, u32 best_move, int bound) { corr_update(g, w, L->C[fp], cur, depth, best, best_move, bound); }
+    INM void correct(int depth, int best, u32 best_move, int bound) { learn(g, w, L->C[fp], cur, depth, best, best_move, bound); }
 
     // ---- moves ----
     INM void open_lists(const Picker& pk) {  // a node below this one: its lists begin behind ours
@@ -231,6 +265,10 @@ struct Rt {
         return ++L->D;
     }
     INM int last_score() { return L->best_score; }
+    INM u32 root_move_first(u32 tt_move) { return tt_move; }
+    INM void set_window_move(u32 mv) { L->res.move = mv; }  // free until `finish`
+    INM u32 window_move() { return L->res.move; }
+    INM void store_root(int depth, int score, int bound, u32 mv) { store(depth, score, false, 0, bound, mv, true); }
     INM u32 root_move(int i) { return L->R[i]; }
     INM void root_mark() { L->root_from = nodes; }
     INM void root_count(u32 mv, int n) { if (RG_LIMIT(rule, soft_rule) || L->plain == 2) L->RN[root_slot(L, n, mv)] += nodes - L->root_from; }
@@ -248,22 +286,15 @@ struct Rt {
     INM void order_root(u32 tt_move, int n) {
         u16 buf[256];
         const Maps mp = threat_maps(cur, cur.stm ^ 1);
-        const u64 own = side_of(cur, cur.stm);
-        const u64 threatened = own & (((knights(cur) | bishops(cur)) & mp.pawn) | (rooks(cur) & mp.minor) | (queens(cur) & mp.rook));
         int order[256];  // score, then place in the old order: sorting whole numbers keeps it stable
         QuadIn in;
         for (int i = 0; i < n; i++) {
             const u32 m = in.next(L->R, i);
             buf[i] = (u16)m;
-            int s; const int pk = promo_kind(m), from = mfrom(m);
-            if (tt_move && m == tt_move) s = 2000000;
-            else if (rg::is_capture(cur, m)) s = 1000000 + see(cur, m) * 12;
-            else {
-                s = (pk >= 0 ? piece_value(pk) : 0) - 100 + (mkind(m) == 6 ? 10 : 0) + w[hist_at(g, cur.stm, g.threat ? mp.all : 0, m)];
-                const int k = kind_at(cur, from);
-                const u64 lesser = k == KNIGHT || k == BISHOP ? mp.pawn : k == ROOK ? mp.minor : k == QUEEN ? mp.rook : 0;
-                if (((threatened & lesser) >> from) & 1 && !((lesser >> mto(m)) & 1)) s += 8085;
-            }
+            const int from = mfrom(m); const bool capture = rg::is_capture(cur, m);
+            const u64 lesser = lesser_of(kind_at(cur, from), mp.pawn, mp.minor, mp.rook);
+            const int s = r_root_score(tt_move && m == tt_move, capture, capture ? see(cur, m) : 0, w[hist_at(g, cur.stm, g.threat ? mp.all : 0, m)], move_bonus(m),
+                                       escape_of(lesser, from, mto(m)));
             const int key = (s + 40000) << 8 | (255 - i);
             int j = i;
             for (; j > 0 && order[j - 1] < key; j--) order[j] = order[j - 1];
@@ -333,11 +364,10 @@ u64 Rt<G>::gen_(bool, Picker& pk, int kind, u32 tt_move, int& ret) {
         if ((gone >> to) & 1) continue;
         const int s = see(cur, m);
         if (caps && s < 0) continue;
-        const int vk = mkind(m) == 5 ? PAWN : kind_at(cur, to), victim = vk >= 0 ? piece_value(vk) : 0, attacker = piece_value(mover);
         Ent e;
-        e.sc = s >= 0 ? (victim * 16 + s) * 1024 - imin(attacker, 1023) : s * 16 + victim - attacker;
+        e.sc = capture_rank(cur, m, s);
         e.mv = m;
-        if (!caps && g.capture) e.sc += w[cap_at(g, cur, m)] / 8;
+        if (!caps && g.capture) e.sc += w[cap_at(g, cur, m)] / CAPTURE_DIV;
         if (s >= 0) good[pk.ng++] = e;
         else bad[-(int)pk.nb++] = e;
     }
@@ -351,20 +381,12 @@ void Rt<G>::score(Picker& pk, u32 k0_, u32 k1_, u32 counter_, u32 prev, u64 thre
     QuadIn in;
     QuadOut first = quad_out(list), rest = quad_out(list + room4(pk.nu));
     const Threats t = L->T[fp];
-    const u64 own = side_of(cur, us);
-    const u64 threatened = own & (((knights(cur) | bishops(cur)) & t.pawn) | (rooks(cur) & t.minor) | (queens(cur) & t.rook));
     for (int i = 0; i < count; i++) {
         const u32 m = in.next(list, i);
-        const int from = mfrom(m), to = mto(m), kind = kind_at(cur, from), special = mkind(m);
-        const int h = w[hist_at(g, us, threats, m)], ch = row < 0 ? 0 : w[cont_at(g, row, kind, to)];
-        const bool k0 = m == k0_, k1 = m == k1_, ctr = m == counter_;
-        int score = h + ch - 100 + (k0 ? 30000 : ctr ? 20000 : k1 ? 10000 : 0);
-        if (special == 6) score += 10;
-        else if (special >= 1 && special <= 4) score += piece_value(special);
-        const u64 lesser = kind == KNIGHT || kind == BISHOP ? t.pawn : kind == ROOK ? t.minor : kind == QUEEN ? t.rook : 0;
-        const int esc = ((threatened >> from) & ~(lesser >> to) & 1) ? 8085 : 0;
-        if (k0 || k1 || ctr || h > 0 || ch > 0) first.push(pack_quiet(score + esc, m));
-        else rest.push(pack_quiet(imax(score, h) + esc, m));
+        const int from = mfrom(m), to = mto(m), kind = kind_at(cur, from);
+        bool good;
+        const u32 e = quiet_entry(m, w[hist_at(g, us, threats, m)], row < 0 ? 0 : w[cont_at(g, row, kind, to)], k0_, k1_, counter_, escape_of(lesser_of(kind, t.pawn, t.minor, t.rook), from, to), good);
+        if (good) first.push(e); else rest.push(e);
     }
     first.finish();
     rest.finish();
@@ -439,10 +461,8 @@ __device__ inline void wide_gen(bool on, Rt<G>& X, const Mate& mate, u16* buf, i
             if (!((gone >> to) & 1)) {
                 const int v = see(p, m);
                 if (!caps_ || v >= 0) {
-                    const int vk = mkind(m) == 5 ? PAWN : kind_at(p, to);
-                    const int victim = vk >= 0 ? piece_value(vk) : 0, attacker = piece_value(mover);
-                    int sc = v >= 0 ? (victim * 16 + v) * 1024 - imin(attacker, 1023) : v * 16 + victim - attacker;
-                    if (!caps_ && g.capture) sc += RG_TABLES_OF(mate, own, o)[cap_at(g, p, m)] / 8;
+                    int sc = capture_rank(p, m, v);
+                    if (!caps_ && g.capture) sc += RG_TABLES_OF(mate, own, o)[cap_at(g, p, m)] / CAPTURE_DIV;
                     out = sc * 4 + (v >= 0 ? 1 : 2);
                 }
             }
@@ -494,16 +514,9 @@ __device__ inline void wide_score(bool on, Rt<G>& X, const Mate& mate, u16*, Pic
                 p.q0 = o.q0; p.q1 = o.q1; p.q2 = o.q2; p.blk = o.blk;
                 const u32 m = (mate.lanes + own / RG_GAP)->Q[o.base + i - t.begin[own]];
                 const short* tab = RG_TABLES_OF(mate, own, o);
-                const int us = o.rest >> 16 & 1, from = mfrom(m), to = mto(m), kind = kind_at(p, from), special = mkind(m);
+                const int us = o.rest >> 16 & 1, from = mfrom(m), to = mto(m), kind = kind_at(p, from);
                 const int h = tab[hist_at(g, us, o.d, m)], ch = !g.cont_bits || o.row < 0 ? 0 : tab[cont_at(g, o.row, kind, to)];
-                const bool k0 = m == (o.k01 & 0xffff), k1 = m == o.k01 >> 16, ctr = m == (o.rest & 0xffff);
-                int score = h + ch - 100 + (k0 ? 30000 : ctr ? 20000 : k1 ? 10000 : 0);
-                if (special == 6) score += 10;
-                else if (special >= 1 && special <= 4) score += piece_value(special);
-                const u64 lesser = kind == KNIGHT || kind == BISHOP ? o.a : kind == ROOK ? o.b : kind == QUEEN ? o.c : 0;
-                const int esc = (lesser >> from) & ~(lesser >> to) & 1 ? 8085 : 0;
-                good = k0 || k1 || ctr || h > 0 || ch > 0;
-                out = pack_quiet((good ? score : imax(score, h)) + esc, m);
+                out = quiet_entry(m, h, ch, o.k01 & 0xffff, o.k01 >> 16, o.rest & 0xffff, escape_of(lesser_of(kind, o.a, o.b, o.c), from, to), good);
             }
             const u32 goods = __ballot_sync(RG_ALL, good);
             u32 owned = 0;

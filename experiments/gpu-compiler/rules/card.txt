@@ -1,0 +1,17 @@
+# Options that a tune on the card moves: every game has its own. Name in the rules, place in the game's list (rd_lane.h, TP_*).
+aspiration_window TP_ASP
+lmr_cut_node_1024 TP_CUT
+lmr_priority_1024 TP_PRIO
+null_reduction_base_1024 TP_NMP
+reverse_futility_margin_d2 TP_RFP2
+reverse_futility_margin_d3 TP_RFP3
+futility_margin_d1 TP_FUT
+see_quiet_margin TP_SEEQ
+se_margin_per_depth_16 TP_SEM
+tt_pv_lmr_1024 TP_TTPV
+margin_full_pct TP_FULLPCT
+lmr_child_eval_1024 TP_CHILD
+lmr_extra_1024 TP_EXTRA
+se_double_margin TP_SEDBL
+lmr_table_div TP_DIV
+lmr_table_base TP_BASE

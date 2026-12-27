@@ -1,0 +1,77 @@
+# Made by sync.py from the engine: every option the rules read, its value on the card, or its place in a game's own list and the default.
+aspiration_widen_growth_pct 0
+aspiration_widen_mul 2
+aspiration_window TP_ASP  # 20
+capture_history_bonus_pct 100
+capture_history_div 8
+capture_history_malus_pct 100
+capture_history_see_div 64
+cont_history_pct 100
+corr_bonus_depth_div 5
+corr_limit 1105
+corr_weight_cont 42
+corr_weight_minor 47
+corr_weight_nonpawn 50
+corr_weight_pawn 59
+futility_base 0
+futility_hist_mul 0
+futility_margin_d1 TP_FUT  # 74
+futility_max_depth 8
+history_bonus_max 1132
+history_bonus_mul 154
+history_malus_pct 100
+iir_min_depth 4
+lmp_hist_mul_16 0
+lmp_limit_d1 6
+lmp_limit_d2 9
+lmp_limit_d3 13
+lmr_all_node_min_depth 6
+lmr_all_node_slope_1024 0
+lmr_capture_1024 0
+lmr_capture_bad_only 1
+lmr_check_1024 963
+lmr_child_eval_1024 TP_CHILD  # 1168
+lmr_child_eval_margin 13
+lmr_cut_node_1024 TP_CUT  # 2240
+lmr_extra_1024 TP_EXTRA  # 1112
+lmr_extra_depth 5
+lmr_extra_move_index 7
+lmr_full_1024 0
+lmr_hist_continuous 0
+lmr_hist_mul_1024 1024
+lmr_hist_offset_1024 288
+lmr_min_depth 3
+lmr_min_move_index 3
+lmr_not_improving 0
+lmr_not_improving_1024 304
+lmr_priority_1024 TP_PRIO  # 1016
+lmr_pv_node 0
+lmr_round_1024 512
+margin_full_pct TP_FULLPCT  # -8
+nmp_eval_margin 7
+null_reduction_base_1024 TP_NMP  # 4704
+null_reduction_depth_1024 259
+probcut_margin 223
+probcut_min_depth 5
+razor_margin_d1 117
+razor_margin_d2 226
+reverse_futility_margin_d1 43
+reverse_futility_margin_d2 TP_RFP2  # 94
+reverse_futility_margin_d3 TP_RFP3  # 235
+rfp_deep_step 91
+rule50_div 180
+se_double_margin TP_SEDBL  # 44
+se_margin_per_depth_16 TP_SEM  # 29
+se_min_depth 7
+se_multicut_blend_16 0
+se_negative_extension 1
+se_path_plies_x4 8
+se_tt_depth_slack 3
+se_verify_depth_offset 1
+see_capture_margin 96
+see_capture_max_depth 6
+see_quiet_hist_mul 0
+see_quiet_margin TP_SEEQ  # 16
+see_quiet_max_depth 8
+threat_escape_bonus 8085
+tt_pv_lmr_1024 TP_TTPV  # 1104
