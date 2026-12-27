@@ -1121,7 +1121,10 @@ if __name__ == '__main__':
     if staged:
         went = json.load(open(take('--went')))['went'] if take('--went') else []
         q = Staged(fresh(), take('--order2'), dup, group, went); open(os.path.join(out, 'rules_staged.h'), 'w').write(q.cxx()); q.report(); EACH[0] = False
-    open(os.path.join(out, 'rules_fns.h'), 'w').write('\n'.join(['// Made by rulec.py: the functions of numbers.', '#pragma once', 'namespace rg { constexpr int RULE50_DIV = %s, ESCAPE_BONUS = %s, CORR_LIMIT = %s, CAPTURE_DIV = %s; }' % tuple(options[n] for n in ('rule50_div', 'threat_escape_bonus', 'corr_limit', 'capture_history_div'))] + helpers_in(plain)) + '\n')
+    numbers = plain
+    if 'aged' not in plain.fns:  # the runtime's scores and histories are Rustduck's: other rules get those functions from its file
+        numbers = Program(open(os.path.join(here, 'rules/rustduck.rs')).read(), rt, options); numbers.fns.update({n: f for n, f in plain.fns.items() if not f.search}); numbers.uses |= plain.uses
+    open(os.path.join(out, 'rules_fns.h'), 'w').write('\n'.join(['// Made by rulec.py: the functions of numbers.', '#pragma once', 'namespace rg { constexpr int RULE50_DIV = %s, ESCAPE_BONUS = %s, CORR_LIMIT = %s, CAPTURE_DIV = %s; }' % tuple(options[n] for n in ('rule50_div', 'threat_escape_bonus', 'corr_limit', 'capture_history_div'))] + helpers_in(numbers)) + '\n')
     names = ', '.join(f'"{n[2:]}"' for n in m.order)
     open(os.path.join(out, 'rules_names.h'), 'w').write(f'#define GEN_MARKS {len(m.order)}\n#define GEN_ORDER {names}\n')
     if '--report' in a: m.report()
