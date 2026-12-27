@@ -65,7 +65,17 @@ changeable tables (`gamemem/build_lab.sh`), the same numbers, 1,000 with 8 sets 
 | (program 1, 8,256 games) | 10.62, 10.61 | | |
 | one player, 25,000 nodes | 13.80, 13.74 (6,144 games) | 14.94, 14.85 (7,168) | +8.2% |
 | small player, 5,000 nodes | 16.22, 16.17 (8,192, 13:5:10) | 17.46, 17.43 (10,240, 12:6:10, 256 KB of evaluations) | +7.8% |
-| net match, two nets | not measured yet: `r10.sh` waits for the card | | |
+| program for net matches, 25,000 nodes, one net on both sides, 6,144 games | 13.32, 13.30 | 14.38, 14.36 | +8.0% |
+| two matches of two nets in a row, 8,000 games at 2,500 nodes, one run | 239 s | 217 s | 10% more games an hour |
+| (program 1, 6,144 games; with 8,256 it had not ended after 420 s) | 328 s | | |
+
+Games an hour, worked out from these speeds and 3.17 M nodes a game at 25,000 nodes a move (6,000 recorded games), or 126 moves a game in the data run:
+
+| job | before | now | now, with won games ended at 600 |
+|---|---|---|---|
+| tune, 25,000 nodes | 15,000 | 15,800 | 18,900 |
+| net match, 25,000 nodes | 15,100 | 16,300 | 19,500 |
+| training data, 5,000 nodes | 92,000 (8.7 M usable positions) | 99,000 (9.4 M) | keeps its own rule |
 
 What did it, each alone and exact:
 
