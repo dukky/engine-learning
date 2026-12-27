@@ -1,0 +1,773 @@
+#!/usr/bin/env python3
+"""rulec: from search rules written once, as ordinary recursive functions in a subset of Rust, to
+  OUT/rules_cpu.h  the same search as recursive C++ (the reference on a CPU), and
+  OUT/rules_sm.h   the same search as a state machine without recursion that can stop at every net evaluation, for a graphics card.
+usage: rulec.py RULES.rs OUT [--order FILE] [--dup N] [--report]      Only Python's standard library."""
+import json, os, re, sys
+
+# ---------------------------------------------------------------- reading
+class N:
+    """A piece of the program: kind k and whatever belongs to it."""
+    def __init__(s, k, **a): s.k = k; s.__dict__.update(a)
+    def __repr__(s): return s.k + str({a: b for a, b in s.__dict__.items() if a != 'k'})
+
+TOKEN = re.compile(r'\s+|//[^\n]*|(0x[0-9a-fA-F_]+|\d[\d_]*)|([A-Za-z_]\w*)|(->|=>|::|\.\.|&&|\|\||==|!=|<=|>=|<<=|>>=|<<|>>|[-+*/%&|^]=|[-+*/%&|^!<>=(){}\[\],;:.#])')
+def tokens(text):
+    out, at, line = [], 0, 1
+    while at < len(text):
+        m = TOKEN.match(text, at)
+        if not m: sys.exit(f'line {line}: what is {text[at:at+20]!r}?')
+        for kind, g in (('num', 1), ('id', 2), ('op', 3)):
+            if m.group(g) is not None: out.append((kind, m.group(g), line))
+        line += m.group(0).count('\n'); at = m.end()
+    return out + [('end', '', line)]
+
+LEVELS = [['||'], ['&&'], ['==', '!=', '<', '>', '<=', '>='], ['|'], ['^'], ['&'], ['<<', '>>'], ['+', '-'], ['*', '/', '%']]
+class Parser:
+    def __init__(s, text): s.t = tokens(text); s.i = 0
+    def peek(s, v): return s.t[s.i][1] == v and s.t[s.i][0] != 'end'
+    def take(s, v):
+        if s.peek(v): s.i += 1; return True
+        return False
+    def need(s, v):
+        if not s.take(v): s.fail(f'{v!r} expected')
+    def fail(s, what): sys.exit(f'line {s.t[s.i][2]}: {what}, not {s.t[s.i][1]!r}')
+    def name(s):
+        if s.t[s.i][0] != 'id': s.fail('a name expected')
+        s.i += 1; return s.t[s.i - 1][1]
+    def file(s):
+        fns = []
+        while s.t[s.i][0] != 'end':
+            if s.take('use'):
+                while not s.take(';'): s.i += 1
+            else: s.need('fn'); fns.append(s.fn())
+        return fns
+    def type(s):
+        s.take('&'); s.take('mut'); return s.name()
+    def fn(s):
+        name, params = s.name(), []
+        s.need('(')
+        while not s.take(')'):
+            mut = s.take('mut'); p = s.name(); s.need(':'); params.append((p, s.type())); s.take(',')
+        ret = s.type() if s.take('->') else None
+        return N('fn', name=name, params=[p for p in params if p[1] != 'Search'], search=any(p[1] == 'Search' for p in params), ret=ret, body=s.block())
+    def block(s):
+        s.need('{'); out = []
+        while not s.take('}'): out.append(s.stmt())
+        return out
+    def stmt(s):
+        line = s.t[s.i][2]; r = s.stmt_(); r.line = line; return r
+    def stmt_(s):
+        if s.take('let'):
+            s.take('mut'); n = s.name(); ty = s.type() if s.take(':') else None
+            e = s.expr() if s.take('=') else None
+            s.need(';'); return N('let', name=n, type=ty, e=e)
+        if s.peek('if'): return s.if_()
+        if s.take('while'): c = s.expr(); return N('loop', body=[N('if', c=c, a=[], b=[N('break', line=0)], line=0)] + s.block())
+        if s.take('loop'): return N('loop', body=s.block())
+        if s.take('for'):
+            n = s.name(); s.need('in'); a = s.expr(); s.need('..'); b = s.expr(); return N('for', name=n, a=a, b=b, body=s.block())
+        if s.take('return'): e = s.expr(); s.need(';'); return N('return', e=e)
+        if s.take('break'): s.need(';'); return N('break')
+        if s.take('continue'): s.need(';'); return N('continue')
+        e = s.expr()
+        if s.peek('}'): return N('return', e=e)  # a function's last expression
+        for o in ('=', '+=', '-=', '*=', '/='):
+            if s.take(o): v = s.expr(); s.need(';'); return N('assign', to=e, op=o, e=v)
+        s.need(';'); return N('do', e=e)
+    def if_(s):
+        s.need('if'); c = s.expr(); a = s.block(); b = []
+        if s.take('else'): b = [s.if_()] if s.peek('if') else s.block()
+        # Rust's `if` as the value of a function
+        return N('if', c=c, a=a, b=b)
+    def expr(s, level=0):
+        if level == len(LEVELS): return s.unary()
+        a = s.expr(level + 1)
+        while s.t[s.i][1] in LEVELS[level] and s.t[s.i][0] == 'op':
+            o = s.t[s.i][1]; s.i += 1; a = N('bin', op=o, a=a, b=s.expr(level + 1))
+        return a
+    def unary(s):
+        for o in ('-', '!'):
+            if s.take(o): return N('un', op=o, a=s.unary())
+        if s.take('&'): s.take('mut'); return s.unary()
+        e = s.primary()
+        while True:
+            if s.take('.'):
+                n = s.name()
+                if s.take('('): e = N('method', on=e, name=n, args=s.args())
+                else: e = N('field', on=e, name=n)
+            elif s.take('as'): e = N('cast', a=e, type=s.type())
+            else: return e
+    def args(s):
+        out = []
+        while not s.take(')'): out.append(s.expr()); s.take(',')
+        return out
+    def primary(s):
+        kind, v, _ = s.t[s.i]
+        if s.take('('): e = s.expr(); s.need(')'); return e
+        if s.take('if'):
+            c = s.expr(); s.need('{'); a = s.expr(); s.need('}'); s.need('else')
+            if s.peek('if'): b = s.primary()
+            else: s.need('{'); b = s.expr(); s.need('}')
+            return N('cond', c=c, a=a, b=b)
+        s.i += 1
+        if kind == 'num': return N('num', v=v.replace('_', ''))
+        if v in ('true', 'false'): return N('bool', v=v == 'true')
+        if kind != 'id': s.i -= 1; s.fail('a value expected')
+        if s.take('('): return N('call', name=v, args=s.args())
+        return N('name', v=v)
+
+# ---------------------------------------------------------------- what the runtime offers
+class Sig:
+    """One thing the runtime offers."""
+    def __init__(s, **a): s.__dict__.update(a)
+class Runtime:
+    def __init__(s, path):
+        s.types, s.ops = {}, {}
+        for line in open(path):
+            w = line.split('#')[0].split()
+            if not w: continue
+            if w[0] == 'type': s.types[w[1]] = (int(w[2]), w[3]); continue
+            m = re.match(r'(\w+) (\w+)\(([^)]*)\)(?: -> (\w+))?(.*)', ' '.join(w))
+            o = Sig(kind=m.group(1), name=m.group(2), args=[a.strip() for a in m.group(3).split(',') if a.strip()], ret=m.group(4), state=m.group(2), gate=None, stops=None)
+            for x in m.group(5).split(): setattr(o, *x.split('='))
+            s.ops[o.name] = o
+
+def parts(x):
+    """The program pieces directly inside x."""
+    for a, b in x.__dict__.items():
+        if isinstance(b, N): yield b
+        elif isinstance(b, list):
+            for y in b:
+                if isinstance(y, N): yield y
+def walk(x):
+    yield x
+    for y in parts(x): yield from walk(y)
+
+class Program:
+    def __init__(s, text, rt):
+        s.rt = rt; s.fns = {f.name: f for f in Parser(text).file()}
+        for f in s.fns.values(): s.names(f)
+    def names(s, f):
+        """Gives each variable a name of its own, finds out what each `s.x()` and `f()` is, and every variable's type."""
+        f.types = {}; count = {}
+        def new(n, ty):
+            count[n] = count.get(n, 0) + 1
+            u = n if count[n] == 1 else f'{n}_{count[n]}'
+            f.types[u] = ty; return u
+        def ex(e, env):
+            if e.k == 'name' and e.v in env: e.v = env[e.v]; e.k = 'var'
+            elif e.k == 'method' and e.on.k == 'name' and e.on.v == 's' and f.search:
+                o = s.rt.ops.get(e.name) or sys.exit(f'the runtime has no {e.name}')
+                if len(o.args) != len(e.args): sys.exit(f'{e.name} takes {len(o.args)} values')
+                e.k = 'op'; e.o = o; e.on = None
+            elif e.k == 'call' and e.name in s.fns:
+                if s.fns[e.name].search: e.k = 'rec'; e.args = e.args[1:]; e.open = False
+                else: e.name = 'r_' + e.name  # a name of its own beside the runtime's
+            for y in parts(e): ex(y, env)
+        def body(ss, env):
+            env = dict(env)
+            for x in ss:
+                if x.k == 'let':
+                    if x.e: ex(x.e, env)
+                    env[x.name] = x.name = new(x.name, x.type or (s.type_of(x.e, f) if x.e else sys.exit(f'line {x.line}: which type has {x.name}?')))
+                elif x.k == 'for': ex(x.a, env); ex(x.b, env); u = new(x.name, 'i32'); e2 = dict(env); e2[x.name] = u; x.name = u; body(x.body, e2)
+                elif x.k == 'if': ex(x.c, env); body(x.a, env); body(x.b, env)
+                elif x.k == 'loop': body(x.body, env)
+                elif x.k == 'assign': ex(x.to, env); ex(x.e, env)
+                elif x.k in ('return', 'do'): ex(x.e, env)
+        env = {}
+        for i, (p, ty) in enumerate(f.params): env[p] = new(p, ty)
+        body(f.body, env)
+    def type_of(s, e, f):
+        if e.k == 'var': return f.types[e.v]
+        if e.k == 'op': return e.o.ret
+        if e.k == 'rec': return s.fns[e.name].ret
+        if e.k == 'bool' or (e.k == 'bin' and e.op in ('==', '!=', '<', '>', '<=', '>=', '&&', '||')) or (e.k == 'un' and e.op == '!'): return 'bool'
+        if e.k == 'method': return 'bool'
+        if e.k == 'field': return 'Count'
+        if e.k == 'cond': return s.type_of(e.a, f)
+        if e.k == 'un': return 'i32' if s.type_of(e.a, f) != 'Score' else 'Score'
+        if e.k == 'call' and e.name == 'tt_was_pv': return 'bool'
+        return 'i32'
+
+# ---------------------------------------------------------------- writing C++
+def cxx(e, var, op=None, rec=None):
+    r = lambda x: cxx(x, var, op, rec)
+    if e.k == 'num': return e.v
+    if e.k == 'bool': return 'true' if e.v else 'false'
+    if e.k == 'name': return e.v
+    if e.k == 'var': return var(e.v)
+    if e.k == 'text': return e.v
+    if e.k == 'un': return f'{e.op}{r(e.a)}' if e.a.k in ('var', 'num', 'name', 'op', 'call', 'method') else f'{e.op}({strip(r(e.a))})'
+    if e.k == 'bin': return f'({r(e.a)} {e.op} {r(e.b)})'
+    if e.k == 'cast': return f'({"int" if e.type == "i32" else e.type})({strip(r(e.a))})'
+    if e.k == 'cond': return f'({strip(r(e.c))} ? {r(e.a)} : {r(e.b)})'
+    if e.k == 'call': return f'{e.name}({", ".join(strip(r(a)) for a in e.args)})'
+    if e.k == 'method': return f'{r(e.on)}.{e.name}({", ".join(strip(r(a)) for a in e.args)})'
+    if e.k == 'field': return f'{r(e.on)}.{e.name}'
+    if e.k == 'op': return op(e, [strip(r(a)) for a in e.args])
+    if e.k == 'rec': return rec(e, [strip(r(a)) for a in e.args])
+    raise Exception(e)
+def strip(t):
+    if not (t.startswith('(') and t.endswith(')')): return t
+    d = 0
+    for i, c in enumerate(t):
+        d += (c == '(') - (c == ')')
+        if d == 0 and i < len(t) - 1: return t
+    return t[1:-1]
+WIDE = lambda ty: {'Entry': 'u64', 'Board': 'u64', 'u64': 'u64', 'bool': 'bool', 'Picker': 'Picker', 'Move': 'u32'}.get(ty, 'int')
+
+def write(ss, ind, var, op, rec, types, ret=None, declare=True):
+    """Statements that never stop, as they are."""
+    out = []; pad = '    ' * ind
+    e_ = lambda e: strip(cxx(e, var, op, rec))
+    for x in ss:
+        if x.k == 'let':
+            d = WIDE(types[x.name]) + ' ' if declare else ''
+            if x.e: out.append(f'{pad}{d}{var(x.name)} = {e_(x.e)};')
+            elif declare: out.append(f'{pad}{d}{var(x.name)};')
+        elif x.k == 'assign': out.append(f'{pad}{e_(x.to)} {x.op} {e_(x.e)};')
+        elif x.k == 'do':
+            t = e_(x.e)
+            if t: out.append(f'{pad}{t};')
+        elif x.k == 'return': out.append(pad + (ret(x) if ret else f'return {e_(x.e)};'))
+        elif x.k in ('break', 'continue'): out.append(f'{pad}{x.k};')
+        elif x.k == 'loop': out.append(f'{pad}for (;;) {{'); out += write(x.body, ind + 1, var, op, rec, types, ret, declare); out.append(pad + '}')
+        elif x.k == 'for':
+            i = var(x.name); out.append(f'{pad}for (int {i} = {e_(x.a)}, {i}_end = {e_(x.b)}; {i} < {i}_end; {i}++) {{')
+            out += write(x.body, ind + 1, var, op, rec, types, ret, declare); out.append(pad + '}')
+        elif x.k == 'if':
+            a, b, c = x.a, x.b, e_(x.c)
+            if not a: a, b, c = b, [], f'!({c})'
+            out.append(f'{pad}if ({c}) {{'); out += write(a, ind + 1, var, op, rec, types, ret, declare)
+            if b: out.append(pad + '} else {'); out += write(b, ind + 1, var, op, rec, types, ret, declare)
+            out.append(pad + '}')
+    return out
+
+def helpers(prog):
+    out = []
+    for f in prog.fns.values():
+        if f.search: continue
+        ps = ', '.join(f'{ {"i32": "int"}.get(t, t) } {p}' for p, t in f.params)
+        out.append(f'INL {"bool" if f.ret == "bool" else "int"} r_{f.name}({ps}) {{')
+        out += write(f.body, 1, lambda v: v, None, None, f.types); out.append('}')
+    return out
+
+def cpu(prog):
+    """The recursive form."""
+    out = ['// Made by rulec.py: the recursive form.', '#pragma once', 'namespace rg { namespace rules_cpu {'] + helpers(prog)
+    out += ['template <class G> struct Recursive {', '    Rt<G>& X;']
+    op = lambda e, a: '' if e.o.name == 'unmake' else f'X.{e.o.name}({", ".join(a)})' if e.o.name != 'stopped' else 'X.stop'
+    for f in prog.fns.values():
+        if not f.search: continue
+        def rec(e, a):
+            ply = strip(cxx(e.args[0], lambda v: v))
+            return f'{e.name}_from<{1 if e.open else 0}, {1 if ply == "ply" else 0}>(ply, {"&pk" if e.open else "nullptr"}, {", ".join(a)})'
+        pk = [v for v, t in f.types.items() if t == 'Picker']
+        def rec_(e, a): return rec(e, a).replace('&pk', '&' + e.open) if e.open else rec(e, a)
+        ps = ', '.join(f'{WIDE(t)} {p}' for p, t in f.params); us = ', '.join(p for p, _ in f.params)
+        out.append(f'    int {f.name}({ps}) {{')
+        out.append('        X.ply = (u8)ply;')
+        def ret(x):
+            if x.e.k == 'rec': return f'return {x.e.name}({", ".join(strip(cxx(a, lambda v: v)) for a in x.e.args)});'
+            return f'return {strip(cxx(x.e, lambda v: v, op, rec_))};'
+        out += write(f.body, 2, lambda v: v, op, rec_, f.types, ret); out.append('    }')
+        out.append(f'    template <int OPEN, int SAME> int {f.name}_from(int from, const Picker* pk, {ps}) {{')
+        out.append('        const short base = X.base, tbase = X.tbase;')
+        out.append('        if (OPEN) X.open_lists(*pk);')
+        out.append(f'        X.fp++; const int v = {f.name}({us}); X.fp--;')
+        out.append('        X.base = base; X.tbase = tbase; X.ply = (u8)from; X.cur = X.L->P[from];')
+        out.append('        return v;'); out.append('    }')
+    out += ['};', '}}  // namespace rg::rules_cpu']
+    return '\n'.join(out) + '\n'
+
+# ---------------------------------------------------------------- the state machine
+class Block:
+    def __init__(s, i): s.i = i; s.stmts = []; s.term = None  # term: ('jump', b) ('if', e, b, b) ('op', e, to, neg, b) ('rec', e, to, neg, b) ('tail', e) ('return', e)
+    def next(s):
+        t = s.term
+        return [t[1]] if t[0] == 'jump' else [t[2], t[3]] if t[0] == 'if' else [t[4]] if t[0] in ('op', 'rec') else []
+
+def fold(e):
+    """Leaves out what is never so on the card (`s.stopped()`)."""
+    for a, b in list(e.__dict__.items()):
+        if isinstance(b, N): setattr(e, a, fold(b))
+        elif isinstance(b, list): setattr(e, a, [fold(y) if isinstance(y, N) else y for y in b])
+    if e.k == 'op' and e.o.kind == 'never' and e.o.ret: return N('bool', v=False)
+    if e.k == 'un' and e.op == '!' and e.a.k == 'bool': return N('bool', v=not e.a.v)
+    if e.k == 'bin' and e.op in ('&&', '||'):
+        for x, y in ((e.a, e.b), (e.b, e.a)):
+            if x.k == 'bool': return y if x.v == (e.op == '&&') else x
+    return e
+
+class Lower:
+    """One function as blocks without structure, each ending where a game may have to wait or the way parts."""
+    def __init__(s, prog, f):
+        s.p, s.f, s.blocks, s.temps = prog, f, [], 0
+        s.at = s.new(); s.entry = s.at; s.loops = []
+        s.run(f.body)
+        if s.at: s.at.term = ('return', N('num', v='0'))
+        s.clean()
+    def new(s): b = Block(len(s.blocks)); s.blocks.append(b); return b
+    def end(s, *t):
+        if s.at: s.at.term = t
+        s.at = None
+    def cuts(s, x): return any(y.k == 'rec' or (y.k == 'op' and y.o.kind in ('meet', 'wide', 'wait')) for y in walk(x))
+    def leaves(s, x, inner=False):
+        if x.k == 'return' or (x.k in ('break', 'continue') and not inner): return True
+        if x.k == 'if': return any(s.leaves(y, inner) for y in x.a + x.b)
+        if x.k in ('loop', 'for'): return any(s.leaves(y, True) for y in x.body)
+        return False
+    def temp(s, ty): s.temps += 1; n = f't{s.temps}_'; s.f.types[n] = ty; return n
+    def hoist(s, e):
+        """Takes what may stop out of an expression, in order; what is left is computed on the spot."""
+        if not s.cuts(e): return e
+        if e.k in ('op', 'rec'): t = s.temp(s.p.type_of(e, s.f)); s.stop(e, t, False); return N('var', v=t)
+        if e.k in ('cond',) or (e.k == 'bin' and e.op in ('&&', '||') and s.cuts(e.b)):
+            t = s.temp(s.p.type_of(e, s.f)); s.choose(e, t); return N('var', v=t)
+        for a, b in list(e.__dict__.items()):
+            if isinstance(b, N): setattr(e, a, s.hoist(b))
+            elif isinstance(b, list): setattr(e, a, [s.hoist(y) for y in b])
+        return e
+    def choose(s, e, to):
+        a, b, j = s.new(), s.new(), s.new()
+        s.cond(e.c if e.k == 'cond' else e, a, b)
+        for blk, v in ((a, e.a if e.k == 'cond' else N('bool', v=True)), (b, e.b if e.k == 'cond' else N('bool', v=False))):
+            s.at = blk; s.put(to, v); s.end('jump', j)
+        s.at = j
+    def stop(s, e, to, neg):
+        e.args = [s.hoist(a) for a in e.args]; b = s.new()
+        s.end('op' if e.k == 'op' else 'rec', e, to, neg, b); s.at = b
+    def put(s, to, e, line=0):  # to = e
+        if e.k in ('op', 'rec') and s.cuts(e): return s.stop(e, to, False)
+        if e.k == 'un' and e.op == '-' and e.a.k in ('op', 'rec') and s.cuts(e.a): return s.stop(e.a, to, True)
+        if e.k == 'cond' and s.cuts(e): return s.choose(e, to)
+        e = s.hoist(e); s.at.stmts.append(N('assign', to=N('var', v=to), op='=', e=e, line=line))
+    def cond(s, e, a, b):
+        if e.k == 'bool': return s.end('jump', a if e.v else b)
+        if s.cuts(e):
+            if e.k == 'un' and e.op == '!': return s.cond(e.a, b, a)
+            if e.k == 'bin' and e.op in ('&&', '||'):
+                m = s.new(); s.cond(e.a, *((m, b) if e.op == '&&' else (a, m))); s.at = m; return s.cond(e.b, a, b)
+            e = s.hoist(e)
+        s.end('if', e, a, b)
+    def run(s, ss):
+        for x in ss:
+            if not s.at: return
+            s.one(x)
+    def one(s, x):
+        if x.k == 'let' and not x.e: return
+        if x.k in ('let', 'assign') and s.cuts(x):
+            if x.k == 'assign' and (x.op != '=' or x.to.k != 'var'): sys.exit(f'line {x.line}: only plain = with a call')
+            return s.put(x.name if x.k == 'let' else x.to.v, x.e, x.line)
+        if x.k == 'let': s.at.stmts.append(N('assign', to=N('var', v=x.name), op='=', e=x.e, line=x.line)); return
+        if x.k == 'if' and x.c.k == 'bool': return s.run(x.a if x.c.v else x.b)
+        if x.k == 'do' and x.e.k == 'op' and x.e.o.kind == 'never': return
+        if x.k == 'do' and s.cuts(x):
+            if x.e.k not in ('op', 'rec'): sys.exit(f'line {x.line}: a bare call only')
+            return s.stop(x.e, None, False)
+        if x.k == 'return':
+            if x.e.k == 'rec': x.e.args = [s.hoist(a) for a in x.e.args]; return s.end('tail', x.e)
+            if x.e.k == 'cond' and s.cuts(x.e):
+                a, b = s.new(), s.new(); s.cond(x.e.c, a, b)
+                s.at = a; s.one(N('return', e=x.e.a, line=x.line)); s.at = b; s.one(N('return', e=x.e.b, line=x.line)); return
+            return s.end('return', s.hoist(x.e))
+        if x.k == 'break': return s.end('jump', s.loops[-1][1])
+        if x.k == 'continue': return s.end('jump', s.loops[-1][0])
+        if not s.cuts(x) and not s.leaves(x): s.at.stmts.append(x); return
+        if x.k == 'if':
+            a, b, j = s.new(), s.new(), s.new(); s.cond(x.c, a, b)
+            s.at = a; s.run(x.a); s.end('jump', j); s.at = b; s.run(x.b); s.end('jump', j); s.at = j; return
+        if x.k == 'loop':
+            h, j = s.new(), s.new(); s.end('jump', h); s.loops.append((h, j)); s.at = h; s.run(x.body); s.end('jump', h); s.loops.pop(); s.at = j; return
+        sys.exit(f'line {x.line}: a `for` whose body calls the search is not allowed: write `loop`')
+    def clean(s):
+        """Empty blocks and chains of blocks go."""
+        def last(b):
+            seen = set()
+            while b.term and b.term[0] == 'jump' and not b.stmts and b.i not in seen: seen.add(b.i); b = b.term[1]
+            return b
+        change = True
+        while change:
+            change = False
+            live, todo = {s.entry.i: s.entry}, [s.entry]
+            while todo:
+                b = todo.pop(); t = b.term
+                if t is None: b.term = t = ('return', N('num', v='0'))
+                if t[0] == 'jump': b.term = ('jump', last(t[1]))
+                elif t[0] == 'if': b.term = ('if', t[1], last(t[2]), last(t[3]))
+                elif t[0] in ('op', 'rec') and not t[2]: b.term = t[:4] + (last(t[4]),)
+                for n in b.next():
+                    if n.i not in live: live[n.i] = n; todo.append(n)
+            s.blocks = [live[i] for i in sorted(live)]
+            before = {b.i: [] for b in s.blocks}
+            for b in s.blocks:
+                for n in b.next(): before[n.i].append(b)
+            for b in s.blocks:
+                if b.term[0] == 'jump' and len(before[b.term[1].i]) == 1 and b.term[1] is not s.entry and b.term[1] is not b:
+                    n = b.term[1]; b.stmts += n.stmts; b.term = n.term; change = True; break
+
+def reads(x, out=None):
+    out = set() if out is None else out
+    if x.k == 'assign':
+        if x.to.k != 'var': reads(x.to, out)
+        elif x.op != '=': out.add(x.to.v)
+        reads(x.e, out)
+    elif x.k == 'var': out.add(x.v)
+    else:
+        for y in parts(x): reads(y, out)
+        out -= {y.name for y in walk(x) if y.k in ('let', 'for')}  # variables that live and die inside
+    return out
+def writes(x):
+    return {y.to.v for y in walk(x) if y.k == 'assign' and y.to.k == 'var'} | {y.name for y in walk(x) if y.k == 'let'}
+def size(x): return sum(1 for _ in walk(x))
+
+class Machine:
+    def __init__(s, prog, order, dup):
+        s.p, s.dup = prog, dup
+        s.fns = {f.name: f for f in prog.fns.values() if f.search}
+        s.low = {}
+        for f in s.fns.values(): f.body = [fold(x) for x in f.body]; s.low[f.name] = Lower(prog, f)
+        s.heads(); s.liveness(); s.sites(); s.slots(); s.arrange(order)
+    # --- which blocks become states
+    def heads(s):
+        s.head, s.name, s.cost = {}, {}, {}
+        for fn, L in s.low.items():
+            heads = {L.entry.i} | {b.term[4].i for b in L.blocks if b.term[0] in ('op', 'rec')}
+            by = {b.i: b for b in L.blocks}
+            cost = {b.i: sum(size(x) for x in b.stmts) + (size(b.term[1]) if b.term[0] in ('if', 'return', 'tail', 'rec', 'op') else 0) + (40 if b.term[0] in ('rec', 'tail') else 0) for b in L.blocks}
+            while True:
+                owner, bad = {}, None
+                for h in sorted(heads):
+                    todo, path = [(by[h], (h,))], None
+                    seen = set()
+                    while todo and bad is None:
+                        b, path = todo.pop()
+                        for n in b.next():
+                            if n.i in heads: continue
+                            if n.i in path: bad = n.i; break
+                            owner.setdefault(n.i, set()).add(h)
+                            if (n.i, b.i) not in seen: seen.add((n.i, b.i)); todo.append((n, path + (n.i,)))
+                    if bad is not None: break
+                if bad is None:
+                    shared = [i for i, o in owner.items() if len(o) > 1 and cost[i] > s.dup]
+                    if shared: bad = min(shared)
+                if bad is None: break
+                heads.add(bad)
+            s.head[fn] = heads; s.cost[fn] = cost
+            for h in heads: s.name[fn, h] = f'S_{fn}_{h}'
+    # --- which variables are still needed where
+    def liveness(s):
+        s.live, s.after = {}, {}
+        for fn, L in s.low.items():
+            live = {b.i: set() for b in L.blocks}
+            change = True
+            while change:
+                change = False
+                for b in reversed(L.blocks):
+                    v = s.back(b, live)[0]
+                    if v != live[b.i]: live[b.i] = v; change = True
+            s.live[fn] = live
+    def back(s, b, live, clash=None):
+        t = b.term; now = set().union(*[live[n.i] for n in b.next()]) if b.next() else set()
+        def defined(d, now):
+            if clash is not None:
+                for x in d:
+                    for y in now | d:
+                        if x != y: clash.add(frozenset((x, y)))
+        if t[0] in ('op', 'rec'):
+            d = {t[2]} if t[2] else set()
+            if t[0] == 'op' and t[1].o.state in ('gen',) and t[1].args and t[1].args[0].k == 'var': d.add(t[1].args[0].v)
+            defined(d, now); now = now - d
+            u = reads(t[1])
+            if t[0] == 'op' and t[1].o.state == 'gen': u -= d
+            now = now | u
+        elif t[0] in ('if', 'return', 'tail'): now = now | reads(t[1])
+        for x in reversed(b.stmts):
+            w = writes(x); defined(w, now | (reads(x) if x.k != 'assign' else set()))
+            if x.k == 'assign' and x.op == '=' and x.to.k == 'var': now = now - w
+            now = now | reads(x)
+        return now, None
+    # --- the places that ask for each shared step
+    def sites(s):
+        s.ops, s.calls = {}, []
+        for fn, L in s.low.items():
+            for b in L.blocks:
+                if b.term[0] == 'op': s.ops.setdefault(b.term[1].o.state, []).append((fn, b))
+                if b.term[0] == 'rec':
+                    s.calls.append((fn, b)); e = b.term[1]
+                    pk = [v for v in s.live[fn][b.term[4].i] if s.fns[fn].types[v] == 'Picker']
+                    e.open = pk[0] if pk else False
+    # --- registers and the frame
+    def slots(s):
+        s.cross, clash, s.saved = {}, set(), {}
+        for fn, L in s.low.items():
+            by = {b.i: b for b in L.blocks}; c = set()
+            given = {b.term[4].i: b.term[2] for b in L.blocks if b.term[0] in ('op', 'rec') and b.term[2]}
+            for h in s.head[fn]: c |= s.live[fn][h] - {given.get(h)}  # what a stop gives is put away by the state after it
+            for b in L.blocks:
+                if b.term[0] == 'op' and b.term[1].o.kind != 'wait':
+                    c |= reads(b.term[1])
+            c |= {v for v, t in s.fns[fn].types.items() if t == 'Picker'}
+            s.cross[fn] = {v for v in c if v in s.fns[fn].types}
+            mine = set(); ps = [p for p, _ in s.fns[fn].params]
+            for b in L.blocks: s.back(b, s.live[fn], mine)
+            for a in ps:
+                for b in s.live[fn][L.entry.i] | set(ps):
+                    if a != b: mine.add(frozenset((a, b)))
+            clash |= {frozenset((fn, v) for v in p) for p in mine}
+            for fn_, b in s.calls:
+                if fn_ == fn: s.saved.setdefault(fn, set()); s.saved[fn] |= s.live[fn][b.term[4].i] - {b.term[2]}
+        # first the function with the most variables; a variable takes the place of its namesake, else any free one of its type
+        s.slot, places = {}, {}
+        order = sorted(s.cross, key=lambda fn: -len(s.cross[fn]))
+        base = lambda v: re.sub(r'_\d+$', '', v)
+        saved = {(fn, v) for fn in s.saved for v in s.saved[fn]}
+        for fn in order:
+            for v in sorted(s.cross[fn], key=lambda v: ((fn, v) not in saved, v)):
+                ty = s.fns[fn].types[v]; free = []
+                for name, (t, users) in places.items():
+                    if WIDE(t) == WIDE(ty) and s.p.rt.types[t] == s.p.rt.types[ty] and not any(frozenset(((fn, v), u)) in clash for u in users if u[0] == fn): free.append(name)
+                same = [n for n in free if n == base(v)]
+                keep = [n for n in free if any(u in saved for u in places[n][1]) == ((fn, v) in saved)]
+                if same: name = same[0]
+                elif keep and (fn, v) not in saved: name = keep[0]
+                elif keep and any(u[0] != fn for u in places[keep[0]][1]) : name = keep[0]
+                elif keep: name = keep[0]
+                elif free and (fn, v) not in saved: name = free[0]
+                else:
+                    name = base(v)
+                    while name in places: name += 'x'
+                    places[name] = (ty, [])
+                places[name][1].append((fn, v)); s.slot[fn, v] = name
+        s.places = places
+        s.frame = sorted((n for n, (t, u) in places.items() if any(x in saved for x in u) and n != 'ply'), key=lambda n: -min(8, s.bytes(n)) if places[n][0] != 'Picker' else -3)
+        pks = [n for n, (t, u) in places.items() if t == 'Picker']
+        if len(pks) > 1: sys.exit('two move lists open at once in one node')
+    def bytes(s, n): return s.p.rt.types[s.places[n][0]][0]
+    # --- the order of the steps in a pass
+    def arrange(s, order):
+        names = ['S_WAIT', 'S_RET'] + [n for n in s.name.values()] + ['S_op_' + o for o in s.ops if s.kind(o) != 'wait']
+        s.all = names
+        if order and os.path.exists(order):
+            o = [n for n in json.load(open(order)) if n in names]; names = o + [n for n in names if n not in o]
+        s.order = names
+    def kind(s, o): return s.p.rt.ops[o].kind if o in s.p.rt.ops else 'meet'
+    # --- writing
+    def var(s, fn): return lambda v: ('v.' + s.slot[fn, v]) if (fn, v) in s.slot else 'l_' + v
+    def op(s, e, a): return f'X.{e.o.name}({", ".join(a)})' if e.o.kind == 'now' else ''
+    def text(s, e, fn): return strip(cxx(e, s.var(fn), s.op))
+    def small(s, fn, b): return b.term[0] == 'op' and s.cost[fn][b.i] <= s.dup and not any(b.i == c.term[4].i and c.term[2] for c in s.low[fn].blocks if c.term[0] in ('op', 'rec'))
+    def jump(s, fn, b, ind):
+        """To another state, or, if that one only asks for a shared step, to that step at once."""
+        if not s.small(fn, b): return [s.go(fn, b, ind)]
+        if any((fn, v) not in s.slot for x in b.stmts for v in writes(x) | reads(x)): return [s.go(fn, b, ind)]
+        return write(b.stmts, ind, s.var(fn), s.op, None, s.fns[fn].types, None, False) + s.request(fn, b, ind)
+    def go(s, fn, b, ind): return '    ' * ind + f'phase = {s.name[fn, b.i]}; break;'
+    def region(s, fn, h):
+        """A state: everything from block h to the next stops."""
+        L = s.low[fn]; heads = s.head[fn]; by = {b.i: b for b in L.blocks}
+        count, seen, todo = {}, {h}, [h]
+        while todo:
+            for n in by[todo.pop()].next():
+                if n.i in heads: continue
+                count[n.i] = count.get(n.i, 0) + 1
+                if n.i not in seen: seen.add(n.i); todo.append(n.i)
+        labels, done = [], set(); local = set()
+        for i in seen:
+            for x in by[i].stmts:
+                local |= {v for v in writes(x) | reads(x) if (fn, v) not in s.slot and v in s.fns[fn].types}
+            if by[i].term[0] in ('if', 'return', 'tail', 'rec', 'op'): local |= {v for v in reads(by[i].term[1]) if (fn, v) not in s.slot and v in s.fns[fn].types}
+        def emit(b, ind):
+            pad = '    ' * ind
+            out = write(b.stmts, ind, s.var(fn), s.op, None, s.fns[fn].types, None, False) if b.stmts else []
+            t = b.term
+            def to(n, ind):
+                if n.i in heads: return s.jump(fn, n, ind)
+                if count[n.i] > 1:
+                    if n.i not in labels: labels.append(n.i)
+                    return ['    ' * ind + f'goto L{h}_{n.i};']
+                return emit(n, ind)
+            if t[0] == 'jump': out += to(t[1], ind)
+            elif t[0] == 'if':
+                out.append(f'{pad}if ({s.text(t[1], fn)}) {{'); out += to(t[2], ind + 1); out.append(pad + '}'); out += to(t[3], ind)
+            elif t[0] == 'return': out.append(f'{pad}ret = {s.text(t[1], fn)};'); out.append(pad + ('stop = true; break;' if fn == 'root' else 'phase = S_RET; break;'))
+            elif t[0] == 'op': out += s.request(fn, b, ind)
+            else: out += s.call(fn, b, ind)
+            return out
+        out = emit(by[h], 2)
+        while [i for i in labels if i not in done]:  # the furthest from the end first
+            rest = [i for i in labels if i not in done]
+            i = next(i for i in rest if not any(j != i and s.reaches(by[j], i, heads) for j in rest))
+            done.add(i); out.append(f'    L{h}_{i}:;'); out += emit(by[i], 2)
+        first = []
+        for fn_, L_ in ((fn, L),):  # what the stop before this state gives
+            for b in L.blocks:
+                if b.term[0] in ('op', 'rec') and b.term[4].i == h and b.term[2]:
+                    ty = s.fns[fn].types[b.term[2]]; r = 'ret64' if WIDE(ty) == 'u64' else 'ret'
+                    if b.term[2] in s.live_at(fn, h): first = [f'        {s.var(fn)(b.term[2])} = {"-" if b.term[3] else ""}{r}{" != 0" if ty == "bool" else ""};']
+                    if (fn, b.term[2]) not in s.slot: local.add(b.term[2])
+        decl = [f'        {WIDE(s.fns[fn].types[v])} l_{v};' for v in sorted(local)]
+        return decl + first + out
+    def live_at(s, fn, h): return s.live[fn][h]
+    def reaches(s, b, i, heads, seen=None):
+        seen = set() if seen is None else seen
+        for n in b.next():
+            if n.i in heads or n.i in seen: continue
+            seen.add(n.i)
+            if n.i == i or s.reaches(n, i, heads, seen): return True
+        return False
+    def request(s, fn, b, ind):
+        pad = '    ' * ind; e = b.term[1]; o = e.o; nxt = s.name[fn, b.term[4].i]
+        if o.kind == 'wait':
+            at = 1 if o.name == 'eval_child' else 0
+            return [f'{pad}if (X.remembered({at}, ret)) {{ phase = {nxt}; break; }}', f'{pad}X.want({at}); next = {nxt}; at = {at}; phase = S_WAIT; waiting = true; break;']
+        out = []
+        for i, a in enumerate(s.args[o.state]):
+            if a == 'reg': out.append(f'{pad}a{i} = {s.value(o.state, e, i, fn)};')
+        if len(s.ops[o.state]) > 1: out.append(f'{pad}next = {nxt};')
+        return out + [f'{pad}phase = S_op_{o.state}; break;']
+    def value(s, o, e, i, fn):
+        """What the place e hands to step o as its i-th value; any_move is generation (gen) of the kind ANY."""
+        return s.text(e.args[i], fn) if e.o.name == o else 'ANY' if i == 1 else '0'
+    def plan_args(s):
+        """How a shared step gets its values: read where they stand if few places ask for it, else by registers."""
+        s.args = {}
+        for o, sites in s.ops.items():
+            if s.kind(o) == 'wait': continue
+            sig = s.p.rt.ops[o].args; plan = []
+            for i in range(len(sig)):
+                if sig[i].startswith('&'): plan.append('pk'); continue
+                texts = {}
+                for fn, b in sites:
+                    e = b.term[1]
+                    t = s.value(o, e, i, fn)
+                    texts.setdefault(t, []).append(s.name[fn, b.term[4].i])
+                if len(texts) <= 2:
+                    (big, _), *rest = sorted(texts.items(), key=lambda x: -len(x[1]))
+                    t = big
+                    for r, where in rest: t = f'({" || ".join("next == " + w for w in where)} ? {r} : {big})'
+                    plan.append(t)
+                else: plan.append('reg')
+            s.args[o] = plan
+    def call(s, fn, b, ind):
+        pad = '    ' * ind; e = b.term[1]; f = s.fns[e.name]; tail = b.term[0] == 'tail'; out = [pad + '{']
+        ply = strip(cxx(e.args[0], lambda v: v)); up = {'ply': 0, 'ply + 1': 1}[ply]
+        used = s.live[e.name][s.low[e.name].entry.i]
+        give = [(p, a) for (p, _), a in zip(f.params, e.args) if p in used and p != 'ply']
+        same = [(p, a) for p, a in give if tail and s.text(a, fn) == 'v.' + s.slot[e.name, p]]
+        give = [x for x in give if x not in same]
+        for i, (p, a) in enumerate(give): out.append(f'{pad}    const {WIDE(f.types[p])} p{i} = {s.text(a, fn)};')
+        if not tail:
+            out.append(f'{pad}    push(L, fp, v, {s.name[fn, b.term[4].i]});')
+            if e.open: out.append(f'{pad}    X.open_lists(v.pk);')
+            out.append(f'{pad}    v.up = {up};' + (' v.ply++;' if up else ''))
+        for i, (p, a) in enumerate(give): out.append(f'{pad}    v.{s.slot[e.name, p]} = p{i};')
+        return out + s.jump(e.name, s.low[e.name].entry, ind + 1) + [pad + '}']
+    def cxx(s):
+        s.plan_args()
+        out = ['namespace rg {', 'enum GenPhase { ' + ', '.join(s.all) + ', S_DONE, S_IDLE };']
+        out.append('#define GEN_NAMES {' + ', '.join(f'"{n[2:]}"' for n in s.all) + '}')
+        if s.slot.get(('root', 'n')) is None: sys.exit('root has to use n')
+        ctype = lambda n: s.p.rt.types[s.places[n][0]][1]
+        s.places.setdefault('ply', ('Ply', []))
+        rest = [n for n in s.places if n not in s.frame and n != 'ply']
+        regs = sorted(s.places, key=lambda n: -min(8, s.bytes(n)) if s.places[n][0] != 'Picker' else -3)
+        out.append('struct alignas(16) Regs {  // what a game has at hand')
+        big = [n for n in regs if s.bytes(n) == 8]
+        for n in big: out.append(f'    {ctype(n)} {n};')
+        regargs = max([i + 1 for a in s.args.values() for i, x in enumerate(a) if x == 'reg'] or [0])
+        s.regargs = sorted({i for a in s.args.values() for i, x in enumerate(a) if x == 'reg'})
+        out.append('    u64 ret64;')
+        for n in regs:
+            if s.bytes(n) == 4: out.append(f'    {ctype(n)} {n};')
+        for i in s.regargs: out.append(f'    int a{i};')
+        for n in regs:
+            if s.places[n][0] == 'Picker': out.append(f'    {ctype(n)} {n};')
+        out.append('    short base, tbase;')
+        for n in regs:
+            if s.bytes(n) < 4: out.append(f'    {ctype(n)} {n};')
+        out += ['    u8 up, next, at;  // up: 1 if this node is a ply below its caller', '};']
+        fr = s.frame
+        bools = [n for n in fr if s.places[n][0] == 'bool']
+        out.append('struct alignas(8) GenFrame {  // what a waiting node keeps')
+        for n in fr:
+            if n not in bools: out.append(f'    {ctype(n)} {n};')
+        words = (len(bools) + 1 + 7) // 8
+        out += ['    short base, tbase;', '    u8 resume;', f'    u8 flags[{words}];  // up and ' + ', '.join(bools), '};']
+        out.append('INL void push(Lane* L, int& fp, const Regs& v, int resume) {'); out.append('    GenFrame f;')
+        for n in fr:
+            if n not in bools: out.append(f'    f.{n} = v.{n};')
+        out.append('    f.base = v.base; f.tbase = v.tbase; f.resume = (u8)resume;')
+        bits = ['up'] + bools
+        for w in range(words): out.append(f'    f.flags[{w}] = (u8)(' + ' | '.join(f'v.{n} << {i}' if i else f'v.{n}' for i, n in enumerate(bits[8 * w:8 * w + 8])) + ');')
+        out += ['    ((GenFrame*)L->F)[fp++] = f;', '}']
+        out.append('INL int pop(const Lane* L, int& fp, Regs& v) {'); out.append('    const GenFrame f = ((const GenFrame*)L->F)[--fp];')
+        for n in fr:
+            if n not in bools: out.append(f'    v.{n} = f.{n};')
+        for i, n in enumerate(bits): out.append(f'    v.{n} = f.flags[{i // 8}] >> {i % 8} & 1;')
+        out += ['    v.base = f.base; v.tbase = f.tbase;', '    return f.resume;', '}']
+        out.append('INL int begin(Regs& v, int n, bool check) {'); out.append('    memset(&v, 0, sizeof v);')
+        for p, x in (('n', 'n'), ('check', 'check')):
+            if ('root', p) in s.slot: out.append(f'    v.{s.slot["root", p]} = {x};')
+        out += [f'    return {s.name["root", s.low["root"].entry.i]};', '}', '}  // namespace rg', '#endif']
+        out.append('#define GEN_ARGS_IN ' + ' '.join(f'a{i} = v.a{i};' for i in s.regargs)); out.append('#define GEN_ARGS_OUT ' + ' '.join(f'v.a{i} = a{i};' for i in s.regargs))
+        # the steps
+        out += ['#ifdef GEN_STEPS', '#undef GEN_STEPS']; group = 0
+        text = {}
+        for st in s.order:
+            if st.startswith('S_op_'): text[st] = s.shared(st[5:])
+            elif st not in ('S_WAIT', 'S_RET'):
+                fn, h = next(k for k, n in s.name.items() if n == st); text[st] = [f'if (phase == {st}) do {{'] + s.region(fn, h) + ['} while (0);']
+        root = s.name['root', s.low['root'].entry.i]
+        while True:
+            all_ = '\n'.join('\n'.join(b) for b in text.values())
+            gone = [st for st in text if st != root and len(re.findall(st + r'\b', all_)) == len(re.findall(st + r'\b', '\n'.join(text[st])))]
+            if not gone: break
+            for st in gone: del text[st]
+        s.order = [st for st in s.order if st in text or st in ('S_WAIT', 'S_RET')]
+        for k, st in enumerate(s.order):
+            if group == 0: out.append('GEN_GROUP')
+            out.append(f'GEN_MEET(phase) GEN_MARK({k})')
+            if st == 'S_WAIT': out.append('if (phase == S_WAIT && !waiting) { ret = X.arrived(v.at); phase = next; }')
+            elif st == 'S_RET':
+                out += ['if (phase == S_RET) {', '    const int back = v.ply - v.up;', '    const BPos q = L->P[back];', '    phase = pop(L, fp, v); v.ply = (u8)back; cur = q;', '}']
+            else: out += text[st]
+            out.append('GEN_COUNT'); group += 1
+            if group == 5 or k == len(s.order) - 1: out.append('GEN_GROUP_END'); group = 0
+        out.append('#endif')
+        return '\n'.join(['// Made by rulec.py: the state machine.', '#ifndef GEN_RULES_H', '#define GEN_RULES_H'] + helpers_in(s.p) + out) + '\n'
+    def shared(s, o):
+        R = s.p.rt.ops[o]; sites = s.ops[o]; a = [('v.pk' if x == 'pk' else f'a{i}' if x == 'reg' else x) for i, x in enumerate(s.args[o])]
+        nxt = 'next' if len(sites) > 1 else s.name[sites[0][0], sites[0][1].term[4].i]
+        on = f'phase == S_op_{o}' + (f' && (allow & ALLOW_{R.gate})' if R.gate else '')
+        res = '' if not R.ret else 'ret64 = ' if WIDE(R.ret) == 'u64' else 'ret = '
+        done = ' if (stop) phase = S_DONE;' if R.stops else ''
+        if R.kind == 'wide':
+            sink = 'ret, ret64, ' if o == 'gen' else ''
+            return [f'{{ const bool on = {on};', f'    GEN_WIDE(wide_{o})(on, X, GEN_TEAM {sink}{", ".join(a)});', f'    if (on) {{ phase = {nxt};{done} }}', '}']
+        return [f'if ({on}) {{ {res}X.{o}({", ".join(a)}); phase = {nxt};{done} }}']
+    def report(s):
+        fb = sum(s.bytes(n) for n in s.frame if s.places[n][0] != 'bool') + 5 + (sum(1 for n in s.frame if s.places[n][0] == 'bool') + 8) // 8
+        ops = sum(1 for st in s.order if st.startswith('S_op_'))
+        print(f'states: {len(s.order)} ({len(s.order) - ops - 2} pieces of the rules, {ops} shared steps, waiting, returning)')
+        for fn, L in s.low.items(): print(f'  {fn}: {len(L.blocks)} blocks, {len(s.head[fn])} states, {sum(1 for f, _ in s.calls if f == fn)} calls that come back, {len(s.cross[fn])} of {len(s.fns[fn].types)} variables outlive a stop, {len(s.saved.get(fn, ()))} a call')
+        print(f'frame: {fb} bytes of content; registers: {len(s.places)} variables')
+def helpers_in(prog): return ['namespace rg {'] + helpers(prog) + ['}']
+
+if __name__ == '__main__':
+    a = sys.argv[1:]; order = a[a.index('--order') + 1] if '--order' in a else None; dup = int(a[a.index('--dup') + 1]) if '--dup' in a else 14
+    here = os.path.dirname(os.path.abspath(__file__)); text = open(a[0]).read(); out = a[1]; os.makedirs(out, exist_ok=True)
+    rt = Runtime(os.path.join(here, 'ops.txt'))
+    m = Machine(Program(text, rt), order, dup); sm = m.cxx()
+    plain = Program(text, rt)  # the recursive form is written from the rules as they are; which lists are open at a call comes from the machine
+    # calls are matched by their place in the text: Lower keeps the nodes, so go through the machine's own copy of the body
+    for fn, f in m.fns.items():
+        mine = [e for x in plain.fns[fn].body for e in walk(x) if e.k == 'rec']; other = [e for x in f.body for e in walk(x) if e.k == 'rec']
+        if len(mine) != len(other): sys.exit('the two forms do not have the same calls')
+        for p, q in zip(mine, other): p.open = q.open
+    open(os.path.join(out, 'rules_sm.h'), 'w').write(sm); open(os.path.join(out, 'rules_cpu.h'), 'w').write(cpu(plain))
+    names = ', '.join(f'"{n[2:]}"' for n in m.order)
+    open(os.path.join(out, 'rules_names.h'), 'w').write(f'#define GEN_MARKS {len(m.order)}\n#define GEN_ORDER {names}\n')
+    if '--report' in a: m.report()
