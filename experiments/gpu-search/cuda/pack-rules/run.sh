@@ -25,10 +25,10 @@ exact() {  # program: true if all its searches are the engine's
 speed() {  # program split warm window label: sets V (M nodes/s) and SPLIT
   local p=$1 q=$2 a=$3 b=$4 o rc; job $p; [ -z "$NODES" ] || N=$NODES; [ $(left) -ge $((a + b + 6)) ] || { say "no time left for $5 $p"; V=; return 1; }
   alone; n=$((n + 1)); o=out/$n-$p-speed; $SMI --query-gpu=power.draw,clocks.sm,memory.used --format=csv,noheader,nounits -lms 500 > smi.tmp 2>/dev/null & smi=$!
-  if [ ${p:1:1} = t ]; then go $((a + b + 25)) $o bin/$p --net $NET --starts data/starts.bin --lanes ${G[t]} --parts $q --slice 25000 --a "$P nodes=$N" --tune log=$o.log,iterations=3000,pairs=8,skip=0,every=$b,seconds=$((2 * b - 1)); rc=$?; V=$(cat $o.txt $o.err | sed -n 's/^exact \([0-9.]*\) M nodes.*/\1/p' | tail -1)
+  if [ ${p:1:1} = t ]; then go $((a + b + 25)) $o bin/$p --net $NET --starts data/openings.bin --lanes ${G[t]} --parts $q --slice 25000 --a "$P nodes=$N" --tune log=$o.log,iterations=5000,pairs=8,skip=0,every=$b,seconds=$((2 * b - 1)); rc=$?; V=$(cat $o.txt $o.err | sed -n 's/^exact \([0-9.]*\) M nodes.*/\1/p' | tail -1)
   else go $((a + b + 25)) $o bin/$p --net $NET --starts data/starts.bin --resume data/games.5000 --lanes ${G[${p:1:1}]} --parts $q --slice 25000 --threads 1 --warm $a --seconds $((a + b)) --a "$P nodes=$N"; rc=$?; V=$(sed -n 's/^RESULT.* mnps=\([0-9.]*\).*/\1/p' $o.txt); fi
   kill $smi 2>/dev/null; wait $smi 2>/dev/null; smi=; SPLIT=$(sed -n 's/^SPLIT net \([0-9]*\), moves \([0-9]*\),.*/\1:\2/p' $o.txt)
-  [ -n "$V" ] || { say "FAILED $5 $p, code $rc: $(cat $o.err $o.txt | grep -E "STUCK|CUDA|rror|REFUSED|groups" | head -3 | tr '\n' ' ' | cut -c1-500)"; return 1; }
+  [ -n "$V" ] || { say "FAILED $5 $p, code $rc: $({ grep -hE "STUCK|CUDA|REFUSED" $o.err $o.txt | head -2; tail -n 2 $o.err; } | tr '\n' ' ' | cut -c1-500)"; return 1; }
   say "$5 $p nodes $N games ${G[${p:1:1}]} split $SPLIT: $V M nodes/s, $(tail -n $((2 * b - 2)) smi.tmp | awk -F, -v v=$V '{p+=$1;c+=$2;if($3>m)m=$3}END{if(NR)printf "%.0f W, %.0f MHz, %.0f thousand nodes a joule, %d MB",p/NR,c/NR,v*1000/(p/NR),m}'), $(left) s left"; }
 summary() { [ -s speeds.tmp ] || return; say "-- made from the rules (c) against hand-written (h), M nodes/s, mean of the rounds"
   awk '{s[$1" "$2]+=$3;m[$1" "$2]++;j[$1]=1}END{for(x in j){h=s[x" h"]/(m[x" h"]?m[x" h"]:1);c=s[x" c"]/(m[x" c"]?m[x" c"]:1);printf "%s: c %.2f (%d), h %.2f (%d)%s\n",x,c,m[x" c"],h,m[x" h"],(h*c>0)?sprintf(", c is %.1f%% of h",100*c/h):""}}' speeds.tmp | sort | tee -a results.txt; rm -f speeds.tmp; }
