@@ -137,6 +137,11 @@ with parts in the third: other machines of the same type and other windows (9 s 
 5090 has 2,720 warps and up to 16 groups a warp, so more groups than places: two stood at one place and took the same game. A GTX 1080 Ti has too few groups for that. Shown by
 a control: with the old ring half the warps were exact and all of them crashed. Now 65,536 places (`W_PLACES`), and the program refuses to start if they do not suffice.
 
+**The same fault on a GTX 1080 Ti** (28 December): a build with `-DW_PLACES=64` and 500 games has fewer places than the 2,560 groups of its walkers. Forced to start, the hand-written program and the one made from the
+shared rules both stop with an illegal memory access; without the force both refuse to start; with today's ring both are exact with 500 games. In the first run on a 5090 (26 December, 14:56 UTC, before any repair) the programs gave no answer within 25 s instead of
+crashing. That they lost games by the same fault is likely, not shown. **A program that hangs now says where:** `RG_STUCK=SECONDS` ends it and tells whether a launch does not come back or launches go on without news, and where the games stand;
+a build with `-DRG_WHERE` also tells the step each group of threads is in.
+
 **Two more repairs that cards from Volta on need,** though this crash had another cause (NVIDIA's PTX manual, `ld` and `bar.warp.sync`):
 - A processor's own cache does not hear of the others' stores during a launch, so a group clears it (`__threadfence`) after taking a game, not only before giving one away.
 - Threads of a warp may run apart, so a step reads the shared state, waits (`w_apart`), and only then changes it. The CPU stand-in tests this with `-DW_APART`: one

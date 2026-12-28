@@ -18,6 +18,8 @@ into the program that plays thousands of games on a graphics card. How a change 
 | `check_engine.sh` | Does the card's search play like this engine? Fails if not |
 | `order.cpp`, `order2.cpp`, `orders/` | The order of the steps, chosen from a recorded search |
 | `builds.sh`, `turn2.sh`, `stand.sh` | Card builds, a turn on the card, the CPU stand-in |
+| `stepcount.py` | Instructions a node of each step, from `nvdisasm` with line numbers and a profile |
+| `../gpu-search/cuda/pack-rules/` | A pack that compares both programs on a rented RTX 5090 |
 
 ## How it works
 
@@ -28,7 +30,28 @@ into the program that plays thousands of games on a graphics card. How a change 
    game's other threads and writes back what is still wanted behind it. A loop over moves whose histories change is shared out to the threads.
 5. **The order of the steps** never changes a result, only speed.
 
-@@RESULTS@@
+## Results, 28 December 2026
+
+**The same search.** Engine 8e1c41f3 (rustduck, `shared-rules-1227`, version 1.1.0) against the card's program on the CPU stand-in, threads apart and in shuffled order: 2,500 searches at 5,000 nodes, with 8 sets of option values among them, and
+500 whole games of a tune, all alike. An earlier commit of the same rules: 2,000 searches at 25,000 nodes for each player. On the card itself: 2,000 searches at 5,000 nodes for each player, 1,000 with option values. Whole games and 25,000-node searches were not compared on the card.
+
+**Speed on a GTX 1080 Ti at 150 W** (million nodes a second, one run each, in turn; the hand-written program repeats to about 0.5%):
+
+| job | generated | by hand | |
+|---|---|---|---|
+| one player, 25,000 nodes, 7,168 games | 14.31 | 15.04 | 95.1% |
+| small player, 5,000 nodes, 10,240 games | 16.26 | 17.40 | 93.5% |
+| a tune, 25,000 nodes, 6,144 games | 13.42 | 14.02 | 95.7% |
+
+The aim was 97%. What was tried, and what it was worth:
+
+- **The order of the steps:** the first staged form had 80%, 91% and 82%; an order from recorded searches (`order2`) gave most of the rest. Five more orders are within 0.7% of each other.
+- **Splits of the processors:** 13:5 (net : moves) and 12:6 are the best for both programs; one processor more or less costs 1 to 21%.
+- **Small pieces of rules taken off the makers of moves** (`--dear`): at most half a percent. The profile had suggested more.
+- **Rare steps put apart, larger groups of steps:** nothing beyond the noise. **More code copied into the steps** (`--dup 30`): 17% slower.
+
+It is not the amount of work: weighted by how often each step runs, the generated program has 5,565 instructions a node and the hand-written one 6,022 (`stepcount.py`; loops counted once). It takes about 23 steps a node instead of 11, and a game waits for the others of its warp at each.
+Fewer and larger steps would be the next thing to try; that they would give the missing part is a guess.
 
 ## How numbers are kept
 
