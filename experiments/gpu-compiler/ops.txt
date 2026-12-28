@@ -44,7 +44,7 @@ meet enter(bool, Move, Main) -> Draw stops=1
 meet probe(bool, Move) -> Entry with=check,prev  # the staged runtime fetches what the static evaluation needs on the same way
 meet corrections(Move) -> Corr staged=now
 wait eval(Entry) -> Eval
-meet static_eval(&Corr, Eval, Entry) -> Eval staged=now
+meet static_eval(&Corr, Eval, Entry) -> Eval
 wait eval_child() -> Eval
 wide gen(&Picker, Wanted, Move) -> Board gate=GEN stops=1 part=moves
 wide any_move() -> bool state=gen as=pk,ANY,0 gate=GEN part=moves

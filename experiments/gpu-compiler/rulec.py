@@ -835,8 +835,8 @@ class Staged(Machine):
     N threads work on one game; the open node stands in shared memory (`V`). A step reads what it needs, waits for the others and writes what is
     still wanted behind it."""
     END = 'finished'  # there `stop` is only the end of a launch
-    def __init__(s, prog, order, dup, group, went, nodes=1, dear=0.2, fold=0.0, land=0.0):
-        s.nodes = max(nodes, 1); s.fold, s.land = fold, land; s.deep = 0; s.changed = set()
+    def __init__(s, prog, order, dup, group, went, nodes=1, dear=0.2, fold=0.0, land=0.0, rare=0.0):
+        s.nodes = max(nodes, 1); s.fold, s.land = fold, land; s.deep = 0; s.changed = set(); s.rare_at = rare
         s.dear = dear; s.went = went; s.direct = False; EACH[0] = True
         super().__init__(prog, order, dup, group); s.divide(); s.fresh(); s.folds()
     def divide(s):
@@ -1007,6 +1007,10 @@ class Staged(Machine):
         return out + [f'    phase = {nxt};']
     def cxx(s):
         s.plan_args(); s.places.setdefault('ply', ('Ply', []))
+        came = {}
+        for a, b, n in s.went: came[b] = came.get(b, 0) + n
+        s.rare = {x for x in s.order if s.rare_at and came.get(x, 0) < s.rare_at * s.nodes and x not in ('S_WAIT', 'S_RET') and s.part.get(x) != 'net'}
+        s.order = [x for x in s.order if x not in s.rare] + [x for p in ('walk', 'moves') for x in s.order if x in s.rare and s.part[x] == p]
         once = list(dict.fromkeys(s.order)); s.all = once + [n for n in s.all if n not in s.order]
         ctype = lambda n: s.p.rt.types[s.places[n][0]][1]; fr = [n for n in s.frame if n != 'ply']; rest = [n for n in s.places if n not in fr and n != 'ply']
         size = lambda n: -min(8, s.bytes(n)) if s.places[n][0] != 'Picker' else -3
@@ -1033,8 +1037,9 @@ class Staged(Machine):
             gone = [st for st in text if st != root and len(re.findall(st + r'\b', all_)) == len(re.findall(st + r'\b', '\n'.join(text[st])))]
             if not gone: break
             for st in gone: del text[st]
+        rare = []
         for part in ('walk', 'moves'):
-            mine = [st for st in s.order if st in text and s.part[st] == part]
+            mine = [st for st in s.order if st in text and s.part[st] == part and st not in s.rare]
             out.append(f'if (PART == {"W_WALK" if part == "walk" else "W_MOVES"}) {{')
             for g in range(0, len(mine), s.group):
                 few = mine[g:g + s.group]; ids = sorted({s.all.index(x) for x in few}); runs = [ids[0]]
@@ -1044,8 +1049,20 @@ class Staged(Machine):
                 out.append(f'GEN_GROUP_IF((unsigned)(phase - {runs[0]}) < {len(runs)}u' + ''.join(f' || phase == {i}' for i in more) + ')')
                 for k, st in enumerate(few): out += ['GEN_MEET(phase)'] + [re.sub(r'\bL(\d+_\d+)', rf'L{part}{g + k}_\1', l) for l in text[st]]
                 out.append('GEN_GROUP_END')
+            seldom = [st for st in s.order if st in text and s.part[st] == part and st in s.rare]
+            if seldom:
+                ids = [s.all.index(x) for x in seldom]
+                out += [f'if ((unsigned)(phase - {min(ids)}) < {max(ids) - min(ids) + 1}u && !finished && !stop) {{', '    GenState now_ = {phase, ret, fp, nodes, finished, stop};',
+                        f'    gen_rare_{part}<N>(now_, L, g, w, par, &room, moves, lane, begun, budget);', '    phase = now_.phase; ret = now_.ret; fp = now_.fp; nodes = now_.nodes; finished = now_.finished; stop = now_.stop;', '}']
+                rare += ['template <int N, class G>', f'W_RARE void gen_rare_{part}(GenState& now_, Lane* L, G g, short* w, const Params* par, Room* room_, u16* moves, u32 lane, u32 begun, u32 budget) {{',
+                         '    Room& room = *room_; Regs& V = room.v; BPos& cur = room.cur; int phase = now_.phase, ret = now_.ret, fp = now_.fp; u32 nodes = now_.nodes; bool finished = now_.finished, stop = now_.stop;',
+                         '    Wt<N, G> X = {L, g, w, par, room, fp, nodes, finished, moves, lane}; (void)X; (void)cur;']
+                for k, st in enumerate(seldom): rare += ['GEN_MEET(phase)'] + [re.sub(r'\bL(\d+_\d+)', rf'Lrare{k}_\1', l).replace('W_PASS(phase)', 'w_apart<N>();') for l in text[st]]
+                rare += ['    now_.phase = phase; now_.ret = ret; now_.fp = fp; now_.nodes = nodes; now_.finished = finished; now_.stop = stop;', '}']
             out.append('}')
         out.append('#endif')
+        out += ['#ifdef GEN_RARE', '#undef GEN_RARE', '// Steps that are taken seldom (--rare) have a function of their own: the loop stays small, for the instruction cache and for the registers.',
+                'struct GenState { int phase, ret, fp; u32 nodes; bool finished, stop; };'] + rare + ['#endif']
         return '\n'.join(['// Made by rulec.py: the staged form.', '#ifndef GEN_RULES_H', '#define GEN_RULES_H'] + out) + '\n'
     def report(s):
         n = {p: sum(1 for x in set(s.order) if s.part[x] == p) for p in ('walk', 'moves', 'net')}
@@ -1073,7 +1090,7 @@ if __name__ == '__main__':
     open(os.path.join(out, 'rules_sm.h'), 'w').write(sm); open(os.path.join(out, 'rules_cpu.h'), 'w').write(cpu(plain))
     if staged:
         seen = json.load(open(take('--went'))) if take('--went') else {'went': [], 'nodes': 1}; went, nodes = seen['went'], seen['nodes']
-        q = Staged(fresh(), take('--order2'), dup, group, went, nodes, float(take('--dear', 0.2)), float(take('--fold', 0)), float(take('--land', 0))); open(os.path.join(out, 'rules_staged.h'), 'w').write(q.cxx()); q.report(); EACH[0] = False
+        q = Staged(fresh(), take('--order2'), dup, group, went, nodes, float(take('--dear', 0.2)), float(take('--fold', 0)), float(take('--land', 0)), float(take('--rare', 0))); open(os.path.join(out, 'rules_staged.h'), 'w').write(q.cxx()); q.report(); EACH[0] = False
         if take('--folds'): json.dump({'inside': sorted(q.inside), 'after': [[a, b] for a, v in q.lands.items() for b in v] + [[a, q.name[q.of[a][0], i]] for a, v in q.into.items() for i in v] + [[a, b] for a, b in q.tails.items()]}, open(take('--folds'), 'w'))
     numbers = plain
     if 'aged' not in plain.fns:  # the runtime's scores and histories are Rustduck's: other rules get those functions from its file

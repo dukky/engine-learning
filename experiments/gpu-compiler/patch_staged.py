@@ -32,6 +32,7 @@ namespace rg {
 w.between('// ---- calls ----\n', 'W_RARE int w_see(', '')
 w.between('__host__ __device__ constexpr int w_part_of(int phase) {', '#ifdef RG_MATCH\n__device__ inline size_t w_cache_of',
           '__host__ __device__ constexpr int w_part_of(int phase) { return GEN_IS_NET(phase) ? W_NET : GEN_IS_MOVES(phase) ? W_MOVES : W_WALK; }\n')
+w.rep('template <int PART, int N>\n__device__ inline void warp_play(', '#define W_AT(p) (phase == (p) && !finished && !stop)\n#define GEN_RARE\n#include "rules_staged.h"\ntemplate <int PART, int N>\n__device__ inline void warp_play(')
 w.rep('    Frame& f = room.f;\n', '    Regs& V = room.v;\n')
 w.rep('sizeof(Frame) % 16 == 0', 'sizeof(GenFrame) % 16 == 0 && sizeof(GenFrame) <= sizeof(Frame)')
 w.rep('                room.fp = L->fp; room.phase = L->phase; room.ret = L->ret; room.nodes = L->nodes;\n',
