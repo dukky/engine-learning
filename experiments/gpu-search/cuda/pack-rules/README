@@ -1,0 +1,5 @@
+Start:  bash run.sh          (RTX 5090 only: the programs are built for it. At most 9.5 minutes; no other program may use the card. One processor thread, nothing is downloaded.)
+Stop:   touch STOP           (beside run.sh; the card is free within a second. Remove the file before the next start.)
+Prints: "exact PROGRAM: ... IDENTICAL 2000 of 2000" first, for c.. (made from the shared rules) and h.. (written by hand); a program that fails is not timed, and says in which step it hangs.
+Then:   speeds in M nodes/s, two rounds in turn: k one player at 25,000 nodes, t a tune at 25,000, s small player at 5,000; if time is left 1,000 nodes; last, c as a part of h.
+Keep:   results.txt (all that is printed) and out/ (all the programs said). Stopped early, the summary covers what was done.

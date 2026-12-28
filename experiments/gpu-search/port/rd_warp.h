@@ -708,6 +708,12 @@ W_RARE int w_see(const BPos& p, u32 m) { return see(p, m); }
 // Processors with a part each: the kernel's hot code is three times the instruction cache, so a processor whose warps only walk the tree, or only make
 // moves, or only evaluate, need not fetch it again and again. A game whose next phase belongs to another part goes to that part's ring.
 enum Part { W_WALK, W_NET, W_MOVES, W_PARTS };
+#if defined(RG_WHERE) && !defined(GPU_EMU)
+__constant__ u32* w_where;
+#endif
+#ifndef W_STEP_NAMES
+#define W_STEP_NAMES {"enter", "body", "net", "evaled", "probcut", "next", "move", "reduce", "after", "return", "ret", "root", "rootnext", "rootafter", "rootend", "go", "gen", "score", "futile", "fifty", "knights", "stale", "rootorder", "store"}
+#endif
 #ifndef W_ROOTS
 #define W_ROOTS W_WALK  // who takes the root's steps; W_MOVES cost 6% with searches of 5,000 nodes and gave nothing at 25,000
 #endif
@@ -833,10 +839,19 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 #else  // how many games of the warp take the step at once: the first of them adds it up
 #define W_TOGETHER(p) { u32 here_; asm volatile("vote.ballot.b32 %0, 1;" : "=r"(here_)); if ((threadIdx.x & 31) == (u32)__ffs((int)here_) - 1) { atomicAdd(prof + 2 * PH_COUNT + 40 + 2 * (p), (unsigned long long)__popc(here_)); atomicAdd(prof + 2 * PH_COUNT + 41 + 2 * (p), 32ull); } }
 #endif
+#elif defined(RG_WHERE) && !defined(GPU_EMU)
+// For a program that hangs: every group of threads writes into the host's memory which step it is in and with which game, so that it can be read while the card is still busy.
+#define W_HERE(p, game, group_) if (lane == 0) { ((volatile u32*)w_where)[blockIdx.x * 16 + (group_)] = ((u32)(game) + 1) << 8 | (u32)(p); __threadfence_system(); }
+#define W_VISIT(p) W_HERE(p, id, W_AT_GROUP)
+#define W_PASS(p) w_apart<N>(); W_HERE(p, id, W_AT_GROUP)
 #else
 #define W_VISIT(p)
 #define W_PASS(p) w_apart<N>();
 #endif
+#ifndef W_HERE
+#define W_HERE(p, game, group_)
+#endif
+#define W_AT_GROUP group
 #ifdef RG_WPROF
     u32 since = begun;
     int was = PH_COUNT;
@@ -1755,8 +1770,10 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
         w_sync<N>();
         if (!finished) w_give<N>(rings, ids, count, PART < 0 ? HOME : w_part_of_now(phase), id, lane);
         id = -1;
+        W_HERE(254, -1, group)
         } while (0);
     }
+    W_HERE(255, -1, group)
     if (lane == 0) atomicAdd(&ctr[C_IDLE + HOME], idle / (32 / N) >> 8);
 #undef W_ON
 #undef W_WANT
@@ -1769,6 +1786,8 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
 __device__ inline void warp_net(u32 count, const StepCfg& STEP_CFG, u32* ctr, u32 budget, u32 begun, Rings* rings, u32* ids, Room* rooms WHO_PARAM, NETS_PARAM, int4* accs, nf::Kept* heads,
                                 EvalPair* cache, u32 stride, u32 eval_mask, Desk* D, u32 lane W_PROF_PARAM) {
     u32 number = w_draw<32>(rings, W_NET, lane), served = 0, idle = 0;
+#undef W_AT_GROUP
+#define W_AT_GROUP 0
     constexpr int W_ROLE = W_NET;
     (void)W_ROLE;
 #ifdef RG_WPROF
@@ -1789,7 +1808,11 @@ __device__ inline void warp_net(u32 count, const StepCfg& STEP_CFG, u32* ctr, u3
             const u32 pause = (u32)clock();
             while (w_from<32>((u32)clock() - pause, 0) < 200u) {}
             idle += (u32)clock() - pause;
+#ifdef RG_WPROF
             W_VISIT(PH_COUNT)
+#else
+            W_HERE(254, -1, 0)
+#endif
             continue;
 #endif
         }
@@ -1821,6 +1844,7 @@ __device__ inline void warp_net(u32 count, const StepCfg& STEP_CFG, u32* ctr, u3
         served++;
         w_give<32>(rings, ids, count, w_part_of_now(after), id, lane);
     }
+    W_HERE(255, -1, 0)
     if (lane == 0) { atomicAdd(&ctr[C_SPLIT], served); atomicAdd(&ctr[C_IDLE + W_NET], idle >> 8); }
 #ifdef RG_WSUB
     for (int i = lane; i < 31; i += 32) atomicAdd(prof + 2 * PH_COUNT + i, (unsigned long long)D->sub[i]);

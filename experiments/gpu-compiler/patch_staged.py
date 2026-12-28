@@ -18,6 +18,8 @@ w.between('struct Room {\n', '#ifndef W_MGROUPS', '''}
 #include "rt.h"
 #include "rules_staged.h"
 #define PH_COUNT GEN_STATES
+#undef W_STEP_NAMES
+#define W_STEP_NAMES GEN_NAMES
 namespace rg {
 ''')
 w.between('W_CONST u8 w_part[PH_COUNT] = {', '// Games waiting for a part, by number + 1.', 'W_CONST u8 w_part[GEN_STATES] = GEN_PARTS;\n')

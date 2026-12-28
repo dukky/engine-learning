@@ -944,6 +944,49 @@ struct Device {
         }
         return sum;
     }
+    // --- a program that hangs says where: RG_STUCK=SECONDS. Of a launch that does not end only a program built with -DRG_WHERE can tell the steps.
+#ifdef RG_WARPGAME
+    static std::string step_name(int k) { static const char* name[] = W_STEP_NAMES; return k >= 0 && k < (int)(sizeof name / sizeof *name) ? name[k] : std::to_string(k); }
+    void tell_games() {
+        Rings now; u32 c[C_COUNT]; std::vector<Room> all(count);
+        gpu_down(&now, rings, sizeof now); gpu_down(c, ctr, sizeof c); gpu_down(all.data(), rooms, count * sizeof(Room));
+        int at[PH_COUNT + 1] = {0}, unborn = 0; unsigned long long nodes = 0;
+        for (auto& r : all) { if (!r.live) unborn++; else at[std::min(std::max(r.phase, 0), (int)PH_COUNT)]++; nodes += r.nodes; }
+        printf("launch %u: waiting walk %u net %u moves %u, done %u, evaluations %u, nodes %llu, not begun %d, phases", queued, now.of[0].tail - now.of[0].head, now.of[1].tail - now.of[1].head, now.of[2].tail - now.of[2].head, c[C_DONE], c[C_SPLIT], nodes, unborn);
+        for (int k = 0; k <= PH_COUNT; k++) if (at[k]) printf(" %s:%d", k < PH_COUNT ? step_name(k).c_str() : "out-of-range", at[k]);
+        printf("\n"); fflush(stdout);
+    }
+#endif
+    double last_news = 0;
+    u32 news[2] = {0, 0};
+    u32* where = nullptr;
+    void look_for_news(const u32* c) {
+        static const double limit = getenv("RG_STUCK") ? atof(getenv("RG_STUCK")) : 0;
+        if (!limit) return;
+        const double now = std::chrono::duration<double>(RawClock::now().time_since_epoch()).count();
+        if (!last_news || c[C_DONE] != news[0] || c[C_SPLIT] != news[1]) { last_news = now; news[0] = c[C_DONE]; news[1] = c[C_SPLIT]; return; }
+        if (now - last_news < limit) return;
+        printf("STUCK: launches go on (%u so far), but for %.1f s no search has ended and no position was evaluated: games are lost or go round without an evaluation\n", queued, now - last_news);
+#ifdef RG_WARPGAME
+        gpu_sync(); tell_games(); tell_games();
+#endif
+        fflush(stdout); exit(4);
+    }
+    void tell_launch(double s) {
+        printf("STUCK: launch %u has not ended after %.1f s; before it %u searches had ended, %u evaluations\n", waited, s, news[0], news[1]);
+#if defined(RG_WHERE) && defined(RG_WARPGAME)
+        for (int look = 0; look < 2; look++) {
+            std::map<int, std::pair<int, std::string>> at;
+            for (int i = 0; i < slots * 16; i++) if (const u32 v = ((volatile u32*)where)[i]) { auto& a = at[v & 255]; if (a.first++ < 3) a.second += " warp " + std::to_string(i / 16) + "." + std::to_string(i % 16) + " game " + std::to_string((int)(v >> 8) - 1) + ","; }
+            printf("groups of threads by step%s:\n", look ? ", half a second later" : "");
+            for (auto& a : at) printf("  %-14s %6d  %s\n", a.first == 254 ? "waits for work" : a.first == 255 ? "has left" : step_name(a.first).c_str(), a.second.first, a.first < 254 ? a.second.second.c_str() : "");
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        }
+#else
+        printf("(which step: only a program built with -DRG_WHERE can tell)\n");
+#endif
+        fflush(stdout); _exit(4);
+    }
     // Queues the jobs and some rounds, and returns searches that have finished: those of the chunk before, so an early
     // call may return none.
     void run(const std::vector<Job>& next, std::vector<Done>& out) {
@@ -976,19 +1019,16 @@ struct Device {
         if (n) { LAUNCH(ring_k, n, jobs[queued % (AHEAD + 1)], n, rings, ids, (u32)count, rooms, for_net ? (int)W_ROOTS : (int)W_WALK); LAUNCH(ring_end_k, 1, n, rings, for_net ? (int)W_ROOTS : (int)W_WALK); }
         rounds = 1;
         if (!parts) deal_parts();
+#if defined(RG_WHERE) && !defined(GPU_EMU)
+        if (!where) { where = (u32*)pinned((size_t)slots * 16 * 4); memset(where, 0, (size_t)slots * 16 * 4); u32* d; cudaHostGetDevicePointer((void**)&d, where, 0); cudaMemcpyToSymbol(w_where, &d, sizeof d); }
+#endif
         LAUNCH_BY(32, warp_k, slots * 32, lanes, (u32)count, tables, step_cfg(), ctr, done, (u32)slice * 1000u, rings, ids, rooms, (u32)slots, parts WHO_PASS, NETS_PASS, (int4*)acc, heads,
                   (EvalPair*)(tables + EVALS_AT), EVALS_STRIDE, g.eval_mask W_PROF_PASS);
         LAUNCH(ring_rest_k, w_ring(count) * W_PARTS, ids, row, rings, (u32)count); LAUNCH(ring_ends_k, W_PARTS, rings); LAUNCH(ring_clear_k, w_ring(count) * W_PARTS, ids, (u32)count);
         std::swap(ids, row);
         if (const char* tell = getenv("RG_TELL"); tell && queued < (u32)atoi(tell)) {  // where the games stand after each launch
             gpu_sync();
-            Rings now; u32 c[C_COUNT]; std::vector<Room> all(count);
-            gpu_down(&now, rings, sizeof now); gpu_down(c, ctr, sizeof c); gpu_down(all.data(), rooms, count * sizeof(Room));
-            int at[PH_COUNT + 1] = {0}, unborn = 0; unsigned long long nodes = 0;
-            for (auto& r : all) { if (!r.live) unborn++; else at[std::min(std::max(r.phase, 0), (int)PH_COUNT)]++; nodes += r.nodes; }
-            printf("launch %u: waiting walk %u net %u moves %u, done %u, evaluations %u, nodes %llu, not begun %d, phases", queued, now.of[0].tail - now.of[0].head, now.of[1].tail - now.of[1].head, now.of[2].tail - now.of[2].head, c[C_DONE], c[C_SPLIT], nodes, unborn);
-            for (int k = 0; k <= PH_COUNT; k++) if (at[k]) printf(" %d:%d", k, at[k]);
-            printf("\n"); fflush(stdout);
+            tell_games();
         }
 #else
         const StepCfg fixed = step_cfg();
@@ -1027,7 +1067,12 @@ struct Device {
         // Asked now and then instead of waited for: under WSL the driver's wait keeps a whole CPU core busy, blocking or not.
         // The next chunk is queued already, so a late look costs the card nothing.
         cudaError_t e;
-        while ((e = cudaEventQuery(ready[waited % AHEAD])) == cudaErrorNotReady) std::this_thread::sleep_for(std::chrono::microseconds(100));
+        static const double limit = getenv("RG_STUCK") ? atof(getenv("RG_STUCK")) : 0;
+        const auto asked = RawClock::now();
+        while ((e = cudaEventQuery(ready[waited % AHEAD])) == cudaErrorNotReady) {
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+            if (limit && std::chrono::duration<double>(RawClock::now() - asked).count() > limit) tell_launch(limit);
+        }
         if (e != cudaSuccess) { fprintf(stderr, "CUDA: %s\n", cudaGetErrorString(e)); exit(1); }
         if (gaps && waited) {
             cudaEvent_t *was = mark[(waited - 1) % (AHEAD + 2)], *is = mark[waited % (AHEAD + 2)];
@@ -1040,6 +1085,7 @@ struct Device {
         lap(t_wait);
         const u32* c = snap + waited % AHEAD * C_COUNT;
         const u32 finished = c[C_DONE];
+        look_for_news(c);
         served += c[C_SPLIT] - split_seen;
         split_seen = c[C_SPLIT];
 #ifdef RG_WARPGAME
