@@ -50,7 +50,10 @@ int main(int argc, char** argv) {
         size_t base = 0; for (char u : used) base += u; double now = judge(o), heat = now * 0.02;
         for (long k = 0; k < 120000; k++, heat *= 0.9999) {
             vector<int> x = o; const int what = r() % 10;
-            if (what < 7) { const int i = r() % x.size(), s = x[i]; x.erase(x.begin() + i); x.insert(x.begin() + r() % (x.size() + 1), s); }
+            if (what < 3) {  // a run of neighbours to another place: what follows on each other has to move together
+                const int i = r() % x.size(), l = 2 + r() % 8; if (i + l > (int)x.size()) continue;
+                vector<int> run(x.begin() + i, x.begin() + i + l); x.erase(x.begin() + i, x.begin() + i + l); x.insert(x.begin() + r() % (x.size() + 1), run.begin(), run.end());
+            } else if (what < 7) { const int i = r() % x.size(), s = x[i]; x.erase(x.begin() + i); x.insert(x.begin() + r() % (x.size() + 1), s); }
             else if (what < 9) { if (x.size() >= base + most) continue; const int s = x[r() % x.size()]; if (cost[s] > 500) continue; x.insert(x.begin() + r() % (x.size() + 1), s); }
             else { const int i = r() % x.size(); if (count(x.begin(), x.end(), x[i]) < 2) continue; x.erase(x.begin() + i); }
             const double v = judge(x);
