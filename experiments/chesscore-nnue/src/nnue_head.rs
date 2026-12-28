@@ -40,11 +40,11 @@ use super::{FtRow, BUCKETS, H, QA, QB, SCALE};
 
 /// Nets from `--head pairwise-skip` (no linear output; L1 neuron 15 is
 /// the skip). Must match the net: the file sizes are the same.
-pub(crate) const SKIP: bool = false;
+pub(crate) const SKIP: bool = true;
 
 /// L1 width: 16 (every net so far) or 32 (`nnue-trainer --features h1-32`
 /// nets; a different file size). Every kernel handles both.
-pub(crate) const H1: usize = 32;
+pub(crate) const H1: usize = 16;
 pub(crate) const H2: usize = 32;
 const _: () = assert!(H1 == 16 || H1 == 32);
 /// i32 vectors of 8 L1 sums (x86 kernels).
@@ -55,6 +55,22 @@ const HEAD_Q: f32 = 8192.0;
 /// Pairwise inputs per perspective, and in all.
 const HALF: usize = H / 2;
 const N_IN: usize = H;
+
+/// Where the two inputs of a pair product sit in a feature row, an
+/// accumulator and the linear output weights: lane `lane(i)` holds neuron
+/// `i` of the file. The products pair neurons `i` and `i + HALF`; on x86 the
+/// two halves alternate in blocks of 32 lanes, so a kernel that walks both
+/// reads every array front to back (one stream each, a whole cache line of
+/// an 8-bit row per step) instead of at two places 768 lanes apart.
+#[inline(always)]
+pub(crate) const fn lane(i: usize) -> usize {
+    if cfg!(target_arch = "x86_64") {
+        let (half, j) = (i / HALF, i % HALF);
+        j / 32 * 64 + half * 32 + j % 32
+    } else {
+        i
+    }
+}
 /// 4-byte chunks of the L1 input.
 pub(crate) const CHUNKS: usize = N_IN / 4;
 /// i16 words per bucket in the file.
@@ -85,11 +101,156 @@ pub(crate) const fn slot(i: usize) -> usize {
 /// W1 of one bucket, chunk-major: `.0[c*H1*4 + k*4 + j]` = W1q[k][4c + j],
 /// so a chunk's weights are one 64-byte line (two with H1 = 32).
 #[repr(C, align(64))]
-#[derive(Clone)]
-struct W1Bucket([i8; CHUNKS * H1 * 4]);
+#[derive(Clone, Copy)]
+struct W1Bucket(W1);
 
+/// `n` zeroed elements of a table every evaluation reads. The buffer is
+/// 2 MB even if the table is smaller, as only then it gets a huge page
+/// (`HugeBuf`). On 4 KB pages the head's tables took ~15 TLB entries per
+/// evaluation, which cost 1-2% on a virtual server.
+///
+/// # Safety
+/// The all-zero bit pattern must be a valid `T`.
+pub(crate) unsafe fn hot_table<T>(n: usize) -> chesscore::hugemem::HugeBuf<T> {
+    // SAFETY: passed on to the caller.
+    unsafe { chesscore::hugemem::HugeBuf::zeroed(n.max((2usize << 20).div_ceil(std::mem::size_of::<T>()))) }
+}
+
+/// ... and one chunk of zeros, which pads the list of nonzero chunks
+/// (`padded`) so the x86 kernels need no remainder loop.
+type W1 = [i8; (CHUNKS + 1) * H1 * 4];
+
+/// W1 of one bucket split as `w + fix` (`w` is `HeadNet::w1[BUCKETS + b]`) for the AVX2 kernel that adds the
+/// products of `k` chunks in i16 before widening them (`l1_avx2_merged`).
+///
+/// Invariant (`Merged::split`): for any `k` different chunks of `w`, the
+/// adjacent weights `(w[0], w[1])` that `maddubs` sums into one i16 lane have
+/// positive parts summing to at most `PAIR_MAX` over these chunks, and
+/// negative parts likewise. With inputs in 0..=127 every partial sum of such
+/// a lane is then within +-127 * 258 = +-32766: no saturation, no overflow.
+/// Few weights are too large for that; they are in `fix`, added on its own.
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone)]
+struct Merged {
+    k: usize,
+    /// The weights taken out for neurons `8q..8q + 8`, per `q`.
+    fix: [Vec<Fix>; NV],
+}
+
+/// The weights taken out of chunk `c`, for 8 neurons.
+#[cfg(target_arch = "x86_64")]
+#[repr(C, align(32))]
+#[derive(Clone)]
+struct Fix {
+    w: [i8; 32],
+    c: usize,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Merged {
+    const PAIR_MAX: i32 = i16::MAX as i32 / 127;
+    /// More fixes than this cost more than merging saves. With 105 nonzero
+    /// chunks, four at a time instead of two save `NV * 26` multiply-adds, and
+    /// two instead of one `NV * 52`; a fix costs two and a broadcast. (The
+    /// December 2026 net: 0-10 fixes in the buckets merged by four.)
+    const MAX_FIX: usize = 6 * NV;
+
+    /// The split to use for `w1` (its `w` part goes to `w`), if any pays.
+    fn new(w1: &W1Bucket, w: &mut W1Bucket) -> Option<Self> {
+        // By four only where it pays (`fewer_lines`; tests build both).
+        let by: &[usize] = if cfg!(test) || kernels::fewer_lines() { &[4, 2] } else { &[2] };
+        by.iter().map(|&k| Self::split(k, w1, w)).find(|m| m.fix.iter().map(Vec::len).sum::<usize>() <= Self::MAX_FIX)
+    }
+
+    /// The split of `w1` for `k` chunks at a time; its `w` part goes to `w`.
+    fn split(k: usize, w1: &W1Bucket, w: &mut W1Bucket) -> Self {
+        const ROW: usize = H1 * 4;
+        *w = *w1;
+        let mut fix: [std::collections::BTreeMap<usize, [i8; 32]>; NV] = Default::default();
+        for i in (0..ROW).step_by(2) {
+            for neg in [false, true] {
+                let part = |w: i8| if neg { -(w as i32) } else { w as i32 }.max(0);
+                let mut by_size: Vec<(i32, usize)> =
+                    w1.0.chunks_exact(ROW).enumerate().map(|(c, row)| (part(row[i]) + part(row[i + 1]), c)).collect();
+                by_size.sort_unstable_by(|a, b| b.cmp(a));
+                // Take out the fewest: the largest, until the next `k` fit.
+                let fits = |n: &usize| by_size[*n..].iter().take(k).map(|v| v.0).sum::<i32>() <= Self::PAIR_MAX;
+                let n = (0..).find(fits).unwrap();
+                for &(_, c) in &by_size[..n] {
+                    for j in i..i + 2 {
+                        let v = &mut w.0[c * ROW + j];
+                        if part(*v) > 0 {
+                            fix[j / 32].entry(c).or_insert([0; 32])[j % 32] = std::mem::take(v);
+                        }
+                    }
+                }
+            }
+        }
+        Self { k, fix: fix.map(|f| f.into_iter().map(|(c, w)| Fix { w, c }).collect()) }
+    }
+}
+
+/// Where a refresh stores its result: the finny entry it started from (`acc`),
+/// the ply's accumulator (`out`), or both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)] // AArch64: always both
+pub(crate) enum Dest {
+    Both,
+    Entry,
+    Ply,
+}
+
+/// The L1 input, and after it the padding chunk `CHUNKS`: always zero (only
+/// `.0` is ever written), so listing it adds nothing to any sum.
 #[repr(C, align(64))]
-pub(crate) struct Input(pub(crate) [u8; N_IN]);
+pub(crate) struct Input(pub(crate) [u8; N_IN], [u8; 64]);
+
+impl Input {
+    pub(crate) const fn new(x: [u8; N_IN]) -> Self {
+        Input(x, [0; 64])
+    }
+}
+
+/// The linear output weights of one bucket for one perspective.
+#[repr(C, align(64))]
+#[derive(Clone, Copy)]
+pub(crate) struct OutW {
+    pub(crate) w: [i16; H],
+    /// `w` in bytes for the 256-bit kernels, which read half the cache lines
+    /// (exact for |w| <= 127, all they are used for). In `lane` order, the
+    /// vectors `b0` (second half, pairs i..i + 16) and `a0` (first half)
+    /// share 32 bytes, `b0` in the even ones, then so do `b1` and `a1`.
+    /// On AArch64 (`neon`) plainly `w + 128`, to be read as u8.
+    b: [i8; H],
+    /// `w` in bytes, for CPUs with `usdot`.
+    #[cfg(target_arch = "aarch64")]
+    signed: [i8; H],
+}
+
+impl OutW {
+    pub(crate) const ZERO: Self = Self {
+        w: [0; H],
+        b: [0; H],
+        #[cfg(target_arch = "aarch64")]
+        signed: [0; H],
+    };
+
+    pub(crate) fn new(w: &[i16]) -> Self {
+        let mut o = Self { w: w.try_into().expect("H output weights"), ..Self::ZERO };
+        #[cfg(target_arch = "aarch64")]
+        for (i, &w) in w.iter().enumerate() {
+            (o.b[i], o.signed[i]) = ((w as u8 ^ 0x80) as i8, w as i8);
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        for (block, b) in w.chunks_exact(64).zip(o.b.chunks_exact_mut(64)) {
+            for l in 0..32 {
+                b[2 * l] = block[32 + l] as i8;
+                b[2 * l + 1] = block[l] as i8;
+            }
+        }
+        o
+    }
+}
 
 /// The L1 input and its nonzero-chunk list (not zeroed per eval).
 pub(crate) struct Scratch {
@@ -100,7 +261,7 @@ pub(crate) struct Scratch {
 
 impl Scratch {
     pub(crate) const fn new() -> Self {
-        Scratch { x: Input([0; N_IN]), nnz: [0; NNZ_BUF], n: 0 }
+        Scratch { x: Input::new([0; N_IN]), nnz: [0; NNZ_BUF], n: 0 }
     }
 }
 
@@ -111,25 +272,42 @@ thread_local! {
     static SCRATCH: Box<std::cell::UnsafeCell<Scratch>> = Box::new(std::cell::UnsafeCell::new(Scratch::new()));
 }
 
+/// The f32 tables come first and every row of them is a whole number of
+/// cache lines, so no vector load of a row straddles two lines (in a plain
+/// struct every 512-bit load did, and half of the 256-bit ones).
+#[repr(C, align(64))]
 #[derive(Clone)]
 pub(crate) struct HeadNet {
-    w1: Vec<W1Bucket>,
     b1: [[f32; H1]; BUCKETS],
     /// Transposed, `w2[b][k][m]` = W2[m][k], so L2 is 16 broadcast-multiply-adds.
     w2: [[[f32; H2]; H1]; BUCKETS],
     b2: [[f32; H2]; BUCKETS],
     w3: [[f32; H2]; BUCKETS],
     b3: [f32; BUCKETS],
+    /// Bucket `b`'s weights, then from `BUCKETS` on the `w` parts of `merged`.
+    w1: chesscore::hugemem::HugeBuf<W1Bucket>,
+    /// Per bucket, on CPUs whose L1 kernel is `l1_avx2::<0>` (else empty).
+    #[cfg(target_arch = "x86_64")]
+    merged: Vec<Option<Merged>>,
     /// The file words, for `to_bytes`.
     raw: Vec<i16>,
 }
+// The f32 tables are read as whole vectors: each starts on a cache line.
+const _: () = {
+    use std::mem::offset_of;
+    assert!(offset_of!(HeadNet, b1) % 64 == 0 && offset_of!(HeadNet, w2) % 64 == 0);
+    assert!(offset_of!(HeadNet, b2) % 64 == 0 && offset_of!(HeadNet, w3) % 64 == 0);
+};
 
 impl HeadNet {
     /// From the trainer's `HEAD_WORDS` i16 words (at `HEAD_Q`).
     pub(crate) fn from_words(raw: Vec<i16>) -> Self {
         assert_eq!(raw.len(), HEAD_WORDS);
         let mut h = Self {
-            w1: vec![W1Bucket([0; CHUNKS * H1 * 4]); BUCKETS],
+            // SAFETY: all-zero is a valid array of i8.
+            w1: unsafe { hot_table(2 * BUCKETS) },
+            #[cfg(target_arch = "x86_64")]
+            merged: Vec::new(),
             b1: [[0.0; H1]; BUCKETS],
             w2: [[[0.0; H2]; H1]; BUCKETS],
             b2: [[0.0; H2]; BUCKETS],
@@ -167,6 +345,11 @@ impl HeadNet {
             h.b3[b] = f(it.next().unwrap());
             debug_assert!(it.next().is_none());
         }
+        #[cfg(target_arch = "x86_64")]
+        if kernels::merges() {
+            let (w1, w) = h.w1.split_at_mut(BUCKETS);
+            h.merged = w1.iter().zip(w).map(|(w1, w)| Merged::new(w1, w)).collect();
+        }
         h.raw = raw;
         h
     }
@@ -185,26 +368,26 @@ impl HeadNet {
             let s = unsafe { &mut *s.get() };
             let n = kernels::activate(us, &mut s.x.0[..HALF], 0, &mut s.nnz, 0);
             let n = kernels::activate(them, &mut s.x.0[HALF..], HALF / 4, &mut s.nnz, n);
-            self.l1_rest(b, &s.x.0, &s.nnz[..n])
+            self.l1_rest(b, &s.x, &mut s.nnz, n)
         })
     }
 
     /// `forward` on an input already in `s` (the fused update's output).
     #[inline]
     #[allow(dead_code)]
-    pub(crate) fn forward_scratch(&self, b: usize, s: &Scratch) -> f32 {
-        self.l1_rest(b, &s.x.0, &s.nnz[..s.n])
+    pub(crate) fn forward_scratch(&self, b: usize, s: &mut Scratch) -> f32 {
+        self.l1_rest(b, &s.x, &mut s.nnz, s.n)
     }
 
-    /// L1 on `x` (nonzero chunks `nnz`), then `rest`. On x86 one kernel
+    /// L1 on `x` (nonzero chunks `nnz[..n]`), then `rest`. On x86 one kernel
     /// per L1 flavour does both, so z1 stays in registers.
     #[inline(always)]
-    fn l1_rest(&self, b: usize, x: &[u8; N_IN], nnz: &[u16]) -> f32 {
+    fn l1_rest(&self, b: usize, x: &Input, nnz: &mut [u16; NNZ_BUF], n: usize) -> f32 {
         #[cfg(target_arch = "x86_64")]
-        return kernels::l1_rest(self, b, x, nnz);
+        return kernels::l1_rest(self, b, x, nnz, n);
         #[cfg(not(target_arch = "x86_64"))]
         {
-            let z1 = kernels::l1(self, b, x, nnz);
+            let z1 = kernels::l1(self, b, x, &nnz[..n]);
             self.rest_fast(b, &z1)
         }
     }
@@ -212,11 +395,11 @@ impl HeadNet {
     /// Scalar twin of `forward` (tests).
     #[cfg(test)]
     fn forward_scalar(&self, b: usize, us: &[i16; H], them: &[i16; H]) -> f32 {
-        let mut x = Input([0; N_IN]);
+        let mut x = Input::new([0; N_IN]);
         let mut nnz = [0u16; NNZ_BUF];
         let n = scalar::activate(us, &mut x.0[..HALF], 0, &mut nnz, 0);
         let n = scalar::activate(them, &mut x.0[HALF..], HALF / 4, &mut nnz, n);
-        let z1 = scalar::l1(self, b, &x.0, &nnz[..n]);
+        let z1 = scalar::l1(self, b, &x, &nnz[..n]);
         self.rest(b, &z1)
     }
 
@@ -269,12 +452,14 @@ impl HeadNet {
                     _mm512_loadu_ps(self.b2[b].as_ptr().add(16)),
                 ];
                 let inputs = u.as_ptr().cast::<f32>();
-                for k in 0..KA {
+                let weights = self.w2[b].as_ptr().cast::<f32>();
+                let mut k = 0;
+                while k < KA {
                     let x = _mm512_set1_ps(*inputs.add(k));
-                    let weights = self.w2[b][k].as_ptr();
                     for (r, z) in accum.iter_mut().enumerate() {
-                        *z = _mm512_add_ps(*z, _mm512_mul_ps(_mm512_loadu_ps(weights.add(16 * r)), x));
+                        *z = _mm512_add_ps(*z, _mm512_mul_ps(_mm512_loadu_ps(weights.add(H2 * k + 16 * r)), x));
                     }
+                    k += 1;
                 }
                 [
                     _mm512_castps512_ps256(accum[0]),
@@ -287,16 +472,20 @@ impl HeadNet {
                 // lane (as the wide branch does), instead of first building
                 // 32 shuffled copies on the stack.
                 let inputs = u.as_ptr().cast::<f32>();
-                let w2 = &self.w2[b];
+                let weights = self.w2[b].as_ptr().cast::<f32>();
                 let mut z2 = [zero; H2 / 8];
                 for (r, z) in z2.iter_mut().enumerate() {
                     *z = _mm256_loadu_ps(self.b2[b].as_ptr().add(8 * r));
                 }
-                for k in 0..KA {
+                // A plain counter: `for k in 0..KA` was compiled to ten
+                // scalar instructions of loop control per two steps.
+                let mut k = 0;
+                while k < KA {
                     let uk = _mm256_set1_ps(*inputs.add(k));
                     for (r, z) in z2.iter_mut().enumerate() {
-                        *z = _mm256_add_ps(*z, _mm256_mul_ps(_mm256_loadu_ps(w2[k].as_ptr().add(8 * r)), uk));
+                        *z = _mm256_add_ps(*z, _mm256_mul_ps(_mm256_loadu_ps(weights.add(H2 * k + 8 * r)), uk));
                     }
+                    k += 1;
                 }
                 z2
             };
@@ -329,18 +518,34 @@ impl HeadNet {
         unsafe {
             let (zero, one) = (vdupq_n_f32(0.0), vdupq_n_f32(1.0));
             let mut u = [0.0f32; H1];
+            // Bit k: u[k] > 0. Lane l of vector q is bit 4 (q % 4) + l of m[q / 4].
+            let mut m = [vdupq_n_u32(0); H1 / 16];
+            let bits = vld1q_u32([1u32 << 28, 2 << 28, 4 << 28, 8 << 28].as_ptr());
             let inv = vdupq_n_f32(1.0 / Z1_DIV);
             for q in 0..H1 / 4 {
                 let z = vaddq_f32(vmulq_f32(vcvtq_f32_s32(vld1q_s32(z1.as_ptr().add(4 * q))), inv), vld1q_f32(self.b1[b].as_ptr().add(4 * q)));
                 let c = vminq_f32(vmaxq_f32(z, zero), one);
                 vst1q_f32(u.as_mut_ptr().add(4 * q), vmulq_f32(c, c));
+                m[q / 4] = vsriq_n_u32::<4>(vandq_u32(vcgtq_f32(c, zero), bits), m[q / 4]);
             }
             let w2 = &self.w2[b];
             let mut z2 = [vdupq_n_f32(0.0); H2 / 4];
             for (r, z) in z2.iter_mut().enumerate() {
                 *z = vld1q_f32(self.b2[b].as_ptr().add(4 * r));
             }
-            for k in 0..KA {
+            // The neurons that are off (12 of 32 on average) add w * 0 to every
+            // z2, which changes no value; it can turn a -0 into +0, and the
+            // clamp below does that anyway.
+            let mut on = 0u32;
+            for (q, &m) in m.iter().enumerate() {
+                on |= (vaddvq_u32(m) >> 16) << (16 * q);
+            }
+            if SKIP {
+                on &= !(1 << (H1 - 1));
+            }
+            while on != 0 {
+                let k = on.trailing_zeros() as usize;
+                on &= on - 1;
                 let uk = vdupq_n_f32(u[k]);
                 for (r, z) in z2.iter_mut().enumerate() {
                     *z = vaddq_f32(*z, vmulq_f32(vld1q_f32(w2[k].as_ptr().add(4 * r)), uk));
@@ -462,9 +667,11 @@ pub(crate) fn push8(nnz: &mut [u16; NNZ_BUF], n: usize, c0: usize, mask: u32) ->
 /// Linear output sum (`output_sum`, 0 with `SKIP`) + head output ->
 /// clamped centipawns, replacing `nnue::finish` when the head is on,
 /// rounded to the nearest centipawn like the trainer's float eval.
+/// `lin_scale` is a power of two (`Network::out_scale`), so the products
+/// and sums before the division are exact.
 #[inline(always)]
-pub(crate) fn finish(lin_b: i16, sum: i64, head: f32, limit: i32) -> i32 {
-    let lin = (sum / QA as i64 + lin_b as i64) as f64 / (QA as i64 * QB as i64) as f64;
+pub(crate) fn finish(lin_b: i16, lin_scale: f64, sum: i64, head: f32, limit: i32) -> i32 {
+    let lin = ((sum / QA as i64) as f64 * lin_scale + lin_b as f64) / (QA as i64 * QB as i64) as f64;
     let y = (lin + head as f64) * SCALE as f64;
     // y.round() (half away from zero) as trunc(y + copysign(0.5 - 2^-54, y)),
     // truncated by the conversion itself, then clamped in integers: the
@@ -481,8 +688,8 @@ pub(crate) fn finish(lin_b: i16, sum: i64, head: f32, limit: i32) -> i32 {
 
 /// The original `finish` (tests).
 #[cfg(test)]
-fn finish_reference(lin_b: i16, sum: i64, head: f32, limit: i32) -> i32 {
-    let lin = (sum / QA as i64 + lin_b as i64) as f64 / (QA as i64 * QB as i64) as f64;
+fn finish_reference(lin_b: i16, lin_scale: f64, sum: i64, head: f32, limit: i32) -> i32 {
+    let lin = ((sum / QA as i64) as f64 * lin_scale + lin_b as f64) / (QA as i64 * QB as i64) as f64;
     let raw = ((lin + head as f64) * SCALE as f64).round();
     raw.clamp(-limit as f64, limit as f64) as i32
 }
@@ -498,8 +705,8 @@ pub(crate) mod scalar {
     #[inline(always)]
     pub(crate) fn activate(acc: &[i16; H], out: &mut [u8], base: usize, nnz: &mut [u16; NNZ_BUF], mut n: usize) -> usize {
         for i in 0..HALF {
-            let a = (acc[i] as i32).clamp(0, 255);
-            let b = (acc[i + HALF] as i32).clamp(0, 255);
+            let a = (acc[lane(i)] as i32).clamp(0, 255);
+            let b = (acc[lane(i + HALF)] as i32).clamp(0, 255);
             out[slot(i)] = ((a * b + 256) >> 9) as u8;
         }
         for c in 0..HALF / 4 {
@@ -523,7 +730,7 @@ pub(crate) mod scalar {
         src: &[i16; H],
         adds: &[&[i16; H]],
         subs: &[&[i16; H]],
-        w: &[i16; H],
+        w: &OutW,
         x: &mut [u8],
         base: usize,
         nnz: &mut [u16; NNZ_BUF],
@@ -540,7 +747,7 @@ pub(crate) mod scalar {
         src: &[i16; H],
         adds: &[&T],
         subs: &[&T],
-        w: &[i16; H],
+        w: &OutW,
         x: &mut [u8],
         base: usize,
         nnz: &mut [u16; NNZ_BUF],
@@ -558,14 +765,14 @@ pub(crate) mod scalar {
             out[i] = v;
             if DOT {
                 let c = (v as i32).clamp(0, 255);
-                sum += (c * w[i] as i32 * c) as i64;
+                sum += (c * w.w[i] as i32 * c) as i64;
             }
         }
         (sum, activate(out, x, base, nnz, n))
     }
 
     #[inline(always)]
-    pub(crate) fn l1(net: &HeadNet, b: usize, x: &[u8; N_IN], nnz: &[u16]) -> [i32; H1] {
+    pub(crate) fn l1(net: &HeadNet, b: usize, x: &Input, nnz: &[u16]) -> [i32; H1] {
         let w = &net.w1[b].0;
         let mut z = [0i32; H1];
         for &c in nnz {
@@ -573,7 +780,7 @@ pub(crate) mod scalar {
             for k in 0..H1 {
                 let mut s = 0i32;
                 for j in 0..4 {
-                    s += x[4 * c + j] as i32 * w[c * H1 * 4 + k * 4 + j] as i32;
+                    s += x.0[4 * c + j] as i32 * w[c * H1 * 4 + k * 4 + j] as i32;
                 }
                 z[k] += s;
             }
@@ -581,6 +788,11 @@ pub(crate) mod scalar {
         z
     }
 }
+
+/// The byte kernels for AArch64 with `dotprod`.
+#[cfg(target_arch = "aarch64")]
+#[path = "nnue_head_neon.rs"]
+mod neon;
 
 #[cfg(target_arch = "aarch64")]
 pub(crate) mod kernels {
@@ -629,7 +841,7 @@ pub(crate) mod kernels {
         src: &[i16; H],
         adds: &[&[i16; H]],
         subs: &[&[i16; H]],
-        w: &[i16; H],
+        w: &OutW,
         x: &mut [u8],
         base: usize,
         nnz: &mut [u16; NNZ_BUF],
@@ -646,7 +858,7 @@ pub(crate) mod kernels {
         src: &[i16; H],
         adds: &[&T],
         subs: &[&T],
-        w: &[i16; H],
+        w: &OutW,
         x: &mut [u8],
         base: usize,
         nnz: &mut [u16; NNZ_BUF],
@@ -657,6 +869,20 @@ pub(crate) mod kernels {
             return scalar::update_pw_t::<DOT, T>(out, src, adds, subs, w, x, base, nnz, n);
         }
         // Fixed row counts, so the row loops unroll.
+        if T::NARROW && !T::LO2 && dotprod() {
+            // SAFETY: the CPU features were checked.
+            unsafe {
+                match (adds.len(), subs.len(), DOT && i8mm()) {
+                    (1, 1, true) => return neon::update_pw_mm::<DOT, 1, 1, T>(out, src, adds, subs, w, x, base, nnz, n),
+                    (1, 2, true) => return neon::update_pw_mm::<DOT, 1, 2, T>(out, src, adds, subs, w, x, base, nnz, n),
+                    (2, 2, true) => return neon::update_pw_mm::<DOT, 2, 2, T>(out, src, adds, subs, w, x, base, nnz, n),
+                    (1, 1, _) => return neon::update_pw::<DOT, 1, 1, T>(out, src, adds, subs, w, x, base, nnz, n),
+                    (1, 2, _) => return neon::update_pw::<DOT, 1, 2, T>(out, src, adds, subs, w, x, base, nnz, n),
+                    (2, 2, _) => return neon::update_pw::<DOT, 2, 2, T>(out, src, adds, subs, w, x, base, nnz, n),
+                    _ => {}
+                }
+            }
+        }
         match (adds.len(), subs.len()) {
             (1, 1) => update_pw_n::<DOT, 1, 1, T>(out, src, adds, subs, w, x, base, nnz, n),
             (1, 2) => update_pw_n::<DOT, 1, 2, T>(out, src, adds, subs, w, x, base, nnz, n),
@@ -672,7 +898,7 @@ pub(crate) mod kernels {
         src: &[i16; H],
         adds: &[&T],
         subs: &[&T],
-        w: &[i16; H],
+        w: &OutW,
         x: &mut [u8],
         base: usize,
         nnz: &mut [u16; NNZ_BUF],
@@ -721,7 +947,7 @@ pub(crate) mod kernels {
                     let lo = delta2(at);
                     let hi = delta2(at + HALF);
                     let v = if DOT {
-                        let (wl, wh) = (ld2(w.as_ptr().add(at)), ld2(w.as_ptr().add(at + HALF)));
+                        let (wl, wh) = (ld2(w.w.as_ptr().add(at)), ld2(w.w.as_ptr().add(at + HALF)));
                         let mut cs = [zero; 4];
                         for (j, (v, wv)) in [(lo[0], wl[0]), (lo[1], wl[1]), (hi[0], wh[0]), (hi[1], wh[1])].into_iter().enumerate() {
                             let c = vminq_s16(vmaxq_s16(v, zero), qa);
@@ -759,6 +985,55 @@ pub(crate) mod kernels {
         }
     }
 
+    /// `neon::refresh_pw`; `None` (and nothing done) for rows that are not
+    /// 8-bit and CPUs without the dot product.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
+    pub(crate) fn refresh_pw_t<const DOT: bool, const ACT: bool, T: FtRow>(
+        acc: &mut [i16; H],
+        out: &mut [i16; H],
+        to: Dest,
+        adds: &[&T],
+        subs: &[&T],
+        w: &OutW,
+        x: &mut [u8],
+        base: usize,
+        nnz: &mut [u16; NNZ_BUF],
+        n: usize,
+    ) -> Option<(i64, usize)> {
+        debug_assert!(to == Dest::Both, "these kernels always store to both");
+        if !(T::NARROW && !T::LO2 && T::PAIR == 0 && dotprod()) {
+            return None;
+        }
+        // SAFETY: the CPU features were checked.
+        Some(unsafe {
+            if DOT && i8mm() {
+                neon::refresh_pw_mm::<DOT, ACT, T>(acc, out, adds, subs, w, x, base, nnz, n)
+            } else {
+                neon::refresh_pw::<DOT, ACT, T>(acc, out, adds, subs, w, x, base, nnz, n)
+            }
+        })
+    }
+
+    /// Every refresh kernel this CPU can run, by name (tests).
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    pub(crate) fn refresh_pw_all<const DOT: bool, const ACT: bool, T: FtRow>(
+        acc: &[i16; H],
+        adds: &[&T],
+        subs: &[&T],
+        w: &OutW,
+        base: usize,
+        n: usize,
+    ) -> Vec<(&'static str, Box<[i16; H]>, Box<[i16; H]>, Vec<u8>, i64, Vec<u16>)> {
+        let (mut a, mut o) = (Box::new(*acc), Box::new([0i16; H]));
+        let (mut x, mut nnz) = (vec![0u8; if ACT { HALF } else { 0 }], [0u16; NNZ_BUF]);
+        match refresh_pw_t::<DOT, ACT, T>(&mut a, &mut o, Dest::Both, adds, subs, w, &mut x, base, &mut nnz, n) {
+            Some((sum, m)) => vec![("neon", a, o, x, sum, nnz[n..m].to_vec())],
+            None => Vec::new(),
+        }
+    }
+
     #[inline(always)]
     fn dotprod() -> bool {
         if cfg!(target_feature = "dotprod") {
@@ -768,11 +1043,20 @@ pub(crate) mod kernels {
         *HAVE.get_or_init(|| std::arch::is_aarch64_feature_detected!("dotprod"))
     }
 
+    /// Not on the M1, which released Mac builds must run on: asked at run
+    /// time. `RUSTDUCK_NO_I8MM=1` turns it off, to test the M1's kernels.
     #[inline(always)]
-    pub(crate) fn l1(net: &HeadNet, b: usize, x: &[u8; N_IN], nnz: &[u16]) -> [i32; H1] {
+    fn i8mm() -> bool {
+        static HAVE: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::arch::is_aarch64_feature_detected!("i8mm") && crate::env_var("NO_I8MM").is_err());
+        *HAVE
+    }
+
+    #[inline(always)]
+    pub(crate) fn l1(net: &HeadNet, b: usize, x: &Input, nnz: &[u16]) -> [i32; H1] {
         if dotprod() {
             // SAFETY: FEAT_DotProd is available.
-            unsafe { l1_sdot(&net.w1[b].0, x, nnz) }
+            unsafe { l1_sdot(&net.w1[b].0, &x.0, nnz) }
         } else {
             scalar::l1(net, b, x, nnz)
         }
@@ -789,7 +1073,7 @@ pub(crate) mod kernels {
     }
 
     #[target_feature(enable = "dotprod")]
-    unsafe fn l1_sdot(w: &[i8; CHUNKS * H1 * 4], x: &[u8; N_IN], nnz: &[u16]) -> [i32; H1] {
+    unsafe fn l1_sdot(w: &W1, x: &[u8; N_IN], nnz: &[u16]) -> [i32; H1] {
         // SAFETY: every chunk index is < CHUNKS, so all loads are in bounds.
         unsafe {
             // Two chunks in flight: 2 * H1 / 4 accumulators hide the sdot latency.
@@ -844,13 +1128,15 @@ pub(crate) mod kernels {
     }
 
     /// 0 = AVX2 maddubs, 1 = AVX-VNNI, 2 = AVX512-VNNI (+VL).
+    /// `RUSTDUCK_NO_AVXVNNI` picks 2 on CPUs with both, so one CPU can train
+    /// every path in scripts/build-pgo.sh.
     #[inline(always)]
     fn vnni() -> u8 {
         static HAVE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
         *HAVE.get_or_init(|| {
             if crate::env_var("NO_VNNI").is_ok() {
                 0
-            } else if is_x86_feature_detected!("avxvnni") {
+            } else if is_x86_feature_detected!("avxvnni") && crate::env_var("NO_AVXVNNI").is_err() {
                 1
             } else if is_x86_feature_detected!("avx512vnni") && is_x86_feature_detected!("avx512vl") {
                 2
@@ -858,6 +1144,11 @@ pub(crate) mod kernels {
                 0
             }
         })
+    }
+
+    /// Whether `l1_rest` uses the AVX2 kernel without VNNI.
+    pub(crate) fn merges() -> bool {
+        avx2() && pw512() != 2 && vnni() == 0
     }
 
     #[inline(always)]
@@ -872,11 +1163,14 @@ pub(crate) mod kernels {
 
     #[allow(dead_code)] // tests (the engine uses l1_rest)
     #[inline(always)]
-    pub(crate) fn l1(net: &HeadNet, b: usize, x: &[u8; N_IN], nnz: &[u16]) -> [i32; H1] {
+    pub(crate) fn l1(net: &HeadNet, b: usize, x: &Input, nnz: &[u16]) -> [i32; H1] {
         if !avx2() {
             return scalar::l1(net, b, x, nnz);
         }
         let w = &net.w1[b].0;
+        let mut list = [0; NNZ_BUF];
+        list[..nnz.len()].copy_from_slice(nnz);
+        let nnz = padded::<8>(&mut list, nnz.len());
         // SAFETY: AVX2 (and, per branch, the VNNI flavour) is available.
         unsafe {
             match vnni() {
@@ -887,88 +1181,118 @@ pub(crate) mod kernels {
         }
     }
 
-    /// `net.rest(b, &l1(net, b, x, nnz))`, one kernel per L1 flavour.
+    /// `nnz[..n]` padded with the zero chunk to a multiple of `K` (2, 4 or 8)
+    /// entries, the number of chunks a kernel takes per step: no remainder
+    /// loop, whose branches depend on `n % K` and are mispredicted.
     #[inline(always)]
-    pub(crate) fn l1_rest(net: &HeadNet, b: usize, x: &[u8; N_IN], nnz: &[u16]) -> f32 {
+    fn padded<const K: usize>(nnz: &mut [u16; NNZ_BUF], n: usize) -> &[u16] {
+        const { assert!(K == 2 || K == 4 || K == 8) };
+        nnz[n..n + 8].fill(CHUNKS as u16);
+        &nnz[..n.next_multiple_of(K)]
+    }
+
+    /// `net.rest(b, &l1(net, b, x, &nnz[..n]))`, one kernel per L1 flavour.
+    #[inline(always)]
+    pub(crate) fn l1_rest(net: &HeadNet, b: usize, x: &Input, nnz: &mut [u16; NNZ_BUF], n: usize) -> f32 {
         if !avx2() {
-            return net.rest(b, &scalar::l1(net, b, x, nnz));
+            return net.rest(b, &scalar::l1(net, b, x, &nnz[..n]));
         }
         // SAFETY: AVX2 (and, per branch, the VNNI flavour) is available;
         // pw512() == 2 implies AVX512-F, BW and VNNI.
         unsafe {
             if pw512() == 2 {
-                return l1_rest_v3(net, b, x, nnz);
+                return l1_rest_v3(net, b, x, padded::<F512>(nnz, n));
             }
             match vnni() {
-                1 => l1_rest_v1(net, b, x, nnz),
-                2 => l1_rest_v2(net, b, x, nnz),
-                _ => l1_rest_v0(net, b, x, nnz),
+                1 => l1_rest_v1(net, b, x, padded::<{ in_flight(1) }>(nnz, n)),
+                2 => l1_rest_v2(net, b, x, padded::<{ in_flight(2) }>(nnz, n)),
+                _ => l1_rest_v0(net, b, x, nnz, n),
             }
         }
     }
 
     #[target_feature(enable = "avx2")]
-    unsafe fn l1_rest_v0(net: &HeadNet, b: usize, x: &[u8; N_IN], nnz: &[u16]) -> f32 {
+    unsafe fn l1_rest_v0(net: &HeadNet, b: usize, x: &Input, nnz: &mut [u16; NNZ_BUF], n: usize) -> f32 {
         // SAFETY: AVX2 is enabled.
-        unsafe { net.rest_avx2_v::<false>(b, l1_avx2::<0>(&net.w1[b].0, x, nnz)) }
+        unsafe {
+            let z1 = match net.merged.get(b) {
+                Some(Some(m)) if m.k == 4 => l1_avx2_merged::<4>(&net.w1[BUCKETS + b].0, m, x, padded::<4>(nnz, n)),
+                Some(Some(m)) => l1_avx2_merged::<2>(&net.w1[BUCKETS + b].0, m, x, padded::<2>(nnz, n)),
+                _ => l1_avx2::<0, 2>(&net.w1[b].0, x, padded::<2>(nnz, n)),
+            };
+            net.rest_avx2_v::<false>(b, z1)
+        }
     }
 
     #[target_feature(enable = "avx2,avxvnni")]
-    unsafe fn l1_rest_v1(net: &HeadNet, b: usize, x: &[u8; N_IN], nnz: &[u16]) -> f32 {
+    unsafe fn l1_rest_v1(net: &HeadNet, b: usize, x: &Input, nnz: &[u16]) -> f32 {
         // SAFETY: AVX-VNNI is enabled.
-        unsafe { net.rest_avx2_v::<false>(b, l1_avx2::<1>(&net.w1[b].0, x, nnz)) }
+        unsafe { net.rest_avx2_v::<false>(b, l1_avx2::<1, { in_flight(1) }>(&net.w1[b].0, x, nnz)) }
     }
 
     #[target_feature(enable = "avx2,avx512f,avx512vnni,avx512vl")]
-    unsafe fn l1_rest_v2(net: &HeadNet, b: usize, x: &[u8; N_IN], nnz: &[u16]) -> f32 {
+    unsafe fn l1_rest_v2(net: &HeadNet, b: usize, x: &Input, nnz: &[u16]) -> f32 {
         // SAFETY: AVX512-VNNI + VL are enabled.
-        unsafe { net.rest_avx2_v::<false>(b, l1_avx2::<2>(&net.w1[b].0, x, nnz)) }
+        unsafe { net.rest_avx2_v::<false>(b, l1_avx2::<2, { in_flight(2) }>(&net.w1[b].0, x, nnz)) }
     }
 
     /// `l1_rest` with 512-bit AVX512-VNNI: used where the 512-bit fused
     /// update is (`pw512() == 2`, Zen 5), so the same CPUs.
     #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vnni")]
-    unsafe fn l1_rest_v3(net: &HeadNet, b: usize, x: &[u8; N_IN], nnz: &[u16]) -> f32 {
+    unsafe fn l1_rest_v3(net: &HeadNet, b: usize, x: &Input, nnz: &[u16]) -> f32 {
         // SAFETY: AVX512-VNNI (+F, BW) is enabled.
         unsafe { net.rest_avx2_v::<true>(b, l1_avx512(&net.w1[b].0, x, nnz)) }
     }
 
+    /// zmm vectors of a chunk's weights, and chunks per step in `l1_avx512`:
+    /// 8 sums in all. At one chunk a cycle, which is what two vector loads a
+    /// cycle allow, `vpdpbusd` (4 cycles) keeps 4 sums busy without any slack.
+    const NZ: usize = NV / 2;
+    const F512: usize = 8 / NZ;
+
     /// `l1_avx2` with zmm registers: a chunk's H1 * 4 weight bytes are
-    /// H1 / 16 zmm vectors (zmm q = the ymm vectors 2q and 2q + 1), four
+    /// H1 / 16 zmm vectors (zmm q = the ymm vectors 2q and 2q + 1), `F512`
     /// chunks in flight. The i32 sums are exact, so the result equals
     /// `l1_avx2`'s in any order of the additions.
     #[inline(always)]
-    unsafe fn l1_avx512(w: &[i8; CHUNKS * H1 * 4], x: &[u8; N_IN], nnz: &[u16]) -> [__m256i; NV] {
-        const NZ: usize = NV / 2;
-        // SAFETY: every chunk index is < CHUNKS, so all loads are in bounds;
-        // callers enable AVX512-VNNI (+F, BW).
+    unsafe fn l1_avx512(w: &W1, x: &Input, nnz: &[u16]) -> [__m256i; NV] {
+        debug_assert!(nnz.len() % F512 == 0);
+        // SAFETY: the list comes from `padded::<F512>`: its length is a
+        // multiple of F512 and every index is <= CHUNKS, the padding chunk of
+        // `x` and `w`, so all loads are in bounds; callers enable AVX512-VNNI
+        // (+F, BW).
         unsafe {
-            let mut a = [[_mm512_setzero_si512(); NZ]; 4];
-            let xp = x.as_ptr() as *const i32;
+            let mut a = [[_mm512_setzero_si512(); NZ]; F512];
+            let xp = x as *const Input as *const i32;
             let wp = w.as_ptr() as *const __m512i;
-            let mut i = 0;
-            while i + 3 < nnz.len() {
+            // Pointers, not an index: that was compiled to four instructions
+            // of loop control per step.
+            let (mut p, end) = (nnz.as_ptr(), nnz.as_ptr().add(nnz.len()));
+            while p != end {
                 for (k, ak) in a.iter_mut().enumerate() {
-                    let c = *nnz.get_unchecked(i + k) as usize;
+                    let c = *p.add(k) as usize;
                     let xv = _mm512_set1_epi32(xp.add(c).read_unaligned());
                     for (q, aq) in ak.iter_mut().enumerate() {
                         *aq = _mm512_dpbusd_epi32(*aq, xv, _mm512_loadu_si512(wp.add(NZ * c + q)));
                     }
                 }
-                i += 4;
+                // Its origin hidden, the loop cannot be unrolled: the compiler
+                // would put half of the lists through an extra step first, on a
+                // branch as hard to predict as the one `padded` is there to avoid.
+                p = own_pointer(p.add(F512));
             }
-            while i < nnz.len() {
-                let c = *nnz.get_unchecked(i) as usize;
-                let xv = _mm512_set1_epi32(xp.add(c).read_unaligned());
-                for (q, aq) in a[0].iter_mut().enumerate() {
-                    *aq = _mm512_dpbusd_epi32(*aq, xv, _mm512_loadu_si512(wp.add(NZ * c + q)));
+            // Pairwise: log2(F512) additions deep.
+            let mut n = F512;
+            while n > 1 {
+                n /= 2;
+                for k in 0..n {
+                    for q in 0..NZ {
+                        a[k][q] = _mm512_add_epi32(a[k][q], a[k + n][q]);
+                    }
                 }
-                i += 1;
             }
-            let s: [__m512i; NZ] =
-                std::array::from_fn(|q| _mm512_add_epi32(_mm512_add_epi32(a[0][q], a[1][q]), _mm512_add_epi32(a[2][q], a[3][q])));
             std::array::from_fn(|q| {
-                let z = s[q / 2];
+                let z = a[0][q / 2];
                 if q % 2 == 0 {
                     _mm512_castsi512_si256(z)
                 } else {
@@ -980,9 +1304,51 @@ pub(crate) mod kernels {
 
     #[allow(dead_code)] // tests (the engine uses l1_rest)
     #[target_feature(enable = "avx2,avx512f,avx512bw,avx512vnni")]
-    unsafe fn l1_v3(w: &[i8; CHUNKS * H1 * 4], x: &[u8; N_IN], nnz: &[u16]) -> [i32; H1] {
+    unsafe fn l1_v3(w: &W1, x: &Input, nnz: &[u16]) -> [i32; H1] {
         // SAFETY: AVX512-VNNI (+F, BW) is enabled.
         unsafe { store_z1(l1_avx512(w, x, nnz)) }
+    }
+
+    /// The activation step of the 256-bit kernels: the updated lanes `a0`, `a1`
+    /// (first half) and `b0`, `b1` (second half) of the pairs `i..i + 32`.
+    /// Stores the pair products `(a * b + 256) >> 9` of the lanes clamped to
+    /// 0..=255, and with `DOT` adds the output sum `c * c * w` of the clamped
+    /// lanes to `sum`. The nonzero chunks are listed later (`list_chunks`).
+    ///
+    /// Clamping by `packus` and unpacking gives a lane `c` both as is and as
+    /// `c << 8`, so nothing is shifted, and one vector of byte weights serves
+    /// two vectors of lanes: `maddubs` of `c` takes the even bytes, of
+    /// `c << 8` the odd ones, each times 0 for the other. |c * w| <= 255 * 127
+    /// fits i16.
+    macro_rules! activate256 {
+        ($dot:expr, $v:expr, $a0:expr, $a1:expr, $b0:expr, $b1:expr, $w:expr, $x:expr, $i:expr, $sum:ident) => {{
+            let z = _mm256_setzero_si256();
+            let i: usize = $i;
+            let (pa, pb) = (_mm256_packus_epi16($a0, $a1), _mm256_packus_epi16($b0, $b1));
+            let (a0h, a1h) = (_mm256_unpacklo_epi8(z, pa), _mm256_unpackhi_epi8(z, pa));
+            let (b0, b1) = (_mm256_unpacklo_epi8(pb, z), _mm256_unpackhi_epi8(pb, z));
+            if $dot {
+                let (a0, a1) = (_mm256_unpacklo_epi8(pa, z), _mm256_unpackhi_epi8(pa, z));
+                let w0 = _mm256_load_si256($w.b.as_ptr().add(2 * i) as *const __m256i);
+                let w1 = _mm256_load_si256($w.b.as_ptr().add(2 * i + 32) as *const __m256i);
+                if $v == 0 {
+                    // Two sums: more would only take registers the update needs.
+                    $sum[0] = _mm256_add_epi32($sum[0], _mm256_add_epi32(_mm256_madd_epi16(_mm256_maddubs_epi16(a0h, w0), a0), _mm256_madd_epi16(_mm256_maddubs_epi16(b0, w0), b0)));
+                    $sum[1] = _mm256_add_epi32($sum[1], _mm256_add_epi32(_mm256_madd_epi16(_mm256_maddubs_epi16(a1h, w1), a1), _mm256_madd_epi16(_mm256_maddubs_epi16(b1, w1), b1)));
+                } else {
+                    // Four sums: with VNNI each is a dependent vpdpwssd chain.
+                    $sum[0] = dpwssd::<$v>($sum[0], _mm256_maddubs_epi16(a0h, w0), a0);
+                    $sum[1] = dpwssd::<$v>($sum[1], _mm256_maddubs_epi16(a1h, w1), a1);
+                    $sum[2] = dpwssd::<$v>($sum[2], _mm256_maddubs_epi16(b0, w0), b0);
+                    $sum[3] = dpwssd::<$v>($sum[3], _mm256_maddubs_epi16(b1, w1), b1);
+                }
+            }
+            // (a << 8) * b >> 16 = ab >> 8 <= 254, and the rounding average
+            // with 0 is (y + 1) >> 1: together (ab + 256) >> 9.
+            let y = _mm256_packus_epi16(_mm256_mulhi_epu16(a0h, b0), _mm256_mulhi_epu16(a1h, b1));
+            let v = _mm256_avg_epu8(y, z); // chunks in `slot` order
+            _mm256_storeu_si256($x.as_mut_ptr().add(i) as *mut __m256i, v);
+        }};
     }
 
     #[target_feature(enable = "avx2")]
@@ -990,19 +1356,14 @@ pub(crate) mod kernels {
         assert!(out.len() == HALF && HALF % 32 == 0);
         // SAFETY: HALF % 32 == 0, all loads/stores in bounds.
         unsafe {
-            let (lo, hi) = (_mm256_setzero_si256(), _mm256_set1_epi16(255));
-            let p = acc.as_ptr();
-            let c = |o: usize| _mm256_min_epi16(_mm256_max_epi16(_mm256_loadu_si256(p.add(o) as *const __m256i), lo), hi);
-            let mut bv = _mm_set1_epi16(base as i16);
+            let p = acc.as_ptr() as *const __m256i;
+            let mut sum = [_mm256_setzero_si256(); 4];
             for i in (0..HALF).step_by(32) {
-                // mulhrs(a << 6, b) = (64ab + 2^14) >> 15 = (ab + 256) >> 9.
-                let x0 = _mm256_mulhrs_epi16(_mm256_slli_epi16::<6>(c(i)), c(i + HALF));
-                let x1 = _mm256_mulhrs_epi16(_mm256_slli_epi16::<6>(c(i + 16)), c(i + 16 + HALF));
-                let v = _mm256_packus_epi16(x0, x1); // chunks in `slot` order
-                _mm256_storeu_si256(out.as_mut_ptr().add(i) as *mut __m256i, v);
-                n = push8z(nnz, n, bv, zero_mask(v));
-                bv = _mm_add_epi16(bv, _mm_set1_epi16(8));
+                let q = p.add(i / 8); // lanes 2i..2i + 64
+                let (a0, a1, b0, b1) = (_mm256_loadu_si256(q), _mm256_loadu_si256(q.add(1)), _mm256_loadu_si256(q.add(2)), _mm256_loadu_si256(q.add(3)));
+                activate256!(false, 0, a0, a1, b0, b1, OutW::ZERO, out, i, sum);
             }
+            n = list_chunks(out, base, nnz, n);
         }
         n
     }
@@ -1016,7 +1377,7 @@ pub(crate) mod kernels {
         src: &[i16; H],
         adds: &[&[i16; H]],
         subs: &[&[i16; H]],
-        w: &[i16; H],
+        w: &OutW,
         x: &mut [u8],
         base: usize,
         nnz: &mut [u16; NNZ_BUF],
@@ -1033,7 +1394,7 @@ pub(crate) mod kernels {
         src: &[i16; H],
         adds: &[&T],
         subs: &[&T],
-        w: &[i16; H],
+        w: &OutW,
         x: &mut [u8],
         base: usize,
         nnz: &mut [u16; NNZ_BUF],
@@ -1042,10 +1403,10 @@ pub(crate) mod kernels {
         if !avx2() {
             return scalar::update_pw_t::<DOT, T>(out, src, adds, subs, w, x, base, nnz, n);
         }
-        match pw512() {
+        match if T::PAIR == 0 { pw512() } else { 0 } {
             // SAFETY: pw512() checked AVX-512F/BW (and VNNI for flavour 2).
             // (Paired rows are laid out for the 256-bit kernels.)
-            1 | 2 if HALF % 64 == 0 && T::PAIR == 0 => unsafe {
+            1 | 2 if HALF % 64 == 0 => unsafe {
                 macro_rules! go512 {
                     ($f:ident) => {
                         match (adds.len(), subs.len()) {
@@ -1087,6 +1448,17 @@ pub(crate) mod kernels {
         }
     }
 
+    /// `p`, with its origin hidden from the compiler. A loop that steps such a
+    /// pointer addresses memory by it alone. LLVM would fold it into the
+    /// loop's index register instead, and Intel cores split an arithmetic
+    /// instruction with an indexed memory operand into two micro-ops.
+    #[inline(always)]
+    fn own_pointer<T>(mut p: *const T) -> *const T {
+        // SAFETY: no instructions; `p` is unchanged.
+        unsafe { std::arch::asm!("/* {0} */", inout(reg) p, options(pure, nomem, nostack, preserves_flags)) };
+        p
+    }
+
     macro_rules! update_pw_flavour {
         ($name:ident, $feat:literal, $v:literal) => {
             #[allow(clippy::too_many_arguments)]
@@ -1096,20 +1468,78 @@ pub(crate) mod kernels {
                 src: &[i16; H],
                 adds: &[&T],
                 subs: &[&T],
-                w: &[i16; H],
+                w: &OutW,
                 x: &mut [u8],
                 base: usize,
                 nnz: &mut [u16; NNZ_BUF],
                 n: usize,
             ) -> (i64, usize) {
                 // SAFETY: the features of flavour $v are enabled.
-                unsafe { update_pw_body::<DOT, NA, NS, $v, T>(out, src, adds, subs, w, x, base, nnz, n) }
+                unsafe { update_pw_body::<DOT, true, NA, NS, $v, T>(out.as_mut_ptr(), src, adds, subs, w, x, base, nnz, n) }
             }
         };
     }
     update_pw_flavour!(update_pw_avx2, "avx2", 0);
     update_pw_flavour!(update_pw_v1, "avx2,avxvnni", 1);
     update_pw_flavour!(update_pw_v2, "avx2,avx512f,avx512vnni,avx512vl", 2);
+
+    /// Whether `update_unstored` can run for rows of type `T`.
+    #[inline(always)]
+    pub(crate) fn has_unstored<T: FtRow>() -> bool {
+        T::PAIR == 32 && avx2()
+    }
+
+    /// `update_pw_t::<false, T>` without storing the new accumulator: only
+    /// the L1 input and the list of its nonzero chunks. `has_unstored::<T>()`
+    /// must hold.
+    #[inline(always)]
+    pub(crate) fn update_unstored<T: FtRow>(src: &[i16; H], adds: &[&T], subs: &[&T], x: &mut [u8], base: usize, nnz: &mut [u16; NNZ_BUF], n: usize) -> usize {
+        assert!(has_unstored::<T>());
+        // SAFETY: AVX2 is available.
+        unsafe {
+            match (adds.len(), subs.len()) {
+                (1, 1) => unstored::<1, 1, T>(src, adds, subs, x, base, nnz, n),
+                (1, 2) => unstored::<1, 2, T>(src, adds, subs, x, base, nnz, n),
+                (2, 2) => unstored::<2, 2, T>(src, adds, subs, x, base, nnz, n),
+                _ => unreachable!("a move changes two to four features"),
+            }
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
+    unsafe fn unstored<const NA: usize, const NS: usize, T: FtRow>(
+        src: &[i16; H],
+        adds: &[&T],
+        subs: &[&T],
+        x: &mut [u8],
+        base: usize,
+        nnz: &mut [u16; NNZ_BUF],
+        n: usize,
+    ) -> usize {
+        // SAFETY: AVX2 is enabled; without STORE `out` is not used.
+        unsafe { update_pw_body::<false, false, NA, NS, 0, T>(std::ptr::null_mut(), src, adds, subs, &OutW::ZERO, x, base, nnz, n).1 }
+    }
+
+    /// Whether to spare multiplications and cache lines at the price of more
+    /// bookkeeping: input chunks merged by four, finny entries and
+    /// accumulators written only when they look needed, finny entries
+    /// requested early. All of it plays the same. Time per node, 25 December
+    /// 2026: -2.6 +-0.2% on a Broadwell server, but on Zen 5 +1.7 +-0.2% with
+    /// the 256-bit kernels and +0.4 +-0.1% with the 512-bit ones. So: with the
+    /// 256-bit kernels, on CPUs not made by AMD.
+    /// `RUSTDUCK_FEWER_LINES=0` / `=1` overrides the CPU choice (tests).
+    #[inline(always)]
+    pub(crate) fn fewer_lines() -> bool {
+        static HAVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *HAVE.get_or_init(|| {
+            pw512() == 0
+                && match crate::env_var("FEWER_LINES").ok().as_deref() {
+                    Some("0") => false,
+                    Some("1") => true,
+                    _ => amd_family() == 0,
+                }
+        })
+    }
 
     /// Which 512-bit fused update to use: 0 = none (the 256-bit kernels),
     /// 1 = AVX-512BW, 2 = AVX-512BW + VNNI. On only where 512-bit vectors
@@ -1186,21 +1616,21 @@ pub(crate) mod kernels {
 
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
-    unsafe fn update_pw_body<const DOT: bool, const NA: usize, const NS: usize, const V: u8, T: FtRow>(
-        out: &mut [i16; H],
+    unsafe fn update_pw_body<const DOT: bool, const STORE: bool, const NA: usize, const NS: usize, const V: u8, T: FtRow>(
+        out: *mut i16,
         src: &[i16; H],
         adds: &[&T],
         subs: &[&T],
-        w: &[i16; H],
+        w: &OutW,
         x: &mut [u8],
         base: usize,
         nnz: &mut [u16; NNZ_BUF],
         mut n: usize,
     ) -> (i64, usize) {
         assert!(x.len() == HALF && HALF % 32 == 0 && adds.len() == NA && subs.len() == NS);
-        // SAFETY: AVX2 per caller; offsets are < H - 16 (lanes) / HALF - 32 (bytes).
+        // SAFETY: AVX2 per caller; offsets are < H - 16 (lanes) / HALF - 32
+        // (bytes); with STORE `out` covers H i16s.
         unsafe {
-            let (lo, hi) = (_mm256_setzero_si256(), _mm256_set1_epi16(255));
             // Macros, not closures: this body is inlined into #[target_feature]
             // wrappers, but a closure here is compiled without AVX2, so in
             // builds without compile-time AVX2 (x86-64-v2, plain cargo build)
@@ -1216,18 +1646,20 @@ pub(crate) mod kernels {
                     (*$r as *const T as *const i16)
                 };
             }
-            // Store the new lanes, and return them clamped to 0..=255.
+            // Store the new lanes (with STORE), and return them.
             macro_rules! store {
                 ($v:expr, $o:expr) => {{
                     let v = $v;
-                    _mm256_storeu_si256(out.as_mut_ptr().add($o) as *mut __m256i, v);
-                    _mm256_min_epi16(_mm256_max_epi16(v, lo), hi)
+                    if STORE {
+                        _mm256_storeu_si256(out.add($o) as *mut __m256i, v);
+                    }
+                    v
                 }};
             }
             macro_rules! delta {
-                ($o:expr) => {{
+                ($o:expr, $s:expr) => {{
                     let o: usize = $o;
-                    let mut v = ld!(src.as_ptr().add(o));
+                    let mut v = ld!($s);
                     if T::NARROW {
                         v = _mm256_add_epi16(v, super::super::ftp::x86::delta256(&adds[..NA], &subs[..NS], o));
                     } else {
@@ -1241,41 +1673,43 @@ pub(crate) mod kernels {
                     store!(v, o)
                 }};
             }
-            // Lanes o..o + 32, updated, stored and clamped.
+            // Lanes o..o + 32, updated and stored.
             macro_rules! delta2 {
-                ($o:expr) => {{
+                ($o:expr, $s:expr) => {{
                     let o: usize = $o;
                     if T::PAIR == 32 {
                         let d = super::super::ftp::x86::pairs256(&adds[..NA], &subs[..NS], o);
-                        let v0 = _mm256_add_epi16(ld!(src.as_ptr().add(o)), d[0]);
-                        let v1 = _mm256_add_epi16(ld!(src.as_ptr().add(o + 16)), d[1]);
+                        let v0 = _mm256_add_epi16(ld!($s), d[0]);
+                        let v1 = _mm256_add_epi16(ld!($s.add(16)), d[1]);
                         (store!(v0, o), store!(v1, o + 16))
                     } else {
-                        (delta!(o), delta!(o + 16))
+                        (delta!(o, $s), delta!(o + 16, $s.add(16)))
                     }
                 }};
             }
             let mut sum = [_mm256_setzero_si256(); 4];
-            let mut bv = _mm_set1_epi16(base as i16);
-            for i in (0..HALF).step_by(32) {
-                let (a0, a1) = delta2!(i);
-                let (b0, b1) = delta2!(i + HALF);
-                if DOT {
-                    // c in [0, 255], |w| <= 127: c * w fits i16, madd sums two exact i32 products.
-                    for (k, (c, o)) in [(a0, i), (a1, i + 16), (b0, i + HALF), (b1, i + HALF + 16)].into_iter().enumerate() {
-                        let cw = _mm256_mullo_epi16(c, ld!(w.as_ptr().add(o)));
-                        // Four sums: with VNNI each is a dependent vpdpwssd chain.
-                        sum[k] = dpwssd::<V>(sum[k], cw, c);
-                    }
-                }
-                // mulhrs(a << 6, b) = (64ab + 2^14) >> 15 = (ab + 256) >> 9.
-                let x0 = _mm256_mulhrs_epi16(_mm256_slli_epi16::<6>(a0), b0);
-                let x1 = _mm256_mulhrs_epi16(_mm256_slli_epi16::<6>(a1), b1);
-                let v = _mm256_packus_epi16(x0, x1); // chunks in `slot` order
-                _mm256_storeu_si256(x.as_mut_ptr().add(i) as *mut __m256i, v);
-                n = push8z(nnz, n, bv, zero_mask(v));
-                bv = _mm_add_epi16(bv, _mm_set1_epi16(8));
+            let mut sp = own_pointer(src.as_ptr());
+            macro_rules! step {
+                ($i:expr) => {{
+                    let i: usize = $i;
+                    let (a0, a1) = delta2!(2 * i, sp);
+                    let (b0, b1) = delta2!(2 * i + 32, sp.add(32));
+                    sp = own_pointer(sp.add(64));
+                    [a0, a1, b0, b1]
+                }};
             }
+            // The next lanes are updated before the last ones are activated: two
+            // independent pieces of work side by side. One step after the other,
+            // its chain of ~25 cycles filled the scheduler (60 entries on Haswell
+            // and Broadwell) and little of the next step could start.
+            let mut v = step!(0);
+            for i in (32..HALF).step_by(32) {
+                let u = step!(i);
+                activate256!(DOT, V, v[0], v[1], v[2], v[3], w, x, i - 32, sum);
+                v = u;
+            }
+            activate256!(DOT, V, v[0], v[1], v[2], v[3], w, x, HALF - 32, sum);
+            n = list_chunks(x, base, nnz, n);
             let sum = [_mm256_add_epi32(sum[0], sum[2]), _mm256_add_epi32(sum[1], sum[3])];
             let total = if DOT {
                 // i32 lanes -> i64 (each lane sums at most 2 * H / 16 products of <= 255^2 * 127).
@@ -1311,7 +1745,7 @@ pub(crate) mod kernels {
                 src: &[i16; H],
                 adds: &[&T],
                 subs: &[&T],
-                w: &[i16; H],
+                w: &OutW,
                 x: &mut [u8],
                 base: usize,
                 nnz: &mut [u16; NNZ_BUF],
@@ -1324,7 +1758,12 @@ pub(crate) mod kernels {
                     let (lo, hi) = (_mm512_setzero_si512(), _mm512_set1_epi16(255));
                     let ld = |p: *const i16| _mm512_loadu_si512(p as *const __m512i);
                     let row = |r: &T| r as *const T as *const i16;
-                    let mut delta = |o: usize| {
+                    // The lanes `o..o + 32`, updated, stored and clamped to
+                    // 0..=255; `second` lanes (a pair's `b`) from above only,
+                    // unless the output sum needs them: `a >= 0`, so with
+                    // `b < 0` the rounded product is <= 0 and `packus` below
+                    // makes it 0 all the same.
+                    let mut delta = |o: usize, second: bool| {
                         let mut v = ld(src.as_ptr().add(o));
                         if T::NARROW {
                             v = _mm512_add_epi16(v, super::super::ftp::x86::delta512(&adds[..NA], &subs[..NS], o));
@@ -1338,7 +1777,8 @@ pub(crate) mod kernels {
                         }
 
                         _mm512_storeu_si512(out.as_mut_ptr().add(o) as *mut __m512i, v);
-                        _mm512_min_epi16(_mm512_max_epi16(v, lo), hi)
+                        let top = _mm512_min_epi16(v, hi);
+                        if second && !DOT { top } else { _mm512_max_epi16(top, lo) }
                     };
                     // packus interleaves its two sources per 128-bit lane (8
                     // bytes each): qwords x0.0 x1.0 x0.1 x1.1 ... This order
@@ -1352,47 +1792,63 @@ pub(crate) mod kernels {
                         _mm256_set1_epi16(base as i16),
                         _mm256_setr_epi16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15),
                     );
-                    for i in (0..HALF).step_by(64) {
-                        let (a0, a1) = (delta(i), delta(i + 32));
-                        let (b0, b1) = (delta(i + HALF), delta(i + HALF + 32));
-                        if DOT {
-                            // c in [0, 255], |w| <= 127: c * w fits i16, madd
-                            // sums two exact i32 products; each i32 lane sums
-                            // at most 2 * HALF / 64 products of <= 255^2 * 127.
-                            for (k, (c, o)) in [(a0, i), (a1, i + 32), (b0, i + HALF), (b1, i + HALF + 32)].into_iter().enumerate() {
-                                let cw = _mm512_mullo_epi16(c, ld(w.as_ptr().add(o)));
-                                sum[k] = if $vnni {
-                                    _mm512_dpwssd_epi32(sum[k], cw, c)
-                                } else {
-                                    _mm512_add_epi32(sum[k], _mm512_madd_epi16(cw, c))
-                                };
-                            }
-                        }
-                        // mulhrs(a << 6, b) = (64ab + 2^14) >> 15 = (ab + 256) >> 9.
-                        let x0 = _mm512_mulhrs_epi16(_mm512_slli_epi16::<6>(a0), b0);
-                        let x1 = _mm512_mulhrs_epi16(_mm512_slli_epi16::<6>(a1), b1);
-                        let v = _mm512_permutexvar_epi64(order, _mm512_packus_epi16(x0, x1));
-                        _mm512_storeu_si512(x.as_mut_ptr().add(i) as *mut __m512i, v);
-                        // Bit j: chunk j of these 16 is all zero.
-                        if $compress {
-                            // The nonzero chunks' numbers, packed in order by
-                            // one VPCOMPRESSW (the same list push8z builds).
-                            let keep = _mm512_test_epi32_mask(v, v);
-                            debug_assert!(n + 16 <= NNZ_BUF);
-                            _mm256_storeu_si256(
-                                nnz.as_mut_ptr().add(n) as *mut __m256i,
-                                _mm256_maskz_compress_epi16(keep, bw),
-                            );
-                            n += keep.count_ones() as usize;
-                            bw = _mm256_add_epi16(bw, _mm256_set1_epi16(16));
-                        } else {
-                            let z = _mm512_cmpeq_epi32_mask(v, lo) as usize;
-                            n = push8z(nnz, n, bv, z & 0xFF);
-                            bv = _mm_add_epi16(bv, _mm_set1_epi16(8));
-                            n = push8z(nnz, n, bv, z >> 8);
-                            bv = _mm_add_epi16(bv, _mm_set1_epi16(8));
-                        }
+                    // The next lanes are updated before the last ones are
+                    // activated, as in `update_pw_body`.
+                    macro_rules! step {
+                        ($i:expr) => {{
+                            let o = 2 * $i;
+                            [delta(o, false), delta(o + 32, true), delta(o + 64, false), delta(o + 96, true)]
+                        }};
                     }
+                    macro_rules! activate {
+                        ($at:expr, $of:expr) => {{
+                            let (i, [a0, b0, a1, b1]) = ($at, $of);
+                                if DOT {
+                                    // c in [0, 255], |w| <= 127: c * w fits i16, madd
+                                    // sums two exact i32 products; each i32 lane sums
+                                    // at most 2 * HALF / 64 products of <= 255^2 * 127.
+                                    for (k, (c, o)) in [(a0, 2 * i), (a1, 2 * i + 64), (b0, 2 * i + 32), (b1, 2 * i + 96)].into_iter().enumerate() {
+                                        let cw = _mm512_mullo_epi16(c, ld(w.w.as_ptr().add(o)));
+                                        sum[k] = if $vnni {
+                                            _mm512_dpwssd_epi32(sum[k], cw, c)
+                                        } else {
+                                            _mm512_add_epi32(sum[k], _mm512_madd_epi16(cw, c))
+                                        };
+                                    }
+                                }
+                                // mulhrs(a << 6, b) = (64ab + 2^14) >> 15 = (ab + 256) >> 9.
+                                let x0 = _mm512_mulhrs_epi16(_mm512_slli_epi16::<6>(a0), b0);
+                                let x1 = _mm512_mulhrs_epi16(_mm512_slli_epi16::<6>(a1), b1);
+                                let v = _mm512_permutexvar_epi64(order, _mm512_packus_epi16(x0, x1));
+                                _mm512_storeu_si512(x.as_mut_ptr().add(i) as *mut __m512i, v);
+                                // Bit j: chunk j of these 16 is all zero.
+                                if $compress {
+                                    // The nonzero chunks' numbers, packed in order by
+                                    // one VPCOMPRESSW (the same list push8z builds).
+                                    let keep = _mm512_test_epi32_mask(v, v);
+                                    debug_assert!(n + 16 <= NNZ_BUF);
+                                    _mm256_storeu_si256(
+                                        nnz.as_mut_ptr().add(n) as *mut __m256i,
+                                        _mm256_maskz_compress_epi16(keep, bw),
+                                    );
+                                    n += keep.count_ones() as usize;
+                                } else {
+                                    let z = _mm512_cmpeq_epi32_mask(v, lo) as usize;
+                                    n = push8z(nnz, n, bv, z & 0xFF);
+                                    n = push8z(nnz, n, _mm_add_epi16(bv, _mm_set1_epi16(8)), z >> 8);
+                                }
+                        }};
+                    }
+                    let mut v = step!(0);
+                    for i in (64..HALF).step_by(64) {
+                        let u = step!(i);
+                        activate!(i - 64, v);
+                        // 16 chunks a step, in whichever form the flavour uses.
+                        bv = _mm_add_epi16(bv, _mm_set1_epi16(16));
+                        bw = _mm256_add_epi16(bw, _mm256_set1_epi16(16));
+                        v = u;
+                    }
+                    activate!(HALF - 64, v);
                     let total = if DOT {
                         let wide = |v: __m512i| {
                             _mm512_add_epi64(
@@ -1430,9 +1886,10 @@ pub(crate) mod kernels {
     pub(crate) fn refresh_pw_t<const DOT: bool, const ACT: bool, T: FtRow>(
         acc: &mut [i16; H],
         out: &mut [i16; H],
+        to: Dest,
         adds: &[&T],
         subs: &[&T],
-        w: &[i16; H],
+        w: &OutW,
         x: &mut [u8],
         base: usize,
         nnz: &mut [u16; NNZ_BUF],
@@ -1446,10 +1903,10 @@ pub(crate) mod kernels {
         // implies the features of the 512-bit kernel. (Paired rows are laid
         // out for the 256-bit one.)
         Some(unsafe {
-            if pw512() == 2 && nnz_compress() && T::PAIR == 0 {
-                refresh_pw512::<DOT, ACT, T>(acc, out, adds, subs, w, x, base, nnz, n)
+            if T::PAIR == 0 && pw512() == 2 && nnz_compress() {
+                refresh_pw512::<DOT, ACT, T>(acc, out, to, adds, subs, w, x, base, nnz, n)
             } else {
-                refresh_pw256::<DOT, ACT, T>(acc, out, adds, subs, w, x, base, nnz, n)
+                refresh_pw256::<DOT, ACT, T>(acc, out, to, adds, subs, w, x, base, nnz, n)
             }
         })
     }
@@ -1461,7 +1918,7 @@ pub(crate) mod kernels {
         acc: &[i16; H],
         adds: &[&T],
         subs: &[&T],
-        w: &[i16; H],
+        w: &OutW,
         base: usize,
         n: usize,
     ) -> Vec<(&'static str, Box<[i16; H]>, Box<[i16; H]>, Vec<u8>, i64, Vec<u16>)> {
@@ -1473,32 +1930,44 @@ pub(crate) mod kernels {
             if !on {
                 continue;
             }
-            let (mut a, mut o) = (Box::new(*acc), Box::new([0i16; H]));
-            let (mut x, mut nnz) = (vec![0u8; if ACT { HALF } else { 0 }], [0u16; NNZ_BUF]);
-            // SAFETY: the kernel's CPU features were checked above.
-            let (sum, m) = unsafe {
-                if name == "avx2" {
-                    refresh_pw256::<DOT, ACT, T>(&mut a, &mut o, adds, subs, w, &mut x, base, &mut nnz, n)
-                } else {
-                    refresh_pw512::<DOT, ACT, T>(&mut a, &mut o, adds, subs, w, &mut x, base, &mut nnz, n)
+            for to in [Dest::Both, Dest::Entry, Dest::Ply] {
+                let (mut a, mut o) = (Box::new(*acc), Box::new([0i16; H]));
+                let (mut x, mut nnz) = (vec![0u8; if ACT { HALF } else { 0 }], [0u16; NNZ_BUF]);
+                // SAFETY: the kernel's CPU features were checked above.
+                let (sum, m) = unsafe {
+                    if name == "avx2" {
+                        refresh_pw256::<DOT, ACT, T>(&mut a, &mut o, to, adds, subs, w, &mut x, base, &mut nnz, n)
+                    } else {
+                        refresh_pw512::<DOT, ACT, T>(&mut a, &mut o, to, adds, subs, w, &mut x, base, &mut nnz, n)
+                    }
+                };
+                match to {
+                    Dest::Both => {}
+                    Dest::Entry => {
+                        assert!(*o == [0; H], "{name}: out changed");
+                        o = a.clone();
+                    }
+                    Dest::Ply => {
+                        assert!(*a == *acc, "{name}: acc changed");
+                        a = o.clone();
+                    }
                 }
-            };
-            res.push((name, a, o, x, sum, nnz[n..m].to_vec()));
+                res.push((name, a, o, x, sum, nnz[n..m].to_vec()));
+            }
         }
         res
     }
 
-    /// `refresh_pw_t` with 256-bit vectors: per step the four vectors of
-    /// lanes `i..i + 32` and `i + HALF..i + HALF + 32`, then each row once,
-    /// so the row loops run once per four vectors.
+    /// `refresh_pw_t` with 256-bit vectors, 128 lanes per walk over the rows.
     #[allow(clippy::too_many_arguments)]
     #[target_feature(enable = "avx2")]
     unsafe fn refresh_pw256<const DOT: bool, const ACT: bool, T: FtRow>(
         acc: &mut [i16; H],
         out: &mut [i16; H],
+        to: Dest,
         adds: &[&T],
         subs: &[&T],
-        w: &[i16; H],
+        w: &OutW,
         x: &mut [u8],
         base: usize,
         nnz: &mut [u16; NNZ_BUF],
@@ -1507,91 +1976,105 @@ pub(crate) mod kernels {
         // SAFETY: AVX2 is enabled; lane offsets are <= H - 16, a row holds
         // H bytes, and x (when ACT) holds HALF bytes.
         unsafe {
-            let (lo, hi) = (_mm256_setzero_si256(), _mm256_set1_epi16(255));
+            let lo = _mm256_setzero_si256();
             let (acc, out) = (acc.as_mut_ptr(), out.as_mut_ptr());
+            // For one destination the same lines are stored to twice: no
+            // second copy of the loop, and that costs next to nothing.
+            let (kept, out) = match to {
+                Dest::Both => (acc, out),
+                Dest::Entry => (acc, acc),
+                Dest::Ply => (out, out),
+            };
             let mut sum = [lo; 4];
-            let mut bv = _mm_set1_epi16(base as i16);
             macro_rules! wide {
                 ($r:expr, $o:expr) => {
                     _mm256_cvtepi8_epi16(_mm_loadu_si128((*$r as *const T as *const u8).add($o) as *const __m128i))
                 };
             }
-            // Paired rows (`I8x4Pair`): `$a` and `$s` hold the same lanes of an
-            // added and a subtracted row, byte 128 = weight 0.
-            let none = _mm256_set1_epi8(-128);
+            const LOOK_AHEAD: usize = 256;
+            // Paired rows (`I8x4Pair`): one list of (added, subtracted) rows, the
+            // shorter side filled up with the zero row, so each walk is one loop.
+            let mut pairs = [std::mem::MaybeUninit::<[*const u8; 2]>::uninit(); 64];
+            let m = if T::PAIR != 0 { adds.len().max(subs.len()) } else { 0 };
+            assert!(m <= pairs.len());
+            for (k, p) in pairs[..m].iter_mut().enumerate() {
+                let row = |r: &[&T]| r.get(k).map_or_else(|| T::zero_row() as *const T, |&r| r as *const T) as *const u8;
+                for &r in p.write([row(adds), row(subs)]).iter() {
+                    // The lines the look-ahead below is too late for.
+                    for o in (0..LOOK_AHEAD).step_by(64) {
+                        _mm_prefetch::<_MM_HINT_T0>(r.wrapping_add(o) as *const i8);
+                    }
+                }
+            }
+            let pairs = std::slice::from_raw_parts(pairs.as_ptr().cast::<[*const u8; 2]>(), m);
             let by4 = _mm256_set1_epi16(i16::from_le_bytes([4, -4i8 as u8]));
-            macro_rules! bytes {
-                ($r:expr, $o:expr) => {
-                    _mm256_loadu_si256((*$r as *const T as *const u8).add($o) as *const __m256i)
-                };
-            }
+            // The `$q`-th 32 bytes of a pair of rows, as `ftp::x86::pairs256`.
+            // Written out for each `$q`: as a loop it was unrolled in some
+            // builds and kept the sums in memory in others.
             macro_rules! pair {
-                ($d:ident, $a0:expr, $s0:expr, $a1:expr, $s1:expr) => {{
-                    let (a0, s0, a1, s1) = ($a0, $s0, $a1, $s1);
-                    $d[0] = _mm256_add_epi16($d[0], _mm256_maddubs_epi16(_mm256_unpacklo_epi8(a0, s0), by4));
-                    $d[1] = _mm256_add_epi16($d[1], _mm256_maddubs_epi16(_mm256_unpackhi_epi8(a0, s0), by4));
-                    $d[2] = _mm256_add_epi16($d[2], _mm256_maddubs_epi16(_mm256_unpacklo_epi8(a1, s1), by4));
-                    $d[3] = _mm256_add_epi16($d[3], _mm256_maddubs_epi16(_mm256_unpackhi_epi8(a1, s1), by4));
-                }};
+                ($d:ident, $a:ident, $s:ident, $($q:literal)*) => {$(
+                    let a = _mm256_load_si256($a.add(32 * $q) as *const __m256i);
+                    let s = _mm256_load_si256($s.add(32 * $q) as *const __m256i);
+                    $d[2 * $q] = _mm256_add_epi16($d[2 * $q], _mm256_maddubs_epi16(_mm256_unpacklo_epi8(a, s), by4));
+                    $d[2 * $q + 1] = _mm256_add_epi16($d[2 * $q + 1], _mm256_maddubs_epi16(_mm256_unpackhi_epi8(a, s), by4));
+                )*};
             }
-            for i in (0..HALF).step_by(32) {
-                let o = [i, i + 16, i + HALF, i + HALF + 16];
-                let mut d = [lo; 4];
+            // 128 lanes (64 pairs) per walk over the rows: as many sums as fit
+            // the registers, so the row loops run as few times as possible.
+            for i in (0..HALF).step_by(64) {
+                let mut d = [lo; 8];
                 if T::PAIR != 0 {
-                    // As `ftp::x86::pairs256`, for both halves per pair of rows;
-                    // the longer list's extra rows go with zero weights.
-                    let m = adds.len().min(subs.len());
-                    for (a, s) in adds.iter().zip(subs) {
-                        pair!(d, bytes!(a, i), bytes!(s, i), bytes!(a, i + HALF), bytes!(s, i + HALF));
-                    }
-                    for a in &adds[m..] {
-                        pair!(d, bytes!(a, i), none, bytes!(a, i + HALF), none);
-                    }
-                    for s in &subs[m..] {
-                        pair!(d, none, bytes!(s, i), none, bytes!(s, i + HALF));
+                    for &[a, s] in pairs {
+                        // Ask for each row's lines two steps ahead: with a dozen
+                        // rows at once the hardware prefetcher keeps up on Zen 5
+                        // but not on Intel servers. Not past the row's end:
+                        // that would fetch lines of a row nobody asked for.
+                        if 2 * i + LOOK_AHEAD < H {
+                            for r in [a, s] {
+                                _mm_prefetch::<_MM_HINT_T0>(r.wrapping_add(2 * i + LOOK_AHEAD) as *const i8);
+                                _mm_prefetch::<_MM_HINT_T0>(r.wrapping_add(2 * i + LOOK_AHEAD + 64) as *const i8);
+                            }
+                        }
+                        let (a, s) = (a.add(2 * i), s.add(2 * i));
+                        pair!(d, a, s, 0 1 2 3);
                     }
                 } else {
                     for r in adds {
-                        d[0] = _mm256_add_epi16(d[0], wide!(r, o[0]));
-                        d[1] = _mm256_add_epi16(d[1], wide!(r, o[1]));
-                        d[2] = _mm256_add_epi16(d[2], wide!(r, o[2]));
-                        d[3] = _mm256_add_epi16(d[3], wide!(r, o[3]));
+                        for (k, d) in d.iter_mut().enumerate() {
+                            *d = _mm256_add_epi16(*d, wide!(r, 2 * i + 16 * k));
+                        }
                     }
                     for r in subs {
-                        d[0] = _mm256_sub_epi16(d[0], wide!(r, o[0]));
-                        d[1] = _mm256_sub_epi16(d[1], wide!(r, o[1]));
-                        d[2] = _mm256_sub_epi16(d[2], wide!(r, o[2]));
-                        d[3] = _mm256_sub_epi16(d[3], wide!(r, o[3]));
-                    }
-                }
-                for k in 0..4 {
-                    if T::SHL2 {
-                        d[k] = _mm256_slli_epi16::<2>(d[k]);
-                    }
-                    let v = _mm256_add_epi16(d[k], _mm256_loadu_si256(acc.add(o[k]) as *const __m256i));
-                    _mm256_storeu_si256(acc.add(o[k]) as *mut __m256i, v);
-                    _mm256_storeu_si256(out.add(o[k]) as *mut __m256i, v);
-                    if ACT {
-                        d[k] = _mm256_min_epi16(_mm256_max_epi16(v, lo), hi);
-                        if DOT {
-                            // As in `update_pw_body`.
-                            let cw = _mm256_mullo_epi16(d[k], _mm256_loadu_si256(w.as_ptr().add(o[k]) as *const __m256i));
-                            sum[k] = _mm256_add_epi32(sum[k], _mm256_madd_epi16(cw, d[k]));
+                        for (k, d) in d.iter_mut().enumerate() {
+                            *d = _mm256_sub_epi16(*d, wide!(r, 2 * i + 16 * k));
                         }
                     }
                 }
-                if ACT {
-                    let x0 = _mm256_mulhrs_epi16(_mm256_slli_epi16::<6>(d[0]), d[2]);
-                    let x1 = _mm256_mulhrs_epi16(_mm256_slli_epi16::<6>(d[1]), d[3]);
-                    let v = _mm256_packus_epi16(x0, x1); // chunks in `slot` order
-                    _mm256_storeu_si256(x.as_mut_ptr().add(i) as *mut __m256i, v);
-                    n = push8z(nnz, n, bv, zero_mask(v));
-                    bv = _mm_add_epi16(bv, _mm_set1_epi16(8));
+                for j in 0..2 {
+                    let v: [__m256i; 4] = {
+                        let mut v = [lo; 4];
+                        for (k, v) in v.iter_mut().enumerate() {
+                            let (o, mut x) = (2 * i + 64 * j + 16 * k, d[4 * j + k]);
+                            if T::SHL2 {
+                                x = _mm256_slli_epi16::<2>(x);
+                            }
+                            *v = _mm256_add_epi16(x, _mm256_loadu_si256(acc.add(o) as *const __m256i));
+                            _mm256_storeu_si256(kept.add(o) as *mut __m256i, *v);
+                            _mm256_storeu_si256(out.add(o) as *mut __m256i, *v);
+                        }
+                        v
+                    };
+                    if ACT {
+                        activate256!(DOT, 0, v[0], v[1], v[2], v[3], w, x, i + 32 * j, sum);
+                    }
                 }
+            }
+            if ACT {
+                n = list_chunks(x, base, nnz, n);
             }
             let mut total = 0i64;
             if ACT && DOT {
-                // Each i32 lane sums at most 2 * HALF / 32 products of <= 255^2 * 127.
+                // Each i32 lane sums at most 4 * HALF / 32 products of <= 255^2 * 127.
                 for s in sum {
                     let mut l = [0i32; 8];
                     _mm256_storeu_si256(l.as_mut_ptr() as *mut __m256i, s);
@@ -1609,9 +2092,10 @@ pub(crate) mod kernels {
     unsafe fn refresh_pw512<const DOT: bool, const ACT: bool, T: FtRow>(
         acc: &mut [i16; H],
         out: &mut [i16; H],
+        to: Dest,
         adds: &[&T],
         subs: &[&T],
-        w: &[i16; H],
+        w: &OutW,
         x: &mut [u8],
         base: usize,
         nnz: &mut [u16; NNZ_BUF],
@@ -1622,6 +2106,11 @@ pub(crate) mod kernels {
         unsafe {
             let (lo, hi) = (_mm512_setzero_si512(), _mm512_set1_epi16(255));
             let (acc, out) = (acc.as_mut_ptr(), out.as_mut_ptr());
+            let (kept, out) = match to {
+                Dest::Both => (acc, out),
+                Dest::Entry => (acc, acc),
+                Dest::Ply => (out, out),
+            };
             let order = _mm512_set_epi64(7, 3, 5, 1, 6, 2, 4, 0);
             let mut sum = [lo; 4];
             let mut bw = _mm256_add_epi16(
@@ -1633,32 +2122,48 @@ pub(crate) mod kernels {
                     _mm512_cvtepi8_epi16(_mm256_loadu_si256((*$r as *const T as *const u8).add($o) as *const __m256i))
                 };
             }
+            // Every row of a list: loops of a few rounds, 12 times each, which
+            // the compiler would unroll behind a branch on their length.
+            macro_rules! each {
+                ($rows:expr, $r:ident, $body:block) => {
+                    let (mut p, end) = ($rows.as_ptr(), $rows.as_ptr().add($rows.len()));
+                    while p != end {
+                        let $r = &*p;
+                        $body
+                        p = own_pointer(p.add(1));
+                    }
+                };
+            }
             for i in (0..HALF).step_by(64) {
-                let o = [i, i + 32, i + HALF, i + HALF + 32];
+                let o = [2 * i, 2 * i + 64, 2 * i + 32, 2 * i + 96]; // `lane` order
                 let mut d = [lo; 4];
-                for r in adds {
+                each!(adds, r, {
                     d[0] = _mm512_add_epi16(d[0], wide!(r, o[0]));
                     d[1] = _mm512_add_epi16(d[1], wide!(r, o[1]));
                     d[2] = _mm512_add_epi16(d[2], wide!(r, o[2]));
                     d[3] = _mm512_add_epi16(d[3], wide!(r, o[3]));
-                }
-                for r in subs {
+                });
+                each!(subs, r, {
                     d[0] = _mm512_sub_epi16(d[0], wide!(r, o[0]));
                     d[1] = _mm512_sub_epi16(d[1], wide!(r, o[1]));
                     d[2] = _mm512_sub_epi16(d[2], wide!(r, o[2]));
                     d[3] = _mm512_sub_epi16(d[3], wide!(r, o[3]));
-                }
+                });
                 for k in 0..4 {
                     if T::SHL2 {
                         d[k] = _mm512_slli_epi16::<2>(d[k]);
                     }
                     let v = _mm512_add_epi16(d[k], _mm512_loadu_si512(acc.add(o[k]) as *const __m512i));
-                    _mm512_storeu_si512(acc.add(o[k]) as *mut __m512i, v);
+                    _mm512_storeu_si512(kept.add(o[k]) as *mut __m512i, v);
                     _mm512_storeu_si512(out.add(o[k]) as *mut __m512i, v);
                     if ACT {
-                        d[k] = _mm512_min_epi16(_mm512_max_epi16(v, lo), hi);
+                        // As in `update_pw512`: no lower clamp for the second lanes.
+                        d[k] = _mm512_min_epi16(v, hi);
+                        if DOT || k < 2 {
+                            d[k] = _mm512_max_epi16(d[k], lo);
+                        }
                         if DOT {
-                            let cw = _mm512_mullo_epi16(d[k], _mm512_loadu_si512(w.as_ptr().add(o[k]) as *const __m512i));
+                            let cw = _mm512_mullo_epi16(d[k], _mm512_loadu_si512(w.w.as_ptr().add(o[k]) as *const __m512i));
                             sum[k] = _mm512_dpwssd_epi32(sum[k], cw, d[k]);
                         }
                     }
@@ -1744,6 +2249,27 @@ pub(crate) mod kernels {
         }
     }
 
+    /// Append the nonzero chunks of the `HALF` input bytes `x` (`x.len()` is
+    /// checked), numbered from `base`, to `nnz[n..]`; returns the new count.
+    /// In a loop of its own: inside the update it made every step wait for
+    /// the mask at the end of its longest dependency chain.
+    ///
+    /// # Safety
+    /// AVX2; `nnz[n..]` has room for the chunks of `x` and 8 more.
+    #[inline(always)]
+    unsafe fn list_chunks(x: &[u8], base: usize, nnz: &mut [u16; NNZ_BUF], mut n: usize) -> usize {
+        assert!(x.len() == HALF);
+        // SAFETY: loads of 32 bytes at i <= HALF - 32; `push8z` per the caller.
+        unsafe {
+            let mut bv = _mm_set1_epi16(base as i16);
+            for i in (0..HALF).step_by(32) {
+                n = push8z(nnz, n, bv, zero_mask(_mm256_loadu_si256(x.as_ptr().add(i) as *const __m256i)));
+                bv = _mm_add_epi16(bv, _mm_set1_epi16(8));
+            }
+        }
+        n
+    }
+
     /// `acc += Σ_j x[4l+j] * w[4l+j]` per i32 lane (x u8 <= 127, w i8):
     /// AVX2 (pair sums <= 2 * 127 * 127 < 2^15, so maddubs never saturates),
     /// AVX-VNNI, or AVX512-VNNI + VL. All exact.
@@ -1783,23 +2309,23 @@ pub(crate) mod kernels {
 
     #[allow(dead_code)] // tests (the engine uses l1_rest)
     #[target_feature(enable = "avx2")]
-    unsafe fn l1_v0(w: &[i8; CHUNKS * H1 * 4], x: &[u8; N_IN], nnz: &[u16]) -> [i32; H1] {
+    unsafe fn l1_v0(w: &W1, x: &Input, nnz: &[u16]) -> [i32; H1] {
         // SAFETY: AVX2 is enabled.
-        unsafe { store_z1(l1_avx2::<0>(w, x, nnz)) }
+        unsafe { store_z1(l1_avx2::<0, 2>(w, x, nnz)) }
     }
 
     #[allow(dead_code)] // tests (the engine uses l1_rest)
     #[target_feature(enable = "avx2,avxvnni")]
-    unsafe fn l1_v1(w: &[i8; CHUNKS * H1 * 4], x: &[u8; N_IN], nnz: &[u16]) -> [i32; H1] {
+    unsafe fn l1_v1(w: &W1, x: &Input, nnz: &[u16]) -> [i32; H1] {
         // SAFETY: AVX-VNNI is enabled.
-        unsafe { store_z1(l1_avx2::<1>(w, x, nnz)) }
+        unsafe { store_z1(l1_avx2::<1, { in_flight(1) }>(w, x, nnz)) }
     }
 
     #[allow(dead_code)] // tests (the engine uses l1_rest)
     #[target_feature(enable = "avx2,avx512f,avx512vnni,avx512vl")]
-    unsafe fn l1_v2(w: &[i8; CHUNKS * H1 * 4], x: &[u8; N_IN], nnz: &[u16]) -> [i32; H1] {
+    unsafe fn l1_v2(w: &W1, x: &Input, nnz: &[u16]) -> [i32; H1] {
         // SAFETY: AVX512-VNNI + VL are enabled.
-        unsafe { store_z1(l1_avx2::<2>(w, x, nnz)) }
+        unsafe { store_z1(l1_avx2::<2, { in_flight(2) }>(w, x, nnz)) }
     }
 
     #[allow(dead_code)] // tests (the engine uses l1_rest)
@@ -1815,38 +2341,112 @@ pub(crate) mod kernels {
         out
     }
 
-    /// z1 of neurons 8q..8q + 8 in vector q.
+    /// Chunks in flight in `l1_avx2::<V>`: `vpdpbusd` adds into its sum with a
+    /// latency of 4-5 cycles and two can start per cycle, so 8 sums keep both
+    /// units busy. Without VNNI the last step is a plain addition (1 cycle).
+    const fn in_flight(v: u8) -> usize {
+        if v != 0 && NV == 2 {
+            4
+        } else {
+            2
+        }
+    }
+
+    /// z1 of neurons 8q..8q + 8 in vector q. `F` = `in_flight(V)`.
     #[inline(always)]
-    unsafe fn l1_avx2<const V: u8>(w: &[i8; CHUNKS * H1 * 4], x: &[u8; N_IN], nnz: &[u16]) -> [__m256i; NV] {
-        // SAFETY: every chunk index is < CHUNKS, so all loads are in bounds.
+    unsafe fn l1_avx2<const V: u8, const F: usize>(w: &W1, x: &Input, nnz: &[u16]) -> [__m256i; NV] {
+        const { assert!(F == in_flight(V)) };
+        debug_assert!(nnz.len() % F == 0);
+        // SAFETY: the list comes from `padded`: its length is a multiple of F
+        // and every index is <= CHUNKS, the padding chunk of `x` and `w`, so
+        // all loads are in bounds.
         // A chunk's 4 input bytes repeat in every i32 lane; its H1 * 4
         // weight bytes are neurons 0..8 (first vector), 8..16 (second), ...
-        // Two chunks in flight (accumulators a[0] and a[1]).
+        // Chunk k of a step adds to the sums a[k].
         unsafe {
-            let mut a = [[_mm256_setzero_si256(); NV]; 2];
-            let xp = x.as_ptr() as *const i32;
+            let mut a = [[_mm256_setzero_si256(); NV]; F];
+            let xp = x as *const Input as *const i32;
             let wp = w.as_ptr() as *const __m256i;
-            let mut i = 0;
-            while i + 1 < nnz.len() {
-                let (c0, c1) = (nnz[i] as usize, nnz[i + 1] as usize);
-                let x0 = _mm256_set1_epi32(xp.add(c0).read_unaligned());
-                let x1 = _mm256_set1_epi32(xp.add(c1).read_unaligned());
-                for q in 0..NV {
-                    a[0][q] = dpbusd::<V>(a[0][q], x0, _mm256_load_si256(wp.add(NV * c0 + q)));
+            // Pointers, not an index: that was compiled to four instructions
+            // of loop control per step.
+            let (mut p, end) = (nnz.as_ptr(), nnz.as_ptr().add(nnz.len()));
+            while p != end {
+                for (k, a) in a.iter_mut().enumerate() {
+                    let c = *p.add(k) as usize;
+                    let xv = _mm256_set1_epi32(xp.add(c).read_unaligned());
+                    let w = own_pointer(wp.add(NV * c));
+                    for (q, a) in a.iter_mut().enumerate() {
+                        *a = dpbusd::<V>(*a, xv, _mm256_load_si256(w.add(q)));
+                    }
                 }
-                for q in 0..NV {
-                    a[1][q] = dpbusd::<V>(a[1][q], x1, _mm256_load_si256(wp.add(NV * c1 + q)));
-                }
-                i += 2;
+                p = p.add(F);
             }
-            if i < nnz.len() {
-                let c0 = nnz[i] as usize;
-                let x0 = _mm256_set1_epi32(xp.add(c0).read_unaligned());
-                for q in 0..NV {
-                    a[0][q] = dpbusd::<V>(a[0][q], x0, _mm256_load_si256(wp.add(NV * c0 + q)));
+            let mut z = a[0];
+            for a in &a[1..] {
+                for (z, &a) in z.iter_mut().zip(a) {
+                    *z = _mm256_add_epi32(*z, a);
                 }
             }
-            std::array::from_fn(|q| _mm256_add_epi32(a[0][q], a[1][q]))
+            z
+        }
+    }
+
+    /// `l1_avx2::<0>` with the i16 products of `K` chunks (2 or 4) added
+    /// before the widening multiply: `K + 1` multiplies instead of `2 * K`,
+    /// all on one port of Intel cores before Skylake. Exact by the invariant
+    /// of `Merged`.
+    #[inline(always)]
+    unsafe fn l1_avx2_merged<const K: usize>(w: &W1, m: &Merged, x: &Input, nnz: &[u16]) -> [__m256i; NV] {
+        debug_assert!(nnz.len() % K == 0 && m.k == K);
+        // SAFETY: the list comes from `padded::<K>`: its length is a multiple
+        // of K and every index is <= CHUNKS, the padding chunk of `x` and `w`
+        // (a fix's is < CHUNKS by `Merged::split`), so all loads are in bounds;
+        // callers enable AVX2. The chunks of `nnz` are all different (the
+        // padding one adds zero).
+        unsafe {
+            let ones = _mm256_set1_epi16(1);
+            let mut a = [_mm256_setzero_si256(); NV];
+            let xp = x as *const Input as *const i32;
+            let wp = w.as_ptr() as *const __m256i;
+            // Pointers, not an index: that was compiled to four instructions
+            // of loop control per step.
+            let (mut p, end) = (nnz.as_ptr(), nnz.as_ptr().add(nnz.len()));
+            while p != end {
+                let mut s = [_mm256_setzero_si256(); NV];
+                for k in 0..K {
+                    let c = *p.add(k) as usize;
+                    let xv = _mm256_set1_epi32(xp.add(c).read_unaligned());
+                    let w = own_pointer(wp.add(NV * c));
+                    for (q, s) in s.iter_mut().enumerate() {
+                        let y = _mm256_maddubs_epi16(xv, _mm256_load_si256(w.add(q)));
+                        *s = if k == 0 { y } else { _mm256_add_epi16(*s, y) };
+                    }
+                }
+                for (a, s) in a.iter_mut().zip(s) {
+                    *a = _mm256_add_epi32(*a, _mm256_madd_epi16(s, ones));
+                }
+                p = p.add(K);
+            }
+            for (a, fix) in a.iter_mut().zip(&m.fix) {
+                for f in fix {
+                    let xv = _mm256_set1_epi32(xp.add(f.c).read_unaligned());
+                    *a = dp0(*a, xv, _mm256_load_si256(f.w.as_ptr() as *const __m256i));
+                }
+            }
+            a
+        }
+    }
+
+    /// The merging kernel on W1 split for 4 and for 2 chunks (tests).
+    #[cfg(test)]
+    #[target_feature(enable = "avx2")]
+    unsafe fn l1_merged(w: &W1, m: &Merged, x: &Input, nnz: &mut [u16; NNZ_BUF], n: usize) -> [i32; H1] {
+        // SAFETY: AVX2 is enabled.
+        unsafe {
+            store_z1(match m.k {
+                4 => l1_avx2_merged::<4>(w, m, x, padded::<4>(nnz, n)),
+                _ => l1_avx2_merged::<2>(w, m, x, padded::<2>(nnz, n)),
+            })
         }
     }
 
@@ -1858,7 +2458,7 @@ pub(crate) mod kernels {
         src: &[i16; H],
         adds: &[&[i16; H]],
         subs: &[&[i16; H]],
-        w: &[i16; H],
+        w: &OutW,
         base: usize,
         n0: usize,
     ) -> Vec<(&'static str, Vec<i16>, Vec<u8>, i64, Vec<u16>)> {
@@ -1871,7 +2471,7 @@ pub(crate) mod kernels {
                 }
             };
         }
-        type K2 = unsafe fn(&mut [i16; H], &[i16; H], &[&[i16; H]], &[&[i16; H]], &[i16; H], &mut [u8], usize, &mut [u16; NNZ_BUF], usize) -> (i64, usize);
+        type K2 = unsafe fn(&mut [i16; H], &[i16; H], &[&[i16; H]], &[&[i16; H]], &OutW, &mut [u8], usize, &mut [u16; NNZ_BUF], usize) -> (i64, usize);
         let mut ks: Vec<(&'static str, K2)> = Vec::new();
         if avx2() {
             ks.push(("avx2", pick!(update_pw_avx2)));
@@ -1903,9 +2503,18 @@ pub(crate) mod kernels {
 
     /// The L1 kernel flavours on this machine (tests).
     #[cfg(test)]
-    pub(crate) fn l1_all(net: &HeadNet, b: usize, x: &[u8; N_IN], nnz: &[u16]) -> Vec<[i32; H1]> {
+    pub(super) fn l1_all(net: &HeadNet, b: usize, splits: &[(Box<W1Bucket>, Merged)], x: &Input, nnz: &[u16]) -> Vec<[i32; H1]> {
         let w = &net.w1[b].0;
         let mut v = vec![scalar::l1(net, b, x, nnz)];
+        let mut list = [0; NNZ_BUF];
+        list[..nnz.len()].copy_from_slice(nnz);
+        if avx2() {
+            for (w, m) in splits {
+                // SAFETY: as in `l1`.
+                v.push(unsafe { l1_merged(&w.0, m, x, &mut list, nnz.len()) });
+            }
+        }
+        let nnz = padded::<8>(&mut list, nnz.len());
         if avx2() {
             // SAFETY: as in `l1`.
             unsafe {
@@ -1969,840 +2578,4 @@ pub(crate) fn random_words(seed: u64) -> Vec<i16> {
         v.push((u(0.1) * 8192.0).round() as i16);
     }
     v
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn rng(seed: u64) -> impl FnMut() -> u64 {
-        let mut s = seed | 1;
-        move || {
-            s ^= s << 13;
-            s ^= s >> 7;
-            s ^= s << 17;
-            s
-        }
-    }
-
-    fn sq(x: f64) -> f64 {
-        let c = x.clamp(0.0, 1.0);
-        c * c
-    }
-
-    /// The trainer's float head (quantisation-aware forward) on the
-    /// (already quantised) accumulators.
-    fn float_head(raw: &[i16], b: usize, us: &[i16; H], them: &[i16; H]) -> f64 {
-        let p: Vec<f64> = raw[b * BUCKET_WORDS..(b + 1) * BUCKET_WORDS].iter().map(|&x| x as f64 / HEAD_Q as f64).collect();
-        let qx = 65025.0 / 512.0;
-        let pw = |a: &[i16; H], i: usize| {
-            let v = (a[i] as f64 / QA as f64).clamp(0.0, 1.0) * (a[i + HALF] as f64 / QA as f64).clamp(0.0, 1.0);
-            (v * qx + (0.5 + 1.0 / 1024.0)).floor() / qx
-        };
-        let x: Vec<f64> = (0..HALF).map(|i| pw(us, i)).chain((0..HALF).map(|i| pw(them, i))).collect();
-        let (w1, rest) = p.split_at(H1 * N_IN);
-        let (b1, rest) = rest.split_at(H1);
-        let (w2, rest) = rest.split_at(H2 * H1);
-        let (b2, rest) = rest.split_at(H2);
-        let (w3, b3) = rest.split_at(H2);
-        let z1: Vec<f64> = (0..H1).map(|k| b1[k] + (0..N_IN).map(|i| w1[k * N_IN + i] * x[i]).sum::<f64>()).collect();
-        let mut out = b3[0];
-        for m in 0..H2 {
-            let z2 = b2[m] + (0..KA).map(|k| w2[m * H1 + k] * sq(z1[k])).sum::<f64>();
-            out += w3[m] * sq(z2);
-        }
-        if SKIP {
-            out += z1[H1 - 1];
-        }
-        out
-    }
-
-    fn random_acc(r: &mut impl FnMut() -> u64, zero_frac: u64) -> [i16; H] {
-        let mut a = [0i16; H];
-        for x in a.iter_mut() {
-            *x = if r() % 100 < zero_frac { -((r() % 200) as i16) } else { (r() % 320) as i16 - 20 };
-        }
-        a
-    }
-
-    #[test]
-    fn simd_matches_scalar_and_float() {
-        let head = HeadNet::from_words(random_words(3));
-        let mut r = rng(17);
-        let mut worst = 0.0f64;
-        for t in 0..200 {
-            let us = random_acc(&mut r, [0, 50, 90, 100][t % 4]);
-            let them = random_acc(&mut r, [0, 50, 90, 100][(t / 4) % 4]);
-            let b = t % BUCKETS;
-            let q = head.forward(b, &us, &them);
-            assert_eq!(q.to_bits(), head.forward_scalar(b, &us, &them).to_bits(), "case {t}");
-            let f = float_head(&head.raw, b, &us, &them);
-            let d = (q as f64 - f).abs() * SCALE as f64;
-            worst = worst.max(d);
-        }
-        // Float rounding only (the integer L1 is exact): far below a centipawn.
-        assert!(worst < 0.01, "worst head error {worst:.4} cp");
-    }
-
-    #[test]
-    fn activation_kernel_matches_scalar() {
-        let mut acc = [0i16; H];
-        for (i, a) in acc.iter_mut().enumerate() {
-            *a = (i as i32 * 37 % 700 - 200) as i16;
-        }
-        acc[0] = i16::MIN;
-        acc[1] = i16::MAX;
-        acc[HALF + 1] = i16::MAX;
-        let (mut s, mut v) = ([0u8; HALF], [0u8; HALF]);
-        let (mut ns, mut nv) = ([0u16; NNZ_BUF], [0u16; NNZ_BUF]);
-        let a = scalar::activate(&acc, &mut s, 7, &mut ns, 3);
-        let b = kernels::activate(&acc, &mut v, 7, &mut nv, 3);
-        assert_eq!(s, v);
-        assert_eq!(s[1], 127);
-        assert_eq!((a, &ns[3..a]), (b, &nv[3..b]));
-        assert!(a > 3 && a < 3 + HALF / 4);
-        // Every product of clamped values rounds like (a b + 256) >> 9.
-        for x in 0..=255i16 {
-            let mut acc = [0i16; H];
-            for i in 0..HALF {
-                acc[i] = x;
-                acc[i + HALF] = (i % 256) as i16;
-            }
-            let (mut s, mut v) = ([0u8; HALF], [0u8; HALF]);
-            scalar::activate(&acc, &mut s, 0, &mut ns, 0);
-            kernels::activate(&acc, &mut v, 0, &mut nv, 0);
-            assert_eq!(s, v, "x = {x}");
-        }
-    }
-
-    #[test]
-    fn fused_update_matches_separate_passes() {
-        let mut r = rng(23);
-        let mut row = || -> Box<[i16; H]> {
-            let mut a = Box::new([0i16; H]);
-            for x in a.iter_mut() {
-                *x = (r() % 160) as i16 - 80;
-            }
-            a
-        };
-        let mut wr = rng(4);
-        let mut w = [0i16; H];
-        for x in w.iter_mut() {
-            *x = (wr() % 255) as i16 - 127;
-        }
-        for t in 0..60 {
-            let mut src = [0i16; H];
-            for (i, x) in src.iter_mut().enumerate() {
-                *x = ((i * 7919 + t * 104729) % 700) as i16 - 250;
-            }
-            let (a0, a1, s0, s1) = (row(), row(), row(), row());
-            let (adds, subs): (Vec<&[i16; H]>, Vec<&[i16; H]>) = match t % 3 {
-                0 => (vec![&*a0], vec![&*s0]),
-                1 => (vec![&*a0], vec![&*s0, &*s1]),
-                _ => (vec![&*a0, &*a1], vec![&*s0, &*s1]),
-            };
-            let (mut o1, mut o2) = ([0i16; H], [0i16; H]);
-            let (mut x1, mut x2) = ([0u8; HALF], [0u8; HALF]);
-            let (mut n1, mut n2) = ([0u16; NNZ_BUF], [0u16; NNZ_BUF]);
-            let r1 = scalar::update_pw::<true>(&mut o1, &src, &adds, &subs, &w, &mut x1, 5, &mut n1, 2);
-            let r2 = kernels::update_pw::<true>(&mut o2, &src, &adds, &subs, &w, &mut x2, 5, &mut n2, 2);
-            assert_eq!(o1, o2);
-            assert_eq!(x1, x2);
-            assert_eq!((r1.0, r1.1, &n1[2..r1.1]), (r2.0, r2.1, &n2[2..r2.1]), "case {t}");
-            #[cfg(target_arch = "x86_64")]
-            for (name, o, x, sum, nz) in kernels::update_pw_all::<true>(&src, &adds, &subs, &w, 5, 2) {
-                assert_eq!((&o[..], &x[..], sum, &nz[..]), (&o1[..], &x1[..], r1.0, &n1[2..r1.1]), "{name} case {t}");
-            }
-            #[cfg(target_arch = "x86_64")]
-            for (name, o, x, sum, nz) in kernels::update_pw_all::<false>(&src, &adds, &subs, &w, 5, 2) {
-                assert_eq!((&o[..], &x[..], sum, &nz[..]), (&o1[..], &x1[..], 0, &n1[2..r1.1]), "{name} nodot case {t}");
-            }
-            let r3 = kernels::update_pw::<false>(&mut o2, &src, &adds, &subs, &w, &mut x2, 5, &mut n2, 2);
-            assert_eq!((r3.0, r3.1), (0, r1.1));
-            // The scalar twin is update + screlu_dot + activate.
-            let mut x3 = [0u8; HALF];
-            let mut n3 = [0u16; NNZ_BUF];
-            let k = scalar::activate(&o1, &mut x3, 5, &mut n3, 2);
-            assert_eq!((k, x3), (r1.1, x1));
-            assert_eq!(r1.0, crate::nnue::scalar::screlu_dot(&o1, &w));
-        }
-    }
-
-    /// The one-pass refresh kernels against scalar sums, for 0 to 32 rows a
-    /// side, full-range weights (so the i16 lanes wrap) and all-zero chunks.
-    #[cfg(target_arch = "x86_64")]
-    fn check_refresh<T: crate::nnue::FtRow>(as_row: fn(&[i8; H]) -> Box<T>) {
-        let mut r = rng(41);
-        let rows: Vec<Box<T>> = (0..64)
-            .map(|k| {
-                let mut a = Box::new([0i8; H]);
-                for x in a.iter_mut() {
-                    *x = if k % 4 == 0 { [i8::MIN, i8::MAX][(r() % 2) as usize] } else { (r() % 61) as i8 - 30 };
-                }
-                as_row(&a)
-            })
-            .collect();
-        let mut w = [0i16; H];
-        for x in w.iter_mut() {
-            *x = (r() % 255) as i16 - 127;
-        }
-        let counts = [(0, 0), (1, 0), (0, 1), (1, 1), (3, 2), (4, 4), (5, 9), (16, 16), (17, 3), (2, 31), (32, 32)];
-        for t in 0..66 {
-            let (na, ns) = counts[t % counts.len()];
-            let adds: Vec<&T> = (0..na).map(|i| &*rows[(i + t) % 64]).collect();
-            let subs: Vec<&T> = (0..ns).map(|i| &*rows[(i + t + 32) % 64]).collect();
-            let mut acc = [0i16; H];
-            for (i, x) in acc.iter_mut().enumerate() {
-                *x = match t % 3 {
-                    0 => (r() % 700) as i16 - 250,
-                    1 => r() as i16,
-                    _ if i / 32 % 2 == 0 => -20000,
-                    _ => 300,
-                };
-            }
-            let mut want = [0i16; H];
-            for i in 0..H {
-                want[i] = acc[i];
-                adds.iter().for_each(|a| want[i] = want[i].wrapping_add(a.val(i)));
-                subs.iter().for_each(|s| want[i] = want[i].wrapping_sub(s.val(i)));
-            }
-            let (mut x, mut nz) = ([0u8; HALF], [0u16; NNZ_BUF]);
-            let (base, n0) = if t % 2 == 0 { (0, 0) } else { (HALF / 4, HALF / 4) };
-            let n = scalar::activate(&want, &mut x, base, &mut nz, n0);
-            let dot = crate::nnue::scalar::screlu_dot(&want, &w);
-            let same = |full: bool, sum: i64, all: Vec<(&'static str, Box<[i16; H]>, Box<[i16; H]>, Vec<u8>, i64, Vec<u16>)>| {
-                for (name, a, o, gx, gs, gn) in all {
-                    assert!(*a == want && *o == want, "{name} accumulator, case {t}");
-                    assert_eq!(gs, sum, "{name} sum, case {t}");
-                    if full {
-                        assert_eq!((&gx[..], &gn[..]), (&x[..], &nz[n0..n]), "{name} activation, case {t}");
-                    }
-                }
-            };
-            let all = kernels::refresh_pw_all::<true, true, T>(&acc, &adds, &subs, &w, base, n0);
-            if t == 0 {
-                // A CPU without a kernel's features skips it: say which ran.
-                // RUSTDUCK_TEST_AVX512=1 fails where the 512-bit one did not.
-                let ran: Vec<&str> = all.iter().map(|k| k.0).collect();
-                println!("row kind {}: refresh kernels tested: {ran:?}", T::KIND);
-                let need = std::env::var("RUSTDUCK_TEST_AVX512").is_ok() && T::PAIR == 0;
-                assert!(!need || ran.contains(&"avx512"), "AVX-512 refresh kernel not tested");
-            }
-            same(true, dot, all);
-            same(true, 0, kernels::refresh_pw_all::<false, true, T>(&acc, &adds, &subs, &w, base, n0));
-            same(false, 0, kernels::refresh_pw_all::<false, false, T>(&acc, &adds, &subs, &w, base, n0));
-        }
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[test]
-    fn fused_refresh_matches_scalar() {
-        use crate::nnue::{pair_pos, I8x4, I8x4Pair};
-        fn paired<const W: usize>(r: &[i8; H]) -> Box<I8x4Pair<W>> {
-            let mut p = Box::new(I8x4Pair::<W>([0; H]));
-            for (i, &b) in r.iter().enumerate() {
-                p.0[pair_pos(W, i)] = b as u8 ^ 0x80;
-            }
-            p
-        }
-        check_refresh::<[i8; H]>(|r| Box::new(*r));
-        check_refresh::<I8x4>(|r| Box::new(I8x4(*r)));
-        check_refresh::<I8x4Pair<32>>(paired::<32>);
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[test]
-    fn l1_flavours_agree() {
-        let head = HeadNet::from_words(random_words(9));
-        let mut r = rng(5);
-        for t in 0..50 {
-            let (us, them) = (random_acc(&mut r, 60), random_acc(&mut r, 80));
-            let mut x = Input([0; N_IN]);
-            let mut nnz = [0u16; NNZ_BUF];
-            let n = scalar::activate(&us, &mut x.0[..HALF], 0, &mut nnz, 0);
-            let n = scalar::activate(&them, &mut x.0[HALF..], HALF / 4, &mut nnz, n);
-            let all = kernels::l1_all(&head, t % BUCKETS, &x.0, &nnz[..n]);
-            assert!(all.iter().all(|z| *z == all[0]), "case {t}: {} flavours disagree", all.len());
-        }
-    }
-
-    #[test]
-    fn finish_rounds_to_nearest() {
-        assert_eq!(finish(0, 0, 1.0, 20000), 400);
-        assert_eq!(finish(0, 0, -1.0, 20000), -400);
-        let sum = 123_456_789i64;
-        let lin = (sum / QA as i64 + 77) as f64 * SCALE as f64 / (QA as i64 * QB as i64) as f64;
-        assert_eq!(finish(77, sum, 0.0, 20000) as i64, lin.round() as i64);
-        assert_eq!(finish(0, 0, 1.0 / 800.0 + 1e-6, 20000), 1);
-        assert_eq!(finish(0, 0, 100.0, 20000), 20000);
-    }
-
-    #[test]
-    fn finish_matches_reference() {
-        let mut r = rng(99);
-        let d = (QA as i64 * QB as i64) as f64;
-        let mut check = |lb: i16, sum: i64, h: f32| assert_eq!(finish(lb, sum, h, 20000), finish_reference(lb, sum, h, 20000), "{lb} {sum} {h}");
-        for _ in 0..2_000_000 {
-            let sum = (r() % 2_000_000_000) as i64 - 1_000_000_000;
-            let lb = (r() % 2001) as i16 - 1000;
-            let h = ((r() % 4_000_001) as f64 / 1_000_000.0 - 2.0) as f32;
-            check(lb, sum, h);
-            // Heads that put y on or next to a tie k + 0.5.
-            let lin = (sum / QA as i64 + lb as i64) as f64 / d;
-            let k = (r() % 4001) as f64 - 2000.0;
-            let h0 = ((k + 0.5) / SCALE as f64 - lin) as f32;
-            check(lb, sum, h0);
-            check(lb, sum, f32::from_bits(h0.to_bits() + 1));
-            check(lb, sum, f32::from_bits(h0.to_bits().wrapping_sub(1)));
-        }
-        for sum in -100_000i64..100_000 {
-            check(0, sum * QA as i64, 0.0);
-            check(3, sum, 0.0);
-        }
-        // Exact ties: h = (2i + 1) / 32 gives y = 12.5 (2i + 1).
-        for i in -200..200 {
-            let h = (2 * i + 1) as f32 / 32.0;
-            check(0, 0, h);
-            assert_eq!(finish(0, 0, h, 20000), finish_reference(0, 0, h, 20000));
-            assert_eq!(finish(0, 0, h, 20000) as f64, (12.5 * (2 * i + 1) as f64).round());
-        }
-        check(0, 0, 0.0);
-        check(0, 0, -0.0);
-        check(0, 0, 1e9);
-        check(0, 0, -1e9);
-    }
-
-    /// `cargo test --release head_throughput -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn head_throughput() {
-        use std::time::Instant;
-        let head = HeadNet::from_words(random_words(5));
-        let mut r = rng(9);
-        for zero in [50u64, 70, 90] {
-            let accs: Vec<([i16; H], [i16; H])> = (0..64).map(|_| (random_acc(&mut r, zero), random_acc(&mut r, zero))).collect();
-            let mut nz = 0usize;
-            let mut idx = [0u16; NNZ_BUF];
-            for (u, t) in &accs {
-                let mut x = Input([0; N_IN]);
-                let n = scalar::activate(u, &mut x.0[..HALF], 0, &mut idx, 0);
-                nz += scalar::activate(t, &mut x.0[HALF..], HALF / 4, &mut idx, n);
-            }
-            let n = 2_000_000;
-            let mut s = 0.0f64;
-            let t = Instant::now();
-            for i in 0..n {
-                let (u, th) = &accs[i % accs.len()];
-                s += head.forward(i / 64 % BUCKETS, std::hint::black_box(u), std::hint::black_box(th)) as f64;
-            }
-            let ns = t.elapsed().as_secs_f64() * 1e9 / n as f64;
-            let mut x = Input([0; N_IN]);
-            let t = Instant::now();
-            for i in 0..n {
-                let (u, th) = &accs[i % accs.len()];
-                let k = kernels::activate(std::hint::black_box(u), &mut x.0[..HALF], 0, &mut idx, 0);
-                let k = kernels::activate(std::hint::black_box(th), &mut x.0[HALF..], HALF / 4, &mut idx, k);
-                s += std::hint::black_box(&x).0[i % N_IN] as f64 + k as f64;
-            }
-            let ns_act = t.elapsed().as_secs_f64() * 1e9 / n as f64;
-            let t = Instant::now();
-            let mut z = [0i32; H1];
-            for i in 0..n {
-                z[i % H1] = (i as i32 * 977) & 0x3fff;
-                s += head.rest(i % BUCKETS, std::hint::black_box(&z)) as f64;
-            }
-            let ns_rest = t.elapsed().as_secs_f64() * 1e9 / n as f64;
-            println!("head: {zero}% zero acc, {:.0}/{CHUNKS} nonzero chunks: forward {ns:.1} ns (activate + nnz {ns_act:.1}, b1 + L2 + L3 {ns_rest:.1})", nz as f64 / accs.len() as f64);
-            std::hint::black_box(s);
-        }
-    }
-}
-
-/// Engine vs trainer on a real pairwise net. The gate for head nets: with
-/// `HEAD = true`, `cargo test` (CI, the queue, `netloop.py embed`) fails
-/// unless `net/head_fixture.txt` holds the trainer's float evals of the
-/// embedded net (`<FEN> | <cp>` lines from `nnue-trainer fen-eval`, 2000
-/// validation positions; `scripts/head_check.py --write-fixture` makes it)
-/// and the engine agrees with them: mean |diff| < 1 cp, p95 < 3 cp, max
-/// < 10 cp. `RUSTDUCK_HEAD_FIXTURE` / `RUSTDUCK_HEAD_NET` override the
-/// fixture / net.
-#[cfg(test)]
-mod fixture {
-    use super::super::{Accumulator, Active, Network, NnueState, HEAD};
-    use super::{scalar, CHUNKS, HALF, NNZ_BUF};
-    use chesscore::Board;
-    use std::sync::Arc;
-
-    /// The trainer's evals of the embedded net: one file per net we may embed.
-    const FIXTURE: &str = if crate::EMBEDDED_NET_FILE.len() == 76_354_088 {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/net/head_fixture_cc39ca13.txt")
-    } else {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/net/head_fixture.txt")
-    };
-
-    #[test]
-    fn head_matches_trainer_fixture() {
-        if !HEAD {
-            return;
-        }
-        let path = crate::env_var("HEAD_FIXTURE").unwrap_or_else(|_| FIXTURE.to_string());
-        let net = match crate::env_var("HEAD_NET") {
-            Ok(p) => Network::load(&p).unwrap(),
-            Err(_) => Network::from_bytes(&crate::EMBEDDED_NET).unwrap(),
-        };
-        let net = Arc::new(net);
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| {
-            panic!("{path}: {e}. A HEAD net cannot be gated without the trainer's evals of it: scripts/head_check.py --write-fixture")
-        });
-        let head = net.head.as_ref().unwrap();
-        let (mut sum, mut worst, mut worst_fen) = (0.0f64, 0.0f64, String::new());
-        let mut diffs = Vec::new();
-        let mut nnz_sum = 0usize;
-        for line in text.lines().filter(|l| !l.trim().is_empty()) {
-            let (fen, cp) = line.rsplit_once('|').unwrap();
-            let want: f64 = cp.trim().parse().unwrap();
-            let mut board = Board::new();
-            board.set_fen(fen.trim());
-            let st = NnueState::<Active>::new(net.clone(), &board);
-            let got = st.evaluate(board.side_to_move, board.occ_all().count_ones()) as f64;
-            let acc = Accumulator::refresh(&net, &board);
-            let (mut x, mut idx) = ([0u8; HALF], [0u16; NNZ_BUF]);
-            nnz_sum += scalar::activate(&acc.v[0], &mut x, 0, &mut idx, 0) + scalar::activate(&acc.v[1], &mut x, 0, &mut idx, 0);
-            // The SIMD kernels match the scalar reference on real accumulators.
-            let b = super::super::bucket(board.occ_all().count_ones());
-            let (u, t) = (&acc.v[0], &acc.v[1]);
-            assert_eq!(head.forward(b, u, t).to_bits(), head.forward_scalar(b, u, t).to_bits(), "{fen}");
-            assert_eq!(head.forward(b, t, u).to_bits(), head.forward_scalar(b, t, u).to_bits(), "{fen}");
-            // The engine clamps at EVAL_LIMIT; compare the unclamped range.
-            if want.abs() < 15_000.0 {
-                let d = got - want;
-                diffs.push(d);
-                sum += d.abs();
-                if d.abs() > worst {
-                    worst = d.abs();
-                    worst_fen = format!("{} (engine {got}, trainer {want})", fen.trim());
-                }
-            }
-        }
-        let n = diffs.len();
-        assert!(n >= 1000, "fixture has {n} usable positions (want 2000)");
-        let mean = sum / n as f64;
-        let bias = diffs.iter().sum::<f64>() / n as f64;
-        diffs.sort_by(|a, b| a.abs().partial_cmp(&b.abs()).unwrap());
-        let p95 = diffs[n * 95 / 100].abs();
-        let nnz = nnz_sum as f64 / diffs.len() as f64;
-        eprintln!("head fixture: nonzero L1 input chunks {nnz:.1} of {CHUNKS} ({:.1}%)", 100.0 * nnz / CHUNKS as f64);
-        eprintln!("head fixture: {n} positions, |engine - trainer| mean {mean:.3} cp, p95 {p95:.2}, max {worst:.2}, bias {bias:+.3}; worst {worst_fen}");
-        assert!(mean < 1.0 && p95 < 3.0 && worst < 10.0, "engine and trainer disagree beyond quantisation error");
-    }
-
-    /// Writes the fixture's FENs with this engine's evals of a net (`FEN |
-    /// cp` lines) to `RUSTDUCK_DUMP_OUT`: a reference for comparing
-    /// requantised copies of a net whose trainer fixture is not at hand.
-    #[test]
-    #[ignore]
-    fn fixture_engine_dump() {
-        let path = crate::env_var("HEAD_FIXTURE").unwrap_or_else(|_| FIXTURE.to_string());
-        let net = Arc::new(match crate::env_var("HEAD_NET") {
-            Ok(p) => Network::load(&p).unwrap(),
-            Err(_) => Network::from_bytes(&crate::EMBEDDED_NET).unwrap(),
-        });
-        let mut out = String::new();
-        for line in std::fs::read_to_string(&path).unwrap().lines().filter(|l| !l.trim().is_empty()) {
-            let fen = line.rsplit_once('|').unwrap().0.trim();
-            let mut board = Board::new();
-            board.set_fen(fen);
-            let e = NnueState::<Active>::new(net.clone(), &board).evaluate(board.side_to_move, board.occ_all().count_ones());
-            out += &format!("{fen} | {e}\n");
-        }
-        std::fs::write(crate::env_var("DUMP_OUT").unwrap(), out).unwrap();
-    }
-
-    /// `FtStore` on a real net: every fixture position evaluates the same
-    /// with each feature-row layout the net fits (from scratch, and after
-    /// each legal move, which goes through the fused incremental update).
-    /// Ignored (slow in debug):
-    /// `cargo test --release ft_store_fixture -- --ignored --nocapture`
-    /// (`RUSTDUCK_HEAD_NET` / `RUSTDUCK_HEAD_FIXTURE` for other nets).
-    #[test]
-    #[ignore]
-    fn ft_store_fixture() {
-        use super::super::{ROW_I10, ROW_I16, ROW_I8, ROW_I8X4};
-        let path = crate::env_var("HEAD_FIXTURE").unwrap_or_else(|_| FIXTURE.to_string());
-        let net = match crate::env_var("HEAD_NET") {
-            Ok(p) => Network::load(&p).unwrap(),
-            Err(_) => Network::from_bytes(&crate::EMBEDDED_NET).unwrap(),
-        };
-        let mut nets = Vec::new();
-        for k in [ROW_I16, ROW_I8, ROW_I8X4, ROW_I10] {
-            match net.with_ft_kind(k) {
-                Ok(n) => nets.push(Arc::new(n)),
-                Err(e) => eprintln!("ft_store_fixture: kind {k} skipped: {e}"),
-            }
-        }
-        let text = std::fs::read_to_string(&path).unwrap();
-        let (mut evals, mut moves) = (0, Vec::new());
-        for line in text.lines().filter(|l| !l.trim().is_empty()) {
-            let fen = line.rsplit_once('|').unwrap().0.trim();
-            let mut board = Board::new();
-            board.set_fen(fen);
-            let mut st: Vec<NnueState<Active>> = nets.iter().map(|n| NnueState::<Active>::new(n.clone(), &board)).collect();
-            let ev = |st: &[NnueState<Active>], b: &Board| {
-                let n = b.occ_all().count_ones();
-                st.iter().map(|s| s.evaluate(b.side_to_move, n)).collect::<Vec<_>>()
-            };
-            let e = ev(&st, &board);
-            assert!(e.iter().all(|&x| x == e[0]), "{fen}");
-            board.generate_legal_moves(false, &mut moves);
-            for &mv in &moves {
-                st.iter_mut().for_each(|s| s.push_move(&board, mv));
-                let undo = board.make_move(mv);
-                let e = ev(&st, &board);
-                assert!(e.iter().all(|&x| x == e[0]), "{fen} {}", chesscore::movegen::move_to_uci(mv));
-                board.undo_move(undo);
-                st.iter_mut().for_each(|s| s.pop());
-                evals += 1;
-            }
-        }
-        eprintln!("ft_store_fixture: {evals} incremental evals identical across {} layouts", nets.len());
-    }
-}
-
-
-/// Offline FT neuron permutation for pairwise-head nets (exact: the eval
-/// is unchanged bit for bit, only the order of the L1 input changes).
-///
-/// The L1 input is scanned in 4-byte chunks and only nonzero chunks cost
-/// work, so grouping pairs that are zero together into the same chunks
-/// cuts the nonzero-chunk count. Pair `i` (accumulator neurons `i` and
-/// `i + H/2`) moves to slot `p` together with its FT columns, FT bias,
-/// linear output weights and W1 columns in both halves of the L1 input;
-/// every sum involved is an exact integer sum, so the result is identical.
-///
-/// Run (ignored test; FENs one per line, e.g. a slice of a validation set
-/// converted with scripts/head_check.py's `rec_to_fen`):
-/// `RUSTDUCK_PERM_FENS=fens.txt RUSTDUCK_PERM_OUT=out.bin \
-///  [RUSTDUCK_PERM_TEST=heldout.txt] [RUSTDUCK_HEAD_NET=in.bin] \
-///  cargo test --release head_permute -- --ignored --nocapture`
-#[cfg(test)]
-mod permute {
-    use super::super::{net_bytes, Accumulator, Network, BUCKETS, HEAD, INPUTS, KB};
-    use super::{BUCKET_WORDS, H, H1, HALF, N_IN};
-    use chesscore::Board;
-
-    /// Per-pair activity over samples (position x perspective) as bitsets.
-    fn activity(net: &Network, path: &str) -> (Vec<Vec<u64>>, usize) {
-        let text = std::fs::read_to_string(path).unwrap();
-        let fens: Vec<&str> = text.lines().map(|l| l.split('|').next().unwrap().trim()).filter(|l| !l.is_empty()).collect();
-        let samples = fens.len() * 2;
-        let mut bits = vec![vec![0u64; samples.div_ceil(64)]; HALF];
-        for (n, fen) in fens.iter().enumerate() {
-            let mut board = Board::new();
-            board.set_fen(fen);
-            let acc = Accumulator::refresh(net, &board);
-            for p in 0..2 {
-                let s = 2 * n + p;
-                let a = &acc.v[p];
-                for i in 0..HALF {
-                    let x = ((a[i] as i32).clamp(0, 255) * (a[i + HALF] as i32).clamp(0, 255) + 256) >> 9;
-                    if x != 0 {
-                        bits[i][s / 64] |= 1 << (s % 64);
-                    }
-                }
-            }
-        }
-        (bits, samples)
-    }
-
-    /// Nonzero chunks (summed over samples) of slot order `perm`.
-    fn cost(bits: &[Vec<u64>], perm: &[usize]) -> u64 {
-        perm.chunks(4).map(|c| chunk_cost(bits, c)).sum()
-    }
-
-    fn chunk_cost(bits: &[Vec<u64>], c: &[usize]) -> u64 {
-        (0..bits[0].len()).map(|k| c.iter().fold(0u64, |m, &i| m | bits[i][k]).count_ones() as u64).sum()
-    }
-
-    /// Order the pairs: by activity, then pair swaps between chunks while
-    /// they reduce the nonzero-chunk total (deterministic xorshift).
-    fn optimise(bits: &[Vec<u64>]) -> Vec<usize> {
-        let freq: Vec<u32> = bits.iter().map(|b| b.iter().map(|w| w.count_ones()).sum()).collect();
-        let mut perm: Vec<usize> = (0..HALF).collect();
-        perm.sort_by_key(|&i| (std::cmp::Reverse(freq[i]), i));
-        let mut cc: Vec<u64> = perm.chunks(4).map(|c| chunk_cost(bits, c)).collect();
-        eprintln!("  sorted by activity: {}", cc.iter().sum::<u64>());
-        let mut rng = 0x9E37_79B9_7F4A_7C15u64;
-        let mut next = move || {
-            rng ^= rng << 13;
-            rng ^= rng >> 7;
-            rng ^= rng << 17;
-            rng
-        };
-        let iters: usize = crate::env_var("PERM_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(400_000);
-        for t in 0..iters {
-            let (a, b) = ((next() % HALF as u64) as usize, (next() % HALF as u64) as usize);
-            let (ca, cb) = (a / 4, b / 4);
-            if ca == cb {
-                continue;
-            }
-            perm.swap(a, b);
-            let na = chunk_cost(bits, &perm[4 * ca..4 * ca + 4]);
-            let nb = chunk_cost(bits, &perm[4 * cb..4 * cb + 4]);
-            if na + nb < cc[ca] + cc[cb] {
-                cc[ca] = na;
-                cc[cb] = nb;
-            } else {
-                perm.swap(a, b);
-            }
-            if t % 100_000 == 0 {
-                eprintln!("  iter {t}: {}", cc.iter().sum::<u64>());
-            }
-        }
-        perm
-    }
-
-    /// Slot `p` of a row of H gets pair `perm[p]` (both halves).
-    fn permute_row(r: &mut [i16], perm: &[usize]) {
-        let old = r.to_vec();
-        for (p, &i) in perm.iter().enumerate() {
-            r[p] = old[i];
-            r[p + HALF] = old[i + HALF];
-        }
-    }
-
-    /// The net file with pair `perm[p]` moved to slot `p`.
-    fn permute_bytes(bytes: &[u8], perm: &[usize]) -> Vec<u8> {
-        let mut w: Vec<i16> = bytes.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
-        // FT weight rows, FT bias, then the linear output rows (us, them per bucket).
-        let rows = KB * INPUTS + 1 + BUCKETS * 2;
-        for r in w[..rows * H].chunks_exact_mut(H) {
-            permute_row(r, perm);
-        }
-        // W1 rows: the L1 input is the stm's pairs 0..HALF, then the other side's.
-        let head = rows * H + BUCKETS;
-        for b in 0..BUCKETS {
-            for k in 0..H1 {
-                let o = head + b * BUCKET_WORDS + k * N_IN;
-                permute_row(&mut w[o..o + N_IN], perm);
-            }
-        }
-        w.iter().flat_map(|v| v.to_le_bytes()).collect()
-    }
-
-    #[test]
-    fn embedded_layout_matches_offline_permutation() {
-        let order = &super::super::layout::ORDER;
-        if HEAD && H == 2 * order.len() {
-            assert_eq!(Network::embedded().to_bytes(), permute_bytes(&crate::EMBEDDED_NET, order));
-        }
-    }
-
-    #[test]
-    #[ignore]
-    fn head_permute() {
-        assert!(HEAD && N_IN == H);
-        let bytes = match crate::env_var("HEAD_NET") {
-            Ok(p) => std::fs::read(p).unwrap(),
-            Err(_) => crate::EMBEDDED_NET.to_vec(),
-        };
-        assert_eq!(bytes.len(), net_bytes(KB));
-        let net = Network::from_bytes(&bytes).unwrap();
-        let (bits, samples) = activity(&net, &crate::env_var("PERM_FENS").expect("RUSTDUCK_PERM_FENS"));
-        let id: Vec<usize> = (0..HALF).collect();
-        // Nonzero chunks per eval (two perspectives).
-        let per = |c: u64, s: usize| 2.0 * c as f64 / s as f64;
-        eprintln!("train ({samples} samples): identity {:.1} nonzero chunks / eval", per(cost(&bits, &id), samples));
-        let perm = optimise(&bits);
-        if let Ok(path) = crate::env_var("PERM_ORDER") {
-            std::fs::write(path, format!("{perm:?}\n")).unwrap();
-        }
-        eprintln!("train: permuted {:.1}", per(cost(&bits, &perm), samples));
-        let out = permute_bytes(&bytes, &perm);
-        let pnet = Network::from_bytes(&out).unwrap();
-        if let Ok(t) = crate::env_var("PERM_TEST") {
-            let (tb, ts) = activity(&net, &t);
-            let (pb, _) = activity(&pnet, &t);
-            eprintln!(
-                "test ({ts} samples): identity {:.1}, permuted {:.1} (permuted net, measured: {:.1})",
-                per(cost(&tb, &id), ts),
-                per(cost(&tb, &perm), ts),
-                per(cost(&pb, &id), ts)
-            );
-        }
-        if let Ok(o) = crate::env_var("PERM_OUT") {
-            std::fs::write(&o, &out).unwrap();
-            eprintln!("wrote {o}");
-        }
-    }
-
-    /// Microbench of the head's parts on real accumulators (ns per eval).
-    #[test]
-    #[ignore]
-    fn head_microbench() {
-        use super::super::{out_half, simd};
-        use super::{kernels, Scratch, CHUNKS, KA, Z1_DIV};
-        let net = Network::from_bytes(&crate::EMBEDDED_NET).unwrap();
-        let accs: Vec<Accumulator> = if let Ok(path) = crate::env_var("PERM_FENS") {
-            let text = std::fs::read_to_string(path).unwrap();
-            text.lines()
-                .take(2000)
-                .map(|fen| {
-                    let mut board = Board::new();
-                    board.set_fen(fen.split('|').next().unwrap().trim());
-                    Accumulator::refresh(&net, &board)
-                })
-                .collect()
-        } else {
-            // Random walks from the bench positions.
-            let mut seed = 0x1234_5678_u64;
-            let mut v = Vec::new();
-            let mut moves = Vec::new();
-            for fen in crate::BENCH_FENS {
-                for _ in 0..16 {
-                    let mut board = Board::new();
-                    board.set_fen(fen);
-                    for _ in 0..10 {
-                        board.generate_legal_moves(false, &mut moves);
-                        if moves.is_empty() {
-                            break;
-                        }
-                        let mv = moves[(chesscore::tt::splitmix64(&mut seed) % moves.len() as u64) as usize];
-                        board.make_move(mv);
-                        v.push(Accumulator::refresh(&net, &board));
-                    }
-                }
-            }
-            v
-        };
-        let (add, sub) = (net.row(100), net.row(200));
-        let w0 = out_half(&net, 3, true);
-        let head = net.head.as_ref().unwrap();
-        let mut out = [0i16; H];
-        let mut sc = Scratch::new();
-        // RUSTDUCK_MB_HOT: 8 accumulators only (L1-resident, like the
-        // parent ply's in search).
-        let (accs, reps) = if crate::env_var("MB_HOT").is_ok() { (accs[..8].to_vec(), 20 * accs.len() / 8) } else { (accs, 20) };
-        let t = std::time::Instant::now();
-        let mut sink = 0i64;
-        for _ in 0..reps {
-            for a in &accs {
-                for p in 0..2 {
-                    sink += simd::update_dot(&mut out, &a.v[p], &[add], &[sub], w0);
-                }
-            }
-        }
-        let n = (reps * accs.len()) as f64;
-        eprintln!("update_dot x2: {:.1} ns", t.elapsed().as_nanos() as f64 / n);
-        let t = std::time::Instant::now();
-        let mut nz = 0usize;
-        for _ in 0..reps {
-            for a in &accs {
-                sc.n = 0;
-                for p in 0..2 {
-                    let hx = CHUNKS * 2;
-                    let (s, n) = kernels::update_pw::<true>(&mut out, &a.v[p], &[add], &[sub], w0, &mut sc.x.0[p * hx..(p + 1) * hx], p * hx / 4, &mut sc.nnz, sc.n);
-                    sink += s;
-                    sc.n = n;
-                }
-                nz += sc.n;
-            }
-        }
-        eprintln!("update_pw x2: {:.1} ns ({:.1} nnz)", t.elapsed().as_nanos() as f64 / n, nz as f64 / n);
-        // L1 + rest on each position's input.
-        let scs: Vec<Box<Scratch>> = accs
-            .iter()
-            .map(|a| {
-                let mut s = Box::new(Scratch::new());
-                let n = kernels::activate(&a.v[0], &mut s.x.0[..HALF], 0, &mut s.nnz, 0);
-                s.n = kernels::activate(&a.v[1], &mut s.x.0[HALF..], HALF / 4, &mut s.nnz, n);
-                s
-            })
-            .collect();
-        let mut f = 0.0f32;
-        let t = std::time::Instant::now();
-        for _ in 0..reps {
-            for (j, s) in scs.iter().enumerate() {
-                let z = kernels::l1(head, j % BUCKETS, &s.x.0, &s.nnz[..s.n]);
-                sink += z[0] as i64;
-            }
-        }
-        eprintln!("l1: {:.1} ns", t.elapsed().as_nanos() as f64 / n);
-        let z1s: Vec<[i32; H1]> = scs.iter().enumerate().map(|(j, s)| kernels::l1(head, j % BUCKETS, &s.x.0, &s.nnz[..s.n])).collect();
-        let t = std::time::Instant::now();
-        for _ in 0..reps {
-            for (j, z) in z1s.iter().enumerate() {
-                f += head.rest(j % BUCKETS, std::hint::black_box(z));
-            }
-        }
-        eprintln!("rest: {:.1} ns  ({sink} {f})", t.elapsed().as_nanos() as f64 / n);
-        let active: usize = z1s
-            .iter()
-            .enumerate()
-            .map(|(j, z)| (0..KA).filter(|&k| z[k] as f32 * (1.0 / Z1_DIV) + head.b1[j % BUCKETS][k] > 0.0).count())
-            .sum();
-        eprintln!("active L1 neurons: {:.2} of {KA}", active as f64 / z1s.len() as f64);
-        {
-            // Largest |w| pair sum (maddubs lanes) over chunks, per bucket.
-            let m = (0..BUCKETS)
-                .map(|b| {
-                    let w = &head.w1[b].0;
-                    (0..w.len() / 2).map(|p| (w[2 * p] as i32).abs() + (w[2 * p + 1] as i32).abs()).max().unwrap()
-                })
-                .max()
-                .unwrap();
-            eprintln!("max |w| pair sum: {m}");
-        }
-        #[cfg(target_arch = "x86_64")]
-        {
-            for (j, z) in z1s.iter().enumerate() {
-                assert_eq!(head.rest(j % BUCKETS, z).to_bits(), unsafe { head.rest_avx2(j % BUCKETS, z) }.to_bits());
-            }
-            let t = std::time::Instant::now();
-            for _ in 0..reps {
-                for (j, z) in z1s.iter().enumerate() {
-                    f += unsafe { head.rest_avx2(j % BUCKETS, std::hint::black_box(z)) };
-                }
-            }
-            eprintln!("rest_avx2: {:.1} ns  ({f})", t.elapsed().as_nanos() as f64 / n);
-        }
-        #[cfg(target_arch = "aarch64")]
-        {
-            for (j, z) in z1s.iter().enumerate() {
-                assert_eq!(head.rest(j % BUCKETS, z).to_bits(), head.rest_neon(j % BUCKETS, z).to_bits());
-            }
-            let t = std::time::Instant::now();
-            for _ in 0..reps {
-                for (j, z) in z1s.iter().enumerate() {
-                    f += head.rest_neon(j % BUCKETS, std::hint::black_box(z));
-                }
-            }
-            eprintln!("rest_neon: {:.1} ns  ({f})", t.elapsed().as_nanos() as f64 / n);
-        }
-        let t = std::time::Instant::now();
-        for _ in 0..reps {
-            for (j, s) in scs.iter().enumerate() {
-                let z = kernels::l1(head, 5 + 0 * j, &s.x.0, &s.nnz[..s.n]);
-                sink += z[0] as i64;
-            }
-        }
-        eprintln!("l1 (one bucket): {:.1} ns {sink}", t.elapsed().as_nanos() as f64 / n);
-        let t = std::time::Instant::now();
-        for _ in 0..reps {
-            for (j, s) in scs.iter().enumerate() {
-                f += head.l1_rest(j % BUCKETS, std::hint::black_box(&s.x.0), &s.nnz[..s.n]);
-            }
-        }
-        eprintln!("l1_rest: {:.1} ns {f}", t.elapsed().as_nanos() as f64 / n);
-        #[cfg(target_arch = "x86_64")]
-        {
-            let t = std::time::Instant::now();
-            for _ in 0..reps {
-                for (j, s) in scs.iter().enumerate() {
-                    let z = kernels::l1(head, j % BUCKETS, std::hint::black_box(&s.x.0), &s.nnz[..s.n]);
-                    f += unsafe { head.rest_avx2(j % BUCKETS, &z) };
-                }
-            }
-            eprintln!("l1 + rest_avx2: {:.1} ns {f}", t.elapsed().as_nanos() as f64 / n);
-        }
-    }
 }
