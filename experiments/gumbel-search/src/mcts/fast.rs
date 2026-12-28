@@ -1,0 +1,876 @@
+//! The one-thread PUCT search with a compact tree. It makes exactly the
+//! choices of `Tree` for the settings it follows (`unsupported`), and spends
+//! its time on them instead of on memory: `Tree` reads four or five scattered
+//! cache lines at every level of a descent and allocates for every node, here
+//! a node with up to four visited moves is two neighbouring lines.
+//!
+//! * `Node`: 128 bytes. The visited moves are kept as columns (prior, visits,
+//!   sum of values, child), the first four in the node, more of them in a block
+//!   of `more`. Means and priors over visits are computed when they are needed.
+//! * `priors`: the moves of an expanded node by falling prior, never changed.
+//!   Nodes with the same position share one block, so a transposition needs no
+//!   move generation, no net and no memory for it.
+//! * `Seen`: value and moves by position, a fixed table with old entries
+//!   overwritten. Both depend on the position alone, so it changes no result.
+//! * All of it lies in huge pages that stay between moves; what is left of the
+//!   tree after a move is copied over to a second set (`reroot`).
+
+use std::time::Instant;
+
+use super::{spread_factor, terminal_value, Board, Config, Edge as OldEdge, Evaluator, Node as OldNode, SearchReport, Tree, NO_CHILD};
+use chesscore::hugemem::HugeBuf;
+use chesscore::Move;
+
+/// The setting of `cfg` that this search does not follow, if any.
+pub fn unsupported(cfg: &Config) -> Option<&'static str> {
+    // No `..` here: a new setting does not compile until it is refused below or followed.
+    #[rustfmt::skip]
+    let Config {
+        root_puct, full_gumbel_interior, graph, best_mix, lcb, proven_mean, rep_count, max_nodes, clock_from, fpu_mean, cgrow, mate1, solver,
+        // followed
+        simulations: _, cpuct: _, fpu: _, ptemp: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
+        // the summary of the root (`Tree::finish`)
+        maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, seed: _, gumbel_scale,
+        // details of refused settings
+        max_considered: _, best_k: _, graph_eps: _, prune_by: _, cbase: _,
+    } = *cfg;
+    [
+        (!root_puct || full_gumbel_interior || gumbel_scale != 0.0, "Gumbel selection"),
+        (graph, "the transposition graph"),
+        (best_mix != 0.0, "best_mix"),
+        (lcb != 0.0, "lcb"),
+        (proven_mean, "proven_mean"),
+        (rep_count, "rep_count"),
+        (max_nodes != 0, "a memory limit"),
+        (clock_from < 100.0, "clock_from"),
+        (fpu_mean, "fpu_mean"),
+        (cgrow != 0.0, "cgrow"),
+        (mate1, "mate1"),
+        (!solver, "no solver"),
+    ]
+    .iter()
+    .find(|x| x.0)
+    .map(|x| x.1)
+}
+
+/// A growing array in huge pages. It keeps its memory when emptied.
+struct Pool<T: Copy> {
+    buf: HugeBuf<T>,
+    len: usize,
+}
+
+impl<T: Copy> Pool<T> {
+    /// # Safety
+    /// All-zero bytes must be a valid `T`.
+    unsafe fn new(cap: usize) -> Self {
+        // SAFETY: the caller's promise.
+        Pool { buf: unsafe { HugeBuf::zeroed(cap) }, len: 0 }
+    }
+
+    /// Room for `n` more; the index of the first.
+    #[inline(always)]
+    fn take(&mut self, n: usize) -> usize {
+        let at = self.len;
+        if at + n > self.buf.len() {
+            self.grow(at + n);
+        }
+        self.len += n;
+        at
+    }
+
+    #[cold]
+    fn grow(&mut self, need: usize) {
+        // SAFETY: as in `new`.
+        let mut b = unsafe { HugeBuf::zeroed((2 * self.buf.len()).max(need)) };
+        b[..self.len].copy_from_slice(&self.buf[..self.len]);
+        self.buf = b;
+    }
+
+    #[inline(always)]
+    fn at(&self, i: usize) -> &T {
+        debug_assert!(i < self.len);
+        // SAFETY: every index in the tree was given out by `take`.
+        unsafe { self.buf.get_unchecked(i) }
+    }
+
+    #[inline(always)]
+    fn at_mut(&mut self, i: usize) -> &mut T {
+        debug_assert!(i < self.len);
+        // SAFETY: as in `at`.
+        unsafe { self.buf.get_unchecked_mut(i) }
+    }
+}
+
+#[inline(always)]
+fn prefetch<T>(p: *const T) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: a prefetch reads nothing the program sees and faults on nothing.
+    unsafe {
+        std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(p as *const i8)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = p;
+}
+
+const INLINE: usize = 4;
+/// Top bits of a child's index: the child is proven lost, or won, for its side to move.
+const LOST: u32 = 1 << 31;
+const WON: u32 = 1 << 30;
+const INDEX: u32 = WON - 1;
+const MAX_NODES: usize = INDEX as usize;
+
+#[derive(Clone, Copy)]
+#[repr(C, align(64))]
+struct Node {
+    key: u64,
+    /// The position's own evaluation, or the result of a finished game.
+    value: f32,
+    visits: u32,
+    edge_visits: u32,
+    vsum: f32,
+    vsq: f32,
+    seen_prior: f32,
+    /// Word of `priors` (0: no policy yet).
+    moves: u32,
+    /// Word of `more` where the columns are, if `cap` is over `INLINE`.
+    more: u32,
+    seen: u16,
+    n: u16,
+    cap: u16,
+    proven: i8,
+    terminal: bool,
+    /// Some visited move has a proven child.
+    any_proven: bool,
+    /// The columns of up to four visited moves.
+    cols: [u32; 4 * INLINE],
+}
+
+/// Columns of a node's visited moves: prior, visits, value sum, child.
+#[derive(Clone, Copy)]
+struct Cols {
+    p: *mut u32,
+    cap: usize,
+}
+
+impl Cols {
+    // SAFETY of all four: `p` points at `4 * cap` words of this tree and `i < cap`; the
+    // borrow of the tree they came from ends before anything moves the memory.
+    #[inline(always)]
+    fn prior(self, i: usize) -> *mut f32 {
+        unsafe { self.p.add(i) as *mut f32 }
+    }
+    #[inline(always)]
+    fn visits(self, i: usize) -> *mut u32 {
+        unsafe { self.p.add(self.cap + i) }
+    }
+    #[inline(always)]
+    fn sum(self, i: usize) -> *mut f32 {
+        unsafe { self.p.add(2 * self.cap + i) as *mut f32 }
+    }
+    #[inline(always)]
+    fn child(self, i: usize) -> *mut u32 {
+        unsafe { self.p.add(3 * self.cap + i) }
+    }
+}
+
+/// Words before the priors of a block: key (2), number of moves, new place while copying.
+const HEAD: usize = 4;
+
+/// What a position needs that depends on nothing else.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Entry {
+    key: u64,
+    value: f32,
+    /// Block of `priors`, 0 if there is none; checked against the key there,
+    /// for the blocks move when the tree does.
+    moves: u32,
+}
+
+struct Seen {
+    buf: HugeBuf<[Entry; 4]>,
+}
+
+impl Seen {
+    fn new(entries: usize) -> Seen {
+        // SAFETY: zeroes are an entry of key 0.
+        Seen { buf: unsafe { HugeBuf::zeroed((entries / 4).next_power_of_two()) } }
+    }
+
+    #[inline(always)]
+    fn set(&mut self, key: u64) -> &mut [Entry; 4] {
+        let i = key as usize & (self.buf.len() - 1);
+        // SAFETY: a power of two, at least 1, and `i` below it.
+        unsafe { self.buf.get_unchecked_mut(i) }
+    }
+
+    #[inline(always)]
+    fn get(&mut self, key: u64) -> Option<&mut Entry> {
+        self.set(key).iter_mut().find(|e| e.key == key)
+    }
+
+    /// The newest entry of a set is its first, the oldest goes.
+    #[inline(always)]
+    fn put(&mut self, e: Entry) {
+        let s = self.set(e.key);
+        s.copy_within(0..3, 1);
+        s[0] = e;
+    }
+}
+
+struct Space {
+    nodes: Pool<Node>,
+    boards: Pool<chesscore::Position>,
+    priors: Pool<u32>,
+    more: Pool<u32>,
+    /// Freed blocks of `more`, by the logarithm of their size.
+    free: [Vec<u32>; 9],
+}
+
+impl Space {
+    fn new() -> Space {
+        // SAFETY: all of them plain numbers; `boards` is only read where it was written.
+        unsafe { Space { nodes: Pool::new(1 << 16), boards: Pool::new(1 << 16), priors: Pool::new(1 << 21), more: Pool::new(1 << 20), free: Default::default() } }
+    }
+
+    fn clear(&mut self) {
+        self.nodes.len = 0;
+        self.boards.len = 0;
+        self.priors.len = 16; // block 0 means none
+        self.more.len = 0;
+        self.free.iter_mut().for_each(Vec::clear);
+    }
+
+    #[inline(always)]
+    fn cols(&mut self, i: usize) -> Cols {
+        let n = self.nodes.at_mut(i);
+        let cap = n.cap as usize;
+        if cap == INLINE {
+            Cols { p: n.cols.as_mut_ptr(), cap }
+        } else {
+            let at = n.more as usize;
+            debug_assert!(at + 4 * cap <= self.more.len);
+            // SAFETY: a block given out by `block`.
+            Cols { p: unsafe { self.more.buf.as_mut_ptr().add(at) }, cap }
+        }
+    }
+
+    fn block(&mut self, cap: usize) -> u32 {
+        self.free[cap.trailing_zeros() as usize].pop().unwrap_or_else(|| self.more.take(4 * cap) as u32)
+    }
+
+    /// Append a visited move to node `i`.
+    #[inline(always)]
+    fn append(&mut self, i: usize, prior: f32, child: u32) {
+        let n = self.nodes.at(i);
+        if n.seen == n.cap {
+            self.widen(i);
+        }
+        let k = self.nodes.at(i).seen as usize;
+        let c = self.cols(i);
+        // SAFETY: `k` is below the capacity.
+        unsafe {
+            *c.prior(k) = prior;
+            *c.visits(k) = 0;
+            *c.sum(k) = 0.0;
+            *c.child(k) = child;
+        }
+        let n = self.nodes.at_mut(i);
+        n.seen += 1;
+        n.seen_prior += prior;
+    }
+
+    #[cold]
+    fn widen(&mut self, i: usize) {
+        let (cap, n) = (self.nodes.at(i).cap as usize, self.nodes.at(i).seen as usize);
+        let new = self.block(2 * cap);
+        let from = self.cols(i);
+        // SAFETY: two different blocks (or the node), both of their full size.
+        unsafe {
+            let to = Cols { p: self.more.buf.as_mut_ptr().add(new as usize), cap: 2 * cap };
+            for c in 0..4 {
+                std::ptr::copy_nonoverlapping(from.p.add(c * cap), to.p.add(c * 2 * cap), n);
+            }
+        }
+        let old = self.nodes.at(i).more;
+        if cap > INLINE {
+            self.free[cap.trailing_zeros() as usize].push(old);
+        }
+        let n = self.nodes.at_mut(i);
+        (n.more, n.cap) = (new, 2 * cap as u16);
+    }
+
+    #[inline(always)]
+    fn prior_of(&self, block: u32, i: usize) -> f32 {
+        f32::from_bits(*self.priors.at(block as usize + HEAD + i))
+    }
+
+    fn move_of(&self, block: u32, i: usize) -> Move {
+        let n = *self.priors.at(block as usize + 2) as usize;
+        debug_assert!(i < n);
+        // SAFETY: the moves follow the `n` priors, two to a word.
+        unsafe { *(self.priors.buf.as_ptr().add(block as usize + HEAD + n) as *const Move).add(i) }
+    }
+
+    fn is_block_of(&self, block: u32, key: u64) -> bool {
+        let b = block as usize;
+        b >= 16 && b + HEAD <= self.priors.len && self.priors.buf[b] == key as u32 && self.priors.buf[b + 1] == (key >> 32) as u32
+    }
+
+    /// Words of a block of `n` moves: head, priors, moves.
+    fn words(n: usize) -> usize {
+        HEAD + n + n.div_ceil(2)
+    }
+}
+
+/// A tree and all its memory, kept for the whole game.
+pub struct FastTree {
+    cfg: Config,
+    s: Space,
+    /// The other set, empty between moves.
+    spare: Space,
+    seen: Seen,
+    path: Vec<(u32, u32)>,
+    keys: Vec<u64>,
+    history: Vec<u64>,
+    leaf_evals: u32,
+    next_sim: usize,
+    start: Instant,
+    /// Positions whose value, and whose policy, had to be computed (profiling).
+    pub computed: (u64, u64),
+}
+
+impl Default for FastTree {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FastTree {
+    pub fn new() -> FastTree {
+        let mut s = Space::new();
+        s.clear();
+        FastTree {
+            cfg: Config::default(),
+            s,
+            spare: Space::new(),
+            seen: Seen::new(1 << 19),
+            path: Vec::new(),
+            keys: Vec::new(),
+            history: Vec::new(),
+            leaf_evals: 0,
+            next_sim: 0,
+            start: Instant::now(),
+            computed: (0, 0),
+        }
+    }
+
+    /// Forget the game and the evaluations.
+    pub fn clear(&mut self) {
+        self.s.clear();
+        for b in self.seen.buf.iter_mut() {
+            *b = [Entry { key: 0, value: 0.0, moves: 0 }; 4];
+        }
+    }
+
+    /// Simulations of the last search.
+    pub fn sims_done(&self) -> usize {
+        self.next_sim
+    }
+
+    pub fn root_visits(&self) -> u32 {
+        if self.s.nodes.len == 0 { 0 } else { self.s.nodes.at(0).visits }
+    }
+
+    pub fn len(&self) -> usize {
+        self.s.nodes.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.s.nodes.len == 0
+    }
+
+    /// Nodes on two plies below the root, as `Tree::reuse` looks for the new
+    /// root: same position, same fifty-move clock.
+    fn find(&mut self, root: &Board) -> Option<usize> {
+        if self.s.nodes.len == 0 {
+            return None;
+        }
+        let (key, clock) = (root.hash(), root.halfmove_clock());
+        let mut frontier = vec![0usize];
+        for _ in 0..2 {
+            let mut next = Vec::new();
+            for &i in &frontier {
+                let c = self.s.cols(i);
+                for e in 0..self.s.nodes.at(i).seen as usize {
+                    // SAFETY: below the number of visited moves.
+                    next.push((unsafe { *c.child(e) } & INDEX) as usize);
+                }
+            }
+            let found = next.iter().find(|&&c| {
+                let n = self.s.nodes.at(c);
+                !n.terminal && n.key == key && self.s.boards.at(c).halfmove_clock() == clock
+            });
+            if let Some(&c) = found {
+                return Some(c);
+            }
+            frontier = next;
+        }
+        None
+    }
+
+    /// Keep what hangs below node `root`, which becomes node 0; the rest goes.
+    fn reroot(&mut self, root: usize) {
+        let (old, new) = (&mut self.s, &mut self.spare);
+        new.clear();
+        let copy = |old: &Space, new: &mut Space, i: usize| {
+            let (a, b) = (new.nodes.take(1), new.boards.take(1));
+            debug_assert_eq!(a, b);
+            *new.nodes.at_mut(a) = *old.nodes.at(i);
+            *new.boards.at_mut(b) = *old.boards.at(i);
+            a
+        };
+        copy(old, new, root);
+        let mut i = 0;
+        while i < new.nodes.len {
+            let n = *new.nodes.at(i);
+            if n.moves != 0 {
+                let b = n.moves as usize;
+                let k = Space::words(n.n as usize);
+                if old.priors.buf[b + 3] == 0 {
+                    let to = new.priors.take(k);
+                    new.priors.buf[to..to + k].copy_from_slice(&old.priors.buf[b..b + k]);
+                    old.priors.buf[b + 3] = to as u32;
+                    if let Some(e) = self.seen.get(n.key) {
+                        e.moves = to as u32;
+                    }
+                }
+                new.nodes.at_mut(i).moves = old.priors.buf[b + 3];
+            }
+            if n.cap as usize > INLINE {
+                let k = 4 * n.cap as usize;
+                let to = new.block(n.cap as usize);
+                new.more.buf[to as usize..to as usize + k].copy_from_slice(&old.more.buf[n.more as usize..n.more as usize + k]);
+                new.nodes.at_mut(i).more = to;
+            }
+            for e in 0..n.seen as usize {
+                // SAFETY: a visited move; the columns are read again after each node
+                // is added, for that can move the nodes.
+                unsafe {
+                    let c = *new.cols(i).child(e);
+                    let to = copy(old, new, (c & INDEX) as usize) as u32;
+                    *new.cols(i).child(e) = to | (c & !INDEX);
+                }
+            }
+            i += 1;
+        }
+        std::mem::swap(&mut self.s, &mut self.spare);
+    }
+
+    /// A new node for `board`; true if it needs an evaluation.
+    #[inline(always)]
+    fn add_node(&mut self, board: chesscore::Position, key: u64, repeated: bool) -> (usize, bool) {
+        let first = self.s.nodes.len == 0;
+        let (i, j) = (self.s.nodes.take(1), self.s.boards.take(1));
+        debug_assert_eq!(i, j);
+        assert!(i < MAX_NODES, "the tree is full");
+        // (a position that was evaluated once has moves)
+        let known = self.seen.get(key).is_some();
+        let stuck = !known && !board.has_legal_move();
+        let draw = !stuck && !first && (repeated || board.halfmove_clock() >= 100 || board.insufficient_material());
+        let value = if stuck { terminal_value(&Board::from_core_plain(board)) } else { 0.0 };
+        let terminal = stuck || draw;
+        *self.s.boards.at_mut(j) = board;
+        // (the columns are written before they are read)
+        let n = self.s.nodes.at_mut(i);
+        n.key = key;
+        n.value = value;
+        (n.visits, n.edge_visits, n.vsum, n.vsq, n.seen_prior) = (0, 0, 0.0, 0.0, 0.0);
+        (n.moves, n.more, n.seen, n.n, n.cap) = (0, 0, 0, 0, INLINE as u16);
+        (n.proven, n.terminal, n.any_proven) = (if terminal && value <= -1.0 { -1 } else { 0 }, terminal, false);
+        (i, !terminal)
+    }
+
+    /// The value of node `i`, from the table or from `eval`.
+    #[inline(always)]
+    fn evaluate(&mut self, i: usize, eval: &dyn Evaluator) {
+        self.leaf_evals += 1;
+        let key = self.s.nodes.at(i).key;
+        let v = match self.seen.get(key) {
+            Some(e) => e.value,
+            None => {
+                self.computed.0 += 1;
+                let value = eval.evaluate(&Board::from_core_plain(*self.s.boards.at(i)), &[]).value;
+                self.seen.put(Entry { key, value, moves: 0 });
+                value
+            }
+        };
+        self.s.nodes.at_mut(i).value = v.clamp(-1.0, 1.0);
+    }
+
+    /// Give node `i` its moves: those of the same position elsewhere, or from the policy.
+    fn expand(&mut self, i: usize, eval: &dyn Evaluator) {
+        let key = self.s.nodes.at(i).key;
+        let known = self.seen.get(key).map_or(0, |e| e.moves);
+        if self.s.is_block_of(known, key) {
+            let n = self.s.priors.buf[known as usize + 2] as u16;
+            let node = self.s.nodes.at_mut(i);
+            (node.moves, node.n) = (known, n);
+            return;
+        }
+        self.computed.1 += 1;
+        let board = *self.s.boards.at(i);
+        let legal = board.legal_list();
+        let logits = eval.policy(&Board::from_core_plain(board), &legal);
+        let temp = self.cfg.ptemp;
+        let priors = if temp == 1.0 { super::softmax_shifted(&logits) } else { super::softmax_shifted(&logits.iter().map(|l| l / temp).collect::<Vec<_>>()) };
+        let n = legal.len();
+        // falling priors
+        let mut order = [0u64; 256];
+        for (k, &p) in priors.iter().enumerate() {
+            order[k] = (!p.to_bits() as u64) << 32 | k as u64;
+        }
+        order[..n].sort_unstable();
+        if order[..n].windows(2).any(|w| w[0] >> 32 == w[1] >> 32) {
+            // equal priors (rare): in the order in which `Tree`, swapping the next best move forward, takes them
+            order[..n].sort_unstable_by_key(|o| o & 0xff);
+            for a in 0..n {
+                let m = (a + 1..n).fold(a, |m, k| if order[k] >> 32 < order[m] >> 32 { k } else { m });
+                order.swap(a, m);
+            }
+        }
+        let at = self.s.priors.take(Space::words(n)); // (no gaps: an old block's key could be left in one)
+        let b = &mut self.s.priors.buf[at..];
+        (b[0], b[1], b[2], b[3]) = (key as u32, (key >> 32) as u32, n as u32, 0);
+        for (k, &o) in order[..n].iter().enumerate() {
+            b[HEAD + k] = priors[(o & 0xff) as usize].to_bits();
+        }
+        // SAFETY: `words` has the room; moves are two bytes.
+        unsafe {
+            let m = b.as_mut_ptr().add(HEAD + n) as *mut Move;
+            for (k, &o) in order[..n].iter().enumerate() {
+                *m.add(k) = legal[(o & 0xff) as usize];
+            }
+        }
+        let node = self.s.nodes.at_mut(i);
+        (node.moves, node.n) = (at as u32, n as u16);
+        match self.seen.get(key) {
+            Some(e) => e.moves = at as u32,
+            None => {
+                let value = self.s.nodes.at(i).value;
+                self.seen.put(Entry { key, value, moves: at as u32 });
+            }
+        }
+    }
+
+    /// `Tree::pick_puct_edge`: the visited move to follow, or the number of
+    /// visited moves for the next new one.
+    #[inline(always)]
+    fn pick(&mut self, i: usize) -> usize {
+        let cols = self.s.cols(i);
+        let node = self.s.nodes.at(i);
+        let n = node.seen as usize;
+        let mut c = self.cfg.cpuct;
+        if self.cfg.vspread > 0.0 {
+            c *= spread_factor(&self.cfg, node.visits, node.vsum, node.vsq);
+        }
+        let c = c * (node.edge_visits.max(1) as f32).sqrt();
+        let fpu = node.value - self.cfg.fpu * node.seen_prior.sqrt();
+        // SAFETY: `n` visited moves have their columns filled.
+        let score = |k: usize| unsafe {
+            let v = *cols.visits(k) as f32;
+            *cols.sum(k) / v + c * (*cols.prior(k) / (1.0 + v))
+        };
+        let (mut best, mut top) = (0usize, f32::NEG_INFINITY);
+        if node.any_proven {
+            for k in 0..n {
+                let mut s = score(k);
+                // SAFETY: as above.
+                match unsafe { *cols.child(k) } & !INDEX {
+                    LOST => return k,
+                    WON => s -= 1e9,
+                    _ => {}
+                }
+                if s > top {
+                    (top, best) = (s, k);
+                }
+            }
+        } else if n <= 8 {
+            for k in 0..n {
+                let s = score(k);
+                let b = s > top;
+                top = if b { s } else { top };
+                best = if b { k } else { best };
+            }
+        } else {
+            let mut all = [f32::NEG_INFINITY; 256];
+            let m = n.next_multiple_of(8).min(cols.cap);
+            // (columns past `n` hold anything: whatever they give is written over)
+            for k in (0..m).step_by(8) {
+                let mut s = [0f32; 8];
+                for (l, s) in s.iter_mut().enumerate() {
+                    *s = score(k + l);
+                }
+                all[k..k + 8].copy_from_slice(&s);
+            }
+            all[n..m].fill(f32::NEG_INFINITY);
+            let mut max = [f32::NEG_INFINITY; 8];
+            for k in (0..m).step_by(8) {
+                for l in 0..8 {
+                    max[l] = if all[k + l] > max[l] { all[k + l] } else { max[l] };
+                }
+            }
+            top = max.iter().fold(f32::NEG_INFINITY, |a, &b| if b > a { b } else { a });
+            best = all[..n].iter().position(|&s| s == top).unwrap_or(0);
+        }
+        if n < node.n as usize && fpu + c * self.s.prior_of(node.moves, n) > top {
+            best = n;
+        }
+        best
+    }
+
+    /// `Tree::backup_from`.
+    #[inline(always)]
+    fn backup(&mut self, leaf: usize, value: f32) {
+        let mut v = value;
+        let l = self.s.nodes.at_mut(leaf);
+        l.visits += 1;
+        l.vsum += v;
+        l.vsq += v * v;
+        let mut proven = l.proven;
+        for k in (0..self.path.len()).rev() {
+            let (i, e) = (self.path[k].0 as usize, self.path[k].1 as usize);
+            v = -v;
+            let c = self.s.cols(i);
+            // SAFETY: a visited move of the node.
+            unsafe {
+                *c.visits(e) += 1;
+                *c.sum(e) += v;
+            }
+            let node = self.s.nodes.at_mut(i);
+            node.visits += 1;
+            node.edge_visits += 1;
+            node.vsum += v;
+            node.vsq += v * v;
+            if proven != 0 {
+                // SAFETY: as above.
+                unsafe {
+                    let x = c.child(e);
+                    *x = *x & INDEX | if proven == -1 { LOST } else { WON };
+                }
+                node.any_proven = true;
+                if node.proven != 0 {
+                    proven = 0; // known already, and so is what follows above it
+                } else if proven == -1 {
+                    node.proven = 1;
+                    proven = 1;
+                // SAFETY: as above.
+                } else if node.seen == node.n && (0..node.n as usize).all(|x| unsafe { *c.child(x) } & !INDEX == WON) {
+                    node.proven = -1;
+                    proven = -1;
+                } else {
+                    proven = 0;
+                }
+            }
+        }
+    }
+
+    /// One simulation; true if it evaluated a leaf.
+    #[inline(always)]
+    fn simulate(&mut self, eval: &dyn Evaluator) -> bool {
+        self.path.clear();
+        self.keys.clear();
+        let mut i = 0usize;
+        loop {
+            if self.s.nodes.at(i).moves == 0 {
+                self.expand(i, eval);
+            }
+            let e = self.pick(i);
+            self.path.push((i as u32, e as u32));
+            self.keys.push(self.s.nodes.at(i).key);
+            if e < self.s.nodes.at(i).seen as usize {
+                // SAFETY: a visited move.
+                i = (unsafe { *self.s.cols(i).child(e) } & INDEX) as usize;
+                let n: *const Node = self.s.nodes.at(i);
+                prefetch(n);
+                prefetch((n as *const u8).wrapping_add(64));
+                if self.s.nodes.at(i).terminal {
+                    self.backup(i, self.s.nodes.at(i).value);
+                    return false;
+                }
+                continue;
+            }
+            let block = self.s.nodes.at(i).moves;
+            let (mv, prior) = (self.s.move_of(block, e), self.s.prior_of(block, e));
+            let board = self.s.boards.at(i).play(mv);
+            let key = board.hash();
+            prefetch(self.seen.set(key));
+            let repeated = self.history.contains(&key) || self.keys.contains(&key);
+            let (child, open) = self.add_node(board, key, repeated);
+            self.s.append(i, prior, child as u32);
+            if open {
+                self.evaluate(child, eval);
+            }
+            self.backup(child, self.s.nodes.at(child).value);
+            return open;
+        }
+    }
+
+    /// `Tree::decided`.
+    fn decided(&mut self) -> bool {
+        let root = *self.s.nodes.at(0);
+        if root.proven != 0 {
+            return true;
+        }
+        let c = self.s.cols(0);
+        let (mut a, mut b) = (0u32, 0u32);
+        for k in 0..root.seen as usize {
+            // SAFETY: a visited move.
+            let v = unsafe { *c.visits(k) };
+            if v > a {
+                b = a;
+                a = v;
+            } else if v > b {
+                b = v;
+            }
+        }
+        let left = match self.cfg.deadline {
+            Some(d) => {
+                let now = Instant::now();
+                let done = now.duration_since(self.start).as_secs_f64().max(1e-6);
+                (self.next_sim as f64 / done * d.saturating_duration_since(now).as_secs_f64()) as u32
+            }
+            None => (self.cfg.simulations as usize).saturating_sub(self.next_sim) as u32,
+        };
+        a > b.saturating_add((left as f64 * self.cfg.stop_share as f64) as u32)
+    }
+
+    /// `search_reuse`. `reuse`: go on from the last search if `root` is in its tree.
+    pub fn search(&mut self, cfg: Config, root: &Board, history: &[u64], eval: &dyn Evaluator, reuse: bool) -> SearchReport {
+        assert!(unsupported(&cfg).is_none() && eval.lazy());
+        self.start = Instant::now();
+        self.cfg = cfg;
+        self.history.clear();
+        self.history.extend_from_slice(history);
+        (self.leaf_evals, self.next_sim) = (0, 0);
+        match if reuse { self.find(root) } else { None } {
+            Some(i) => {
+                self.reroot(i);
+                self.start = Instant::now();
+            }
+            None => {
+                self.s.clear();
+                if self.add_node(*root.core(), root.hash(), false).1 {
+                    self.evaluate(0, eval);
+                }
+            }
+        }
+        if self.s.nodes.at(0).terminal {
+            return self.report();
+        }
+        let (early, deadline) = (self.cfg.early_stop, self.cfg.deadline);
+        let mut evals = 0u32;
+        while self.next_sim < self.cfg.simulations as usize {
+            if let Some(d) = deadline {
+                if self.next_sim % 64 == 63 && (Instant::now() >= d || self.s.nodes.at(0).proven != 0) {
+                    break;
+                }
+            }
+            let evaluated = self.simulate(eval);
+            self.next_sim += 1;
+            if evaluated {
+                evals += 1;
+                if evals % 16 == 0 && deadline.is_some_and(|d| Instant::now() >= d) || early && self.next_sim % 64 == 0 && self.decided() {
+                    break;
+                }
+            }
+        }
+        self.report()
+    }
+
+    /// `Tree::finish` on a tree that has only this root.
+    fn report(&mut self) -> SearchReport {
+        let root = *self.s.nodes.at(0);
+        let c = self.s.cols(0);
+        let edges = (0..root.n as usize)
+            .map(|k| {
+                let (mv, prior) = (self.s.move_of(root.moves, k), self.s.prior_of(root.moves, k));
+                let mut e = OldEdge { mv, prior, visits: 0, value_sum: 0.0, mean: 0.0, pu: prior, child: NO_CHILD, proven: 0, vl: 0 };
+                if k < root.seen as usize {
+                    // SAFETY: a visited move.
+                    unsafe {
+                        (e.visits, e.value_sum) = (*c.visits(k), *c.sum(k));
+                        e.proven = match *c.child(k) & !INDEX { LOST => -1, WON => 1, _ => 0 };
+                    }
+                    e.mean = e.value_sum / e.visits.max(1) as f32;
+                }
+                e
+            })
+            .collect::<Vec<_>>();
+        let mut t = Tree::new(Config { simulations: 0, ..self.cfg.clone() }, &Board::from_core_plain(*self.s.boards.at(0)));
+        t.gumbels = vec![0.0; edges.len()];
+        t.leaf_evals = self.leaf_evals;
+        t.start = self.start;
+        if let Some(n) = t.nodes.first_mut() {
+            *n = OldNode { edges, value: root.value, visits: root.visits, edge_visits: root.edge_visits, proven: root.proven, vsum: root.vsum, vsq: root.vsq, ..std::mem::replace(n, OldNode::empty()) };
+        }
+        let mut r = t.finish();
+        r.nodes = self.s.nodes.len;
+        r
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tree_rules::{cfg, noise};
+    use super::*;
+
+    /// (The report's priors are another softmax, summed in the order of the moves: last bits differ.)
+    fn visits(r: &SearchReport) -> Vec<(String, u32, u32)> {
+        let mut v: Vec<_> = r.edges.iter().filter(|e| e.visits > 0).map(|e| (Board::uci(e.mv), e.visits, e.q_value.to_bits())).collect();
+        v.sort();
+        v
+    }
+
+    /// Whole games with the tree kept from move to move: every search gives the
+    /// move, the visits, the values and the node count of `search_reuse`.
+    #[test]
+    fn same_searches_as_the_tree() {
+        let starts = [
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+            "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+            "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+            "8/8/8/4k3/8/3K4/4Q3/8 w - - 90 1",
+            "7k/8/8/8/8/8/R7/1R5K w - - 0 1",
+            "8/8/4k3/8/2q5/8/1p6/1K6 w - - 0 1",
+        ];
+        let eval = noise(true);
+        for (g, fen) in starts.iter().enumerate() {
+            for sims in [60, 700, 5000] {
+                let mut board = Board::from_fen_plain(fen).unwrap();
+                let (mut old, mut fast, mut hist): (Option<Tree>, _, Vec<u64>) = (None, FastTree::new(), Vec::new());
+                for ply in 0..if sims > 1000 { 24 } else { 80 } {
+                    let c = Config { vspread: 1.0, vref: 0.25, ptemp: 1.2, fpu: 0.3, cpuct: 1.8, solver: true, gumbel_scale: 0.0, early_stop: ply % 3 != 0, ..cfg(sims) };
+                    assert_eq!(unsupported(&c), None);
+                    let prior = old.take().and_then(|t| Tree::reuse(t, c.clone(), &board));
+                    let (want, tree) = super::super::search_reuse(c.clone(), &board, hist.clone(), &eval, prior);
+                    let got = fast.search(c, &board, &hist, &eval, true);
+                    let at = format!("game {g}, {sims} simulations, ply {ply}, {}", board.to_fen());
+                    assert_eq!(got.best_move.map(Board::uci), want.best_move.map(Board::uci), "{at}");
+                    assert_eq!(visits(&got), visits(&want), "{at}");
+                    assert_eq!((got.nodes, got.leaf_evals, fast.sims_done()), (want.nodes, want.leaf_evals, tree.sims_done()), "{at}");
+                    old = Some(tree);
+                    let Some(mv) = want.best_move else { break };
+                    hist.push(board.hash());
+                    board = board.play(mv);
+                    if board.halfmove_clock() == 0 {
+                        hist.clear();
+                    }
+                    if board.legal_moves().is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}

@@ -49,6 +49,8 @@ struct Engine {
     value_mode: u32,
     qdepth: u32,
     cache: std::cell::RefCell<gumbel_search::mcnet::EvalCache>,
+    /// The compact tree (`mcts::fast`), used where it follows all settings.
+    fast: Option<Box<gumbel_search::mcts::fast::FastTree>>,
     last: Option<gumbel_search::mcts::Tree>,
     /// Threads > 1 (or MCTS_INFLIGHT > 1, MCTS_PAR=1): the shared tree of `mcts::par`.
     threads: usize,
@@ -76,6 +78,7 @@ impl Engine {
             value_mode: envf("MCTS_VALUE", 2.0) as u32,
             qdepth: envf("MCTS_QDEPTH", 8.0) as u32,
             cache: Default::default(),
+            fast: None,
             last: None,
             threads: envf("MCTS_THREADS", 1.0).max(1.0) as usize,
             due: None,
@@ -103,6 +106,7 @@ impl Engine {
         self.net = net;
         self.cache.borrow_mut().clear();
         self.last = None;
+        self.fast = None;
         self.shared = None;
         self.warm = false;
         self.rate = 0.0;
@@ -113,6 +117,7 @@ impl Engine {
         self.hash_mb = (mb != HASH_DEFAULT).then_some(mb.clamp(1, HASH_MAX));
         self.cache = Default::default();
         self.last = None;
+        self.fast = None;
         self.shared = None;
         self.warm = false;
     }
@@ -225,6 +230,23 @@ impl Engine {
             return (rep.best_move, info);
         }
         let eval = mk();
+        let plain = envf("MCTS_FAST", 1.0) != 0.0 && self.hash_mb.is_none() && envf("MCTS_BATCH", 0.0) == 0.0 && refused.is_none() && vnet.is_some() && !pos.has_net();
+        let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
+        if plain && gumbel_search::mcts::fast::unsupported(&cfg).is_none() {
+            let tree = self.fast.get_or_insert_with(Default::default);
+            let rep = tree.search(cfg, pos, hist, &eval, envf("MCTS_REUSE", 1.0) != 0.0);
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            if rep.leaf_evals >= 64 && ms > 1.0 {
+                let r = rep.leaf_evals as f64 / ms;
+                self.rate = if self.rate <= 0.0 { r } else { 0.7 * self.rate + 0.3 * r };
+            }
+            if std::env::var("MCTS_PROF").is_ok() {
+                use std::sync::atomic::Ordering::Relaxed;
+                let [n, p, q] = [&gumbel_search::mcnet::PROF_NET_NS, &gumbel_search::mcnet::PROF_P_NS, &gumbel_search::mcnet::PROF_Q_NS].map(|x| x.swap(0, Relaxed) as f64 / 1e6);
+                eprintln!("prof: {} nodes, values and policies computed so far {:?}, total {ms:.0} ms, net {n:.0}, policy {p:.0}, nnue {q:.0}", tree.len(), tree.computed);
+            }
+            return (rep.best_move, info_line(&rep, ms));
+        }
         let (nodes, cap) = self.limits(false);
         let reuse = cfg.root_puct && envf("MCTS_REUSE", 1.0) != 0.0;
         let cfg = Config { max_nodes: nodes.unwrap_or(0), ..cfg };
@@ -376,6 +398,7 @@ impl Engine {
         self.rate = 0.0;
         self.cache.borrow_mut().clear();
         self.last = None;
+        self.fast = None;
         if let Some((tree, cache)) = &mut self.shared {
             tree.reset(&mkpos(START).unwrap());
             cache.clear();

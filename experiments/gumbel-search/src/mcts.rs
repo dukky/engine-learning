@@ -28,6 +28,7 @@ use chesscore_nnue::Position as Board;
 use chesscore::Move;
 
 pub mod par;
+pub mod fast;
 /// Several outstanding leaves in one tree.
 #[path = "batch.rs"]
 pub mod batch;
@@ -317,6 +318,12 @@ struct Node {
     proven: i8,
     /// Outstanding simulations through its edges (`batch`).
     vl: u32,
+}
+
+impl Node {
+    fn empty() -> Node {
+        Node { key: 0, edges: Vec::new(), value: 0.0, visits: 0, terminal: false, repeated: false, next_ready: false, seen: 0, seen_prior: 0.0, edge_visits: 0, vsum: 0.0, vsq: 0.0, best: 0, proven: 0, vl: 0 }
+    }
 }
 
 /// `vspread`: what the exploration of a node is multiplied by, from the count,
