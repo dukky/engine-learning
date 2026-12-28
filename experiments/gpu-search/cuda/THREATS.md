@@ -1,6 +1,27 @@
 # Relation inputs on the card: an estimate
 
-28 December 2026, on paper. Nothing here has run on the card. Relations: a row for each pair of pieces where one attacks or defends the other (75,040 rows, engine `docs/net-inputs-1226.md`, branch net-inputs-1226), added to 256 or 512 of 1,536 columns.
+28 December 2026. **The test has been made; its results come first. Everything below "The estimate before the test" was written before it and was too hopeful.** Relations: a row for each pair of pieces where one attacks or defends the other (75,040 rows, engine `docs/net-inputs-1226.md`, branch net-inputs-1226), added to 256 or 512 of 1,536 columns.
+
+## Measured, 28 December, 10:56 to 11:09 UTC
+
+A tune, 25,000 nodes a move, 6,144 games, GTX 1080 Ti at 150 W; two rounds in turn, seconds 30 to 60 of each run (`cuda/relcost.sh`, raw lines in `results/card-2026-12-28/relcost.txt`).
+
+| program | processors net : moves : walkers | M nodes/s, both rounds | against today | time a node |
+|---|---|---|---|---|
+| today's | 13:5:10 | 14.00, 14.00 | | |
+| finds the changed relations and their row numbers | 17:4:7 | 10.64, 10.64 | -24% | +32% |
+| and adds 256 columns | 18:4:6 | 9.36, 9.36 | -33% | +50% |
+| and adds 512 columns | 17:4:7 | 8.96, 8.96 | -36% | +56% |
+
+- **The rounds agree to 0.03%, but that is not the error.** All games begin together, so a window always sees the same part of the searches. In seconds 20 to 40 the same programs and splits did 10.73, 9.55 and 9.62: up to 7% more, and there 512 columns were not slower than 256. Which width is faster is therefore not settled; they are within some 5% of each other.
+- **The work is done, and rightly.** With the mask off, all programs give today's 2,009 scores and 1,000 searches. With the rows let through, 2,009 of 2,009 scores are those of the plain reference for the net with these rows, and searches change: 10 to 15 of 1,000 stay the same, the same number and the same nodes in all as on the CPU stand-in.
+- **The replaced guess:** finding costs about 2,100 clock cycles of a processor an evaluation, two thirds of a whole evaluation today, not 10 to 40% of one. Adding the rows costs about 1,100 (256 columns) and 1,500 (512), near the upper end of what was guessed.
+- Not taken apart: the compiler moved 326 to 330 bytes a thread to memory instead of 142, in the one kernel that all parts share, so some of the 24% may be the other parts getting slower.
+
+**A real kernel:** the step is one already, except that sums have to be kept in whole units. As it stands: 512 columns 8.5 to 9.6 M nodes/s, 256 columns 8.9 to 9.6. If finding could be made to cost half (a guess, nothing tried): about 10.1 and 10.6. If it cost nothing: 11.6 and 12.2, the most that work on it can bring.
+By the rule below (more than 20%), cheaper ways of finding come before the choice of a width.
+
+# The estimate before the test
 
 ## Answer
 

@@ -1,0 +1,27 @@
+== 2026-12-28T10:56:18Z 150.00 W, 87.38 W
+r0, mask 0: SCORES 2009 of 2009 equal to the engine's, mean size 351 | IDENTICAL 1000 of 1000 searches (move, score, depth, nodes); 4964993 nodes in 0.85s, 0 overflows
+r1, mask 0: SCORES 2009 of 2009 equal to the engine's, mean size 351 | IDENTICAL 1000 of 1000 searches (move, score, depth, nodes); 4964993 nodes in 0.97s, 0 overflows
+r256, mask 0: SCORES 2009 of 2009 equal to the engine's, mean size 351 | IDENTICAL 1000 of 1000 searches (move, score, depth, nodes); 4964993 nodes in 1.02s, 0 overflows
+r512, mask 0: SCORES 2009 of 2009 equal to the engine's, mean size 351 | IDENTICAL 1000 of 1000 searches (move, score, depth, nodes); 4964993 nodes in 1.04s, 0 overflows
+r256, rows let through: against the net with them SCORES 2009 of 2009 equal to the engine's, mean size 357 | today's searches IDENTICAL 12 of 1000 searches (move, score, depth, nodes); 4965081 nodes in 0.98s, 0 overflows
+r512, rows let through: against the net with them SCORES 2009 of 2009 equal to the engine's, mean size 345 | today's searches IDENTICAL 10 of 1000 searches (move, score, depth, nodes); 4964987 nodes in 1.03s, 0 overflows
+r1, row numbers let through: today's searches IDENTICAL 15 of 1000 searches (move, score, depth, nodes); 4964837 nodes in 0.93s, 0 overflows
+10:57:09 r1 auto -> 17:4: exact 10.727 M nodes/s, 311 moves/s, from 20 s to 40 s; nodes a finished search 24985 148 W 1669 MHz
+10:57:50 r256 auto -> 18:4: exact 9.548 M nodes/s, 315 moves/s, from 20 s to 40 s; nodes a finished search 24985 148 W 1676 MHz
+10:58:31 r512 auto -> 17:4: exact 9.617 M nodes/s, 402 moves/s, from 20 s to 40 s; nodes a finished search 24985 146 W 1672 MHz
+10:59:11 r1 14:5 -> 14:5: exact 10.171 M nodes/s, 308 moves/s, from 20 s to 40 s; nodes a finished search 24985 150 W 1680 MHz
+10:59:52 r256 15:5 -> 15:5: exact 9.386 M nodes/s, 451 moves/s, from 20 s to 40 s; nodes a finished search 24984 148 W 1681 MHz
+11:00:33 r512 16:4 -> 16:4: exact 9.070 M nodes/s, 481 moves/s, from 20 s to 40 s; nodes a finished search 24983 149 W 1679 MHz
+11:01:13 r512 15:5 -> 15:5: exact 8.391 M nodes/s, 410 moves/s, from 20 s to 40 s; nodes a finished search 24978 149 W 1689 MHz
+splits: r0 13:5, r1 17:4, r256 18:4, r512 17:4
+round 1
+11:02:14 r0 13:5 -> 13:5: exact 13.999 M nodes/s, 600 moves/s, from 30 s to 60 s; nodes a finished search 24994 149 W 1605 MHz
+11:03:14 r1 17:4 -> 17:4: exact 10.636 M nodes/s, 416 moves/s, from 30 s to 60 s; nodes a finished search 24992 149 W 1668 MHz
+11:04:15 r256 18:4 -> 18:4: exact 9.357 M nodes/s, 408 moves/s, from 30 s to 60 s; nodes a finished search 24990 149 W 1671 MHz
+11:05:16 r512 17:4 -> 17:4: exact 8.959 M nodes/s, 408 moves/s, from 30 s to 60 s; nodes a finished search 24990 149 W 1661 MHz
+round 2
+11:06:16 r0 13:5 -> 13:5: exact 14.002 M nodes/s, 600 moves/s, from 30 s to 60 s; nodes a finished search 24994 149 W 1604 MHz
+11:07:17 r1 17:4 -> 17:4: exact 10.638 M nodes/s, 416 moves/s, from 30 s to 60 s; nodes a finished search 24992 150 W 1667 MHz
+11:08:18 r256 18:4 -> 18:4: exact 9.357 M nodes/s, 408 moves/s, from 30 s to 60 s; nodes a finished search 24990 149 W 1666 MHz
+11:09:19 r512 17:4 -> 17:4: exact 8.960 M nodes/s, 408 moves/s, from 30 s to 60 s; nodes a finished search 24990 149 W 1662 MHz
+== end after 781 s
