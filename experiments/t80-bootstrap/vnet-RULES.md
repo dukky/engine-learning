@@ -144,3 +144,8 @@ q + K (q - n), cut to 0.002 to 0.998. K = 0.65 / 0.35 = 1.86 is the least square
 - An offline test was tried first and is not used: twelve comparisons with known results, scored on fixed trees against Rustduck's 200,000-node searches of the root moves (1,082 positions,
   `mcts_uci treescore`), gave a rank correlation of only 0.61 (loss of the chosen move) and 0.47 (correlation of the values); 0.8 was the limit set before. It does see the big failures
   (own-B-leaf, weights 0.5 and 0.65), but it ranks the NNUE alone first, which loses 43 Elo.
+
+Trained 28 December, 03:51 to 04:03 UTC, one turn of 12 minutes with the check below. Loss against their own labels (they differ, so the numbers do not compare): K05 see its log, K10 0.0302, K186 0.0465.
+Games: question 44.
+
+**Policy runs can be cut into turns.** 3,000 steps in one go and as 1,500 + 1,500 give the same net byte for byte (2048 wide, sums in a fixed order), so policy-2048-xl can run in bursts.
