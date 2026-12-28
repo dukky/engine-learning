@@ -1,0 +1,62 @@
+# Relation inputs on the card: an estimate
+
+28 December 2026, on paper. Nothing here has run on the card. Relations: a row for each pair of pieces where one attacks or defends the other (75,040 rows, engine `docs/net-inputs-1226.md`, branch net-inputs-1226), added to 256 or 512 of 1,536 columns.
+
+## Answer
+
+| GTX 1080 Ti, 150 W, M nodes/s | today, measured | 512 columns, guessed | 256 columns, guessed |
+|---|---|---|---|
+| a tune, 25,000 nodes a move | 13.9 | 10.7 (9.7 to 12.2) | 11.4 (10.3 to 12.5) |
+| one player, 25,000 nodes | 14.9 | 11.5 (10.4 to 13.1) | 12.2 (11.0 to 13.4) |
+
+So about 23% (12 to 30%) less with 512 columns and 18% (10 to 26%) less with 256. The gap between the widths is small because finding the rows costs the same for both.
+
+## What an evaluation needs more
+
+| | today | 512 columns | 256 columns | from |
+|---|---|---|---|---|
+| rows, both sides together | 7.8 of 1,536 bytes | + about 23 (18 to 28) of 512 | + the same of 256 | today: `port/netcount.cpp`; new: engine counts below, plus about 3 for changes of king block |
+| bytes of rows | 11.9 KB | + 11.8 KB | + 5.9 KB | the line above |
+| finding them | none | 700 to 1,200 instructions a warp | the same | a guess, below |
+| table on the card, a net | 75.5 MB | + 38.4 MB | + 19.2 MB | rows x columns |
+| kept a game | 49 KB of accumulators | nothing | nothing | below |
+
+**Rows, counted** (not timed) in the engine eb1f54ab with the real net rel512c, the first 400,000 sums of a search of each position. Rows a side: 11.4 and 13.0 in two middlegames, 11.0 from the starting position, 5.1 in a rook ending. An evaluation needs both sides, and each side has row numbers of its own,
+so 10 to 26 an evaluation. **`WARP.md` says "about 12 changed rows an evaluation"; that is a side, not an evaluation, so its guess was half of what is needed.** The engine starts from other earlier positions than the card does, so the card's own count may differ by some rows.
+In one search the same rows come again and again: 90% of the loads fall on 860 to 2,012 rows, 0.4 to 1.0 MB with 512 columns, against 2.75 MB of level 2 cache. Thousands of different games share less; how much is not known.
+
+**Where.** On the processors that run the net, in `evaluate_warp`, after the nearest kept position is chosen and before the sums are written. It has both positions there; the move side has code for attack sets (`w_reach`). As steps:
+
+1. A thread a piece: its attack set in the kept position and in the new one, cut to pieces that are no kings. A pair whose attacker or victim changed counts as gone and come.
+2. Counts by thread, a running sum, and both sides' row numbers into the list in shared memory (`share`, 1,024 words, free until the first small layer; the most seen in extreme positions is 88 a side, twice that if all change).
+3. Each row is one 16-byte load a thread at 512 columns, so four rows can be asked for a wait; at 256 columns 8 bytes a thread, half of every load instruction unused.
+
+**Why nothing more is kept.** The sums can go into the accumulators already kept, because these are looked up by king block and mirroring, and relations depend on mirroring only. The price: a new king block rebuilds the relations too, about 40 rows a side, in about 8% of evaluations (1.6 of today's 7.8 rows are such rebuilds).
+Apart they would take 16 KB a game more at 512 columns. Two things have to change: relation values are single units and piece rows are stored divided by 4, so the sums can no longer be kept in quarters; and the check that nothing carries from one half of a word into the other must include the relations' bound.
+
+## How the speed was worked out
+
+- **Measured:** 13 of 28 processors do nothing but the net. The net alone, replayed, did 19 M evaluations/s with row additions and 36 M without: rows were 47% of its time at about 7 rows (older kernel; the present one does less besides, so perhaps 50 to 55%).
+- **Worked out:** 0.44 evaluations a node, 13.9 M nodes/s and about 1,635 MHz give some 3,500 clock cycles of a processor an evaluation today.
+- **Rows:** by bytes, 512 columns add about as much as today's rows cost, so 35 to 55% of the net's time (less if many come from the caches); 256 columns 20 to 35%, more than half because half of each load is unused.
+- **Finding, a guess:** two attack sets a thread, 150 to 200 instructions each with four lines of a queen; differences and row numbers 200 to 400, as the slowest thread decides; running sums and hand-over 100 to 200. Population counts run at a quarter of the speed of additions (NVIDIA, CUDA C Programming Guide 9.0,
+  "Throughput of Native Arithmetic Instructions", compute capability 6.1: additions and logic 128 results a clock and processor, shifts 64, population count and leading zeros 32; a 32-bit multiplication takes several instructions). Taken together 10 to 40% of the net's time.
+- **All:** the net's part grows by 30 to 95% (512) or 25 to 75% (256), and it is 46% of the card, with the split of processors chosen again.
+- **By energy instead,** as the card is held back by its 150 W: with the measured 0.14 nJ a byte and 0.4 nJ an instruction of a warp, 512 columns add about 1.0 µJ to the 10.8 µJ of a node, so only about 9%. That is why the range reaches up to 12%. It leaves out waiting.
+
+NVIDIA's Pascal Tuning Guide gives 32 bytes as the unit of a memory access and says that loads are kept in level 1 only through the read-only path (`__ldg`) unless asked otherwise. A 512-column row is 16 units, a 256-column row 8, so neither wastes memory traffic.
+
+**Not in the estimate:** more registers than 128 (then fewer than 16 warps fit a processor; at 96 registers with spills an earlier program lost two thirds), a net whose evaluations lead to other trees, and 1,024 columns in all. Width alone was measured once in an older program: 1,024 did 10.0 where 1,536 did 8.2 M nodes/s.
+
+## The one test to make first (12 to 15 minutes on the card)
+
+**The biggest guess is what finding the rows costs.** So build the step into today's program with the shipped net and let it change nothing: work out the changed relations as above, load their rows from a table of the real size filled with random bytes, and add them after an AND with a mask that is read at run time and
+is zero. The search, its scores and its nodes stay exactly today's, so the reference searches still check the program and nodes a second is directly the answer. Random bytes and a mask from run time, so that neither the card nor the compiler can leave anything out.
+
+Four programs, the same but for the step: without it; finding only; with 256 columns; with 512. For each the 1,000 reference searches (g5k) and a run of 40 s of the tune's job (25,000 nodes, 6,144 games, `--parts auto`), two rounds in turn: 8 runs, about 6 minutes, and as much for loading, checks and finding the split. 150 W.
+
+- Finding costs less than 8% of the whole: relations are cheap on the card, choose the width by strength.
+- 8 to 20%: as estimated.
+- More than 20%: look at cheaper ways first (attack sets kept with the positions, or the finding done by the move side, which has them).
+
+To write for it: about 120 lines in `net_warp.h`. Its row numbers can be checked before on a CPU: `port/netpoints.cpp` runs the kernel there, and the engine's `scripts/netref.py points` gives the rows.
