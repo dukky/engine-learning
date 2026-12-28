@@ -217,6 +217,8 @@ pub(crate) fn negamax(s: &mut Searcher, ply: Ply, depth: Depth, mut alpha: Score
     return lift(node(s, ply, depth, alpha, beta, prev, allow_null, check, cut, ex, xs), floor);  // the one place that knows of the floor
 }
 
+/// Part of `negamax`, its only caller: a function of its own would cost a call with eleven values at every node.
+#[inline(always)]
 fn node(s: &mut Searcher, ply: Ply, mut depth: Depth, mut alpha: Score, mut beta: Score, prev: Option<Move>, allow_null: bool,
         check: bool, cut: bool, ex: Option<Move>, xs: Count) -> Score {
     if check { depth += 1; }
