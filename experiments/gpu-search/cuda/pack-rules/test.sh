@@ -23,5 +23,6 @@ new; HANG=ck run LIMIT=2; want "one hangs: said" "NOT EXACT: ck is not timed"; w
 new; WRONG=hs run A=1; want "one wrong" "NOT EXACT: hs"; want "one wrong: no ratio" "^s: c 96.00 \(2\), h 0.00 \(0\)$"
 new; (sleep 4; touch $t/p/STOP) & b=$SECONDS; HANG=ck run LIMIT=30; want "STOP in a hanging program" "STOPPED by the file STOP"; [ $((SECONDS - b)) -le 7 ] && echo "ok   STOP: gone after $((SECONDS - b)) s" || { echo "WRONG STOP took $((SECONDS - b)) s"; bad=1; }; gone STOP
 new; b=$SECONDS; run TOTAL=12; want "hard stop" "TIME IS OVER|no time left"; [ $((SECONDS - b)) -le 15 ] && echo "ok   hard stop: $((SECONDS - b)) s" || { echo "WRONG hard stop took $((SECONDS - b))"; bad=1; }; gone "hard stop"
+new; b=$SECONDS; HANG=ck run TOTAL=5 LIMIT=30; want "hard stop in a hanging program" "TIME IS OVER"; [ $((SECONDS - b)) -le 7 ] || { echo "WRONG: took $((SECONDS - b)) s"; bad=1; }; gone "hard stop in a hanging program"
 new; echo 9000 > $t/used; run A=1; want "a trainer on the card" "ANOTHER PROGRAM IS ON THE CARD"; [ -e $t/p/calls ] && grep -q ref $t/p/calls && { echo "WRONG: started"; bad=1; }
 [ $bad = 0 ] && echo "ALL CASES AS THEY SHOULD" || { echo "SOMETHING IS WRONG"; exit 1; }
