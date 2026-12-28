@@ -35,13 +35,13 @@ into the program that plays thousands of games on a graphics card. How a change 
 **The same search.** Engine 8e1c41f3 (rustduck, `shared-rules-1227`, version 1.1.0) against the card's program on the CPU stand-in, threads apart and in shuffled order: 2,500 searches at 5,000 nodes, with 8 sets of option values among them, and
 500 whole games of a tune, all alike. An earlier commit of the same rules: 2,000 searches at 25,000 nodes for each player. On the card itself: 2,000 searches at 5,000 nodes for each player, 1,000 with option values. Whole games and 25,000-node searches were not compared on the card.
 
-**Speed on a GTX 1080 Ti at 150 W** (million nodes a second, one run each, in turn; the hand-written program repeats to about 0.5%):
+**Speed on a GTX 1080 Ti at 150 W** (million nodes a second, each at its best split, net : moves; one player and small player from two or three turns):
 
 | job | generated | by hand | |
 |---|---|---|---|
-| one player, 25,000 nodes, 7,168 games | 14.31 | 15.04 | 95.1% |
-| small player, 5,000 nodes, 10,240 games | 16.26 | 17.40 | 93.5% |
-| a tune, 25,000 nodes, 6,144 games | 13.42 | 14.02 | 95.7% |
+| one player, 25,000 nodes, 7,168 games, 13:5 (2 runs and 5) | 14.34 | 14.96 | 95.8% |
+| small player, 5,000 nodes, 10,240 games, 13:5 and 12:6 (1 and 3) | 16.57 | 17.43 | 95.1% |
+| a tune, 25,000 nodes, 6,144 games, 13:5 (1 and 3) | 13.42 | 14.02 | 95.7% |
 
 In a second comparison, the rehearsal of `../gpu-search/cuda/pack-rules`, each program found its split by itself (two rounds in turn): 96.3%, 100.6% and 96.9%, and 92.1% at 1,000 nodes a move. The hand-written program was one processor off its best there, so
 the table above is the fairer one. With the small player the generated program did 16.5 at 13:5, against 17.4 by hand at 12:6.
@@ -49,12 +49,15 @@ the table above is the fairer one. With the small player the generated program d
 The aim was 97%. What was tried, and what it was worth:
 
 - **The order of the steps:** the first staged form had 80%, 91% and 82%; an order from recorded searches (`order2`) gave most of the rest. Five more orders are within 0.7% of each other.
-- **Splits of the processors:** 13:5 (net : moves) and 12:6 are the best for both programs; one processor more or less costs 1 to 21%.
+- **Splits of the processors:** 13:5 (net : moves) is best at 25,000 nodes for both; at 5,000 the generated program wants 13:5, the hand-written one 12:6; one processor more or less costs 1 to 21%.
 - **Small pieces of rules taken off the makers of moves** (`--dear`): at most half a percent. The profile had suggested more.
-- **Rare steps put apart, larger groups of steps:** nothing beyond the noise. **More code copied into the steps** (`--dup 30`): 17% slower.
+- **Fewer, larger steps** (28 December, evening; the code is in commit 980d6ef). What follows a shared step done with it, and steps that get over 90% of their games from one other folded into that one, the order chosen anew: 21.8 steps a node became about 12, and the speed fell by 1 to 2% at
+  25,000 nodes and 1 to 3% at 5,000; folding still more cost 5 to 7%. The static evaluation done on the spot instead of as a shared step: 2 to 4% slower at the same split.
+- **Rare steps in a function of their own** (same commit): 2 to 3% slower at 25,000 nodes, 6% at 5,000, 3% in a tune, and hardly fewer registers spilled (310 bytes instead of 330).
+- **Rare steps last, larger groups of steps:** nothing beyond the noise. **Copying more or less code into the steps** (`--dup`) has not been tested fairly: it changes which steps there are, and the order was not chosen again.
 
-It is not the amount of work: weighted by how often each step runs, the generated program has 5,565 instructions a node and the hand-written one 6,022 (`stepcount.py`; loops counted once). It takes about 23 steps a node instead of 11, and a game waits for the others of its warp at each.
-Fewer and larger steps would be the next thing to try; that they would give the missing part is a guess.
+It is not the amount of work. Weighted by how often each step runs and how many games share it, the walkers of both programs come to about the same: 844 warp instructions and 13.9 loads a node here, 889 and 13.7 by hand (`stepcount.py` for the plain count). Nor is it the number of steps. In the profile
+fewer threads work together in the generation of moves (46% against 58%) and a game stays there longer (218,000 cycles against 187,000); why is not known.
 
 ## How numbers are kept
 
