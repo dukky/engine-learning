@@ -27,6 +27,9 @@ static Net make_cheap(ng::HostNet& s, UP up) {
     n.shift = s.shift; n.skip = s.skip_from;
     for (int b = 0; b < rn::OUT; b++) { n.out_b[b] = s.out_b[b]; n.out_scale[b] = (double)s.out_b[b] / (double)(255 * 64); }  // the linear part, done
     const std::vector<int> order = CH_PACK ? pairs_by_size(s) : [] { std::vector<int> o; for (int j = 0; j < rn::HALF; j++) o.push_back(j); return o; }();
+#if defined(NW_REL) && NW_REL == 256
+    for (int t = 0; t < 32; t++) for (int k = 0; k < 8; k++) const_cast<std::vector<int>&>(order)[t * 8 + k] = k < 4 ? t * 4 + k : 128 + t * 4 + k - 4;  // every thread four of the relations' pairs
+#endif
     auto from = [&](int r, int t, int w, int h) { return order[(r * 32 + t) * 8 + (w & 3) * 2 + h] + (w >= 4 ? rn::HALF : 0); };
     std::vector<int8_t> row(rn::H);
     for (size_t f = 0; f < (size_t)s.lay.blocks * 768; f++) {

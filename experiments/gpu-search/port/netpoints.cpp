@@ -24,8 +24,11 @@ int main(int argc, char** argv) {
     ng::HostNet host(argv[1], argv[2]);
     auto up = [&](const void* d, size_t n) { void* p = aligned_alloc(16, (n + 15) & ~15ul); memcpy(p, d, n); return p; };
     nf::Net net;
+#if NW_ANY
     if (any) { nf::make_warp(host, up); ng::HostNet again(argv[1], argv[2]); net = nf::make_any(again, up); net.table = 0; net.any = 1; }  // the first only for the king map
-    else net = nf::make_warp(host, up);
+    else
+#endif
+    net = nf::make_warp(host, up);
     struct Point { nf::Planes p; int stm, want; std::string fen; };
     std::vector<Point> points;
     std::ifstream f(argv[3]);
@@ -62,8 +65,11 @@ int main(int argc, char** argv) {
             int got = 0;
             auto body = [&] {
                 const u32 lane = Block::get().now;
-                const int v = any ? nf::evaluate_any(net, x.p, x.stm, (int)i, a + (size_t)game * NW_STRIDE, &kept[game], list, lane)
-                                  : nf::evaluate_warp(net, x.p, x.stm, (int)i, a + (size_t)game * NW_STRIDE, &kept[game], list, lane);
+                const int v =
+#if NW_ANY
+                    any ? nf::evaluate_any(net, x.p, x.stm, (int)i, a + (size_t)game * NW_STRIDE, &kept[game], list, lane) :
+#endif
+                    nf::evaluate_warp(net, x.p, x.stm, (int)i, a + (size_t)game * NW_STRIDE, &kept[game], list, lane);
                 if (!lane) got = v;
             };
             Block::get().run(32, [](void* b) { (*(decltype(body)*)b)(); }, &body);

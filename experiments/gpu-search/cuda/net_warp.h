@@ -30,6 +30,11 @@ static struct NwCount { unsigned long long sides[2] = {}, rows[2] = {}, waits = 
 #ifndef NW_CLIP
 #define NW_CLIP 14  // bits: 1, all biases asked for at once (no gain); 2, the card's own conversion with saturation (+0.6% where the net limits);
 #endif              // 4, both halves of a word get their bias in one addition; 8, the products that are not zero counted four at a time
+#ifdef NW_REL
+}
+#include "net_rel.h"  // a test of what relation inputs would cost
+namespace nf {
+#endif
 struct alignas(16) Kept { Planes at[NW_SLOTS]; u32 ctx[2][NW_SLOTS]; int early[NW_ANY ? 32 : 16]; };  // ctx ~0: none
 struct alignas(16) Far { Planes at; u32 tag, pad[3]; };  // tag: king block and mirror, and which net's it is (Net::serial); 0 none
 #ifdef GPU_EMU
@@ -69,6 +74,10 @@ static Net make_warp(ng::HostNet& s, UP up) {
     }
     Net n = make_cheap(s, up);
     static int nets = 0;
+#ifdef NW_REL
+    static const Rel once = make_rel();
+    n.rel_pair = once.pair; n.rel_rows = once.rows; n.rel_mask = once.mask;
+#endif
     n.table = (int)which; n.any = 0; n.serial = ++nets & 0x3fff;
     return n;
 }
@@ -126,6 +135,10 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
     const int4* w1 = net.w1 + bucket * 2 * 768 * 2;
     u32 listed = 0;
     bool split = false;
+#ifdef NW_REL
+    u32 rel_total = 0;
+    int rel_from = -2;
+#endif
     for (int q = 0; q < 2; q++) {
         const u32 ctx = __shfl_sync(NF_ALL, my_ctx, q * 16), pick = __shfl_sync(NF_ALL, best, q * 16);
         const int slot = pick & 255;
@@ -184,6 +197,13 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
                 a[r][2 * j + 1] += (u >> 8 & 0x00ff00ffu) + (v >> 8 & take);
             }
         }
+#ifdef NW_REL
+        {
+            const int now = known ? slot : -1;  // both sides mostly start from the same position
+            if (!q || now != rel_from) { rel_total = rel_find(pos, from, list, lane); rel_from = now; }
+            rel_add(a[0], Rel{net.rel_pair, net.rel_rows, net.rel_mask}, list, rel_total, (u32)q, flip, lane);
+        }
+#endif
         W_SUB(2)
         int4* dst = acc + (here * 2 + q) * 192 + lane;
         const u32 room = (0xffffu >> net.shift) * 0x10001u;

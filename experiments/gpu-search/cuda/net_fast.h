@@ -78,6 +78,11 @@ struct Net {
                        // bits (the trainer clips at 505): ft is [rows][4][32], the low bytes of weight + 512 as in the 8-bit
                        // form, then the two bits above them, 48 a thread. A third less to fetch.
     int serial;        // net_warp.h: every net made in this run has its own
+#ifdef NW_REL
+    const unsigned short* rel_pair;  // net_rel.h
+    const u8* rel_rows;
+    u32 rel_mask;
+#endif
     int table, any;    // net_warp.h: number of its layout in nw_layouts; 1: evaluate_any's form
 #endif
 };
