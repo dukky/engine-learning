@@ -742,6 +742,39 @@ impl FastTree {
         }
     }
 
+    /// Every simulation's end below the root moves with at least `least` of the
+    /// visits, for scoring other evaluations on this tree (without `twin` a
+    /// move's value is the mean over them): per move the move, its visits, the
+    /// sum of the finished games' results (for the side to move at the root), and
+    /// the open positions, each with whether the root's side is to move there.
+    #[allow(clippy::type_complexity)]
+    pub fn ends(&mut self, least: f32) -> Vec<(Move, u32, f32, Vec<(chesscore::Position, bool)>)> {
+        let root = *self.s.nodes.at(0);
+        let c = self.s.cols(0);
+        let mut out = Vec::new();
+        for k in 0..root.seen as usize {
+            // SAFETY: a visited move.
+            let (n, child) = unsafe { (*c.visits(k), *c.child(k) & INDEX) };
+            if (n as f32) < least * root.edge_visits as f32 {
+                continue;
+            }
+            let (mut done, mut open, mut todo) = (0.0, Vec::new(), vec![(child, false)]);
+            while let Some((i, ours)) = todo.pop() {
+                let node = *self.s.nodes.at(i as usize);
+                if node.terminal {
+                    done += node.visits as f32 * if ours { node.value } else { -node.value };
+                } else {
+                    open.push((*self.s.boards.at(i as usize), ours));
+                }
+                let c = self.s.cols(i as usize);
+                // SAFETY: visited moves.
+                todo.extend((0..node.seen as usize).map(|e| (unsafe { *c.child(e) } & INDEX, !ours)));
+            }
+            out.push((self.s.move_of(root.moves, k), n, done, open));
+        }
+        out
+    }
+
     /// `Tree::decided`.
     fn decided(&mut self) -> bool {
         let root = *self.s.nodes.at(0);

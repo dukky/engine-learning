@@ -568,6 +568,39 @@ fn main() {
         println!("n {} p50 {:.3} p90 {:.3} p99 {:.3} p99.9 {:.3} max {:.3}", v.len(), q(0.5), q(0.9), q(0.99), q(0.999), q(1.0));
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("treescore") {
+        // treescore SIMS NET...: searches each FEN of stdin with the NNUE alone, then scores the root moves that got
+        // 5% of the visits by the mean of each evaluation over the same tree: `fen | move visits nnue net1 net2 ..`,
+        // for the side to move at the root. A mix is the weighted sum of two columns.
+        let sims: u32 = args[2].parse().expect("simulations");
+        let nets: Vec<ValueNet> = args[3..].iter().map(|p| ValueNet::load(p).expect("net")).collect();
+        let policy = eng.net.as_ref().expect("MCTS_NET");
+        let alone = evaluator(policy, nets.first(), None, 1, eng.qdepth);
+        let evals: Vec<_> = nets.iter().map(|n| evaluator(policy, Some(n), None, 0, eng.qdepth)).collect();
+        let mut tree = gumbel_search::mcts::fast::FastTree::new();
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            let pos = Position::from_fen_plain(line.trim()).expect("FEN");
+            let cfg = Config {
+                simulations: sims, gumbel_scale: 0.0, full_gumbel_interior: false, root_puct: true, solver: true, early_stop: false,
+                cpuct: 1.8, fpu: 0.3, ptemp: envf("MCTS_PTEMP", 1.0), vspread: envf("MCTS_VSPREAD", 0.0), vref: envf("MCTS_VREF", 0.15), ..Config::default()
+            };
+            tree.clear();
+            tree.search(cfg, &pos, &[], &alone, false);
+            for (mv, visits, done, open) in tree.ends(0.05) {
+                use gumbel_search::mcts::Evaluator;
+                let mean = |e: &McNetEvaluator| {
+                    let sum: f64 = open.iter().map(|(p, ours)| {
+                        let v = e.evaluate(&Position::from_core_plain(*p), &[]).value as f64;
+                        if *ours { v } else { -v }
+                    }).sum();
+                    (sum + done as f64) / visits as f64
+                };
+                let cols: Vec<String> = std::iter::once(&alone).chain(&evals).map(|e| format!("{:.5}", mean(e))).collect();
+                println!("{}|{} {visits} {}", line.trim(), Position::uci(mv), cols.join(" "));
+            }
+        }
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("values") {
         // win - loss of MCTS_VNET for each FEN on stdin (check against the trainer)
         let v = eng.vnet.as_ref().expect("MCTS_VNET");
