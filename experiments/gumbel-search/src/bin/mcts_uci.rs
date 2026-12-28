@@ -434,6 +434,75 @@ fn evaluator<'a>(net: &'a McNet, vnet: Option<&'a ValueNet>, shadow: Option<&'a 
     }
 }
 
+fn relabel(args: &[String], eng: &Engine) {
+    use gumbel_search::mcts::Evaluator;
+    use std::io::{Read, Seek};
+    let num = |i: usize| args[i].parse::<u64>().expect("a number");
+    let (first, mut left, threads) = (num(1), num(2) as usize, num(3) as usize);
+    let mut f = std::fs::File::open(&args[0]).expect("IN");
+    f.seek(io::SeekFrom::Start(first * 32)).unwrap();
+    let mut outs: Vec<(f64, io::BufWriter<std::fs::File>, u64)> = args[4..].iter().map(|a| {
+        let (k, path) = a.split_once('=').expect("K=OUT");
+        (k.parse().expect("K"), io::BufWriter::with_capacity(1 << 22, std::fs::File::create(path).expect("OUT")), 0)
+    }).collect();
+    let (policy, vnet) = (eng.net.as_ref().expect("MCTS_NET"), eng.vnet.as_ref());
+    let sigmoid = |score: f64| 1.0 / (1.0 + (-score / 400.0).exp());
+    let (mut n, mut err) = (0u64, 0f64);
+    while left > 0 {
+        let mut buf = vec![0u8; 32 * left.min(1 << 20)];
+        let mut have = 0;
+        while have < buf.len() {
+            match f.read(&mut buf[have..]).unwrap() { 0 => break, k => have += k }
+        }
+        buf.truncate(have / 32 * 32);
+        if buf.is_empty() { break; }
+        left -= buf.len() / 32;
+        let vals: Vec<f64> = std::thread::scope(|s| {
+            let work: Vec<_> = buf.chunks(buf.len().div_ceil(threads).next_multiple_of(32)).map(|part| s.spawn(move || {
+                let ev = evaluator(policy, vnet, None, 1, 8);
+                part.chunks_exact(32).map(|r| {
+                    let occ = u64::from_le_bytes(r[..8].try_into().unwrap());
+                    let (mut sq, mut k) = ([None; 64], 0);
+                    for (i, x) in sq.iter_mut().enumerate() {
+                        if occ >> i & 1 != 0 {
+                            *x = Some(b"PNBRQK??pnbrqk??"[(r[8 + k / 2] >> (4 * (k % 2)) & 15) as usize] as char);
+                            k += 1;
+                        }
+                    }
+                    let mut fen = String::with_capacity(80);
+                    for rank in (0..8).rev() {
+                        for file in 0..8 {
+                            match sq[rank * 8 + file] { Some(c) => fen.push(c), None => fen.push('1') }
+                        }
+                        if rank > 0 { fen.push('/'); }
+                    }
+                    fen.push_str(" w - - 0 1");
+                    let p = Position::from_fen_plain(&fen).expect("record");
+                    (ev.evaluate(&p, &[]).value as f64 + 1.0) / 2.0
+                }).collect::<Vec<_>>()
+            })).collect();
+            work.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        });
+        for (r, nnue) in buf.chunks_exact_mut(32).zip(vals) {
+            let q = sigmoid(i16::from_le_bytes([r[24], r[25]]) as f64);
+            n += 1;
+            err += (q - nnue) * (q - nnue);
+            for (k, w, cut) in &mut outs {
+                let t = q + *k * (q - nnue);
+                *cut += !(0.002..=0.998).contains(&t) as u64;
+                let t = t.clamp(0.002, 0.998);
+                r[24..26].copy_from_slice(&((400.0 * (t / (1.0 - t)).ln()).round() as i16).to_le_bytes());
+                w.write_all(r).unwrap();
+            }
+        }
+    }
+    println!("{n} records, NNUE against their score: {:.5} mean squared error", err / n as f64);
+    for (k, mut w, cut) in outs {
+        w.flush().unwrap();
+        println!("K {k}: {:.3}% of the labels cut at 0.002 or 0.998", 100.0 * cut as f64 / n as f64);
+    }
+}
+
 fn info_line(rep: &gumbel_search::mcts::SearchReport, ms: f64) -> String {
     let q = rep.edges.iter().max_by_key(|e| e.visits).map(|e| e.q_value).unwrap_or(rep.root_value);
     let cp = (q.clamp(-0.999, 0.999) as f64).atanh() * 250.0;
@@ -567,6 +636,12 @@ fn main() {
         let q = |p: f64| v[((v.len() as f64 - 1.0) * p) as usize];
         println!("n {} p50 {:.3} p90 {:.3} p99 {:.3} p99.9 {:.3} max {:.3}", v.len(), q(0.5), q(0.9), q(0.99), q(0.999), q(1.0));
         return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("relabel") {
+        // relabel IN FIRST COUNT THREADS K=OUT..: 32-byte training records whose score becomes q + K (q - n): q the expected
+        // score of the record's own score, n that of the NNUE as the search uses it. A value net trained on them learns to
+        // make up for the NNUE's errors in the mix; K = 0.65 / 0.35 is the least squares target of the mix itself.
+        return relabel(&args[2..], &eng);
     }
     if args.get(1).map(|s| s.as_str()) == Some("treescore") {
         // treescore SIMS NET...: searches each FEN of stdin with the NNUE alone, then scores the root moves that got

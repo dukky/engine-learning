@@ -127,3 +127,20 @@ one file at a time, at least 60 seconds between files; a refusal is waited out o
 24 to 25 December with the rule above. What the 18 failures were stays unknown (only curl's exit 22, an HTTP error, was kept); the server's addresses are not blocked, the
 same requests got status 200 from the same machine later.
 
+
+## Partner nets (28 December 2026, 01:15 UTC, rules written before any training)
+
+**Why another kind of net.** Three nets with less loss on T80 gained nothing, and own-B-leaf, 22% closer to Rustduck's own search, lost 37 Elo. All of them were trained as if they
+judged alone. But the engine uses 0.65 of the NNUE and 0.35 of ours: what counts is the error of the sum, and an error that both share cannot be averaged away. So the net
+is trained on what the NNUE gets wrong: with q the expected score of Lc0's search and n that of the NNUE after the best capture line (as in the search), the label is
+q + K (q - n), cut to 0.002 to 0.998. K = 0.65 / 0.35 = 1.86 is the least squares target of the mix; smaller K keeps more of the net's own judgement and has fewer cut labels
+(17%, 12%, 10% for K = 1.86, 1, 0.5; 6.5% with K = 0). The idea is residual fitting (gradient boosting, Friedman 2001) with a fixed first model.
+
+- Data: the 210.5 M positions of own32.bin, nothing new. Start: own-B-long-quiet, as own-B-data; one pass, then the 8-bit grid. Same shape as own-B, so the same speed.
+- Three arms, K05, K10, K186, about 2 minutes of the card each, one turn (`cuda/partner-arms.sh`). Closest control: own-B-r00 (labels q alone, +2 [-9, +13], question 31).
+- Games: 500 each at 16,000 simulations against the head, weight 0.35, same openings. The best goes on at +10 Elo or more: 1,000 further games on new openings, and only these count
+  (three arms make the best one look better than it is). Adopted after a timed match as usual. If no arm reaches +10, the idea is closed.
+- Expected: +5 to +20 if it works; I give that one chance in three.
+- An offline test was tried first and is not used: twelve comparisons with known results, scored on fixed trees against Rustduck's 200,000-node searches of the root moves (1,082 positions,
+  `mcts_uci treescore`), gave a rank correlation of only 0.61 (loss of the chosen move) and 0.47 (correlation of the values); 0.8 was the limit set before. It does see the big failures
+  (own-B-leaf, weights 0.5 and 0.65), but it ranks the NNUE alone first, which loses 43 Elo.
