@@ -1,7 +1,8 @@
 // The order of the walkers' steps in the staged form, from a recorded search (check --trace of a program cut with --staged): a round goes over all steps once,
 // a game takes those it needs as long as each stands behind the one before, and one that leaves for another part comes back in a later round.
 // A step costs its time as soon as one of the warp's games takes it. Steps may stand more than once.
-//   order2 TRACE STAGED.h COSTS|- GAMES_A_WARP OUT.json [CLONES] [START.json]      COSTS: lines "step cycles", as in the profile of a -DRG_WPROF build
+//   order2 TRACE STAGED.h COSTS|- GAMES_A_WARP OUT.json [CLONES] [START.json|-] [W_WALK|W_MOVES]    (the makers of moves need an order as well: 8 games a warp)
+//      COSTS: lines "step cycles", as in the profile of a -DRG_WPROF build
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -21,8 +22,8 @@ int main(int argc, char** argv) {
     { ifstream h(argv[2]); string all((istreambuf_iterator<char>(h)), {}), names, parts; smatch m;
       regex_search(all, m, regex("GEN_NAMES \\{([^}]*)\\}")); names = m[1]; regex_search(all, m, regex("GEN_PARTS \\{([^}]*)\\}")); parts = m[1];
       istringstream a(names), b(parts); string x, y; while (getline(a, x, ',') && getline(b, y, ',')) { x.erase(remove_if(x.begin(), x.end(), [](char c) { return c == '"' || c == ' '; }), x.end());
-        for (int i = 0; i < n; i++) if (name[i] == x) mine[i] = y.find("W_WALK") != string::npos; } }
-    vector<double> cost(n, 150); for (int i = 0; i < n; i++) { if (name[i].substr(0, 3) == "op_") cost[i] = 900; if (name[i] == "RET") cost[i] = 900; if (name[i] == "op_enter") cost[i] = 600; }
+        for (int i = 0; i < n; i++) if (name[i] == x) mine[i] = y.find(argc > 8 ? argv[8] : "W_WALK") != string::npos; } }
+    vector<double> cost(n, 150); for (int i = 0; i < n; i++) { if (name[i].substr(0, 3) == "op_") cost[i] = 900; if (name[i] == "RET") cost[i] = 900; if (name[i] == "op_enter") cost[i] = 600; if (name[i] == "op_gen") cost[i] = 6000; if (name[i] == "op_score" || name[i] == "op_retain" || name[i] == "op_gives_check" || name[i] == "op_any_special") cost[i] = 2500; }
     if (strcmp(argv[3], "-")) { ifstream c(argv[3]); string a; double x; while (c >> a >> x) for (int i = 0; i < n; i++) if (name[i] == a) cost[i] = x; }
     vector<unsigned char> t; vector<char> fresh; vector<char> used(n); long nodes = 0; bool away = true;  // fresh: the game has been elsewhere before this step
     for (char c; f.get(c) && t.size() < 400000;) { const int s = (unsigned char)c; if (s >= n) continue; if (!mine[s]) { away = true; continue; } t.push_back(s); fresh.push_back(away); away = false; used[s] = 1; nodes += name[s] == "op_enter"; }
@@ -40,7 +41,7 @@ int main(int argc, char** argv) {
     for (int seed = 0; seed < 4; seed++) {
         vector<int> o; for (int i = 0; i < n; i++) if (used[i]) o.push_back(i);
         shuffle(o.begin(), o.end(), r);
-        if (argc > 7) { ifstream g(argv[7]); string all((istreambuf_iterator<char>(g)), {}); vector<int> p; smatch m; for (auto b = all.cbegin(); regex_search(b, all.cend(), m, regex("\"S_(\\w+)\"")); b = m[0].second) for (int k = 0; k < n; k++) if (name[k] == m[1] && used[k]) p.push_back(k);
+        if (argc > 7 && strcmp(argv[7], "-")) { ifstream g(argv[7]); string all((istreambuf_iterator<char>(g)), {}); vector<int> p; smatch m; for (auto b = all.cbegin(); regex_search(b, all.cend(), m, regex("\"S_(\\w+)\"")); b = m[0].second) for (int k = 0; k < n; k++) if (name[k] == m[1] && used[k]) p.push_back(k);
             for (int k : o) if (!count(p.begin(), p.end(), k)) p.push_back(k); o = p; }
         size_t base = 0; for (char u : used) base += u; double now = judge(o), heat = now * 0.02;
         for (long k = 0; k < 40000; k++, heat *= 0.9997) {

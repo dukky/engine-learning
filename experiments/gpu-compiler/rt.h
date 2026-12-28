@@ -20,6 +20,7 @@
 namespace rg {
 constexpr int CAPTURES = 0, EVASIONS = 1, PROBCUT = 2, ALL = 3, ANY = 4;                          // what is generated
 constexpr int TT = SG_TT, GOOD = SG_GOOD, PRIORITY = SG_PRIORITY, QUIET = SG_QUIET, BAD = SG_BAD;  // where a move comes from
+constexpr u64 NO_ENTRY = 0;
 constexpr int DRAW = 1, UPCOMING = 2, FIFTY = 3, KNIGHTS = 4, NONE = -32768;
 constexpr int MAX_PLY = 128, TB_WIN = 25000;
 static_assert(MAX_PLY == MAXP, "the engine's limit of plies");
@@ -137,6 +138,8 @@ struct Rt {
 #endif
         return v;
     }
+    INM int static_eval(int raw, u64 tt) { return r_refined(tt, corrected(raw), ply, cur.hm); }
+    INM bool remembered(int at, int& v, u64 tt) { if (tt && tt_eval(tt) != NONE) { v = tt_eval(tt); return true; } return remembered(at, v); }
     INM bool remembered(int at, int& v) { const int e = eval_find(g, w, at ? L->P[ply + 1].key : cur.key); if (e == NO_EVAL) return false; v = e; return true; }
     INM int arrived(int at) { return eval_find(g, w, at ? L->P[ply + 1].key : cur.key); }
     INM void want(int at) { L->rq = 1; L->rq_ply = ply + at; }
@@ -335,7 +338,7 @@ struct Rt {
         eval_store((EvalPair*)(w + g.o_eval), g.eval_mask, q.key, GEN_NET(q));
         return arrived(at);
     }
-    int eval() { return eval_at(0); }
+    int eval(u64 tt) { return tt && tt_eval(tt) != NONE ? tt_eval(tt) : eval_at(0); }
     int eval_child() { return eval_at(1); }
     bool any_move() { u16 buf[256]; return a_move(buf); }
 #endif

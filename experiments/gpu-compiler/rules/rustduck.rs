@@ -163,10 +163,8 @@ pub(crate) fn quiescence(s: &mut Searcher, ply: Ply, mut alpha: Score, beta: Sco
         if pk.count() == 0 { return ply - MATE; }
     } else {
         let mut corr: Corr = s.corrections(prev);
-        raw = if tt.is_some() { tt_eval(tt) } else { NONE };
-        if raw == NONE { raw = s.eval(); }
-        // Stand pat on the corrected eval; the table keeps the raw one.
-        let se: Eval = refined(tt, s.corrected(&mut corr, raw), ply, s.clock());
+        raw = s.eval(tt);
+        let se: Eval = s.static_eval(&mut corr, raw, tt);  // to stand pat on; the table keeps the raw one
         // Stalemate: only a side left with king and pawns is examined.
         if se >= beta { return if s.has_pieces() || s.any_move() { se } else { 0 }; }
         best = max(best, se);
@@ -261,9 +259,8 @@ fn node(s: &mut Searcher, ply: Ply, mut depth: Depth, mut alpha: Score, mut beta
         if tt_move.is_none() && depth >= iir_min_depth() { depth -= 1; }
     } else {
         corr = s.corrections(prev);
-        raw = if tt.is_some() { tt_eval(tt) } else { NONE };
-        if raw == NONE { raw = s.eval(); }
-        se = refined(tt, s.corrected(&mut corr, raw), ply, s.clock());
+        raw = s.eval(tt);
+        se = s.static_eval(&mut corr, raw, tt);
         s.set_eval(se);
         improving = s.is_improving(se);
         if ex.is_none() && !pv {
@@ -475,9 +472,8 @@ pub(crate) fn search_window(s: &mut Searcher, ply: Ply, n: Count, check: bool, d
     if check { s.set_eval(NO_EVAL); }
     else {
         let mut corr: Corr = s.corrections(None);
-        let mut raw: Eval = if tt.is_some() { tt_eval(tt) } else { NONE };
-        if raw == NONE { raw = s.eval(); }
-        let se: Eval = refined(tt, s.corrected(&mut corr, raw), ply, s.clock());
+        let raw: Eval = s.eval(tt);
+        let se: Eval = s.static_eval(&mut corr, raw, tt);
         s.set_eval(se);
     }
     s.order_root(tt_move);

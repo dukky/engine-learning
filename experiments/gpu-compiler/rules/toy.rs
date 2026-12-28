@@ -16,7 +16,7 @@ fn quiescence(s: &mut Searcher, ply: Ply, mut alpha: Score, beta: Score, check: 
     let thr: Board;
     if check { thr = s.gen(&mut pk, EVASIONS, 0); }
     else {
-        best = s.eval();
+        best = s.eval(NO_ENTRY);
         if best >= beta { return best; }
         alpha = max(alpha, best);
         thr = s.gen(&mut pk, CAPTURES, 0);
@@ -45,7 +45,7 @@ fn negamax(s: &mut Searcher, ply: Ply, mut depth: Depth, mut alpha: Score, beta:
     let tt_move: Move = tt_best(tt);
     let pv = beta - alpha > 1;
     if tt != 0 && ex == 0 && !pv && tt_depth(tt) >= depth && tt_cuts(tt, ply, alpha, beta) { return from_tt(tt_score(tt), ply); }
-    if allow_null && !check && !pv && depth >= 3 && s.has_pieces() && s.eval() >= beta {
+    if allow_null && !check && !pv && depth >= 3 && s.has_pieces() && s.eval(NO_ENTRY) >= beta {
         let null_save: Depth = s.make_null();
         let v = -negamax(s, ply + 1, depth - 3, -beta, -beta + 1, false, false, 0);
         s.unmake_null(null_save);

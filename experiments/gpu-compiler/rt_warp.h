@@ -53,6 +53,8 @@ struct Wt {
     // at 0: the open position, whose evaluation `probe` has looked for; 1: the one after the move just made.
     __device__ inline bool remembered(int at, int& v) { const int e = at ? eval_find(g, w, R.next.key) : R.had; if (e == NO_EVAL) return false; v = e; return true; }
     __device__ inline void want(int at) { const int at_ = R.v.ply + at; w_apart<N>(); R.at = at_; }
+    __device__ inline bool remembered(int at, int& v, u64 tt) { if (tt && tt_eval(tt) != NONE) { v = tt_eval(tt); return true; } return remembered(at, v); }
+    __device__ inline int static_eval(int raw, u64 tt) { return r_refined(tt, corrected(raw), R.v.ply, R.cur.hm); }
     __device__ inline bool has_pieces() { const BPos& p = R.cur; return (side_of(p, p.stm) & ~(pawns(p) | kings(p))) != 0; }
     __device__ inline int fullness() { return rg::fullness(R.cur); }
     __device__ inline void set_eval(int v) { W_LANE0(L->se[R.v.ply] = v) }

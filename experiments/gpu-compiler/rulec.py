@@ -663,7 +663,7 @@ class Machine:
         pad = '    ' * ind; e = b.term[1]; o = e.o; nxt = s.name[fn, b.term[4].i]
         if o.kind == 'wait':
             at = 1 if o.name == 'eval_child' else 0
-            return [f'{pad}if (X.remembered({at}, ret)) {{ phase = {nxt}; break; }}', f'{pad}X.want({at}); next = {nxt}; at = {at}; phase = S_WAIT; waiting = true; break;']
+            return [f'{pad}if (X.remembered({", ".join([str(at), "ret"] + [s.text(a, fn) for a in e.args])})) {{ phase = {nxt}; break; }}', f'{pad}X.want({at}); next = {nxt}; at = {at}; phase = S_WAIT; waiting = true; break;']
         out = []
         for i, a in enumerate(s.args[o.state]):
             if a == 'reg': out.append(f'{pad}a{i} = {s.value(o.state, e, i, fn)};')
@@ -886,7 +886,7 @@ class Staged(Machine):
         if o.kind == 'wait':
             at = 1 if o.name == 'eval_child' else 0
             kept = s.keep(fn, live, ind)
-            return [f'{pad}{{ const bool had_ = X.remembered({at}, ret);', f'{pad}if (!had_) {{ X.want({at}); room.after = {nxt}; }}'] + kept + [f'{pad}phase = had_ ? {nxt} : S_WAIT; }} break;']
+            return [f'{pad}{{ const bool had_ = X.remembered({", ".join([str(at), "ret"] + [s.text(a, fn) for a in e.args])});', f'{pad}if (!had_) {{ X.want({at}); room.after = {nxt}; }}'] + kept + [f'{pad}phase = had_ ? {nxt} : S_WAIT; }} break;']
         out = []
         for i, a in enumerate(s.args[o.state]):
             if a == 'reg': out.append(f'{pad}V.a{i} = {s.value(o.state, e, i, fn)};')
