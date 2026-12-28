@@ -21,7 +21,7 @@ for o in sys.argv[2:]:
     k, eq, v = o.partition("=")
     if not eq or not k.startswith("MCTS_") or k in ("MCTS_THREADS", "MCTS_NET", "MCTS_VNET"):
         sys.exit(f"{o}: not an engine option to add here")
-    if k in refused and v != off.get(k, "0"):
+    if k in refused and v != off.get(k, "0") and sys.argv[1] != "1":
         sys.exit(f"{o}: the shared tree cannot do this, the engine would search with one thread")
 configs = [{"name": f"t{t}-mcts-{a['name']}", "opp": "anchor", "anchor": a["name"], "env": " ".join([env, f"MCTS_THREADS={t}"] + sys.argv[2:]),
             "net": "own/policy-2048-long.mcn", "fetch_net": "policy-2048-long.mcn 0d0c5e25b191068e500288ad1b9df91a2ce4e6c0512be5ad709ac69a21920a82 a b", "a_nnue": "cc39ca13c7a08c4fe1b486d5b1133f32e879887c", "shards": 2, "skip": 1600, "concurrency": 1}

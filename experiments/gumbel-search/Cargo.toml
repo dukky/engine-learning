@@ -13,3 +13,5 @@ own-net-512 = { path = "../own-net-512" }
 
 [profile.release]
 opt-level = 3
+lto = "fat"
+codegen-units = 1
