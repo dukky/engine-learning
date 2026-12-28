@@ -8,7 +8,9 @@ result): `PLAN.md`. Data licence: `CREDITS.md` (Lc0 test80, ODbL 1.0 / DbCL 1.0)
 **Best engine: policy net policy-2048-long + value net own-B** (since 23 Dec; the ratings below are with p1b + v1; p1b is p1 trained longer: +23 Elo [+11, +35] over p1 at equal simulations, same
 cost; question 3). The numbers below were measured with p1. Read them with their caveats:
 
-- **Rating of today's head (policy-2048-long, own-B): 3295 [3267, 3325] with 1 thread, 3369 [3336, 3404] with 4** at 10+0.1 (question 35, evening of 23 Dec, 700 games
+- **Rating with the compact tree (28 Dec 2026, one thread): 3373 [3341, 3410]** at 10+0.1 (question 45, 700 games, the anchors and openings of question 35; same nets and settings, the same
+  searches 1.5 to 1.8 times as fast; +78 [+35, +119] on paired openings). CCRL Blitz scale, self-tested, not an official CCRL rating. The compact tree works with one thread only so far.
+- Before it (policy-2048-long, own-B): 3295 [3267, 3325] with 1 thread, 3369 [3336, 3404] with 4 at 10+0.1 (question 35, evening of 23 Dec, 700 games
   each, the same anchors and openings; +54 [+20, +90] and +42 [+6, +80] since the morning). CCRL Blitz scale, not an official CCRL rating.
 - In the morning (policy-18, own-B, value spread): 3242 [3212, 3272] with 1 thread, 3326 [3295, 3357] with 4 (question 25, 23 Dec,
   700 games each, seven anchors, CCRL Blitz scale, not an official CCRL rating). Against other engines the day's gains show less than in games against ourselves.
