@@ -167,6 +167,7 @@ impl Engine {
             full_gumbel_interior: envf("MCTS_PUCT", 1.0) == 0.0,
             cpuct: envf("MCTS_CPUCT", 1.8),
             root_puct: envf("MCTS_ROOTPUCT", 0.0) != 0.0,
+            twin: envf("MCTS_TWIN", 0.0) as u32,
             ptemp: envf("MCTS_PTEMP", 1.0),
             fpu: envf("MCTS_FPU", 0.3),
             fpu_mean: envf("MCTS_FPUMEAN", 0.0) != 0.0,
@@ -230,7 +231,7 @@ impl Engine {
             return (rep.best_move, info);
         }
         let eval = mk();
-        let plain = envf("MCTS_FAST", 1.0) != 0.0 && self.hash_mb.is_none() && envf("MCTS_BATCH", 0.0) == 0.0 && refused.is_none() && vnet.is_some() && !pos.has_net();
+        let plain = envf("MCTS_FAST", 1.0) != 0.0 && self.hash_mb.is_none() && envf("MCTS_BATCH", 0.0) == 0.0 && (refused.is_none() || refused == Some("twin")) && vnet.is_some() && !pos.has_net();
         let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
         if plain && gumbel_search::mcts::fast::unsupported(&cfg).is_none() {
             let tree = self.fast.get_or_insert_with(Default::default);
@@ -247,6 +248,7 @@ impl Engine {
             }
             return (rep.best_move, info_line(&rep, ms));
         }
+        assert!(cfg.twin == 0, "MCTS_TWIN needs the compact tree, which does not follow another setting here");
         let (nodes, cap) = self.limits(false);
         let reuse = cfg.root_puct && envf("MCTS_REUSE", 1.0) != 0.0;
         let cfg = Config { max_nodes: nodes.unwrap_or(0), ..cfg };

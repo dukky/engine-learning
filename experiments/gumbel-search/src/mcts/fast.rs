@@ -28,7 +28,7 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
     let Config {
         root_puct, full_gumbel_interior, graph, best_mix, lcb, proven_mean, rep_count, max_nodes, clock_from, fpu_mean, cgrow, mate1, solver,
         // followed
-        simulations: _, cpuct: _, fpu: _, ptemp: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
+        simulations: _, cpuct: _, fpu: _, ptemp: _, twin: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
         // the summary of the root (`Tree::finish`)
         maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, seed: _, gumbel_scale,
         // details of refused settings
@@ -173,8 +173,9 @@ impl Cols {
     }
 }
 
-/// Words before the priors of a block: key (2), number of moves, new place while copying.
-const HEAD: usize = 4;
+/// Words before the priors of a block: key (2), number of moves, new place while
+/// copying, and a node with this position, the first or the most visited one (`twin`).
+const HEAD: usize = 5;
 
 /// What a position needs that depends on nothing else.
 #[derive(Clone, Copy)]
@@ -441,11 +442,17 @@ impl FastTree {
                     let to = new.priors.take(k);
                     new.priors.buf[to..to + k].copy_from_slice(&old.priors.buf[b..b + k]);
                     old.priors.buf[b + 3] = to as u32;
+                    (new.priors.buf[to + 3], new.priors.buf[to + 4]) = (0, i as u32);
                     if let Some(e) = self.seen.get(n.key) {
                         e.moves = to as u32;
                     }
                 }
-                new.nodes.at_mut(i).moves = old.priors.buf[b + 3];
+                let to = old.priors.buf[b + 3];
+                new.nodes.at_mut(i).moves = to;
+                let twin = new.priors.buf[to as usize + 4] as usize;
+                if n.visits > new.nodes.at(twin).visits {
+                    new.priors.buf[to as usize + 4] = i as u32;
+                }
             }
             if n.cap as usize > INLINE {
                 let k = 4 * n.cap as usize;
@@ -491,13 +498,21 @@ impl FastTree {
         (i, !terminal)
     }
 
-    /// The value of node `i`, from the table or from `eval`.
+    /// Fills in the value of node `i`, from the table or from `eval`. Returns
+    /// what its first simulation is worth: that value or, with `twin`, the mean
+    /// of a node with the same position that was searched already (transposition
+    /// values after Czech et al., "Monte-Carlo Graph Search for AlphaZero", 2020,
+    /// without sharing the node).
     #[inline(always)]
-    fn evaluate(&mut self, i: usize, eval: &dyn Evaluator) {
+    fn evaluate(&mut self, i: usize, eval: &dyn Evaluator) -> f32 {
         self.leaf_evals += 1;
         let key = self.s.nodes.at(i).key;
+        let mut twin = 0;
         let v = match self.seen.get(key) {
-            Some(e) => e.value,
+            Some(e) => {
+                twin = e.moves;
+                e.value
+            }
             None => {
                 self.computed.0 += 1;
                 let value = eval.evaluate(&Board::from_core_plain(*self.s.boards.at(i)), &[]).value;
@@ -505,7 +520,20 @@ impl FastTree {
                 value
             }
         };
-        self.s.nodes.at_mut(i).value = v.clamp(-1.0, 1.0);
+        let v = v.clamp(-1.0, 1.0);
+        self.s.nodes.at_mut(i).value = v;
+        if self.cfg.twin > 0 && twin != 0 && self.s.is_block_of(twin, key) {
+            let t = self.s.nodes.at(self.s.priors.buf[twin as usize + 4] as usize);
+            if t.proven != 0 {
+                let p = t.proven;
+                self.s.nodes.at_mut(i).proven = p;
+                return p as f32;
+            }
+            if t.visits >= self.cfg.twin {
+                return t.vsum / t.visits as f32;
+            }
+        }
+        v
     }
 
     /// Give node `i` its moves: those of the same position elsewhere, or from the policy.
@@ -541,7 +569,7 @@ impl FastTree {
         }
         let at = self.s.priors.take(Space::words(n)); // (no gaps: an old block's key could be left in one)
         let b = &mut self.s.priors.buf[at..];
-        (b[0], b[1], b[2], b[3]) = (key as u32, (key >> 32) as u32, n as u32, 0);
+        (b[0], b[1], b[2], b[3], b[4]) = (key as u32, (key >> 32) as u32, n as u32, 0, i as u32);
         for (k, &o) in order[..n].iter().enumerate() {
             b[HEAD + k] = priors[(o & 0xff) as usize].to_bits();
         }
@@ -708,10 +736,8 @@ impl FastTree {
             let repeated = self.history.contains(&key) || self.keys.contains(&key);
             let (child, open) = self.add_node(board, key, repeated);
             self.s.append(i, prior, child as u32);
-            if open {
-                self.evaluate(child, eval);
-            }
-            self.backup(child, self.s.nodes.at(child).value);
+            let v = if open { self.evaluate(child, eval) } else { self.s.nodes.at(child).value };
+            self.backup(child, v);
             return open;
         }
     }

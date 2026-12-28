@@ -82,6 +82,9 @@ pub struct Config {
     /// First-play value from the mean of the node's own evaluation and its
     /// visits so far, instead of from its own evaluation alone.
     pub fpu_mean: bool,
+    /// Compact tree only (`fast`): a new leaf whose position was searched before
+    /// with at least this many visits starts with the mean found there (0 = off).
+    pub twin: u32,
     /// Policy temperature: priors are softmax(logits / temp).
     pub ptemp: f32,
     /// Exploration grows with the visits of a node: cpuct + cgrow * ln(1 + visits / cbase).
@@ -137,6 +140,7 @@ impl Default for Config {
             rep_count: false,
             fpu: 0.0,
             fpu_mean: false,
+            twin: 0,
             ptemp: 1.0,
             cgrow: 0.0,
             cbase: 4000.0,
