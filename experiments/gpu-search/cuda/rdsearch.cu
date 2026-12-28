@@ -42,6 +42,7 @@ static cudaStream_t now_stream = 0;  // where kernels go: 0, or a Device's own (
 #include <fstream>
 #include <future>
 #include <map>
+#include <unistd.h>
 #include <sstream>
 #endif
 #include "../chess.h"
