@@ -204,6 +204,8 @@ def main():
     ap.add_argument("--init", help="start from the weights in this .pt (as in train2.py: schedule and optimiser start again)")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--eval-every", type=int, default=10000)
+    ap.add_argument("--save-every", type=int, default=20000, help="steps between saves of the whole state (OUT.state)")
+    ap.add_argument("--minutes", type=float, help="save the state and end after this many minutes; the same command line goes on from there")
     ap.add_argument("--exact-order", action="store_true", help="sum in a fixed order: the same run gives the same bytes")
     ap.add_argument("--stop", type=int, help="stop after this many steps of the schedule (speed tests)")
     ap.add_argument("--profile", action="store_true", help="time per part, waiting for the GPU after each (slower)")
@@ -211,19 +213,46 @@ def main():
     torch.set_num_threads(2)
     torch.manual_seed(args.seed)
     val = np.memmap(args.val, dtype=np.uint8, mode="r").reshape(-1, REC)
+    born, spath = time.time(), args.out + ".state"
+    same = {k: v for k, v in vars(args).items() if k not in ("minutes", "stop", "profile", "save_every", "out")}
+    state = torch.load(spath, map_location="cpu", weights_only=False) if os.path.exists(spath) else None
+    done = 0
+    if state:
+        if state["args"] != same:
+            raise SystemExit(f"{spath} belongs to another run: {state['args']}")
+        done = state["step"]
+        os.environ["UNPACK_SKIP"] = str(done * args.batch)
     tr = Stream(args.pack, args.seed, True)
+    os.environ.pop("UNPACK_SKIP", None)
     net = Net(args.inputs, 1, args.h1, args.h2).to("cuda")
-    if args.init:
+    if state:
+        net.load_state_dict(state["net"])
+    elif args.init:
         net.load_state_dict(torch.load(args.init, map_location="cuda"))
     net.sum_rows = True
     print(vars(args), "params", sum(p.numel() for p in net.parameters()), flush=True)
     with torch.no_grad():
         f, feed = Fast(net, args.batch, exact_order=args.exact_order), Feed(tr, args.batch)
+        if state:
+            f.t = done
+            for k, m in state["mom"].items():
+                for x, y in zip(f.mom[k], m):
+                    x.copy_(y)
+            if state["table"] is not None:
+                f.M.copy_(state["table"])
+            del state
+            print(f"goes on after step {done}", flush=True)
+
+        def save(step):
+            """All that the next step reads. (The table of sums is kept as it is: made anew it could differ in the last bits.)"""
+            torch.save({"args": same, "step": step, "net": net.state_dict(), "mom": f.mom, "table": f.M}, spath + ".part")
+            os.replace(spath + ".part", spath)
+
         tot, last = torch.zeros((), device="cuda"), args.stop or args.steps
         t0 = time.time()
         if args.profile:
             f.prof, f.t0 = {}, t0
-        for step in range(1, last + 1):
+        for step in range(done + 1, last + 1):
             feed.next(f.raw)
             f.mark("wait+upload")
             f.forward_backward()
@@ -245,6 +274,14 @@ def main():
                 torch.save(net.state_dict(), args.out + ".pt")
                 export(net, args.out)
                 t0 = f.t0 = time.time()
+            late = args.minutes and time.time() - born > 60 * args.minutes
+            if step < last and (late or step % args.save_every == 0) or step == last and args.stop:
+                save(step)
+                t0 = f.t0 = time.time()
+                if late:
+                    print(f"paused after step {step}", flush=True)
+                    tr.p.kill()
+                    os._exit(0)
     tr.p.kill()
     print("done", flush=True)
 

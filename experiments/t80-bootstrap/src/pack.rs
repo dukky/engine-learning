@@ -397,21 +397,61 @@ pub fn widen(inp: &str, n: usize, mode: Extra) {
     }
 }
 
+/// Records in every bucket of `dir` (names separated by commas): one pass over the lengths.
+fn count_records(dir: &str) -> Vec<u64> {
+    std::thread::scope(|s| {
+        let work: Vec<_> = (0..NB)
+            .map(|k| {
+                s.spawn(move || {
+                    dir.split(',')
+                        .map(|d| {
+                            let mut f = std::io::BufReader::with_capacity(1 << 22, File::open(format!("{d}/{k:02}.pk")).unwrap());
+                            let (left, mut n, mut o, mut len) = (f.get_ref().metadata().unwrap().len(), 0, 0u64, [0u8]);
+                            while o < left && f.read_exact(&mut len).is_ok() && o + 1 + len[0] as u64 <= left {
+                                f.seek_relative(len[0] as i64).unwrap();
+                                (o, n) = (o + 1 + len[0] as u64, n + 1);
+                            }
+                            n
+                        })
+                        .sum()
+                })
+            })
+            .collect();
+        work.into_iter().map(|h| h.join().unwrap()).collect()
+    })
+}
+
+/// UNPACK_SKIP=N: the same stream without its first N records, to go on with a run that was stopped
+/// (not with `quiet_only`, which drops records later on). Whole epochs are passed over by counting;
+/// the buckets before the place are only shuffled, for the order of the later ones hangs on that.
 pub fn unpack(dir: &str, seed: u64, epochs: u64, mode: Extra, quiet_only: bool) {
+    let skip: u64 = std::env::var("UNPACK_SKIP").ok().map_or(0, |v| v.parse().expect("UNPACK_SKIP"));
+    assert!(skip == 0 || !quiet_only, "UNPACK_SKIP counts all records, not the quiet ones");
+    let sizes = if skip > 0 { count_records(dir) } else { Vec::new() };
+    let epoch: u64 = sizes.iter().sum();
+    let (first, mut skip) = if skip > 0 { (skip / epoch, skip % epoch) } else { (0, 0) };
     let threads = std::env::var("UNPACK_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(1usize).max(1);
     let mut out = BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
     // the next bucket is read and shuffled while this one is expanded; the order stays that of the seed
     let (tx, rx) = std::sync::mpsc::sync_channel::<(Vec<u8>, Vec<u32>)>(0);
     let dir = dir.to_string();
     std::thread::spawn(move || {
-        for ep in 0..epochs {
+        for ep in first..epochs {
             let mut rng = Rng::new(seed + 1000 * ep);
             let mut order: Vec<usize> = (0..NB).collect();
             for i in (1..NB).rev() {
                 order.swap(i, rng.below(i + 1));
             }
             for k in order {
-                if tx.send(load_bucket(&dir, k, &mut rng)).is_err() {
+                if skip > 0 && sizes[k] <= skip {
+                    // `load_bucket` draws one number for every record but the first
+                    (1..sizes[k]).rev().for_each(|i| drop(rng.below(i as usize + 1)));
+                    skip -= sizes[k];
+                    continue;
+                }
+                let (data, mut offs) = load_bucket(&dir, k, &mut rng);
+                offs.drain(..std::mem::take(&mut skip) as usize);
+                if tx.send((data, offs)).is_err() {
                     return;
                 }
             }
