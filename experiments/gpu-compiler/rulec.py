@@ -833,11 +833,12 @@ class Staged(Machine):
     N threads work on one game; the open node stands in shared memory (`V`). A step reads what it needs, waits for the others and writes what is
     still wanted behind it."""
     END = 'finished'  # there `stop` is only the end of a launch
-    def __init__(s, prog, order, dup, group, went):
-        s.went = went; s.direct = False; EACH[0] = True
+    def __init__(s, prog, order, dup, group, went, dear=0.2):
+        s.dear = dear; s.went = went; s.direct = False; EACH[0] = True
         super().__init__(prog, order, dup, group); s.divide(); s.fresh()
     def divide(s):
-        """Which part each step belongs to: the shared steps as ops.txt says, the pieces of the rules so that games change hands as seldom as possible."""
+        """Which part each step belongs to: the shared steps as ops.txt says, the pieces of the rules so that games change hands as seldom as possible.
+        A place at a maker of moves is dear: a piece stays there only if that saves more than `dear` changes of hands a visit."""
         s.part = {n: 'walk' for n in s.all}; s.part['S_WAIT'] = 'net'; free = [n for n in s.name.values()]
         for o in s.ops:
             if s.kind(o) != 'wait': s.part['S_op_' + o] = s.p.rt.ops[o].part
@@ -849,6 +850,7 @@ class Staged(Machine):
             change = False
             for x in free:
                 cost = {p: sum(n for y, n in near.get(x, []) if s.part[y] != p) for p in ('walk', 'moves')}
+                cost['moves'] += s.dear * sum(n for a, b, n in w if b == x)
                 best = 'moves' if cost['moves'] < cost['walk'] else 'walk'
                 if best != s.part[x] and cost[best] < cost[s.part[x]]: s.part[x] = best; change = True
         s.handed = sum(n for a, b, n in w if s.part[a] != s.part[b])
@@ -1023,7 +1025,7 @@ if __name__ == '__main__':
     open(os.path.join(out, 'rules_sm.h'), 'w').write(sm); open(os.path.join(out, 'rules_cpu.h'), 'w').write(cpu(plain))
     if staged:
         went = json.load(open(take('--went')))['went'] if take('--went') else []
-        q = Staged(fresh(), take('--order2'), dup, group, went); open(os.path.join(out, 'rules_staged.h'), 'w').write(q.cxx()); q.report(); EACH[0] = False
+        q = Staged(fresh(), take('--order2'), dup, group, went, float(take('--dear', 0.2))); open(os.path.join(out, 'rules_staged.h'), 'w').write(q.cxx()); q.report(); EACH[0] = False
     numbers = plain
     if 'aged' not in plain.fns:  # the runtime's scores and histories are Rustduck's: other rules get those functions from its file
         numbers = Program(open(os.path.join(here, 'rules/rustduck.rs')).read(), rt, options); numbers.fns.update({n: f for n, f in plain.fns.items() if not f.search}); numbers.uses |= plain.uses
