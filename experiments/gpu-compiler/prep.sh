@@ -7,5 +7,5 @@ $r python3 rulec.py rules/rustduck.rs gen/w --staged --went orders/went-k.json >
 # six tries for the walkers, three at a time; the best model time wins
 seq 0 5 | xargs -P 3 -I{} sh -c "SEED={} $r bin/order2 out/trace-k gen/w/rules_staged.h - 16 out/o-walk{}.json ${CLONES:-10} - W_WALK 2> /dev/null > out/o-walk{}.txt"
 b=$(for i in 0 1 2 3 4 5; do echo "$(sed 's/.*cycles, \([0-9]*\) cycles a node.*/\1/' out/o-walk$i.txt) $i"; done | sort -n | head -1 | cut -d' ' -f2); sed "s/^/walkers, try $b: /" out/o-walk$b.txt
-$r bin/order2 out/trace-k gen/w/rules_staged.h - 8 out/o-moves.json 0 - W_MOVES 2> /dev/null | sed 's/^/moves: /'
+SEED=0 $r bin/order2 out/trace-k gen/w/rules_staged.h - 8 out/o-moves.json 0 - W_MOVES 2> /dev/null | sed 's/^/moves: /'
 python3 -c "import json; json.dump(json.load(open('out/o-walk$b.json')) + json.load(open('out/o-moves.json')), open('orders/staged.json', 'w'))"; tr -d '\n' < out/o-moves.json; echo; echo PREP-DONE

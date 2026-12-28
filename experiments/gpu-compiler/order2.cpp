@@ -27,7 +27,7 @@ int main(int argc, char** argv) {
     vector<double> cost(n, 150); for (int i = 0; i < n; i++) { if (name[i].substr(0, 3) == "op_") cost[i] = 900; if (name[i] == "RET") cost[i] = 900; if (name[i] == "op_enter") cost[i] = 600; if (name[i] == "op_gen") cost[i] = 6000; if (name[i] == "op_score" || name[i] == "op_retain" || name[i] == "op_gives_check" || name[i] == "op_any_special") cost[i] = 2500; }
     if (strcmp(argv[3], "-")) { ifstream c(argv[3]); string a; double x; while (c >> a >> x) for (int i = 0; i < n; i++) if (name[i] == a) cost[i] = x; }
     vector<unsigned char> t; vector<char> fresh; vector<char> used(n); long nodes = 0; bool away = true;  // fresh: the game has been elsewhere before this step
-    for (char c; f.get(c) && t.size() < 400000;) { const int s = (unsigned char)c; if (s >= n) continue; if (!mine[s]) { away = true; continue; } t.push_back(s); fresh.push_back(away); away = false; used[s] = 1; nodes += name[s] == "op_enter"; }
+    for (char c; f.get(c) && t.size() < 150000;) { const int s = (unsigned char)c; if (s >= n) continue; if (!mine[s]) { away = true; continue; } t.push_back(s); fresh.push_back(away); away = false; used[s] = 1; nodes += name[s] == "op_enter"; }
     double rounds = 0, length = 0;
     auto judge = [&](const vector<int>& o) {
         const int m = o.size(); static vector<vector<short>> next; next.assign(n, vector<short>(m + 1, -1));
