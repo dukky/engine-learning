@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <random>
@@ -38,13 +39,16 @@ int main(int argc, char** argv) {
         return rounds * T / G;
     };
     vector<int> best; double score = 1e18; mt19937 r(1);
-    for (int seed = 0; seed < 4; seed++) {
+    const int only = getenv("SEED") ? atoi(getenv("SEED")) : -1;
+    for (int seed = 0; seed < 6; seed++) {
+        if (only >= 0 && seed != only) continue;
+        r.seed(seed + 1);
         vector<int> o; for (int i = 0; i < n; i++) if (used[i]) o.push_back(i);
-        shuffle(o.begin(), o.end(), r);
+        if (seed) shuffle(o.begin(), o.end(), r);  // the first try starts from the order of the rules
         if (argc > 7 && strcmp(argv[7], "-")) { ifstream g(argv[7]); string all((istreambuf_iterator<char>(g)), {}); vector<int> p; smatch m; for (auto b = all.cbegin(); regex_search(b, all.cend(), m, regex("\"S_(\\w+)\"")); b = m[0].second) for (int k = 0; k < n; k++) if (name[k] == m[1] && used[k]) p.push_back(k);
             for (int k : o) if (!count(p.begin(), p.end(), k)) p.push_back(k); o = p; }
         size_t base = 0; for (char u : used) base += u; double now = judge(o), heat = now * 0.02;
-        for (long k = 0; k < 40000; k++, heat *= 0.9997) {
+        for (long k = 0; k < 120000; k++, heat *= 0.9999) {
             vector<int> x = o; const int what = r() % 10;
             if (what < 7) { const int i = r() % x.size(), s = x[i]; x.erase(x.begin() + i); x.insert(x.begin() + r() % (x.size() + 1), s); }
             else if (what < 9) { if (x.size() >= base + most) continue; const int s = x[r() % x.size()]; if (cost[s] > 500) continue; x.insert(x.begin() + r() % (x.size() + 1), s); }
