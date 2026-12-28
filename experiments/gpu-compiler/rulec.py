@@ -836,7 +836,7 @@ class Staged(Machine):
     still wanted behind it."""
     END = 'finished'  # there `stop` is only the end of a launch
     def __init__(s, prog, order, dup, group, went, nodes=1, dear=0.2, fold=0.0, land=0.0):
-        s.nodes = max(nodes, 1); s.fold, s.land = fold, land; s.deep = 0
+        s.nodes = max(nodes, 1); s.fold, s.land = fold, land; s.deep = 0; s.changed = set()
         s.dear = dear; s.went = went; s.direct = False; EACH[0] = True
         super().__init__(prog, order, dup, group); s.divide(); s.fresh(); s.folds()
     def divide(s):
