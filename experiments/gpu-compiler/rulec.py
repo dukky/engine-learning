@@ -2,7 +2,8 @@
 """rulec: from search rules written once, as ordinary recursive functions in a subset of Rust, to
   OUT/rules_cpu.h  the same search as recursive C++ (the reference on a CPU), and
   OUT/rules_sm.h   the same search as a state machine without recursion that can stop at every net evaluation, for a graphics card.
-usage: rulec.py RULES.rs OUT [--order FILE] [--dup N] [--report]      Only Python's standard library."""
+usage: rulec.py RULES.rs OUT [--order FILE] [--dup N] [--report]      Only Python's standard library.
+staged form: --staged --went COUNTS --order2 ORDER [--dear X] [--fold X] [--land X] [--folds OUT]"""
 import copy, json, os, re, sys
 from rules_subset import N, Parser, walk, parts
 
@@ -608,7 +609,7 @@ class Machine:
     def go(s, fn, b, ind): return '    ' * ind + f'phase = {s.name[fn, b.i]}; break;'
     def region(s, fn, h):
         """A state: everything from block h to the next stops."""
-        L = s.low[fn]; heads = s.head[fn]; by = {b.i: b for b in L.blocks}
+        L = s.low[fn]; heads = s.head[fn] - s.folded(fn, h); by = {b.i: b for b in L.blocks}
         count, seen, todo = {}, {h}, [h]
         while todo:
             for n in by[todo.pop()].next():
@@ -651,6 +652,7 @@ class Machine:
                     if (fn, b.term[2]) not in s.slot: local.add(b.term[2])
         decl = [f'        {WIDE(s.fns[fn].types[v])} l_{v};' for v in sorted(local)]
         return decl + first + out
+    def folded(s, fn, h): return set()  # steps whose work is done at the end of this one
     def live_at(s, fn, h): return s.live[fn][h]
     def reaches(s, b, i, heads, seen=None):
         seen = set() if seen is None else seen
@@ -833,9 +835,10 @@ class Staged(Machine):
     N threads work on one game; the open node stands in shared memory (`V`). A step reads what it needs, waits for the others and writes what is
     still wanted behind it."""
     END = 'finished'  # there `stop` is only the end of a launch
-    def __init__(s, prog, order, dup, group, went, dear=0.2):
+    def __init__(s, prog, order, dup, group, went, nodes=1, dear=0.2, fold=0.0, land=0.0):
+        s.nodes = max(nodes, 1); s.fold, s.land = fold, land; s.deep = 0
         s.dear = dear; s.went = went; s.direct = False; EACH[0] = True
-        super().__init__(prog, order, dup, group); s.divide(); s.fresh()
+        super().__init__(prog, order, dup, group); s.divide(); s.fresh(); s.folds()
     def divide(s):
         """Which part each step belongs to: the shared steps as ops.txt says, the pieces of the rules so that games change hands as seldom as possible.
         A place at a maker of moves is dear: a piece stays there only if that saves more than `dear` changes of hands a visit."""
@@ -854,6 +857,44 @@ class Staged(Machine):
                 best = 'moves' if cost['moves'] < cost['walk'] else 'walk'
                 if best != s.part[x] and cost[best] < cost[s.part[x]]: s.part[x] = best; change = True
         s.handed = sum(n for a, b, n in w if s.part[a] != s.part[b])
+    # --- fewer, larger steps. A stop is worth its price only where games from different places meet
+    def folds(s):
+        """By the recorded searches. fold: a step that gets at least this part of its games from one other is done at the end of that one as well (its own step stays for the
+        rest). land: what follows a shared step (or a return) is done with it if that happens at least so often a node; nobody else can come there."""
+        flow, inn = {}, {}
+        for a, b, n in s.went: flow[a, b] = flow.get((a, b), 0) + n; inn[b] = inn.get(b, 0) + n
+        s.of = {n: k for k, n in s.name.items()}; s.into, s.lands, s.tails = {}, {}, {}
+        landing = {s.name[fn, b.term[4].i] for fn, L in s.low.items() for b in L.blocks if b.term[0] in ('op', 'rec')}
+        joined = {s.name[fn, n.i] for fn, L in s.low.items() for b in L.blocks if b.term[0] not in ('op', 'rec') for n in b.next() if n.i in s.head[fn]}
+        entries = {s.name[fn, L.entry.i] for fn, L in s.low.items()}
+        for (a, b), n in sorted(flow.items(), key=lambda x: -x[1]):
+            if a == b or b not in s.of or s.part.get(a) != s.part.get(b): continue
+            if s.fold and a in s.of and b not in landing and n >= s.fold * inn[b] and n >= 0.05 * s.nodes:
+                if b in entries and s.of[a][0] != s.of[b][0]: s.tails[a] = b
+                elif s.of[a][0] == s.of[b][0] and not s.leads(b, a): s.into.setdefault(a, set()).add(s.of[b][1])
+            if s.land and a.startswith(('S_op_', 'S_RET')) and b in landing and b not in joined and n >= s.land * s.nodes: s.lands.setdefault(a, []).append(b)
+        s.inside = {b for v in s.lands.values() for b in v}  # they have no step of their own
+    def leads(s, a, b):
+        """Does a, with what is folded into it, come to b without a stop?"""
+        todo, seen = [a], set()
+        while todo:
+            x = todo.pop()
+            if x == b: return True
+            if x in seen: continue
+            seen.add(x); todo += [s.name[s.of[x][0], i] for i in s.into.get(x, ())]
+        return False
+    def folded(s, fn, h):
+        out, todo = set(), [h]
+        while todo:
+            for i in s.into.get(s.name[fn, todo.pop()], ()):
+                if i not in out and i != h: out.add(i); todo.append(i)
+        return out
+    def nested(s, st, ind):
+        """The step st inside another: it reads what it needs from the open node, as if it had its turn now."""
+        kept = s.changed, s.direct; s.direct = False; s.deep += 1; k = s.deep; fn, h = s.of[st]
+        out = [re.sub(r'\bL(\d+)_(\d+)\b', rf'L\1_\2_{k}', l) for l in s.region(fn, h)]
+        s.changed, s.direct = kept
+        return ['    ' * ind + '{ w_apart<N>();'] + out + ['    ' * ind + '}']
     def fresh(s):
         """Where the position after the move is still at hand (`R.next`): from the making of the move to the first call."""
         s.near = {}
@@ -912,7 +953,7 @@ class Staged(Machine):
             if up: out.append(f'{pad}    V.ply = x_ply + 1; w_sync<N>(); cur = {"room.next" if s.near[fn, b.i] else "L->P[x_ply + 1]"};')
         for i, (p, a) in enumerate(give): out.append(f'{pad}    V.{s.slot[e.name, p]} = p{i};')
         out.append(pad + '    w_sync<N>();')
-        s.direct = True; known = {p: a.v for (p, _), a in zip(f.params, e.args) if a.k == 'bool'}
+        s.tail = tail; s.direct = True; known = {p: a.v for (p, _), a in zip(f.params, e.args) if a.k == 'bool'}
         kept, s.changed = s.changed, set(); out += s.enter(e.name, s.low[e.name].entry, known, ind + 1); s.changed = kept; s.direct = False
         return out + [pad + '}']
     def enter(s, fn, b, known, ind):
@@ -927,12 +968,13 @@ class Staged(Machine):
             ahead += at.stmts; at = t[2] if known[c.v] != no else t[3]
         plain = all(x.k == 'assign' and x.op == '=' and not reads(x.e) for x in at.stmts) and all((fn, v) in s.slot for x in ahead + at.stmts for v in writes(x))
         if plain and at.term[0] == 'op' and at.term[1].o.kind != 'wait': return write(ahead + at.stmts, ind, s.var(fn), s.op, None, s.fns[fn].types, None, False) + s.request(fn, at, ind)
+        if s.tails.get(s.at) == s.name[fn, b.i] and s.tail: return s.nested(s.name[fn, b.i], ind) + ['    ' * ind + 'break;']
         return ['    ' * ind + f'phase = {s.name[fn, b.i]}; break;']
     def region(s, fn, h):
-        by = {b.i: b for b in s.low[fn].blocks}; seen, todo = {h}, [h]
+        by = {b.i: b for b in s.low[fn].blocks}; seen, todo = {h}, [h]; folded = s.folded(fn, h)
         while todo:
             for n in by[todo.pop()].next():
-                if n.i not in s.head[fn] and n.i not in seen: seen.add(n.i); todo.append(n.i)
+                if (n.i not in s.head[fn] or n.i in folded) and n.i not in seen: seen.add(n.i); todo.append(n.i)
         w, r = set(), {'ply'}
         for i in seen:
             for x in by[i].stmts: w |= writes(x); r |= reads(x)
@@ -943,7 +985,7 @@ class Staged(Machine):
         load = s.slots_of(fn, r | w | given | s.fns[fn].types.keys() & set())
         decl = [f'        {WIDE(s.places[n][0]) if n != "ply" else "int"} x_{n} = V.{n};' for n in sorted(load | {'ply'})]
         if given: decl += [f'        const u64 ret64 = V.ret64;']
-        body = super().region(fn, h)
+        outer = getattr(s, 'at', None); s.at = s.name[fn, h]; body = super().region(fn, h); s.at = outer
         return decl + ['        (void)x_ply; w_apart<N>();'] + body
     def shared(s, o):
         R = s.p.rt.ops[o]; sites = s.ops[o]; a = [('V.pk' if x == 'pk' else f'V.a{i}' if x == 'reg' else x) for i, x in enumerate(s.args[o])]
@@ -956,7 +998,13 @@ class Staged(Machine):
         elif not R.ret: out += [f'    {call};']
         elif WIDE(R.ret) == 'u64': out += [f'    const u64 r_ = {call}; w_apart<N>(); V.ret64 = r_;']
         else: out += [f'    ret = {call};']
-        return out + ['    phase = next_; }', '}']
+        return out + s.landed('S_op_' + o, 'next_') + ['    }', '}']
+    def landed(s, a, nxt):
+        here = s.lands.get(a, [])
+        if not here: return [f'    phase = {nxt};']
+        out = []
+        for b in here: out += [f'    if ({nxt} == {b}) do {{'] + s.nested(b, 1) + ['    } while (0); else']
+        return out + [f'    phase = {nxt};']
     def cxx(s):
         s.plan_args(); s.places.setdefault('ply', ('Ply', []))
         once = list(dict.fromkeys(s.order)); s.all = once + [n for n in s.all if n not in s.order]
@@ -977,8 +1025,8 @@ class Staged(Machine):
         out += ['}  // namespace rg', '#endif', '#ifdef GEN_STEPS', '#undef GEN_STEPS']; text = {}
         for st in s.order:
             if st.startswith('S_op_'): text[st] = s.shared(st[5:])
-            elif st == 'S_RET': text[st] = ['if (W_AT(S_RET)) { W_PASS(phase)', '    gen_return<N>(L, g, w, room, fp, lane); phase = V.resume;', '}']
-            elif st != 'S_WAIT': fn, h = next(k for k, n in s.name.items() if n == st); text[st] = [f'if (W_AT({st})) {{ W_PASS(phase) do {{'] + s.region(fn, h) + ['} while (0); }']
+            elif st == 'S_RET': text[st] = ['if (W_AT(S_RET)) { W_PASS(phase)', '    gen_return<N>(L, g, w, room, fp, lane); const int next_ = V.resume;'] + s.landed('S_RET', 'next_') + ['}']
+            elif st != 'S_WAIT' and st not in s.inside: fn, h = next(k for k, n in s.name.items() if n == st); text[st] = [f'if (W_AT({st})) {{ W_PASS(phase) do {{'] + s.region(fn, h) + ['} while (0); }']
         root = s.name['root', s.low['root'].entry.i]
         while True:
             all_ = '\n'.join('\n'.join(b) for b in text.values())
@@ -1013,7 +1061,7 @@ def read_options(path):
 if __name__ == '__main__':
     a = sys.argv[1:]; take = lambda n, d=None: a[a.index(n) + 1] if n in a else d
     here = os.path.dirname(os.path.abspath(__file__)); text = open(a[0]).read(); out = a[1]; os.makedirs(out, exist_ok=True)
-    staged = '--staged' in a; rt = Runtime(os.path.join(here, 'ops.txt'), staged); options = read_options(take('--options', os.path.join(here, 'rules/options.txt')))
+    staged = '--staged' in a; rt = Runtime(take('--ops', os.path.join(here, 'ops.txt')), staged); options = read_options(take('--options', os.path.join(here, 'rules/options.txt')))
     plain = Program(text, rt, options)
     def fresh():
         q = Program(text, rt, options)
@@ -1024,8 +1072,9 @@ if __name__ == '__main__':
     m = Machine(prog, order, dup, group); sm = m.cxx()
     open(os.path.join(out, 'rules_sm.h'), 'w').write(sm); open(os.path.join(out, 'rules_cpu.h'), 'w').write(cpu(plain))
     if staged:
-        went = json.load(open(take('--went')))['went'] if take('--went') else []
-        q = Staged(fresh(), take('--order2'), dup, group, went, float(take('--dear', 0.2))); open(os.path.join(out, 'rules_staged.h'), 'w').write(q.cxx()); q.report(); EACH[0] = False
+        seen = json.load(open(take('--went'))) if take('--went') else {'went': [], 'nodes': 1}; went, nodes = seen['went'], seen['nodes']
+        q = Staged(fresh(), take('--order2'), dup, group, went, nodes, float(take('--dear', 0.2)), float(take('--fold', 0)), float(take('--land', 0))); open(os.path.join(out, 'rules_staged.h'), 'w').write(q.cxx()); q.report(); EACH[0] = False
+        if take('--folds'): json.dump({'inside': sorted(q.inside), 'after': [[a, b] for a, v in q.lands.items() for b in v] + [[a, q.name[q.of[a][0], i]] for a, v in q.into.items() for i in v] + [[a, b] for a, b in q.tails.items()]}, open(take('--folds'), 'w'))
     numbers = plain
     if 'aged' not in plain.fns:  # the runtime's scores and histories are Rustduck's: other rules get those functions from its file
         numbers = Program(open(os.path.join(here, 'rules/rustduck.rs')).read(), rt, options); numbers.fns.update({n: f for n, f in plain.fns.items() if not f.search}); numbers.uses |= plain.uses
