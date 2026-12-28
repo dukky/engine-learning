@@ -31,7 +31,7 @@ speed() {  # program split warm window label: sets V (M nodes/s) and SPLIT
   [ -n "$V" ] || { say "FAILED $5 $p, code $rc: $(cat $o.err $o.txt | grep -E "STUCK|CUDA|rror|REFUSED|groups" | head -3 | tr '\n' ' ' | cut -c1-500)"; return 1; }
   say "$5 $p nodes $N games ${G[${p:1:1}]} split $SPLIT: $V M nodes/s, $(tail -n $((2 * b - 2)) smi.tmp | awk -F, -v v=$V '{p+=$1;c+=$2;if($3>m)m=$3}END{if(NR)printf "%.0f W, %.0f MHz, %.0f thousand nodes a joule, %d MB",p/NR,c/NR,v*1000/(p/NR),m}'), $(left) s left"; }
 summary() { [ -s speeds.tmp ] || return; say "-- made from the rules (c) against hand-written (h), M nodes/s, mean of the rounds"
-  awk '{s[$1" "$2]+=$3;m[$1" "$2]++;j[$1]=1}END{for(x in j){h=s[x" h"]/(m[x" h"]?m[x" h"]:1);c=s[x" c"]/(m[x" c"]?m[x" c"]:1);printf "%s: c %.2f (%d), h %.2f (%d)%s\n",x,c,m[x" c"],h,m[x" h"],h*c>0?sprintf(", c is %.1f%% of h",100*c/h):""}}' speeds.tmp | sort | tee -a results.txt; rm -f speeds.tmp; }
+  awk '{s[$1" "$2]+=$3;m[$1" "$2]++;j[$1]=1}END{for(x in j){h=s[x" h"]/(m[x" h"]?m[x" h"]:1);c=s[x" c"]/(m[x" c"]?m[x" c"]:1);printf "%s: c %.2f (%d), h %.2f (%d)%s\n",x,c,m[x" c"],h,m[x" h"],(h*c>0)?sprintf(", c is %.1f%% of h",100*c/h):""}}' speeds.tmp | sort | tee -a results.txt; rm -f speeds.tmp; }
 rm -f speeds.tmp; chmod +x bin/* lib/ld-linux-x86-64.so.2 2>/dev/null; X=
 bin/hk --lanes 2>&1 | grep -q GLIBC && { D=$(dirname "$(ldconfig -p 2>/dev/null | sed -n 's/.*=> \(.*libcuda.so.1\)$/\1/p' | head -1)" 2>/dev/null); X="lib/ld-linux-x86-64.so.2 --library-path lib:${D:-/usr/lib/x86_64-linux-gnu}:/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/lib64"; }
 say "== $(date -u +%FT%TZ) $(cat VERSION) | $($SMI --query-gpu=name,driver_version,power.limit,memory.free --format=csv,noheader | head -1)"; gate; alone

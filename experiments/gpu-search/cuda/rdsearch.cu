@@ -21,6 +21,8 @@ static cudaStream_t now_stream = 0;  // where kernels go: 0, or a Device's own (
 #define LAUNCH_BY(block, kernel, threads, ...) kernel<<<((threads) + (block) - 1) / (block), (block), 0, now_stream>>>(__VA_ARGS__)
 #endif
 #include <algorithm>
+#include <map>
+#include <unistd.h>
 #include <chrono>
 #include <time.h>
 #include <atomic>
@@ -41,8 +43,6 @@ static cudaStream_t now_stream = 0;  // where kernels go: 0, or a Device's own (
 #ifdef RG_MATCH
 #include <fstream>
 #include <future>
-#include <map>
-#include <unistd.h>
 #include <sstream>
 #endif
 #include "../chess.h"
