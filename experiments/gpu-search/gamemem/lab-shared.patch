@@ -458,10 +458,12 @@ diff -ruN a/src/tt.rs src/tt.rs
 diff -ruN a/src/tunables.rs src/tunables.rs
 --- a/src/tunables.rs	2026-12-27 20:56:50
 +++ b/src/tunables.rs	2026-12-27 20:56:50
-@@ -26,26 +26,28 @@
+@@ -26,28 +26,30 @@
                  false
              }
-             pub(crate) fn print_uci_options() {}
+             pub(crate) fn uci_options() -> String {
+                 String::new()
+             }
 +            pub(crate) fn reset() {}
          }
  
