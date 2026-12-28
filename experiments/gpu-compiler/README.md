@@ -43,6 +43,9 @@ into the program that plays thousands of games on a graphics card. How a change 
 | small player, 5,000 nodes, 10,240 games | 16.26 | 17.40 | 93.5% |
 | a tune, 25,000 nodes, 6,144 games | 13.42 | 14.02 | 95.7% |
 
+In a second comparison, the rehearsal of `../gpu-search/cuda/pack-rules`, each program found its split by itself (two rounds in turn): 96.3%, 100.6% and 96.9%, and 92.1% at 1,000 nodes a move. The hand-written program was one processor off its best there, so
+the table above is the fairer one. With the small player the generated program did 16.5 at 13:5, against 17.4 by hand at 12:6.
+
 The aim was 97%. What was tried, and what it was worth:
 
 - **The order of the steps:** the first staged form had 80%, 91% and 82%; an order from recorded searches (`order2`) gave most of the rest. Five more orders are within 0.7% of each other.
