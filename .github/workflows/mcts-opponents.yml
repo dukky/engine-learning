@@ -56,7 +56,7 @@ jobs:
           a = "env " + env + "{} " + w + "/mcts"
           if j.get("script"):
               sys.exit(subprocess.run(["bash", "-e", "-c", j["script"]], env={**os.environ, "OPP": w + "/opp", "OURS": a.format(""), "OURS4": a.format("MCTS_THREADS=4"), "OLDTREE": a.format("MCTS_FAST=0"), "OPENINGS": T + "/openings-f.txt"}).returncode)
-          cmd = ["python3", "tc_match.py", "--a", a.format(j.get("a_env", "")), "--b", j["b"].replace("OPP", w + "/opp"), "--tc", "10+0.1", "--openings", T + "/openings-f.txt",
+          cmd = ["python3", "tc_match.py", "--a", j["a"].replace("OPP", w + "/opp") if j.get("a") else a.format(j.get("a_env", "")), "--b", j["b"].replace("OPP", w + "/opp"), "--tc", "10+0.1", "--openings", T + "/openings-f.txt",
                  "--pairs", str(j["pairs"]), "--skip", str(j["skip"]), "--concurrency", str(j["conc"]), "--pin", j["pin"], "--jsonl", f"games-{j['name']}-{j['shard']}.jsonl", *shlex.split(j.get("args", ""))]
           print(cmd, flush=True); sys.exit(subprocess.run(cmd).returncode)
           PY
