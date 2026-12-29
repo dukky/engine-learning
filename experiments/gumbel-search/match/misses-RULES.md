@@ -22,3 +22,30 @@ kept if the move still costs 150 centipawns or more. The *good move* is Rustduck
 *Repaired*: right with the help. On controls: how often the choice is wrong without and with it.
 
 **Bar** for "train this net next": its help repairs at least 40% of the repeated misses, and clearly more than the other (95% interval of the difference, drawn by game, above 0). Added by me: more than its placebo too.
+
+## Afterwards (written 29 December, 19:00 UTC, with the first result known: value 56%, policy 13%): is it the value *net* or the judge's search?
+
+Exploratory, no bar. On the same positions, the value help again with weaker judges: Rustduck at 500, 50 and 1 nodes (1: about its net alone, no better than what our leaves have: the placebo missing above), and
+the 5,000-node judge moving the mean only a fifth of the way. If the help is worth much less from judges without a search, a better value net of our size will not repair these moves.
+
+# Results (29 December, 19:15 UTC, MacBook, one process, 80 + 12 minutes)
+
+165 misses in 196 lost games; 136 confirmed at 400,000 nodes; 163 controls. The fresh search at 60,000 simulations repeats 116 (85%) of the 136 and is wrong on 3 of the 163 controls.
+Causes of the 136: value 59 (43%), policy 42 (31%: the reply 31, our move 7, both 4), too few visits 15 (11%), not repeated 20 (15%). Of the 89 not right at 16 times the simulations, 64 times solves 13.
+The games were played with own-B, the searches here use K186, so "not repeated" holds more than clock and chance. Time for the move against its neighbours: 1.08 (repeated), 1.14 (not repeated), 0.81 (controls).
+
+| help | repaired of 116 | wrong on 163 controls |
+|---|---|---|
+| none | 0 (by definition) | 3 |
+| policy: the good move and the reply first | 13% [7, 20] | 1 |
+| placebo: random moves first | 0% | 2 |
+| 4 times the simulations | 16% [10, 23] | 1 |
+| 16 times | 26% [18, 34] | 2 |
+| value from 5,000 nodes at nodes with 32 visits | **56% [47, 65]** | 0 |
+| the same, only a fifth of the way | 25% [17, 33] | 2 |
+| value from 500 nodes | 38% [29, 47] | 4 |
+| value from 50 nodes | 37% [28, 46] | 12 |
+| value from 1 node | 12% [7, 18] | 26 |
+
+By the bar, value is the cause (56%, 43 points more than policy [33, 53]). But the bar was meant to choose a net, and for that it says less: a static judge (1 node) repairs 12% and spoils 26 controls, so what
+repairs these moves is mostly the search behind the value. The judge of the help is the judge of the truth, which flatters every row of value help.

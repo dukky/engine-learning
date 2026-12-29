@@ -678,7 +678,7 @@ fn main() {
     }
     if args.get(1).map(|s| s.as_str()) == Some("helped") {
         // helped < LINES: `SIMS MODE SHOW RAISE.. | position command`, one answer each: `choice | root moves | moves after SHOW`, a move as
-        // uci:prior:visits:mean. MODE: `-`, or CMD:NODES:AT, a UCI engine whose score at NODES nodes takes the place of the mean at AT visits.
+        // uci:prior:visits:mean. MODE: `-`, or CMD:NODES:AT[:SHARE], a UCI engine whose score at NODES nodes takes the place of the mean at AT visits (or moves it by SHARE).
         // RAISE: `move` at the root or `first,move` after a first move. Rules: match/misses-RULES.md.
         let e = evaluator(eng.net.as_ref().expect("MCTS_NET"), eng.vnet.as_ref(), None, eng.value_mode, eng.qdepth);
         let mut tree = gumbel_search::mcts::fast::FastTree::new();
@@ -692,11 +692,12 @@ fn main() {
                 Some((x, y)) => { let b = root.play(find(&root, x)); (b.hash(), find(&b, y)) }
                 None => (root.hash(), find(&root, r)),
             }).collect();
-            let mut help = gumbel_search::mcts::fast::Help { raise, judge: None, at: 0 };
+            let mut help = gumbel_search::mcts::fast::Help { raise, judge: None, at: 0, share: 1.0 };
             if a[1] != "-" {
                 let m: Vec<&str> = a[1].split(':').collect();
                 let (nodes, scale) = (m[1].to_string(), envf("MCTS_NNUE_SCALE", 300.0));
                 help.at = m[2].parse().expect("visits");
+                help.share = m.get(3).map_or(1.0, |x| x.parse().expect("a share"));
                 let en = engine.get_or_insert_with(|| {
                     let mut c = std::process::Command::new(m[0]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().expect("the judge");
                     let o = io::BufReader::new(c.stdout.take().unwrap());

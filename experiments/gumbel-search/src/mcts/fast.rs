@@ -333,6 +333,8 @@ pub struct Help {
     #[allow(clippy::type_complexity)]
     pub judge: Option<Box<dyn FnMut(&chesscore::Position) -> f32>>,
     pub at: u32,
+    /// How far the mean moves towards it, 0 to 1.
+    pub share: f32,
 }
 
 pub struct FastTree {
@@ -737,7 +739,7 @@ impl FastTree {
                     continue;
                 }
                 let (n, old) = (h.at as f32, node.vsum / h.at as f32);
-                let new = judge(self.s.boards.at(i));
+                let new = old + h.share * (judge(self.s.boards.at(i)) - old);
                 let (mut d, sq) = (n * (new - old), n * (new * new - old * old));
                 let node = self.s.nodes.at_mut(i);
                 (node.value, node.vsum, node.vsq) = (new, node.vsum + d, node.vsq + sq);
