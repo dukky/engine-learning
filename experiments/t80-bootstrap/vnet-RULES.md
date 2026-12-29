@@ -149,3 +149,14 @@ Trained 28 December, 03:51 to 04:03 UTC, one turn of 12 minutes with the check b
 Games: question 44.
 
 **Policy runs can be cut into turns.** 3,000 steps in one go and as 1,500 + 1,500 give the same net byte for byte (2048 wide, sums in a fixed order), so policy-2048-xl can run in bursts.
+
+## 29 December 2026: policy-2048-xl at last, and fewer active units (written during its training, before any result)
+
+**policy-2048-xl** started at 17:37:46 UTC with the trainer as reviewed (c343af5), 800,000 steps. The bars are those of 23 December: 2.154 or less, then 1,000 games at 16,000 simulations
+at +10 Elo or more, then 1,200 at 10+0.1. Its data are fewer than planned then: the 420 M positions and 53 M of pack3 (10 files; the server refused the rest). The hour list of pack2 was not found: that it
+has nothing of March or July rests on the note above. Check of two of 64 buckets (`old/` too): of the held-out hour nothing past ply 40 is in pack2.
+
+**Net 2, a cheaper second layer** (`train_policy.py --l1`, `cuda/policy/activity.py`). The second layer costs about a quarter of the search's time, in proportion to the groups of four units with one
+active. A penalty on the first layer's outputs makes fewer active. Ceiling test: 40,000 steps from policy-2048-xl at learning rate 2e-4 with l1 = 0 (control), 1e-4, 3e-4, 1e-3.
+Exchange rates, both from earlier matches and rough: 1% speed = 1.6 Elo, 0.01 of loss = 7 Elo. The best arm goes on (longer training, own order of units, then a timed match) only if by these rates
+and the measured share of layer 2 in the search with the new kernels it gains at least 5 Elo on the control. Before that: `--l1 0 --exact-order` gives the parent's bytes, and the logged sum falls with l1.
