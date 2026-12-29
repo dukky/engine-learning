@@ -2,14 +2,32 @@
  "max_parallel": 6,
  "jobs": [
   {
-   "name": "smoke-jackal",
-   "get": "jackal",
-   "script": "python3 speeds.py --pin 0 --pin \"0;2\" --cmd \"ours 1 thread: $OURS\" --cmd \"ours, older tree: $OLDTREE\"\npython3 speeds.py --pin 0,1,2,3 --cmd \"ours 4 threads: $OURS4 | Hash=1024\"\npython3 speeds.py --pin 0 --pin \"0;2\" --cmd \"jackal 1 thread: $OPP/jackal | Hash=1024 | ItersAsNodes=true | Threads=1\"\npython3 speeds.py --pin 0,1,2,3 --cmd \"jackal 4 threads: $OPP/jackal | Hash=1024 | ItersAsNodes=true | Threads=4\"\npython3 tc_match.py --a \"$OURS\" --b \"$OPP/jackal\" --b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=1 --tc 10+0.1 --openings $OPENINGS --skip 5760 --pairs 2 --concurrency 2 --pin \"0;2\" --jsonl games-smoke-jackal-1t-0.jsonl; cat games-smoke-jackal-1t-0.jsonl | python3 -c \"import sys,json; [print(g['reason'],g['plies'],g['clock_left'],g['use']) for g in map(json.loads,sys.stdin)]\"\npython3 tc_match.py --a \"$OURS4\" --b \"$OPP/jackal\" --b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=4 --a-option Hash=1024 --tc 10+0.1 --openings $OPENINGS --skip 5762 --pairs 1 --concurrency 1 --pin \"0,1,2,3\" --jsonl games-smoke-jackal-4t-0.jsonl; cat games-smoke-jackal-4t-0.jsonl | python3 -c \"import sys,json; [print(g['reason'],g['plies'],g['clock_left'],g['use']) for g in map(json.loads,sys.stdin)]\"\n"
+   "name": "smoke2-lc0",
+   "get": "lc0-openblas lc0-dnnl",
+   "script": "for b in openblas dnnl; do echo \"== $b\"; (echo uci; sleep 3; echo quit) | $OPP/lc0-$b | grep \"option name\" | cut -c1-150; ldd $OPP/lc0-$b | grep -iE \"blas|dnnl|gomp|tbb\"; break; done\n(echo uci; echo \"setoption name BackendOptions value blas_cores=4\"; echo isready; echo \"go nodes 20\"; sleep 5; echo quit) | $OPP/lc0-dnnl --weights=$OPP/791556.pb.gz 2>&1 | tail -4\nexport OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1\nP=\"--ms 4000 --pin 0,1,2,3\"\nfor b in openblas dnnl; do L=\"$OPP/lc0-$b --weights=$OPP/791556.pb.gz\"\nfor t in 1 2 4; do python3 speeds.py $P --cmd \"lc0 $b T$t: $L | Threads=$t\" || true; done\nfor m in 1 4 8 32; do python3 speeds.py $P --cmd \"lc0 $b T4 batch $m: $L | Threads=4 | MinibatchSize=$m\" || true; done\ndone\nE=\"$OPP/lc0-dnnl --weights=$OPP/791556.pb.gz\"\npython3 speeds.py --pin 0 --cmd \"lc0 eigen T1: $E | Backend=eigen | Threads=1\" || true\npython3 speeds.py $P --cmd \"lc0 eigen T4: $E | Backend=eigen | Threads=4\" || true\npython3 speeds.py $P --cmd \"lc0 multiplexing 4: $E | Backend=multiplexing | BackendOptions=backend=blas,threads=4 | Threads=4\" || true\nexport OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4\npython3 speeds.py $P --cmd \"lc0 dnnl T1 omp 4: $E | Threads=1\" || true\npython3 speeds.py $P --cmd \"lc0 dnnl T1 omp 4 batch 16: $E | Threads=1 | MinibatchSize=16\" || true\n"
   },
   {
-   "name": "smoke-lc0",
-   "get": "lc0-openblas lc0-dnnl",
-   "script": "(echo uci; sleep 3; echo quit) | $OPP/lc0-openblas | grep -E \"id name|Threads|Backend|Cache|Minibatch|Overhead|Ponder|Syzygy|Ram|Hash\" || true\nfor b in openblas dnnl; do L=\"$OPP/lc0-$b --weights=$OPP/791556.pb.gz\"\npython3 speeds.py --pin 0 --pin \"0;2\" --cmd \"lc0 $b 1 thread: $L | Threads=1\" --cmd \"lc0 $b 1 thread batch 1: $L | Threads=1 | MinibatchSize=1\" --cmd \"lc0 $b 1 thread batch 8: $L | Threads=1 | MinibatchSize=8\"\npython3 speeds.py --pin 0,1,2,3 --cmd \"lc0 $b Threads 4: $L | Threads=4\" --cmd \"lc0 $b Threads 1 cores 4: $L | Threads=1 | BackendOptions=blas_cores=4\" --cmd \"lc0 $b Threads 2 cores 2: $L | Threads=2 | BackendOptions=blas_cores=2\"\ndone\npython3 tc_match.py --a \"$OURS\" --b \"$OPP/lc0-openblas --weights=$OPP/791556.pb.gz\" --b-option Threads=1 --tc 10+0.1 --openings $OPENINGS --skip 5764 --pairs 2 --concurrency 2 --pin \"0;2\" --jsonl games-smoke-lc0-1t-0.jsonl; cat games-smoke-lc0-1t-0.jsonl | python3 -c \"import sys,json; [print(g['reason'],g['plies'],g['clock_left'],g['use']) for g in map(json.loads,sys.stdin)]\"\npython3 tc_match.py --a \"$OURS4\" --b \"$OPP/lc0-openblas --weights=$OPP/791556.pb.gz\" --b-option Threads=4 --a-option Hash=1024 --tc 10+0.1 --openings $OPENINGS --skip 5766 --pairs 1 --concurrency 1 --pin \"0,1,2,3\" --jsonl games-smoke-lc0-4t-0.jsonl; cat games-smoke-lc0-4t-0.jsonl | python3 -c \"import sys,json; [print(g['reason'],g['plies'],g['clock_left'],g['use']) for g in map(json.loads,sys.stdin)]\"\n"
+   "name": "q51-jackal-1t",
+   "get": "jackal",
+   "b": "OPP/jackal",
+   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=1",
+   "pairs": 25,
+   "skip": 5360,
+   "shards": 8,
+   "conc": 2,
+   "pin": "0;2"
+  },
+  {
+   "name": "q53-jackal-4t",
+   "get": "jackal",
+   "b": "OPP/jackal",
+   "a_env": "MCTS_THREADS=4",
+   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=4 --a-option Hash=1024",
+   "pairs": 20,
+   "skip": 5660,
+   "shards": 5,
+   "conc": 1,
+   "pin": "0,1,2,3"
   }
  ]
 }
