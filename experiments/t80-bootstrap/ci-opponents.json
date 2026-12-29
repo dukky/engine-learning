@@ -2,72 +2,105 @@
  "max_parallel": 6,
  "jobs": [
   {
-   "name": "self4-a",
-   "get": "",
-   "script": "export RUST_BACKTRACE=1; python3 tc_match.py --a \"$OURS4\" --b \"$OURS4\" --a-option Hash=1024 --b-option Hash=1024 --tc 10+0.1 --openings $OPENINGS --skip 5888 --pairs 25 --concurrency 1 --pin 0,1,2,3 --jsonl games-self4-0.jsonl"
-  },
-  {
-   "name": "self4-b",
-   "get": "",
-   "script": "export RUST_BACKTRACE=1; python3 tc_match.py --a \"$OURS4\" --b \"$OURS4\" --a-option Hash=1024 --b-option Hash=1024 --tc 10+0.1 --openings $OPENINGS --skip 5913 --pairs 25 --concurrency 1 --pin 0,1,2,3 --jsonl games-self4-1.jsonl"
-  },
-  {
-   "get": "jackal",
-   "b": "OPP/jackal",
-   "a_env": "RUST_BACKTRACE=1 MCTS_THREADS=4",
-   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=4 --a-option Hash=1024",
-   "conc": 1,
-   "pin": "0,1,2,3",
-   "name": "q53-jackal-4t-rest1",
-   "skip": 5691,
-   "pairs": 9
-  },
-  {
-   "get": "jackal",
-   "b": "OPP/jackal",
-   "a_env": "RUST_BACKTRACE=1 MCTS_THREADS=4",
-   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=4 --a-option Hash=1024",
-   "conc": 1,
-   "pin": "0,1,2,3",
-   "name": "q53-jackal-4t-rest3",
-   "skip": 5725,
-   "pairs": 15
-  },
-  {
-   "name": "pick-net-1t",
-   "get": "lc0-dnnl",
-   "a": "OPP/lc0-dnnl --weights=OPP/744204.pb.gz",
-   "b": "OPP/lc0-dnnl --weights=OPP/791556.pb.gz",
-   "args": "--a-option Threads=1 --b-option Threads=1",
-   "pairs": 20,
-   "skip": 5768,
-   "shards": 2,
-   "conc": 2,
-   "pin": "0;2"
-  },
-  {
-   "name": "pick-4t-small",
+   "name": "pick2-1t-batch8",
    "get": "lc0-dnnl",
    "a": "OPP/lc0-dnnl --weights=OPP/744204.pb.gz",
    "b": "OPP/lc0-dnnl --weights=OPP/744204.pb.gz",
-   "args": "--a-option Threads=4 --a-option MinibatchSize=32 --b-option Threads=2",
+   "args": "--a-option Threads=1 --a-option MinibatchSize=8 --b-option Threads=1",
    "pairs": 20,
-   "skip": 5808,
+   "skip": 5938,
+   "shards": 2,
+   "conc": 1,
+   "pin": "0,2"
+  },
+  {
+   "name": "pick2-4t-default",
+   "get": "lc0-dnnl",
+   "a": "OPP/lc0-dnnl --weights=OPP/744204.pb.gz",
+   "b": "OPP/lc0-dnnl --weights=OPP/744204.pb.gz",
+   "args": "--a-option Threads=4 --b-option Threads=2",
+   "pairs": 20,
+   "skip": 5978,
    "shards": 2,
    "conc": 1,
    "pin": "0,1,2,3"
   },
   {
-   "name": "pick-4t-big",
-   "get": "lc0-dnnl",
-   "a": "OPP/lc0-dnnl --weights=OPP/791556.pb.gz",
-   "b": "OPP/lc0-dnnl --weights=OPP/791556.pb.gz",
-   "args": "--a-option Threads=4 --a-option MinibatchSize=32 --b-option Threads=2",
-   "pairs": 20,
-   "skip": 5848,
+   "name": "t1-mcts-reckless-0.4.0",
+   "get": "anchor:reckless-0.4.0",
+   "a_env": "MCTS_THREADS=1 MCTS_VNET=OWN/own-K186.bin",
+   "b": "OPP/anchor",
+   "openings": "openings-b.txt",
+   "pairs": 25,
+   "skip": 1600,
    "shards": 2,
-   "conc": 1,
-   "pin": "0,1,2,3"
+   "conc": 1
+  },
+  {
+   "name": "t1-mcts-inanis-1.4.0",
+   "get": "anchor:inanis-1.4.0",
+   "a_env": "MCTS_THREADS=1 MCTS_VNET=OWN/own-K186.bin",
+   "b": "OPP/anchor",
+   "openings": "openings-b.txt",
+   "pairs": 25,
+   "skip": 1600,
+   "shards": 2,
+   "conc": 1
+  },
+  {
+   "name": "t1-mcts-viridithas-4.0.0",
+   "get": "anchor:viridithas-4.0.0",
+   "a_env": "MCTS_THREADS=1 MCTS_VNET=OWN/own-K186.bin",
+   "b": "OPP/anchor",
+   "openings": "openings-b.txt",
+   "pairs": 25,
+   "skip": 1600,
+   "shards": 2,
+   "conc": 1
+  },
+  {
+   "name": "t1-mcts-stash-28.0",
+   "get": "anchor:stash-28.0",
+   "a_env": "MCTS_THREADS=1 MCTS_VNET=OWN/own-K186.bin",
+   "b": "OPP/anchor",
+   "openings": "openings-b.txt",
+   "pairs": 25,
+   "skip": 1600,
+   "shards": 2,
+   "conc": 1
+  },
+  {
+   "name": "t1-mcts-stash-30.0",
+   "get": "anchor:stash-30.0",
+   "a_env": "MCTS_THREADS=1 MCTS_VNET=OWN/own-K186.bin",
+   "b": "OPP/anchor",
+   "openings": "openings-b.txt",
+   "pairs": 25,
+   "skip": 1600,
+   "shards": 2,
+   "conc": 1
+  },
+  {
+   "name": "t1-mcts-stash-31.0",
+   "get": "anchor:stash-31.0",
+   "a_env": "MCTS_THREADS=1 MCTS_VNET=OWN/own-K186.bin",
+   "b": "OPP/anchor",
+   "openings": "openings-b.txt",
+   "pairs": 25,
+   "skip": 1600,
+   "shards": 2,
+   "conc": 1
+  },
+  {
+   "name": "t1-mcts-stash-33.0",
+   "get": "anchor:stash-33.0",
+   "a_env": "MCTS_THREADS=1 MCTS_VNET=OWN/own-K186.bin",
+   "b": "OPP/anchor",
+   "openings": "openings-b.txt",
+   "pairs": 25,
+   "skip": 1600,
+   "shards": 2,
+   "conc": 1
   }
  ]
 }
