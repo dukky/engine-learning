@@ -180,3 +180,6 @@ core-hours before it starts.
 **-0.001 [-0.048, +0.046]** drawn by visits, where +0.05 was asked; +0.026 [-0.022, +0.073] drawn evenly. Unweighted: T80 0.965, tree by visits 0.938, evenly 0.924; best move foreseen 40.4%, 40.9%, 44.2%.
 So the policy is not worse in our side lines than in games, and (b) is not played. 70% of the policy calls and 47% of the visits (each counted once per level) lie behind a move with a prior under 5%; there the
 distance is 1.03, against 0.71 to 0.87 behind likelier moves. That is small and not separated from harder positions. Not tested: whether our own search's visits are better targets than Lc0's on any kind of position.
+
+**policy-2048-xl: 2.1699, bar 2.154, missed: no games** (19:49 UTC, 2 h 12 min of the card). Top move 45.2% (policy-2048-long 44.8%, loss 2.1759). Twice the steps and 13% more positions took 0.006 off the loss, where I had
+expected 0.024; the last 30,000 steps took 0.0002. By the exchange rate above that is about 4 Elo, which no match of ours can show. At this shape longer training on T80 is closed.
