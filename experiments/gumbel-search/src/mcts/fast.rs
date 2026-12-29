@@ -140,6 +140,8 @@ struct Node {
     /// First move of a gaining capture line, for `Config::quick`.
     quick: Option<Move>,
     next: f32,
+    /// `spread_factor`; with `fmath::quick` of the last multiple of 8 visits, once there are 32.
+    spread: f32,
     /// The next simulation that comes here goes to this child, or makes a new
     /// one (`NEW`). Found when the last one came back (`choose`): then all the
     /// nodes of its path are at hand and can be worked on side by side, while
@@ -665,7 +667,12 @@ impl FastTree {
         let temp = self.cfg.ptemp;
         priors.iter_mut().zip(&logits).for_each(|(p, &l)| *p = if temp == 1.0 { l } else { l / temp });
         let max = priors.iter().fold(f32::NEG_INFINITY, |a, &b| if b > a { b } else { a });
-        priors.iter_mut().for_each(|p| *p = (*p - max).exp());
+        priors.iter_mut().for_each(|p| *p -= max);
+        if chesscore::fmath::quick() {
+            chesscore::fmath::exp_neg(priors);
+        } else {
+            priors.iter_mut().for_each(|p| *p = p.exp());
+        }
         let sum: f32 = priors.iter().sum();
         priors.iter_mut().for_each(|p| *p /= sum);
         let at = self.s.priors.take(Space::words(n)); // (no gaps: an old block's key could be left in one)
@@ -743,7 +750,7 @@ impl FastTree {
         let n = node.seen as usize;
         let mut c = self.cfg.cpuct;
         if self.cfg.vspread > 0.0 {
-            c *= spread_factor(&self.cfg, node.visits, node.vsum, node.vsq);
+            c *= node.spread;
         }
         let c = c * (node.edge_visits.max(1) as f32).sqrt();
         let fpu = node.value - self.cfg.fpu * node.seen_prior.sqrt();
@@ -838,6 +845,11 @@ impl FastTree {
     /// Where the next simulation goes from node `i`: after each change of it.
     #[inline(always)]
     fn choose(&mut self, i: usize) {
+        let n = self.s.nodes.at(i);
+        if n.visits < 32 || n.visits % 8 == 0 || !chesscore::fmath::quick() {
+            let s = spread_factor(&self.cfg, n.visits, n.vsum, n.vsq);
+            self.s.nodes.at_mut(i).spread = s;
+        }
         let e = self.pick(i);
         // SAFETY: a visited move.
         let (go, few) = if e < self.s.nodes.at(i).seen as usize {
@@ -978,7 +990,13 @@ impl FastTree {
             Some(i) => {
                 self.reroot(i);
                 if !same {
-                    (0..self.s.nodes.len).for_each(|i| if self.s.nodes.at(i).moves != 0 { self.choose(i) });
+                    for i in 0..self.s.nodes.len {
+                        let n = self.s.nodes.at_mut(i);
+                        n.spread = spread_factor(&self.cfg, n.visits, n.vsum, n.vsq);
+                        if n.moves != 0 {
+                            self.choose(i);
+                        }
+                    }
                 }
                 self.start = Instant::now();
             }

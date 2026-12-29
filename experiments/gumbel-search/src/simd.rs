@@ -267,6 +267,42 @@ pub fn head(k: Kernel, h: &[f32], w: &[f32], bias: &[f32], rows: &[u16], out: &m
     }
 }
 
+/// `out[i] = x . w[rows[i]]` in i32, for values up to `HEAD_TOP` in size and `x.len()` a multiple of 64, at most 512.
+#[inline]
+pub fn head16(k: Kernel, x: &[i16], w: &[i16], rows: &[u16], out: &mut [i32]) {
+    let n = x.len();
+    assert!(n % 64 == 0 && n > 0 && n <= 512 && out.len() == rows.len() && rows.iter().all(|&r| (r as usize + 1) * n <= w.len()));
+    match k {
+        Kernel::Scalar => {
+            for (o, &r) in out.iter_mut().zip(rows) {
+                *o = x.iter().zip(&w[r as usize * n..]).map(|(&x, &w)| x as i32 * w as i32).sum();
+            }
+        }
+        // SAFETY (all arms): features as in `nearest`; every row lies in `w`.
+        #[cfg(target_arch = "aarch64")]
+        Kernel::Neon => unsafe { neon::head16(x, w, rows, out) },
+        #[cfg(target_arch = "x86_64")]
+        Kernel::Avx2 => unsafe { avx2::head16(x, w, rows, out) },
+        #[cfg(target_arch = "x86_64")]
+        Kernel::Avx512 => unsafe { avx512::head16(x, w, rows, out) },
+    }
+}
+
+/// Largest activation and weight of `head16`: 512 products of two fit an i32.
+pub const HEAD_TOP: i32 = 2047;
+
+/// `x[i] = h[i] * scale` rounded, for `h >= 0` with `h * scale <= HEAD_TOP`:
+/// plain code that compilers turn into vectors.
+#[inline]
+pub fn to_i16(h: &[f32], scale: f32, x: &mut [i16]) {
+    for (x, h) in x.chunks_exact_mut(16).zip(h.chunks_exact(16)) {
+        for i in 0..16 {
+            // SAFETY: clamped to the range of i16.
+            x[i] = unsafe { (h[i] * scale + 0.5).clamp(0.0, HEAD_TOP as f32).to_int_unchecked::<i32>() } as i16;
+        }
+    }
+}
+
 /// Start loading the first `n` values from `p`. A hint.
 #[inline(always)]
 pub fn prefetch<T>(p: *const T, n: usize) {
@@ -291,6 +327,21 @@ pub fn prefetch<T>(p: *const T, n: usize) {
 mod avx512 {
     use super::{Codes, Four};
     use std::arch::x86_64::*;
+
+    #[target_feature(enable = "avx512f,avx512bw,avx512vnni")]
+    pub unsafe fn head16(x: &[i16], w: &[i16], rows: &[u16], out: &mut [i32]) {
+        for (o, &r) in out.iter_mut().zip(rows) {
+            let p = w.as_ptr().add(r as usize * x.len());
+            let mut s = [_mm512_setzero_si512(); 2];
+            for i in (0..x.len()).step_by(64) {
+                for k in 0..2 {
+                    let (a, b) = (_mm512_loadu_si512(x.as_ptr().add(i + 32 * k) as *const __m512i), _mm512_loadu_si512(p.add(i + 32 * k) as *const __m512i));
+                    s[k] = _mm512_dpwssd_epi32(s[k], a, b);
+                }
+            }
+            *o = _mm512_reduce_add_epi32(_mm512_add_epi32(s[0], s[1]));
+        }
+    }
 
     #[target_feature(enable = "avx512f,avx512bw,popcnt")]
     pub unsafe fn nearest(q: &Codes, qo: u64, cache: &[Codes], occ: &[u64]) -> (usize, u64) {
@@ -464,6 +515,24 @@ mod avx2 {
         t
     };
 
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn head16(x: &[i16], w: &[i16], rows: &[u16], out: &mut [i32]) {
+        for (o, &r) in out.iter_mut().zip(rows) {
+            let p = w.as_ptr().add(r as usize * x.len());
+            let mut s = [_mm256_setzero_si256(); 2];
+            for i in (0..x.len()).step_by(32) {
+                for k in 0..2 {
+                    let (a, b) = (_mm256_loadu_si256(x.as_ptr().add(i + 16 * k) as *const __m256i), _mm256_loadu_si256(p.add(i + 16 * k) as *const __m256i));
+                    s[k] = _mm256_add_epi32(s[k], _mm256_madd_epi16(a, b));
+                }
+            }
+            let s = _mm256_add_epi32(s[0], s[1]);
+            let s = _mm_add_epi32(_mm256_castsi256_si128(s), _mm256_extracti128_si256::<1>(s));
+            let s = _mm_add_epi32(s, _mm_shuffle_epi32::<0b01_00_11_10>(s));
+            *o = _mm_cvtsi128_si32(_mm_add_epi32(s, _mm_shuffle_epi32::<0b10_11_00_01>(s)));
+        }
+    }
+
     #[target_feature(enable = "avx2,popcnt")]
     pub unsafe fn nearest(q: &Codes, qo: u64, cache: &[Codes], occ: &[u64]) -> (usize, u64) {
         let p = q.0.as_ptr() as *const __m256i;
@@ -604,6 +673,23 @@ mod neon {
     use super::{Codes, Four};
     use std::arch::aarch64::*;
     use std::arch::asm;
+
+    #[target_feature(enable = "neon,dotprod")]
+    pub unsafe fn head16(x: &[i16], w: &[i16], rows: &[u16], out: &mut [i32]) {
+        for (o, &r) in out.iter_mut().zip(rows) {
+            let p = w.as_ptr().add(r as usize * x.len());
+            let mut s = [vdupq_n_s32(0); 8];
+            for i in (0..x.len()).step_by(32) {
+                for k in 0..4 {
+                    let (a, b) = (vld1q_s16(x.as_ptr().add(i + 8 * k)), vld1q_s16(p.add(i + 8 * k)));
+                    s[2 * k] = vmlal_s16(s[2 * k], vget_low_s16(a), vget_low_s16(b));
+                    s[2 * k + 1] = vmlal_high_s16(s[2 * k + 1], a, b);
+                }
+            }
+            let two = |a, b| vaddq_s32(a, b);
+            *o = vaddvq_s32(two(two(two(s[0], s[1]), two(s[2], s[3])), two(two(s[4], s[5]), two(s[6], s[7]))));
+        }
+    }
 
     #[target_feature(enable = "neon")]
     pub unsafe fn nearest(q: &Codes, qo: u64, cache: &[Codes], occ: &[u64]) -> (usize, u64) {
@@ -807,6 +893,26 @@ mod tests {
                     if t > 3 {
                         break;
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn head16_matches_scalar() {
+        let mut rnd = rng();
+        for n in [64usize, 128, 256, 512] {
+            for full in [true, false] {
+                let x: Vec<i16> = (0..n).map(|_| if full { 2047 } else { (rnd() % 2048) as i16 }).collect();
+                let w: Vec<i16> = (0..n * 50).map(|_| if full { -2047 } else { (rnd() % 4095) as i16 - 2047 }).collect();
+                let rows: Vec<u16> = (0..37).map(|_| (rnd() % 50) as u16).collect();
+                let run = |k| {
+                    let mut o = vec![0i32; rows.len()];
+                    head16(k, &x, &w, &rows, &mut o);
+                    o
+                };
+                for k in available() {
+                    assert_eq!(run(k), run(Kernel::Scalar), "{k:?}");
                 }
             }
         }

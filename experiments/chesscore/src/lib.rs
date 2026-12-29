@@ -7,6 +7,7 @@
 //! bytes of bitboards (no mailbox, no undo record): making a move copies it.
 pub mod bitboard;
 pub(crate) mod fill;
+pub mod fmath;
 pub mod hugemem;
 pub mod movegen;
 pub use movegen::{captured_kind, checking_flags, piece_codes, piece_codes_fine, see, see_ge, threat_states, threat_states_fine, MoveList};

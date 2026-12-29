@@ -63,6 +63,7 @@ impl OwnNet {
 
     /// Win minus loss probability for the side to move.
     pub fn value(&self, pos: &chesscore::Position) -> f32 {
-        (self.output(pos) as f32 / SCALE).tanh()
+        let x = self.output(pos) as f32 / SCALE;
+        if chesscore::fmath::quick() { chesscore::fmath::tanh(x) } else { x.tanh() }
     }
 }

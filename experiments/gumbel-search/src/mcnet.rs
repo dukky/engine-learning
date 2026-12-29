@@ -43,6 +43,10 @@ pub struct McNet {
     b2: Vec<f32>,
     wp: Buf<f32>, // [N_POL][h2] (transposed at load: one row per move)
     bp: Vec<f32>,
+    /// The policy rows as i16, each with a scale of its own (with `fmath::quick`).
+    wpq: Buf<i16>,
+    wps: Vec<f32>,
+    head16: bool,
     wv1: Vec<f32>, // [h2][32]
     bv1: Vec<f32>,
     wv2: Vec<f32>, // [32][3]
@@ -476,7 +480,11 @@ impl McNet {
     pub fn policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
         // the rows of the head are loading while the trunk is worked out
         for &r in self.move_rows(board, &moves[..moves.len().min(256)]).iter().take(moves.len()) {
-            simd::prefetch(self.wp.as_ptr().wrapping_add(r as usize * self.h2), self.h2);
+            if self.head16 {
+                simd::prefetch(self.wpq.as_ptr().wrapping_add(r as usize * self.h2), self.h2);
+            } else {
+                simd::prefetch(self.wp.as_ptr().wrapping_add(r as usize * self.h2), self.h2);
+            }
         }
         self.with_trunk(board, |h| self.policy_head(h, board, moves))
     }
@@ -494,6 +502,20 @@ impl McNet {
 
     fn policy_head(&self, h: &[f32], board: &Board, moves: &[Move]) -> Vec<f32> {
         let mut o = vec![0.0; moves.len()];
+        if self.head16 && moves.len() <= 256 {
+            let rows = &self.move_rows(board, moves)[..moves.len()];
+            let top = h.chunks_exact(8).fold([1e-12f32; 8], |m, h| std::array::from_fn(|i| if h[i] > m[i] { h[i] } else { m[i] }));
+            let top = top.iter().fold(0f32, |m, &h| m.max(h));
+            let mut x = [0i16; 512];
+            let x = &mut x[..h.len()];
+            simd::to_i16(h, simd::HEAD_TOP as f32 / top, x);
+            let mut s = [0i32; 256];
+            simd::head16(self.kernel, x, &self.wpq, rows, &mut s[..rows.len()]);
+            for ((o, &r), &s) in o.iter_mut().zip(rows).zip(&s) {
+                *o = self.bp[r as usize] + s as f32 * (self.wps[r as usize] * (top / simd::HEAD_TOP as f32));
+            }
+            return o;
+        }
         if self.h2 % 8 == 0 && moves.len() <= 256 {
             simd::head(self.kernel, h, &self.wp, &self.bp, &self.move_rows(board, moves)[..moves.len()], &mut o);
         } else {
@@ -582,8 +604,19 @@ impl McNet {
         // higher values gain nothing.
         let clip = if states == 18 { 4.0 } else { 2.0 };
         let x_clip = std::env::var("MCTS_XCLIP").ok().and_then(|v| v.parse().ok()).unwrap_or(clip);
+        let head16 = has_policy && h2 % 64 == 0 && h2 <= 512 && chesscore::fmath::quick();
+        let (mut wpq, mut wps) = (Buf::<i16>::zeroed(if head16 { npol * h2 } else { 0 }), vec![0f32; npol]);
+        if head16 {
+            for (j, row) in wp.chunks_exact(h2).enumerate() {
+                let top = row.iter().fold(1e-12f32, |m, w| m.max(w.abs()));
+                wps[j] = top / simd::HEAD_TOP as f32;
+                for (q, w) in wpq[j * h2..].iter_mut().zip(row) {
+                    *q = (w / top * simd::HEAD_TOP as f32).round() as i16;
+                }
+            }
+        }
         let mut net = McNet {
-            states, sides, has_policy, has_value, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
+            states, sides, has_policy, has_value, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wpq, wps, head16, wv1, bv1, wv2, bv2,
             quant: std::env::var("MCTS_QUANT").map(|v| v != "0").unwrap_or(true),
             kernel: simd::detect(),
             id: 0,
@@ -1056,7 +1089,10 @@ impl McNetEvaluator<'_> {
 
     /// The same with the NNUE: its value in -1..1 at the end of the line.
     fn nnue_at_end(&self, leaf: &chesscore::Position, end: &LineEnd) -> f32 {
-        let v = end.exact.unwrap_or_else(|| (self.nnue_cp(end.pos.as_ref().unwrap_or(leaf)) as f32 / self.nnue_scale).tanh());
+        let v = end.exact.unwrap_or_else(|| {
+            let x = self.nnue_cp(end.pos.as_ref().unwrap_or(leaf)) as f32 / self.nnue_scale;
+            if chesscore::fmath::quick() { chesscore::fmath::tanh(x) } else { x.tanh() }
+        });
         if end.odd { -v } else { v }
     }
 }
@@ -1685,5 +1721,44 @@ mod row_tests {
             }
         }
         assert!(under > 10);
+    }
+}
+
+#[cfg(test)]
+mod head16_check {
+    use super::*;
+
+    /// How far the i16 head is from the f32 head: `MCTS_ROUND=1 MCTS_NET=... FENS=file cargo test --release --lib head16_against_f32 -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn head16_against_f32() {
+        let mut net = McNet::load(std::env::var("MCTS_NET").unwrap()).unwrap();
+        assert!(net.head16);
+        let (mut n, mut top, mut kl, mut diff, mut worst) = (0f64, 0f64, 0f64, 0f64, 0f32);
+        for l in fs::read_to_string(std::env::var("FENS").unwrap()).unwrap().lines() {
+            // "position fen F moves M..."
+            let Some((f, m)) = l.strip_prefix("position fen ").and_then(|l| l.split_once(" moves ")) else { continue };
+            let mut p = Board::from_fen_plain(f).unwrap();
+            for w in m.split_whitespace() {
+                let legal = p.legal_moves();
+                let mut run = |on| {
+                    net.head16 = on;
+                    let l = net.policy(&p, &legal);
+                    let m = l.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+                    let e: Vec<f64> = l.iter().map(|x| ((x - m) as f64 / 1.2).exp()).collect();
+                    let s: f64 = e.iter().sum();
+                    e.iter().map(|x| x / s).collect::<Vec<f64>>()
+                };
+                let (a, b) = (run(false), run(true));
+                let best = |v: &[f64]| (0..v.len()).max_by(|&i, &j| v[i].total_cmp(&v[j]));
+                n += 1.0;
+                top += (best(&a) == best(&b)) as u8 as f64;
+                kl += a.iter().zip(&b).map(|(x, y)| x * (x / y).ln()).sum::<f64>();
+                diff += a.iter().zip(&b).map(|(x, y)| (x - y).abs()).sum::<f64>();
+                worst = a.iter().zip(&b).fold(worst, |m, (x, y)| m.max((x - y).abs() as f32));
+                p = p.play(p.parse_uci(w).unwrap());
+            }
+        }
+        println!("{n} positions: same first move {:.4}, KL {:.2e}, sum of prior differences {:.4}, largest {worst:.4}", top / n, kl / n, diff / n);
     }
 }
