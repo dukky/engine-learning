@@ -9,6 +9,7 @@ on:
     paths: ["experiments/t80-bootstrap/ci-opponents.json"]
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: mcts-opponents
   cancel-in-progress: false
@@ -38,6 +39,7 @@ jobs:
       matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
     env:
       J: ${{ toJson(matrix) }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
