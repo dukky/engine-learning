@@ -4,8 +4,7 @@
 //! cache lines at every level of a descent and allocates for every node, here
 //! a node with up to four visited moves is two neighbouring lines.
 //!
-//! * `Node`: 128 bytes. The visited moves are kept as columns (prior, visits,
-//!   sum of values, child), the first four in the node, more of them in a block
+//! * `Node`: 128 bytes. The visited moves are kept as columns (`Cols`), the first four in the node, more of them in a block
 //!   of `more`. Means and priors over visits are computed when they are needed.
 //! * `priors`: the moves of an expanded node, by falling prior as far as they are needed.
 //!   Nodes with the same position share one block, so a transposition needs no
@@ -150,7 +149,10 @@ struct Node {
     cols: [u32; 4 * INLINE],
 }
 
-/// Columns of a node's visited moves: prior, visits, value sum, child.
+/// Columns of a node's visited moves: prior, mean value, prior over visits + 1, child.
+/// The visits of a move and the sum of its values are its child's own, the sum with
+/// the other sign: the child has no other parent. The two columns that need a
+/// division are kept up to date, for one move changes at a time and all are compared.
 #[derive(Clone, Copy)]
 struct Cols {
     p: *mut u32,
@@ -165,11 +167,11 @@ impl Cols {
         unsafe { self.p.add(i) as *mut f32 }
     }
     #[inline(always)]
-    fn visits(self, i: usize) -> *mut u32 {
-        unsafe { self.p.add(self.cap + i) }
+    fn mean(self, i: usize) -> *mut f32 {
+        unsafe { self.p.add(self.cap + i) as *mut f32 }
     }
     #[inline(always)]
-    fn sum(self, i: usize) -> *mut f32 {
+    fn share(self, i: usize) -> *mut f32 {
         unsafe { self.p.add(2 * self.cap + i) as *mut f32 }
     }
     #[inline(always)]
@@ -213,12 +215,9 @@ unsafe fn best_neon(c: Cols, n: usize, explore: f32) -> (f32, usize) {
     unsafe {
         let (mut max, mut at) = (vdupq_n_f32(f32::NEG_INFINITY), vdupq_n_u32(0));
         let mut ids = vld1q_u32([0u32, 1, 2, 3].as_ptr());
-        let (one, end) = (vdupq_n_f32(1.0), vdupq_n_u32(n as u32));
+        let end = vdupq_n_u32(n as u32);
         for k in (0..n).step_by(4) {
-            let v = vcvtq_f32_u32(vld1q_u32(c.visits(k)));
-            let q = vdivq_f32(vld1q_f32(c.sum(k)), v);
-            let u = vmulq_n_f32(vdivq_f32(vld1q_f32(c.prior(k)), vaddq_f32(one, v)), explore);
-            let s = vaddq_f32(q, u);
+            let s = vaddq_f32(vld1q_f32(c.mean(k)), vmulq_n_f32(vld1q_f32(c.share(k)), explore));
             let more = vandq_u32(vcgtq_f32(s, max), vcltq_u32(ids, end));
             max = vbslq_f32(more, s, max);
             at = vbslq_u32(more, ids, at);
@@ -329,8 +328,9 @@ impl Space {
         // SAFETY: `k` is below the capacity.
         unsafe {
             *c.prior(k) = prior;
-            *c.visits(k) = 0;
-            *c.sum(k) = 0.0;
+            // (the first value fills them)
+            *c.mean(k) = 0.0;
+            *c.share(k) = prior;
             *c.child(k) = child;
         }
         let n = self.nodes.at_mut(i);
@@ -723,8 +723,13 @@ impl FastTree {
         let block = self.s.nodes.at(i).moves;
         self.s.priors.buf[block as usize + 2] = count as u32 | (self.s.priors.buf[block as usize + 2] >> 16).max(1) << 16;
         let p = self.s.prior_of(block, 0);
+        let c = self.s.cols(i);
         // SAFETY: the one visited move.
-        unsafe { *self.s.cols(i).prior(0) = p };
+        unsafe {
+            let v = self.s.nodes.at((*c.child(0) & INDEX) as usize).visits as f32;
+            *c.prior(0) = p;
+            *c.share(0) = p / (1.0 + v);
+        }
         self.s.nodes.at_mut(i).seen_prior = p;
         self.s.set_next(i);
         self.choose(i);
@@ -744,10 +749,7 @@ impl FastTree {
         let c = c * (node.edge_visits.max(1) as f32).sqrt();
         let fpu = node.value - self.cfg.fpu * node.seen_prior.sqrt();
         // SAFETY: `n` visited moves have their columns filled.
-        let score = |k: usize| unsafe {
-            let v = *cols.visits(k) as f32;
-            *cols.sum(k) / v + c * (*cols.prior(k) / (1.0 + v))
-        };
+        let score = |k: usize| unsafe { *cols.mean(k) + c * *cols.share(k) };
         let (mut best, mut top) = (0usize, f32::NEG_INFINITY);
         if node.any_proven {
             for k in 0..n {
@@ -789,20 +791,23 @@ impl FastTree {
         l.vsum += v;
         l.vsq += v * v;
         let mut proven = l.proven;
+        // the visits and the sum of the node below
+        let (mut n, mut sum) = (l.visits as f32, l.vsum);
         for k in (0..self.path.len()).rev() {
             let (i, e) = (self.path[k].0 as usize, self.path[k].1 as usize);
             v = -v;
             let c = self.s.cols(i);
             // SAFETY: a visited move of the node.
             unsafe {
-                *c.visits(e) += 1;
-                *c.sum(e) += v;
+                *c.mean(e) = (0.0 - sum) / n;
+                *c.share(e) = *c.prior(e) / (1.0 + n);
             }
             let node = self.s.nodes.at_mut(i);
             node.visits += 1;
             node.edge_visits += 1;
             node.vsum += v;
             node.vsq += v * v;
+            (n, sum) = (node.visits as f32, node.vsum);
             if proven != 0 {
                 // SAFETY: as above.
                 unsafe {
@@ -836,11 +841,17 @@ impl FastTree {
     fn choose(&mut self, i: usize) {
         let e = self.pick(i);
         // SAFETY: a visited move.
-        let (go, visits) = if e < self.s.nodes.at(i).seen as usize { unsafe { (*self.s.cols(i).child(e) & INDEX, *self.s.cols(i).visits(e)) } } else { (NEW, 0) };
+        let (go, few) = if e < self.s.nodes.at(i).seen as usize {
+            let c = self.s.cols(i);
+            // (about: the child has at most four visits)
+            unsafe { (*c.child(e) & INDEX, 5.5 * *c.share(e) >= *c.prior(e)) }
+        } else {
+            (NEW, true)
+        };
         // what the next simulation needs, if it comes this way
         let next = if go == NEW { i } else { go as usize };
         prefetch(self.s.nodes.buf.as_ptr().wrapping_add(next), 1);
-        if visits <= 4 {
+        if few {
             prefetch(self.s.boards.buf.as_ptr().wrapping_add(next), 1);
         }
         let n = self.s.nodes.at_mut(i);
@@ -903,7 +914,8 @@ impl FastTree {
         let mut out = Vec::new();
         for k in 0..root.seen as usize {
             // SAFETY: a visited move.
-            let (n, child) = unsafe { (*c.visits(k), *c.child(k) & INDEX) };
+            let child = unsafe { *c.child(k) & INDEX };
+            let n = self.s.nodes.at(child as usize).visits;
             if (n as f32) < least * root.edge_visits as f32 {
                 continue;
             }
@@ -934,7 +946,7 @@ impl FastTree {
         let (mut a, mut b) = (0u32, 0u32);
         for k in 0..root.seen as usize {
             // SAFETY: a visited move.
-            let v = unsafe { *c.visits(k) };
+            let v = self.s.nodes.at((unsafe { *c.child(k) } & INDEX) as usize).visits;
             if v > a {
                 b = a;
                 a = v;
@@ -1015,7 +1027,8 @@ impl FastTree {
                 if k < root.seen as usize {
                     // SAFETY: a visited move.
                     unsafe {
-                        (e.visits, e.value_sum) = (*c.visits(k), *c.sum(k));
+                        let child = self.s.nodes.at((*c.child(k) & INDEX) as usize);
+                        (e.visits, e.value_sum) = (child.visits, 0.0 - child.vsum);
                         e.proven = match *c.child(k) & !INDEX { LOST => -1, WON => 1, _ => 0 };
                     }
                     e.mean = e.value_sum / e.visits.max(1) as f32;
