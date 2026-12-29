@@ -7,3 +7,9 @@ Data: Leela Chess Zero test80 training games of 2024, never March: first 8.0 G s
 over 210.5 M positions of every kind (about 40 hourly files, April to December). Labels: the expected score of Lc0's search, moved away from what Rustduck's
 net says. The Lc0 training data collection is made available under the Open Database License 1.0 (http://opendatacommons.org/licenses/odbl/1.0/); rights in
 its individual contents are under the Database Contents License 1.0 (http://opendatacommons.org/licenses/dbcl/1.0/).
+
+policy-2048-xl.mcn (29 December 2026), in two parts, policy-2048-xl.mcn.a and policy-2048-xl.mcn.b (`cat` them in this order): our own policy net, 13,824 inputs and 4 for castling, 2048 and 256 hidden units.
+sha256 of the whole ff537cc7fafd4d7e77292df25a4716bf3d9072466150e1012e14fbc6dc9dbe39, of .a f2b9b821dd98c67513dff8a1c11b54912ba6d52c41a7c4b1ab6a8721bb9dbcc0, of .b 52675eb2e39685e23029d72584ec89518b26d4575f461ee230f048db015d6036.
+Trained by us from nothing (vnet-RULES.md on branch mcts-nets-1229) on the visit shares of Lc0's search in about 470 M positions of Leela Chess Zero test80 training games of 2024 (April to December, never March), nothing else.
+The Lc0 training data collection is made available under the Open Database License 1.0 (http://opendatacommons.org/licenses/odbl/1.0/); rights in its individual contents are under the Database Contents License 1.0
+(http://opendatacommons.org/licenses/dbcl/1.0/).
