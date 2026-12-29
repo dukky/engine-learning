@@ -6,7 +6,7 @@ result): `PLAN.md`. Data licence: `CREDITS.md` (Lc0 test80, ODbL 1.0 / DbCL 1.0)
 ## State (22 Dec 2026, 07:00 UTC)
 
 **Today's engine (29 Dec 2026): policy net policy-2048-xl, correction net own-K186, Rustduck's net 2bfc4f3d.** policy-2048-xl is policy-2048-long trained twice as long (held-out loss 2.1699 against
-2.1759, same speed). It was taken by the owner's decision, without a match that shows a gain; every rating below was played with older nets.
+2.1759, same speed). It was taken by the owner's decision, without a match that shows a gain (400 games against faults at 16,000 simulations: -3 Elo [-24, +17], no fault); every rating below was played with older nets.
 
 Before it: policy net policy-2048-long + value net own-B (since 23 Dec; the ratings below are with p1b + v1; p1b is p1 trained longer: +23 Elo [+11, +35] over p1 at equal simulations, same
 cost; question 3). The numbers below were measured with p1. Read them with their caveats:
