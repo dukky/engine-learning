@@ -938,16 +938,6 @@ impl ValueNet {
         }
     }
 
-    /// `wdl` of this position follows soon: load what it needs. A hint.
-    pub fn ahead(&self, board: &Board) {
-        match self {
-            ValueNet::Mc(n) => n.hint(board),
-            ValueNet::Own(n) => n.ahead(board.core()),
-            ValueNet::Own512(n) => n.ahead(board.core()),
-            ValueNet::Search(_) => {}
-        }
-    }
-
     /// Win, draw and loss probabilities (the own net knows only W - L: no draws).
     pub fn wdl(&self, board: &Board) -> [f32; 3] {
         match self {
@@ -958,9 +948,6 @@ impl ValueNet {
         }
     }
 }
-
-/// Which value nets' rows load ahead: 1 the value net's, during the capture search, 2 the NNUE's, during the value net.
-const AHEAD: u32 = 0;
 
 /// Evaluator for the search: priors from the net; value from the net, or
 /// (ablation) from the NNUE with an optional capture-only search, or a mix.
@@ -1050,9 +1037,11 @@ struct LineEnd {
 
 impl LineEnd {
     fn new(leaf: &chesscore::Position, depth: u32) -> LineEnd {
-        let (gain, line) = crate::policy::material_line(leaf, depth);
-        let pos = (!line.is_empty()).then(|| line.iter().fold(*leaf, |p, &mv| p.play(mv)));
-        LineEnd { gain, odd: line.len() % 2 == 1, first: line.first().copied(), exact: pos.as_ref().and_then(exact_value), pos }
+        let (gain, line) = crate::policy::material_moves(leaf, depth);
+        let moves = line.iter().map_while(|m| *m);
+        let odd = moves.clone().count() % 2 == 1;
+        let pos = line[0].is_some().then(|| moves.fold(*leaf, |p, mv| p.play(mv)));
+        LineEnd { gain, odd, first: line[0], exact: pos.as_ref().and_then(exact_value), pos }
     }
 }
 
@@ -1106,15 +1095,7 @@ impl Evaluator for McNetEvaluator<'_> {
         let t0 = prof_now();
         let vresolve = self.vresolve && self.value_mode != 1;
         let nresolve = self.nresolve && self.value_mode != 0 && self.qmode == 1;
-        if let Some(v) = self.vnet.filter(|_| AHEAD & 1 != 0 && !vresolve && self.value_mode != 1) {
-            v.ahead(board);
-        }
         let end = (vresolve || nresolve).then(|| LineEnd::new(board.core(), self.qdepth));
-        if let (Some(e), true, Some(s)) = (&end, AHEAD & 2 != 0 && nresolve, self.scratch.borrow().as_ref()) {
-            if e.exact.is_none() {
-                s.ahead(e.pos.as_ref().unwrap_or(board.core()));
-            }
-        }
         self.capture.set(end.as_ref().and_then(|e| e.first.map(|m| (m, e.gain))));
         let at_end = end.as_ref().filter(|_| vresolve).and_then(|e| self.net_at_end(e));
         let o = match (self.vnet, at_end) {

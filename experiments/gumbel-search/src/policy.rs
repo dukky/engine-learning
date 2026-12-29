@@ -376,21 +376,32 @@ fn qf(pos: &mut Board, mut alpha: i32, beta: i32, depth: u32, bufs: &mut [Vec<Mo
 /// here, >= 0 by stand-pat), with SEE and delta pruning; no NNUE calls. The
 /// leaf value is then NNUE(leaf) + this gain: one network evaluation per leaf.
 pub fn material_q(pos: &chesscore::Position, alpha: i32, beta: i32, depth: u32) -> i32 {
-    material_search::<false>(pos, alpha, beta, depth, &mut Vec::new())
+    material_search::<false>(pos, alpha, beta, depth, &mut NO_LINE.clone())
 }
 
 /// `material_q` over the full window, and the captures that earn the gain.
 /// Every line is cut at `depth`, and a line may stop early where delta pruning
 /// skipped a further capture; the moves given always sum to the gain.
 pub fn material_line(pos: &chesscore::Position, depth: u32) -> (i32, Vec<Move>) {
-    let mut line = Vec::new();
+    let (gain, line) = material_moves(pos, depth);
+    (gain, line.into_iter().flatten().collect())
+}
+
+/// A line of captures, from the front on.
+pub type Line = [Option<Move>; 16];
+pub const NO_LINE: Line = [None; 16];
+
+/// `material_line` without an allocation (`depth` at most 16).
+pub fn material_moves(pos: &chesscore::Position, depth: u32) -> (i32, Line) {
+    assert!(depth <= 16);
+    let mut line = NO_LINE;
     let gain = material_search::<true>(pos, 0, 30_000, depth, &mut line);
     (gain, line)
 }
 
-/// Copies the 80-byte position for each move; allocates only for a `LINE`,
-/// which is left in `line` (empty unless a capture raised alpha).
-fn material_search<const LINE: bool>(pos: &chesscore::Position, alpha: i32, beta: i32, depth: u32, line: &mut Vec<Move>) -> i32 {
+/// Copies the 80-byte position for each move. A `LINE` is left in `line`
+/// (untouched unless a capture raised alpha).
+fn material_search<const LINE: bool>(pos: &chesscore::Position, alpha: i32, beta: i32, depth: u32, line: &mut Line) -> i32 {
     // a count for one search thread: load and store, not a locked add
     use std::sync::atomic::Ordering::Relaxed;
     Q_NODES.store(Q_NODES.load(Relaxed) + 1, Relaxed);
@@ -430,7 +441,7 @@ fn material_search<const LINE: bool>(pos: &chesscore::Position, alpha: i32, beta
         caps[at] = entry;
         n += 1;
     }
-    let mut reply = Vec::new();
+    let mut reply = NO_LINE;
     for &entry in &caps[..n] {
         let (gain, mv) = ((entry >> 24) as i32, moves[(entry & 255) as usize]);
         // looked at only when its turn comes: a cutoff before it saves the exchange
@@ -438,7 +449,7 @@ fn material_search<const LINE: bool>(pos: &chesscore::Position, alpha: i32, beta
             continue;
         }
         if LINE {
-            reply.clear();
+            reply = NO_LINE;
         }
         let score = gain - material_search::<LINE>(&pos.play(mv), gain - beta, gain - alpha, depth - 1, &mut reply);
         if score >= beta {
@@ -447,9 +458,8 @@ fn material_search<const LINE: bool>(pos: &chesscore::Position, alpha: i32, beta
         if score > alpha {
             alpha = score;
             if LINE {
-                line.clear();
-                line.push(mv);
-                line.extend_from_slice(&reply);
+                line[0] = Some(mv);
+                line[1..].copy_from_slice(&reply[..15]);
             }
         }
     }
