@@ -219,3 +219,8 @@ Asked was +3. A better order of units gives more for nothing.
 
 **K186n, first try void** (20:24 UTC): the label file was a link and the script took the link's own size, so the main stage trained on a single position; only the short last stage ran. Mix error 0.0392 on T80
 against K186's 0.0383. The script now follows links; both seeds are trained again, rules unchanged. The mirrored pair, started a minute before, was stopped for it and starts afresh.
+
+**K186n: no games, by the rule** (20:32 UTC). Seed 1, trained in full (210.5 M positions). Squared error of the mix, difference to K186 with 95% intervals from 20 blocks:
+T80, 200,000 positions: 0.03816 against 0.03832, -0.00015 [-0.00019, -0.00011]; own trees, 4,000 positions: 0.10392 against 0.10350, **+0.00042 [+0.00011, +0.00073]**, where "not higher" was asked.
+The gain on T80 is 0.4%; from own-B to K186 it was 7% (0.0412 to 0.0383) for about +10 to +23 Elo. So a correction fitted to today's net has next to nothing more to give, and K186 stays.
+Seed 2 was not trained: less than 25 GB free on the desktop's disk stopped it (my own files of the evening, 5 GB, since deleted), and seeds differ by less than what was missing (the two void runs by 0.00003).
