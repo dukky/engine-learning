@@ -5,6 +5,7 @@
 # smaller 744204 (v0.28.2). Nothing of theirs is stored in this repository.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"; mkdir -p opp; cd opp; G=https://github.com
+[ $# = 0 ] && exit 0
 for w in "$@"; do case $w in
 jackal)
   if grep -q avx512vl /proc/cpuinfo; then v=v4 h=9870e83ac911fa7673d9f0b87170ce2ce7fab4a002599aea64e7f4ed45916261; else v=v3 h=2b706718b0f5be7f815182b9bcb73cc6b0295d5e01aaeca7a84d84901cfec106; fi

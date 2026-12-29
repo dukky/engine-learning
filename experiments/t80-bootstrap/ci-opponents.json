@@ -2,6 +2,38 @@
  "max_parallel": 6,
  "jobs": [
   {
+   "name": "self4-a",
+   "get": "",
+   "script": "export RUST_BACKTRACE=1; python3 tc_match.py --a \"$OURS4\" --b \"$OURS4\" --a-option Hash=1024 --b-option Hash=1024 --tc 10+0.1 --openings $OPENINGS --skip 5888 --pairs 25 --concurrency 1 --pin 0,1,2,3 --jsonl games-self4-0.jsonl"
+  },
+  {
+   "name": "self4-b",
+   "get": "",
+   "script": "export RUST_BACKTRACE=1; python3 tc_match.py --a \"$OURS4\" --b \"$OURS4\" --a-option Hash=1024 --b-option Hash=1024 --tc 10+0.1 --openings $OPENINGS --skip 5913 --pairs 25 --concurrency 1 --pin 0,1,2,3 --jsonl games-self4-1.jsonl"
+  },
+  {
+   "get": "jackal",
+   "b": "OPP/jackal",
+   "a_env": "RUST_BACKTRACE=1 MCTS_THREADS=4",
+   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=4 --a-option Hash=1024",
+   "conc": 1,
+   "pin": "0,1,2,3",
+   "name": "q53-jackal-4t-rest1",
+   "skip": 5691,
+   "pairs": 9
+  },
+  {
+   "get": "jackal",
+   "b": "OPP/jackal",
+   "a_env": "RUST_BACKTRACE=1 MCTS_THREADS=4",
+   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=4 --a-option Hash=1024",
+   "conc": 1,
+   "pin": "0,1,2,3",
+   "name": "q53-jackal-4t-rest3",
+   "skip": 5725,
+   "pairs": 15
+  },
+  {
    "name": "pick-net-1t",
    "get": "lc0-dnnl",
    "a": "OPP/lc0-dnnl --weights=OPP/744204.pb.gz",

@@ -33,7 +33,7 @@ def main():
         m, se = stats(full)
         lo, hi = m - 1.96 * se, m + 1.96 * se
         penta = [sum(x == k / 4 for x in full) for k in range(5)]
-        bad = collections.Counter(r["reason"].split()[0] for r in g if r["reason"].split()[0] in ("time", "illegal", "hung"))
+        bad = collections.Counter(r["reason"].split()[0] for r in g if r["reason"].split()[0] in ("time", "illegal", "hung", "crashed"))
         print(f"- {name}: {len(full)} pairs ({len(g)} games, +{res.count(1.0)} ={res.count(0.5)} -{res.count(0.0)}), "
               f"score {m:.4f} [{lo:.4f}, {hi:.4f}], Elo {elo(m):+.0f} [{elo(lo):+.0f}, {elo(hi):+.0f}], "
               f"pairs 0..1 {penta}, time/illegal/hung losses {dict(bad)}")

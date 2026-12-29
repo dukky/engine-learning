@@ -7,7 +7,7 @@ in the command's environment (e.g. MCTS_NET=..), so no setoption is sent.
 
 usage: tc_match.py --a CMD --b CMD --tc 10+0.1 --openings FILE --pairs 100 --concurrency 2 --jsonl out
 """
-import argparse, json, math, os, random, shlex, subprocess, threading, time
+import argparse, json, math, os, random, shlex, subprocess, tempfile, threading, time
 from multiprocessing import Pool, Queue
 
 import chess
@@ -17,8 +17,9 @@ from match import drawn, load_openings, elo
 
 class Uci:
     def __init__(self, cmd, options=()):
+        self.err = tempfile.TemporaryFile()
         self.p = subprocess.Popen(shlex.split(cmd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL, text=True, bufsize=1)
+                                  stderr=self.err, text=True, bufsize=1)
         self.hung, self.nodes = False, 0  # nodes: of the last search, as the engine reports them
         self.nps, self.cpu, self.rss = 0, 0.0, 0
         self.send("uci"); self.wait("uciok")
@@ -46,7 +47,7 @@ class Uci:
                     return line
         finally:
             timer.cancel()
-        if self.hung and prefix == "bestmove":
+        if prefix == "bestmove":  # hung or gone: the game is lost
             return None
         raise RuntimeError(f"no {prefix}: engine " + ("hung" if self.hung else "exited"))
 
@@ -114,8 +115,11 @@ def play(job):
         # a hung engine loses the game: with a clock 30 s after its flag, with fixed nodes after 10 minutes
         line = e.wait("bestmove", 600 if nodes else clock[board.turn] + grace + 30)
         if line is None:
-            print(f"HUNG: {'A' if e is ea else 'B'} after {len(moves)} plies: position {start} moves {' '.join(moves)}", flush=True)
-            res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), "hung"; break
+            what = "hung" if e.hung else "crashed"
+            e.err.seek(0)
+            print(f"{what.upper()}: {'A' if e is ea else 'B'} after {len(moves)} plies, exit {e.p.wait()}: position {start} moves {' '.join(moves)}\n{e.err.read()[-1500:].decode(errors='replace')}", flush=True)
+            e.hung = True
+            res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), what; break
         used = time.perf_counter() - t0
         ms.append(round(used * 1000))
         nodes_of[e].append(e.nodes)
