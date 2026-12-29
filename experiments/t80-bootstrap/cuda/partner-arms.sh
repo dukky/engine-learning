@@ -1,7 +1,7 @@
 #!/bin/bash
 # Value nets that make up for the NNUE's errors: rules in ../vnet-RULES.md ("Partner nets"). partner-arms.sh K05 K10 K186 ...
 # One arm is about 2 minutes of the card. Finished arms are skipped, so the same command goes on after a stop.
-# DATA: folder with K05.bin, K05-val.bin and so on (`mcts_uci relabel`); INIT: own-B-long-quiet.bin; OUT; TRAINER, TRAINER_SHA.
+# SEED: 1 if not set.  DATA: folder with K05.bin, K05-val.bin and so on (`mcts_uci relabel`); INIT: own-B-long-quiet.bin; OUT; TRAINER, TRAINER_SHA.
 set -euo pipefail
 : "${DATA:?}" "${INIT:?}" "${OUT:?}" "${TRAINER:?}" "${TRAINER_SHA:?}"
 here=$(cd "$(dirname "$0")" && pwd); mkdir -p "$OUT"
@@ -9,7 +9,7 @@ echo "$TRAINER_SHA  $TRAINER" | sha256sum -c --quiet
 run() { # net, net to start from, trainer arguments
   local net=$1 from=$2; shift 2
   nice -n 19 taskset -c 4-7 "$TRAINER" train --data "$DATA/$arm.bin" --val "$DATA/$arm-val.bin" --out "$net" --init "$from" --hidden 512 --buckets 8 \
-    --king-buckets kb16m-s4 --factorise --head pairwise --batch 16384 --threads 2 --lambda 0 --half --seed 1 --shuffle-buffer 16777216 --loader-threads 0 "$@" > "${net%.bin}.log" 2>&1
+    --king-buckets kb16m-s4 --factorise --head pairwise --batch 16384 --threads 2 --lambda 0 --half --seed "${SEED:-1}" --shuffle-buffer 16777216 --loader-threads 0 "$@" > "${net%.bin}.log" 2>&1
   grep '^epoch' "${net%.bin}.log" | tail -1
 }
 for arm in "$@"; do

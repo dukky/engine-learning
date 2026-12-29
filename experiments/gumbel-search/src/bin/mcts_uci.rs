@@ -733,6 +733,33 @@ fn main() {
         }
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("unitbits") {
+        // unitbits SIMS EVERY OUT.bits < FENS: which units of layer 1 are active (as the int8 net counts them, MCTS_XCLIP) in every EVERYth position
+        // that asked for a policy in a search of each FEN: 256 bytes each, for t80-bootstrap/regroup.
+        let (sims, every) = (args[2].parse::<u32>().unwrap(), args[3].parse::<usize>().unwrap());
+        let (net, scale) = (eng.net.as_ref().expect("MCTS_NET"), 127.0 / envf("MCTS_XCLIP", 4.0));
+        let e = evaluator(net, eng.vnet.as_ref(), None, eng.value_mode, eng.qdepth);
+        let mut tree = gumbel_search::mcts::fast::FastTree::new();
+        let (mut out, mut k) = (io::BufWriter::new(std::fs::File::create(&args[4]).unwrap()), 0usize);
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            let cfg = Config {
+                simulations: sims, gumbel_scale: 0.0, full_gumbel_interior: false, root_puct: true, solver: true, early_stop: false,
+                cpuct: 1.8, fpu: 0.3, ptemp: envf("MCTS_PTEMP", 1.0), vspread: envf("MCTS_VSPREAD", 0.0), vref: envf("MCTS_VREF", 0.15), ..Config::default()
+            };
+            tree.clear();
+            tree.search(cfg, &Position::from_fen_plain(line.trim()).expect("FEN"), &[], &e, false);
+            for n in tree.policy_nodes() {
+                k += 1;
+                if k % every != 0 { continue; }
+                let mut b = [0u8; 256];
+                for (u, x) in net.layer1(&net.inputs(&Position::from_core_plain(n.0))).iter().enumerate() {
+                    b[u / 8] |= ((x * scale >= 0.5) as u8) << (u % 8);
+                }
+                out.write_all(&b).unwrap();
+            }
+        }
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("policygap") {
         // policygap TREE_SIMS SIMS N < FENS: how well does the policy foresee a search, in game positions and in positions of our own trees?
         // Each FEN is searched with TREE_SIMS; N nodes that asked for a policy are drawn by their visits and N evenly. The FEN and these nodes are

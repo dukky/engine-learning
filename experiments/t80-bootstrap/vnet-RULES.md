@@ -183,3 +183,16 @@ distance is 1.03, against 0.71 to 0.87 behind likelier moves. That is small and 
 
 **policy-2048-xl: 2.1699, bar 2.154, missed: no games** (19:49 UTC, 2 h 12 min of the card). Top move 45.2% (policy-2048-long 44.8%, loss 2.1759). Twice the steps and 13% more positions took 0.006 off the loss, where I had
 expected 0.024; the last 30,000 steps took 0.0002. By the exchange rate above that is about 4 Elo, which no match of ours can show. At this shape longer training on T80 is closed.
+
+**The owner takes policy-2048-xl all the same** (29 December, about 20:00 UTC, through the coordinator: "we should switch the net over if it's better right?"). An exception to the match rule, by his decision: loss 2.1699 against
+2.1759, top move 45.2% against 44.8%, about +4 Elo guessed, never shown in games. Before the switch: its own order of units, engine = trainer (done: input rows equal, float logits to 0.00004 on 2,043 positions;
+int8 agrees with float on 93.1% of best moves at `MCTS_XCLIP=10`, the present net 93.9%), the same speed within 1%, and 400 games at equal simulations against faults only: stopped if the upper end is below 0.
+
+## 29 December, 20:05 UTC: the correction net against today's Rustduck net (rules written before relabelling)
+
+K186 was trained on the errors of cc39ca13; the engine has used 2bfc4f3d since question 47. **K186n**: the same net, data (own32.bin), start and settings as K186 (`cuda/partner-arms.sh`), labels q + 1.857 (q - n) with n from
+2bfc4f3d at scale 297. Two seeds, about 3 minutes of the card each.
+- Choice between the seeds, before any game: the lower error of the mix (0.65 n + 0.35 net, squared error of the expected score) on the 200,000 held-out T80 positions.
+- To games if that error is not higher than K186's there, nor on 4,000 positions of our own trees (nodes that asked for a policy, drawn evenly; truth: Rustduck at 100,000 nodes, a judge related to n, so this is a check for
+  harm and no more). Question 36 is the warning: a net closer to such a judge lost 37 Elo.
+- Games: 1,000 at 16,000 simulations against K186, new openings: +10 Elo or more goes on; then the usual timed match, adopted if the lower end is above 0. Expected +3 to +10, a guess.
