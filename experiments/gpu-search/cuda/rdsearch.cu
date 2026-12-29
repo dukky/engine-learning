@@ -606,10 +606,14 @@ __global__ void scores_k(const ScoreRef* in, u32 n, nf::Net net, int4* acc, NetH
     if (i >= n) return;
     const nf::Planes p = in[i].p;
 #ifdef NF_WARPNET
+#ifndef NW_CHAIN
+#define NW_CHAIN 6  // the positions before it in the file come first, as plies of one game, so that accumulators are updated on the way (0: each from nothing)
+#endif
     NetHead* const kept = near + threadIdx.x / 32;
     for (u32 k = lane; k < 2 * NW_SLOTS; k += 32) kept->ctx[k & 1][k >> 1] = ~0u;
     __syncwarp();
-    const int v = nf::evaluate_warp(net, p, in[i].stm, 0, acc + (size_t)i * RG_STRIDE, kept, share[threadIdx.x / 32], lane
+    int v = 0;
+    for (int k = min((int)i, (int)NW_CHAIN); k >= 0; k--) v = nf::evaluate_warp(net, k ? in[i - k].p : p, in[i - k].stm, NW_CHAIN - k, acc + (size_t)i * RG_STRIDE, kept, share[threadIdx.x / 32], lane
 #ifdef RG_WSUB
         , share[threadIdx.x / 32] + NW_LIST  // not looked at
 #endif

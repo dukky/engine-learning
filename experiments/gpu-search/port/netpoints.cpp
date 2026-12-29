@@ -2,7 +2,7 @@
 // (engine: scripts/netref.py points). Neither side has seen the other's code for the numbers. The king map comes from the description too:
 //   netref.py cardmap DESC > map; netref.py points DESC NET FENS > points
 //   g++ -std=c++17 -O2 -w -ffp-contract=off -DNW_ANY=1 port/netpoints.cpp -o bin/netpoints;  bin/netpoints NET @map[+skip] points [any]
-//   the net with relations: -DNW_REL=1 -DRN_H=1024 instead of -DNW_ANY=1, and PIECES,ROWS as NET
+//   the kernel for any shape: cuda/netcard.sh exact
 // "any": the kernel for nets of other shapes. Three passes over the positions, as three games in turn, so that accumulators are also updated.
 #define GPU_CUDA 1
 #define GPU_EMU 1

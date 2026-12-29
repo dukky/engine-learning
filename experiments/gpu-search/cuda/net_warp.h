@@ -20,6 +20,9 @@ namespace nf {
 #define NW_STRIDE ((NW_SLOTS + NW_FAR) * 2 * NW_SIDE + NW_FAR * 2 * 3)   // int4s a game: accumulators by ply, by block, and what the latter are of (Far)
 #define NW_LIST 1024
 constexpr u32 SUM_UP = 0x2000;           // 32 rows of -128..127 stay within
+#ifndef NW_FOLD
+#define NW_FOLD 1       // files e to h are turned onto d to a
+#endif
 #ifndef NW_ANY
 #define NW_ANY 0  // 1: also nets of other shapes (evaluate_any): the first small layer up to 32 wide, a linear output, rows of 10 or 16 bits
 #endif
@@ -31,7 +34,12 @@ static struct NwCount { unsigned long long sides[2] = {}, rows[2] = {}, waits = 
 #ifndef NW_CLIP
 #define NW_CLIP 14  // bits: 1, all biases asked for at once (no gain); 2, the card's own conversion with saturation (+0.6% where the net limits);
 #endif              // 4, both halves of a word get their bias in one addition; 8, the products that are not zero counted four at a time
-struct alignas(16) Kept { Planes at[NW_SLOTS]; u32 ctx[2][NW_SLOTS]; int early[NW_ANY ? 32 : 16]; };  // ctx ~0: none
+#ifdef NW_GEN
+#define NW_EARLY_SUMS (shape::FIRST <= 16 ? 16 : 32)
+#else
+#define NW_EARLY_SUMS (NW_ANY ? 32 : 16)
+#endif
+struct alignas(16) Kept { Planes at[NW_SLOTS]; u32 ctx[2][NW_SLOTS]; int early[NW_EARLY_SUMS]; };  // ctx ~0: none
 struct alignas(16) Far { Planes at; u32 tag, pad[3]; };  // tag: king block and mirror, and which net's it is (Net::serial); 0 none
 #ifdef GPU_EMU
 static u8 nw_layouts[8][760];
@@ -39,15 +47,19 @@ static u8 nw_layouts[8][760];
 __constant__ u8 nw_layouts[8][760];  // the king layouts of the nets in use (ng::Layout): 208 bytes `side`, 40 `count`, 512 `block`; Net::skip has the number
 #endif
 
-#ifdef NW_REL
+#ifdef NW_GEN
 template <class UP>
-static Net make_rel(ng::HostNet& s, UP up);  // net_rel.h
+static Net make_card(ng::HostNet& s, UP up);  // net_card.h
 #else
-static_assert(rn::H == 1536, "the kernels here are for 1,536 neurons; net_rel.h has the one for 1,024 with relations");
+static_assert(rn::H == 1536, "the kernels here are for 1,536 neurons; others: cuda/netcard.py");
 #endif
 template <class UP>
 static Net make_warp(ng::HostNet& s, UP up) {
+#ifdef NW_GEN
+    const bool any = false;
+#else
     const bool any = !cheap_fits(s);
+#endif
     if (any && !NW_ANY) { fprintf(stderr, "this program is built for nets like the shipped one (net_warp.h); others need -DNW_ANY=1\n"); exit(1); }
     static std::vector<std::vector<u8>> known;
     std::vector<u8> mine((const u8*)s.lay.side, (const u8*)s.lay.side + 208);
@@ -64,8 +76,8 @@ static Net make_warp(ng::HostNet& s, UP up) {
         cudaMemcpyToSymbol(nw_layouts, mine.data(), 760, which * 760);
 #endif
     }
-#ifdef NW_REL
-    { static int nets = 0; Net n = make_rel(s, up); n.table = (int)which; n.serial = ++nets & 0x3fff; return n; }
+#ifdef NW_GEN
+    { static int nets = 0; Net n = make_card(s, up); n.table = (int)which; n.serial = ++nets & 0x3fff; return n; }
 #endif
     if (any) { Net n = make_any(s, up); n.table = (int)which; n.any = 1; return n; }
     int most = 0;
@@ -97,7 +109,7 @@ __device__ inline u32 nw_context(const Planes& p, int persp, int layout) {
     const u32 faced = 3 * POPC(minor & opp) + 5 * POPC(rook & opp) + 9 * POPC(queen & opp);
     const int s = CTZ(king & mine) ^ (persp ? 56 : 0);
     const int sel = nw_layouts[layout][((queen & opp) ? 104 : 0) + (faced < 103 ? faced : 103)] + nw_layouts[layout][208 + POPC(occ)];
-    return nw_layouts[layout][248 + sel * 64 + s] | ((s & 7) >= 4 ? 256u : 0u);
+    return nw_layouts[layout][248 + sel * 64 + s] | (NW_FOLD && (s & 7) >= 4 ? 256u : 0u);
 }
 #ifdef GPU_EMU
 #define NW_ONCE
@@ -119,7 +131,7 @@ void nw_early(const int4* w1, const u32* list, u32 n, int* early, u32 lane, u32 
     }
     __syncwarp();
 }
-#ifndef NW_REL
+#ifndef NW_GEN
 // All 32 threads together; the engine's static eval in every thread. acc: NW_STRIDE int4s; list: NW_LIST words of shared memory.
 __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, int ply, int4* acc, Kept* kept, u32* list, u32 lane W_SUB_PARAM) {
     const u64 occ = pos.q0 | pos.q1 | pos.q2;
@@ -462,6 +474,6 @@ __device__ inline int evaluate_any(const Net& net, const Planes& pos, int stm, i
 }
 #endif
 }  // namespace nf
-#ifdef NW_REL
-#include "net_rel.h"  // the same for a net of 1,024 neurons with rows for attacks and defences
+#ifdef NW_GEN
+#include "net_card.h"  // the same for the shape in net_shape.h
 #endif

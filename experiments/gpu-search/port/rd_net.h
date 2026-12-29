@@ -14,11 +14,17 @@
 #define INL static inline
 #endif
 
+#ifdef NW_GEN
+#include "net_shape.h"  // written by cuda/netcard.py
+#endif
 #ifndef RN_H
-#define RN_H 1536  // neurons a side; -DRN_H=1024 for the net with relations (cuda/net_rel.h)
+#define RN_H 1536  // neurons a side
+#endif
+#ifndef RN_OUT
+#define RN_OUT 8   // sets of small layers, by the number of pieces
 #endif
 namespace rn {
-constexpr int H = RN_H, HALF = H / 2, BLOCKS = 64, OUT = 8, H1 = 32, H2 = 32;
+constexpr int H = RN_H, HALF = H / 2, BLOCKS = 64, OUT = RN_OUT, H1 = 32, H2 = 32;
 constexpr int ACC_CHUNKS = H / 16;    // accumulator work: 16 values a chunk, 3 a lane
 constexpr int EVAL_CHUNKS = H / 8;    // output work: 8 pairs a chunk, per perspective 96
 struct alignas(16) i8x16 { int32_t v[4]; };  // one 16-byte load on a card

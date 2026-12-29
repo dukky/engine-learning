@@ -105,7 +105,74 @@ struct HostNet {
     std::vector<float> tail;
     int16_t out_b[rn::OUT];
     double out_scale[rn::OUT];  // the 8-bit form can hold output weights at a scale of their own
-    std::vector<uint8_t> rel;   // the relations' rows, header and all: a second file after a comma, NET,ROWS (cuda/net_rel.h)
+    std::vector<uint8_t> rel;   // the relations' rows, header and all: a second file after a comma, NET,ROWS (cuda/net_card.h)
+#ifdef NW_GEN
+    // A net of the shape in net_shape.h. The rows of relations stand in a file of their own (NET,ROWS) or behind the net; bytes with a header or words.
+    HostNet(const std::string& paths, const std::string& layout) {
+        const auto fail = [&](const std::string& why) { fprintf(stderr, "%s is not a net like %s: %s\n", paths.c_str(), shape::NAME, why.c_str()); exit(1); };
+        const auto read = [&](const std::string& path) {
+            std::vector<uint8_t> v;
+            FILE* f = fopen(path.c_str(), "rb");
+            uint8_t buffer[65536];
+            for (size_t n; f && (n = fread(buffer, 1, sizeof buffer, f)) > 0;) v.insert(v.end(), buffer, buffer + n);
+            if (f) fclose(f);
+            if (v.empty()) fail("cannot read " + path);
+            return v;
+        };
+        skip = layout.size() > 5 && layout.compare(layout.size() - 5, 5, "+skip") == 0;  // not needed here: the shape says it
+        if (!make_layout(skip ? layout.substr(0, layout.size() - 5) : layout, lay)) fail("unknown king map " + layout);
+        if (lay.blocks != shape::BLOCKS) fail("another number of king blocks");
+        const size_t comma = paths.find(',');
+        std::vector<uint8_t> file = read(paths.substr(0, comma));
+        constexpr int F = shape::FIRST, S = shape::SECOND;
+        const size_t n = (size_t)lay.blocks * 768 * rn::H, words = rn::H + rn::OUT * (size_t)(2 * rn::H + 1 + F * rn::H + F + F * S + S + S + 1);
+        wide = shape::PIECE_BYTES == 2;
+        const size_t start = wide ? 0 : 8, end = start + n * shape::PIECE_BYTES + words * 2;
+        if (file.size() < end) fail("too short");
+        if (comma != std::string::npos) rel = read(paths.substr(comma + 1)); else rel.assign(file.begin() + end, file.end());
+        if (comma != std::string::npos && file.size() != end) fail("another size");
+        const size_t cells = 75040 * (size_t)shape::REL_COLUMNS;
+        if (rel.size() != (cells ? cells * shape::REL_BYTES + (shape::REL_BYTES == 1 ? 16 : 0) : 0)) fail("rows of relations of another size");
+        if (cells && shape::REL_BYTES == 1) {
+            if (memcmp(rel.data(), "RDRL", 4) || rel[6] + 256u * rel[7] != shape::REL_COLUMNS) fail("no header of relations");
+            rel.erase(rel.begin(), rel.begin() + 16);
+        } else if (cells) {
+            const int16_t* const v = (const int16_t*)rel.data();
+            for (size_t i = 0; i < cells; i++) if (v[i] < -128 || v[i] > 127) fail("a relation's weight does not fit a byte, and the card has no other form for them");
+            for (size_t i = 0; i < cells; i++) rel[i] = (uint8_t)v[i];
+            rel.resize(cells);
+        }
+        for (double& x : out_scale) x = 1.0;
+        if (wide) rows16.assign((const int16_t*)file.data(), (const int16_t*)file.data() + n);
+        else {
+            if (memcmp(file.data(), "RDN8", 4) || file[7] || file[4] > 7) fail("no header of byte rows");
+            shift = file[4];
+            for (int b = 0; b < rn::OUT; b++) out_scale[b] = 1.0 / (1u << (((file[5] | file[6] << 8) >> (2 * b)) & 3));
+            rows8.assign((const int8_t*)file.data() + 8, (const int8_t*)file.data() + 8 + n);
+        }
+        const std::vector<int16_t> rest((const int16_t*)(file.data() + end) - words, (const int16_t*)(file.data() + end));
+        const int16_t* p = rest.data();
+        ft_b.assign(p, p + rn::H); p += rn::H;
+        out_w.assign(p, p + rn::OUT * 2 * rn::H); p += rn::OUT * 2 * rn::H;
+        for (int b = 0; b < rn::OUT; b++) out_b[b] = *p++;
+        if (!shape::LINEAR) std::fill(out_w.begin(), out_w.end(), (int16_t)0);
+        for (int b = 0; b < rn::OUT; b++) {  // both small layers are filled up to 32 with neurons that never fire
+            for (int i = 0; i < F * rn::H; i++) {
+                const int v = *p++, w = (v + (v >= 0 ? 1 : -1) * (shape::W1_STEP / 2)) / shape::W1_STEP;
+                w1.push_back((int8_t)(w < -shape::W1_LIMIT ? -shape::W1_LIMIT : w > shape::W1_LIMIT ? shape::W1_LIMIT : w));
+            }
+            w1.insert(w1.end(), (size_t)(rn::H1 - F) * rn::H, 0);
+            const size_t at = tail.size();
+            tail.resize(at + rn::TAIL, 0.0f);
+            float* const t = &tail[at];
+            for (int k = 0; k < F; k++) t[k] = (float)*p++ / shape::FIXED1;
+            for (int m = 0; m < S; m++) for (int k = 0; k < F; k++) { const float v = (float)*p++ / shape::FIXED2; if (!shape::STRAIGHT || k != F - 1) t[rn::H1 + k * rn::H2 + m] = v; }
+            for (int part = 0; part < 2; part++) for (int m = 0; m < S; m++) t[rn::H1 + rn::H1 * rn::H2 + part * rn::H2 + m] = (float)*p++ / shape::FIXED2;
+            t[rn::TAIL - 1] = (float)*p++ / shape::FIXED2;
+        }
+        skip_from = shape::STRAIGHT ? F - 1 : -1;
+    }
+#else
     HostNet(const std::string& paths, const std::string& layout) {
         const size_t comma = paths.find(',');
         const std::string path = paths.substr(0, comma);
@@ -167,5 +234,6 @@ struct HostNet {
         }
         if (skip) skip_from = h1 - 1;
     }
+#endif
 };
 }  // namespace ng

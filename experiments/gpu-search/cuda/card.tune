@@ -1,0 +1,7 @@
+# Choices of the card's net kernel (net_card.h) that change its speed and never a result; defaults for every net, measured on a GTX 1080 Ti.
+# netcard.py takes another file of this form with --tune, or --set NAME=VALUE; what a file leaves out stands as here.
+plies_kept          8    # accumulators a game, one a ply: a power of two, at most 16
+rows_a_wait         2    # rows of pieces asked for at once
+relations_a_wait    4    # rows of relations
+inputs_a_wait       2    # inputs of the first small layer
+by_piece_from      12    # from so many changed squares on, relations are looked for piece by piece and not from the squares outwards
