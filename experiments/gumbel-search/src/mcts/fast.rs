@@ -95,7 +95,13 @@ impl<T: Copy> Pool<T> {
         if need > self.buf.len() {
             // SAFETY: as in `new`.
             // (more than asked for: used pages stay with a buffer that stays)
-            let mut b = unsafe { HugeBuf::reserved(2 * need) };
+            let mut b = unsafe { HugeBuf::reserved(2 * need) }.unwrap_or_else(|| {
+                // Zeroed memory is used at once, all of it: 256 MB more at most.
+                // A search that needs more ends early.
+                let more = (n + 8).min((256 << 20) / std::mem::size_of::<T>());
+                // SAFETY: as in `new`.
+                unsafe { HugeBuf::zeroed(self.len + more) }
+            });
             b[..self.len].copy_from_slice(&self.buf[..self.len]);
             self.buf = b;
         }

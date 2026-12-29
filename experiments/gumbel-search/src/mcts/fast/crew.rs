@@ -693,6 +693,10 @@ pub fn refuses(cfg: &Config) -> Option<&'static str> {
 
 impl FastTree {
     /// `search` with several threads, each with an evaluator of its own from `mk`.
+    ///
+    /// Threads and evaluators are made anew for every search, so the nets' row
+    /// caches start cold: about 2 ms a search with four threads on an M3. A crew
+    /// kept for the whole game would save that, which counts in very fast games.
     pub fn search_crew<E: Evaluator>(&mut self, cfg: Config, root: &Board, history: &[u64], mk: &(dyn Fn() -> E + Sync), threads: usize, reuse: bool) -> (SearchReport, Counts) {
         assert!(unsupported(&cfg).is_none() && refuses(&cfg).is_none());
         let first = mk();

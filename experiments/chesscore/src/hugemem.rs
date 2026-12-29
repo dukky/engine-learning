@@ -51,11 +51,12 @@ impl<T> HugeBuf<T> {
     }
 
     /// `len` zeroed elements that take memory only where they are used: room
-    /// for a tree whose final size is not known.
+    /// for a tree whose final size is not known. `None` where the system does not
+    /// lend memory that way.
     ///
     /// # Safety
     /// As `zeroed`.
-    pub unsafe fn reserved(len: usize) -> Self {
+    pub unsafe fn reserved(len: usize) -> Option<Self> {
         #[cfg(unix)]
         {
             let bytes = (len * std::mem::size_of::<T>()).max(1).next_multiple_of(HUGE);
@@ -76,12 +77,13 @@ impl<T> HugeBuf<T> {
                     }
                     let p = p.add(skip);
                     advise_huge(p, bytes);
-                    return Self { ptr: NonNull::new(p as *mut T).unwrap(), len, layout, mapped: true };
+                    return Some(Self { ptr: NonNull::new(p as *mut T).unwrap(), len, layout, mapped: true });
                 }
             }
         }
-        // SAFETY: the caller's promise.
-        unsafe { Self::zeroed(len) }
+        #[cfg(not(unix))]
+        let _ = len;
+        None
     }
 }
 
