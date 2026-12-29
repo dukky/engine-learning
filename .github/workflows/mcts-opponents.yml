@@ -56,8 +56,8 @@ jobs:
           a = "env " + env + "{} " + w + "/mcts"
           if j.get("script"):
               sys.exit(subprocess.run(["bash", "-e", "-c", j["script"]], env={**os.environ, "OPP": w + "/opp", "OURS": a.format(""), "OURS4": a.format("MCTS_THREADS=4"), "OLDTREE": a.format("MCTS_FAST=0"), "OPENINGS": T + "/openings-f.txt"}).returncode)
-          cmd = ["python3", "tc_match.py", "--a", j["a"].replace("OPP", w + "/opp") if j.get("a") else a.format(j.get("a_env", "")), "--b", j["b"].replace("OPP", w + "/opp"), "--tc", "10+0.1", "--openings", T + "/openings-f.txt",
-                 "--pairs", str(j["pairs"]), "--skip", str(j["skip"]), "--concurrency", str(j["conc"]), "--pin", j["pin"], "--jsonl", f"games-{j['name']}-{j['shard']}.jsonl", *shlex.split(j.get("args", ""))]
+          cmd = ["python3", "tc_match.py", "--a", j["a"].replace("OPP", w + "/opp") if j.get("a") else a.format(j.get("a_env", "").replace("OWN", w)), "--b", j["b"].replace("OPP", w + "/opp"), "--tc", "10+0.1", "--openings", T + "/" + j.get("openings", "openings-f.txt"),
+                 "--pairs", str(j["pairs"]), "--skip", str(j["skip"]), "--concurrency", str(j["conc"]), *(["--pin", j["pin"]] if j.get("pin") else []), "--jsonl", f"games-{j['name']}-{j['shard']}.jsonl", *shlex.split(j.get("args", ""))]
           print(cmd, flush=True); sys.exit(subprocess.run(cmd).returncode)
           PY
       - uses: actions/upload-artifact@v4
@@ -76,3 +76,7 @@ jobs:
         with:
           path: results
       - run: python3 experiments/gumbel-search/match/pairs.py $(find results -name '*.jsonl' -size +0) | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: |
+          if ls results/games-t1-mcts-* > /dev/null 2>&1; then
+            python3 experiments/gumbel-search/match/fit_anchors.py experiments/t80-bootstrap/anchors-tc.json t1-mcts results/games-t1-mcts-*/*.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
+          fi

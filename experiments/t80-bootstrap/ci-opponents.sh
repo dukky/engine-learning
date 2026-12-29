@@ -28,4 +28,15 @@ lc0-openblas|lc0-dnnl)
   (cd lc0-src && meson setup ../b-$w --buildtype release -Dgtest=false $o > ../$w.log 2>&1 && ninja -C ../b-$w lc0 >> ../$w.log 2>&1) || { tail -40 $w.log; exit 1; }
   grep -iE "blas|dnnl|ispc|eigen" $w.log | head -12 || true
   cp b-$w/lc0 $w ;;
+anchor:*)  # a rated engine, as mcts-match.yml builds it -> opp/anchor
+  python3 - "${w#anchor:}" <<'PY' > anchor.env
+import json, sys
+a = next(x for x in json.load(open("../experiments/t80-bootstrap/anchors-tc.json"))["anchors"] if x["name"] == sys.argv[1])
+print("\n".join(f"{k.upper()}={a.get(k, '')}" for k in ("repo", "ref", "kind", "pkg", "bin")))
+PY
+  . ./anchor.env; export RUSTFLAGS="-C target-cpu=native"
+  git clone --quiet --depth 1 --branch "$REF" "$G/$REPO.git" anchor-src
+  if [ "$KIND" = stash ]; then CFLAGS=-Wno-discarded-qualifiers make -s -C anchor-src/src -j4 EXE=anchor > /dev/null && cp anchor-src/src/anchor anchor
+  else cargo build -q --release --manifest-path anchor-src/Cargo.toml -p "$PKG" && cp "anchor-src/target/release/$BIN" anchor; fi
+  (printf 'uci\nisready\nposition startpos\ngo depth 4\n'; sleep 2; echo quit) | ./anchor | grep bestmove ;;
 esac; done
