@@ -205,3 +205,17 @@ on a to d; `mirror` in `src/pack.rs`, input kind `finemirror`) need not learn bo
 - **Bar: loss at least 0.020 lower than the plain run** (about 14 Elo by the rough rate), else closed. If it passes: speed in the engine at least 0.98 of the plain net's, then 400,000 steps with a bar of its own, then games.
 - Expected: 0.005 to 0.025 lower; the king stands on files a to d in a minority of positions, so I give it one chance in three.
 - Row cache, counted before training: 8.71 rows a call with mirroring, 8.64 without (12 games, 4,000 simulations a move; policy-2048-xl's weights, which mean nothing mirrored, so the trees differ). Kings on files a to d: 21% of game positions.
+
+**Net 2, fewer active units: closed** (20:20 UTC). `--l1 0 --exact-order` gave the parent's bytes; the logged sum falls steadily with l1; no unit died. Against the control (40,000 steps, l1 = 0):
+
+| l1 | held-out loss | active units | groups of four | speed, at 8% for layer 2 | Elo by the rates |
+|---|---|---|---|---|---|
+| 0 | 2.1715 | 185 | 117 | | |
+| 1e-4 | 2.1749 | 145 | 101 | +1.1% | +2 - 2 = 0 |
+| 3e-4 | 2.1832 | 107 | 82 | +2.4% | +4 - 8 = -4 |
+| 1e-3 | 2.2071 | 61 | 52 | +4.7% | +7 - 25 = -18 |
+
+Asked was +3. A better order of units gives more for nothing.
+
+**K186n, first try void** (20:24 UTC): the label file was a link and the script took the link's own size, so the main stage trained on a single position; only the short last stage ran. Mix error 0.0392 on T80
+against K186's 0.0383. The script now follows links; both seeds are trained again, rules unchanged. The mirrored pair, started a minute before, was stopped for it and starts afresh.

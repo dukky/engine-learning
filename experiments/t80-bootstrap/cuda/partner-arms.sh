@@ -15,7 +15,7 @@ run() { # net, net to start from, trainer arguments
 for arm in "$@"; do
   [ ! -e "$OUT/own-$arm.bin" ] || { echo "own-$arm is finished"; continue; }
   [ "$(df -Pk "$OUT" | awk 'NR == 2 { print int($4 / 1048576) }')" -ge 25 ] || { echo "disk below the floor"; exit 1; }
-  n=$(($(stat -c %s "$DATA/$arm.bin") / 32))
+  n=$(($(stat -L -c %s "$DATA/$arm.bin") / 32))
   run "$OUT/$arm-tune.bin" "$INIT" --epochs 1 --epoch-size "$n" --lr 2e-4 --lr-end 1e-6
   run "$OUT/$arm-grid.bin" "$OUT/$arm-tune.bin" --epochs 2 --epoch-size 50000000 --lr 1e-5 --lr-end 1e-6 --ft-step 4
   python3 "$here/pack8.py" "$OUT/$arm-grid.bin" "$OUT/own-$arm.bin.part" 512; mv "$OUT/own-$arm.bin.part" "$OUT/own-$arm.bin"

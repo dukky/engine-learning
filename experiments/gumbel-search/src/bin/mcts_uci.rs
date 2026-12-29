@@ -733,9 +733,35 @@ fn main() {
         }
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("mixerr") {
+        // mixerr NET... < `fen|value`: mean squared error against the value (-1 to 1, side to move) of the NNUE as the search uses it, then of
+        // each net alone and in the mix.
+        use gumbel_search::mcts::Evaluator;
+        let policy = eng.net.as_ref().expect("MCTS_NET");
+        let nets: Vec<ValueNet> = args[2..].iter().map(|p| ValueNet::load(p).expect("net")).collect();
+        let alone = evaluator(policy, nets.first(), None, 1, eng.qdepth);
+        let mixes: Vec<_> = nets.iter().map(|n| evaluator(policy, Some(n), None, eng.value_mode, eng.qdepth)).collect();
+        let (mut n, mut nnue, mut sums) = (0f64, 0f64, vec![(0f64, 0f64); nets.len()]);
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            let (f, v) = line.split_once('|').expect("fen|value");
+            let (p, v) = (Position::from_fen_plain(f).expect("FEN"), v.trim().parse::<f64>().expect("a value"));
+            n += 1.0;
+            nnue += (alone.evaluate(&p, &[]).value as f64 - v).powi(2);
+            for ((net, mix), s) in nets.iter().zip(&mixes).zip(&mut sums) {
+                let w = net.wdl(&p);
+                s.0 += ((w[0] - w[2]) as f64 - v).powi(2);
+                s.1 += (mix.evaluate(&p, &[]).value as f64 - v).powi(2);
+            }
+        }
+        println!("{n} positions, NNUE alone {:.5}", nnue / n);
+        for (p, s) in args[2..].iter().zip(&sums) {
+            println!("{p}: alone {:.5}, in the mix {:.5}", s.0 / n, s.1 / n);
+        }
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("unitbits") {
         // unitbits SIMS EVERY OUT.bits < FENS: which units of layer 1 are active (as the int8 net counts them, MCTS_XCLIP) in every EVERYth position
-        // that asked for a policy in a search of each FEN: 256 bytes each, for t80-bootstrap/regroup.
+        // that asked for a policy in a search of each FEN: 256 bytes each, for t80-bootstrap/regroup; the positions go to stdout.
         let (sims, every) = (args[2].parse::<u32>().unwrap(), args[3].parse::<usize>().unwrap());
         let (net, scale) = (eng.net.as_ref().expect("MCTS_NET"), 127.0 / envf("MCTS_XCLIP", 4.0));
         let e = evaluator(net, eng.vnet.as_ref(), None, eng.value_mode, eng.qdepth);
@@ -751,6 +777,7 @@ fn main() {
             for n in tree.policy_nodes() {
                 k += 1;
                 if k % every != 0 { continue; }
+                println!("{}", n.0.to_fen());
                 let mut b = [0u8; 256];
                 for (u, x) in net.layer1(&net.inputs(&Position::from_core_plain(n.0))).iter().enumerate() {
                     b[u / 8] |= ((x * scale >= 0.5) as u8) << (u % 8);
