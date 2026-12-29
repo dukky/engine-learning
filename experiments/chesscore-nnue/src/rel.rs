@@ -1284,7 +1284,7 @@ pub(crate) fn from_scratch(rows: &Rows, b: &crate::Board) -> [Extra; 2] {
     let at = |s: usize| b.piece_on(s as u8).map(|p| (p.color as usize, p.kind as usize));
     let mut out = [Extra::ZERO; 2];
     for (p, out) in out.iter_mut().enumerate() {
-        let king = b.bb.pieces[p][5].trailing_zeros() as usize;
+        let king = BoardBB::of(b).pieces[p][5].trailing_zeros() as usize;
         let flip = if p == 1 { 56 } else { 0 } ^ if king & 7 >= 4 { 7 } else { 0 };
         for a in 0..64 {
             let Some((c, k)) = at(a) else { continue };

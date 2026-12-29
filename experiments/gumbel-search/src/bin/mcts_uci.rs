@@ -882,6 +882,7 @@ mod tests {
         let load = |n: &str| Some(McNet::load(format!("{nets}{n}")).unwrap());
         let pos = Position::from_fen_plain(BENCH_FENS[2]).unwrap();
         std::env::set_var("MCTS_ROOTPUCT", "1");
+        std::env::set_var("MCTS_FAST", "0"); // the compact tree does not fill the engine's cache
         let mut before = gumbel_search::mcnet::EvalCache::default();
         for (k, v) in [("MCTS_QMODE", "1"), ("MCTS_NNUE_SCALE", "200"), ("MCTS_VRESOLVE", "1"), ("MCTS_NRESOLVE", "1")] {
             std::env::set_var(k, v); // on top of the ones before
@@ -897,7 +898,7 @@ mod tests {
             assert!(before.is_empty() || one.iter().any(|(k, x)| before.get(k).is_some_and(|y| x.value != y.value)), "{k} changes nothing");
             before = one.clone();
         }
-        for k in ["MCTS_QMODE", "MCTS_NNUE_SCALE", "MCTS_VRESOLVE", "MCTS_NRESOLVE"] {
+        for k in ["MCTS_FAST", "MCTS_QMODE", "MCTS_NNUE_SCALE", "MCTS_VRESOLVE", "MCTS_NRESOLVE"] {
             std::env::remove_var(k);
         }
     }
