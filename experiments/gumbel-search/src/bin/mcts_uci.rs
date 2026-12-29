@@ -676,6 +676,62 @@ fn main() {
         }
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("helped") {
+        // helped < LINES: `SIMS MODE SHOW RAISE.. | position command`, one answer each: `choice | root moves | moves after SHOW`, a move as
+        // uci:prior:visits:mean. MODE: `-`, or CMD:NODES:AT, a UCI engine whose score at NODES nodes takes the place of the mean at AT visits.
+        // RAISE: `move` at the root or `first,move` after a first move. Rules: match/misses-RULES.md.
+        let e = evaluator(eng.net.as_ref().expect("MCTS_NET"), eng.vnet.as_ref(), None, eng.value_mode, eng.qdepth);
+        let mut tree = gumbel_search::mcts::fast::FastTree::new();
+        let mut engine: Option<std::rc::Rc<std::cell::RefCell<(std::process::Child, io::BufReader<std::process::ChildStdout>)>>> = None;
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            let (a, p) = line.split_once(" | ").expect("SIMS MODE SHOW RAISE.. | position");
+            let a: Vec<&str> = a.split_whitespace().collect();
+            let (root, hist) = parse_position(&p.split_whitespace().collect::<Vec<_>>());
+            let find = |b: &Position, t: &str| b.legal_moves().into_iter().find(|m| Position::uci(*m) == t).unwrap_or_else(|| panic!("no move {t}"));
+            let raise = a[3..].iter().map(|r| match r.split_once(',') {
+                Some((x, y)) => { let b = root.play(find(&root, x)); (b.hash(), find(&b, y)) }
+                None => (root.hash(), find(&root, r)),
+            }).collect();
+            let mut help = gumbel_search::mcts::fast::Help { raise, judge: None, at: 0 };
+            if a[1] != "-" {
+                let m: Vec<&str> = a[1].split(':').collect();
+                let (nodes, scale) = (m[1].to_string(), envf("MCTS_NNUE_SCALE", 300.0));
+                help.at = m[2].parse().expect("visits");
+                let en = engine.get_or_insert_with(|| {
+                    let mut c = std::process::Command::new(m[0]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().expect("the judge");
+                    let o = io::BufReader::new(c.stdout.take().unwrap());
+                    writeln!(c.stdin.as_mut().unwrap(), "uci\nsetoption name OwnBook value false\nsetoption name Hash value 16").unwrap();
+                    std::rc::Rc::new(std::cell::RefCell::new((c, o)))
+                }).clone();
+                help.judge = Some(Box::new(move |b| {
+                    let mut g = en.borrow_mut();
+                    writeln!(g.0.stdin.as_mut().unwrap(), "position fen {}\ngo nodes {nodes}", b.to_fen()).unwrap();
+                    let (mut v, mut l) = (0f32, String::new());
+                    loop {
+                        l.clear();
+                        assert!(g.1.read_line(&mut l).unwrap() > 0, "the judge died");
+                        let t: Vec<&str> = l.split_whitespace().collect();
+                        if let Some(k) = t.iter().position(|x| *x == "score") {
+                            let x: f32 = t[k + 2].parse().unwrap();
+                            v = if t[k + 1] == "cp" { (x / scale).tanh() } else { x.signum() * 0.9999 };
+                        }
+                        if t.first() == Some(&"bestmove") { return v; }
+                    }
+                }));
+            }
+            let cfg = Config {
+                simulations: a[0].parse().expect("simulations"), gumbel_scale: 0.0, full_gumbel_interior: false, root_puct: true, solver: true, early_stop: false,
+                cpuct: 1.8, fpu: 0.3, ptemp: envf("MCTS_PTEMP", 1.0), vspread: envf("MCTS_VSPREAD", 0.0), vref: envf("MCTS_VREF", 0.15), ..Config::default()
+            };
+            tree.clear();
+            tree.help = if help.raise.is_empty() && help.judge.is_none() { None } else { Some(help) };
+            let rep = tree.search(cfg, &root, &hist, &e, false);
+            let show = if a[2] == "-" { rep.best_move.expect("a finished game") } else { find(&root, a[2]) };
+            let f = |x: Vec<(chesscore::Move, f32, u32, f32)>| x.iter().map(|x| format!("{}:{:.5}:{}:{:.4}", Position::uci(x.0), x.1, x.2, x.3)).collect::<Vec<_>>().join(" ");
+            println!("{} | {} | {}", Position::uci(rep.best_move.unwrap()), f(rep.edges.iter().map(|x| (x.mv, x.prior, x.visits, x.q_value)).collect()), f(tree.after(show)));
+        }
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("policygap") {
         // policygap TREE_SIMS SIMS N < FENS: how well does the policy foresee a search, in game positions and in positions of our own trees?
         // Each FEN is searched with TREE_SIMS; N nodes that asked for a policy are drawn by their visits and N evenly. The FEN and these nodes are

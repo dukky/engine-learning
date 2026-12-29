@@ -325,7 +325,18 @@ impl Space {
 }
 
 /// A tree and all its memory, kept for the whole game.
+/// Right answers handed to the search, to see which part of it fails (`mcts_uci helped`). Never set in play.
+pub struct Help {
+    /// Moves that get the highest prior of their node, by position.
+    pub raise: Vec<(u64, Move)>,
+    /// The true value of a position for its side to move, asked when a node has `at` visits.
+    #[allow(clippy::type_complexity)]
+    pub judge: Option<Box<dyn FnMut(&chesscore::Position) -> f32>>,
+    pub at: u32,
+}
+
 pub struct FastTree {
+    pub help: Option<Help>,
     cfg: Config,
     s: Space,
     /// The other set, empty between moves.
@@ -352,6 +363,7 @@ impl FastTree {
         let mut s = Space::new();
         s.clear();
         FastTree {
+            help: None,
             cfg: Config::default(),
             s,
             spare: Space::new(),
@@ -551,8 +563,17 @@ impl FastTree {
         let legal = board.legal_list();
         let logits = eval.policy(&Board::from_core_plain(board), &legal);
         let temp = self.cfg.ptemp;
-        let priors = if temp == 1.0 { super::softmax_shifted(&logits) } else { super::softmax_shifted(&logits.iter().map(|l| l / temp).collect::<Vec<_>>()) };
+        let mut priors = if temp == 1.0 { super::softmax_shifted(&logits) } else { super::softmax_shifted(&logits.iter().map(|l| l / temp).collect::<Vec<_>>()) };
         let n = legal.len();
+        if let Some(h) = &self.help {
+            for (_, mv) in h.raise.iter().filter(|x| x.0 == key) {
+                if let Some(k) = legal.iter().position(|m| m == mv) {
+                    priors[k] = priors.iter().fold(0f32, |a, &b| a.max(b));
+                    let sum: f32 = priors.iter().sum();
+                    priors.iter_mut().for_each(|p| *p /= sum);
+                }
+            }
+        }
         // falling priors
         let mut order = [0u64; 256];
         for (k, &p) in priors.iter().enumerate() {
@@ -703,6 +724,57 @@ impl FastTree {
         }
     }
 
+    /// `Help::judge`: a node on the path that has just got its `at`th visit takes the judge's value for the mean of
+    /// its visits, and every node above it the difference.
+    #[cold]
+    fn correct(&mut self) {
+        let Some(mut h) = self.help.take() else { return };
+        if let Some(judge) = &mut h.judge {
+            for k in (0..self.path.len()).rev() {
+                let i = self.path[k].0 as usize;
+                let node = *self.s.nodes.at(i);
+                if node.visits != h.at || node.proven != 0 || node.terminal {
+                    continue;
+                }
+                let (n, old) = (h.at as f32, node.vsum / h.at as f32);
+                let new = judge(self.s.boards.at(i));
+                let (mut d, sq) = (n * (new - old), n * (new * new - old * old));
+                let node = self.s.nodes.at_mut(i);
+                (node.value, node.vsum, node.vsq) = (new, node.vsum + d, node.vsq + sq);
+                for j in (0..k).rev() {
+                    let (up, e) = (self.path[j].0 as usize, self.path[j].1 as usize);
+                    d = -d;
+                    let c = self.s.cols(up);
+                    // SAFETY: a visited move.
+                    unsafe { *c.sum(e) += d };
+                    let node = self.s.nodes.at_mut(up);
+                    (node.vsum, node.vsq) = (node.vsum + d, node.vsq + sq);
+                }
+            }
+        }
+        self.help = Some(h);
+    }
+
+    /// The visited moves of the root's child behind `mv`: move, prior, visits, mean for its side to move; and all its moves' priors.
+    pub fn after(&mut self, mv: Move) -> Vec<(Move, f32, u32, f32)> {
+        let root = *self.s.nodes.at(0);
+        let Some(k) = (0..root.seen as usize).find(|&k| self.s.move_of(root.moves, k) == mv) else { return Vec::new() };
+        // SAFETY: a visited move.
+        let i = (unsafe { *self.s.cols(0).child(k) } & INDEX) as usize;
+        let node = *self.s.nodes.at(i);
+        if node.moves == 0 {
+            return Vec::new();
+        }
+        let c = self.s.cols(i);
+        (0..node.n as usize)
+            .map(|k| {
+                // SAFETY: read only if visited.
+                let (v, q) = if k < node.seen as usize { unsafe { (*c.visits(k), *c.sum(k) / *c.visits(k) as f32) } } else { (0, 0.0) };
+                (self.s.move_of(node.moves, k), self.s.prior_of(node.moves, k), v, q)
+            })
+            .collect()
+    }
+
     /// One simulation; true if it evaluated a leaf.
     #[inline(always)]
     fn simulate(&mut self, eval: &dyn Evaluator) -> bool {
@@ -738,6 +810,9 @@ impl FastTree {
             self.s.append(i, prior, child as u32);
             let v = if open { self.evaluate(child, eval) } else { self.s.nodes.at(child).value };
             self.backup(child, v);
+            if self.help.is_some() {
+                self.correct();
+            }
             return open;
         }
     }
