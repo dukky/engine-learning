@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-#[path = "../../chesscore-nnue/src/nnue.rs"]
+#[path = "nnue.rs"]
 mod nnue;
 
 pub(crate) const H: usize = if cfg!(feature = "h512") { 512 } else { 1024 };

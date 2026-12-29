@@ -5,20 +5,29 @@
 //! The default net (`net/nnue.bin`) is embedded; copy it from the Rustduck repo
 //! before building (see README).
 
+#[allow(dead_code)]
+mod bitboard;
 pub mod nnue;
 pub mod position;
+mod rel;
 
 pub use position::Position;
 
+pub(crate) use chesscore::{Board, Color, Piece, PieceType};
+
+/// Marks the block it is called in as rarely run.
+#[cold]
+#[inline(always)]
+pub(crate) fn cold_path() {}
+
+pub(crate) fn color_index(c: Color) -> usize {
+    c as usize
+}
+
 /// The default net, embedded so evaluation works out of the box: plain i16 or
-/// Rustduck's compact 8-bit form. Its size selects the king layout.
+/// Rustduck's compact 8-bit form. Its relation rows are in `net/rel.bin`.
 pub(crate) const EMBEDDED_NET_FILE: &[u8] = include_bytes!("../net/nnue.bin");
 
-/// Accumulator width per side of the embedded net.
-pub(crate) const H: usize = 1536;
-
-/// The older embedded net (c4d48286) has king buckets without material experts.
-pub(crate) const PLAIN_KING_BUCKETS: bool = EMBEDDED_NET_FILE.len() < 50_000_000;
 const _: () = assert!(!EMBEDDED_NET_FILE.is_empty(), "net/nnue.bin is empty");
 
 /// The embedded net as plain i16 bytes (tests).
