@@ -11,6 +11,11 @@
 #pragma once
 #include "../chess.h"
 namespace nf {
+#ifdef RG_WSUB
+#define W_SUB_HAND , marks
+#else
+#define W_SUB_HAND
+#endif
 static_assert(rn::H == 1024 && !NW_ANY && !NW_FAR, "build with -DRN_H=1024 and without NW_ANY; accumulators kept by king block (NW_FAR) were tried and cost 1%");
 // ---- the shape (net/desc/h1024.net); rn::H and the layers' widths are in port/rd_net.h, the king map comes with --net ----
 constexpr int REL_ROWS = 75040;                    // relations: attacker's side, kind, from, to; victim's side, kind (no kings)
@@ -197,8 +202,9 @@ __device__ inline u32 rel_by_ray(const Planes& pos, const Planes& from, u64 d, c
         }
         u32 all, at = total + rel_prefix(__popc(flags) | __popc(flags >> 4) << 16, all, lane) & 0xffff;
         total += all;
+        if (at > REL_MOST - 8) flags = 0;
         NW_ONCE
-        for (int i = 0; i < 8; i++) if (flags >> i & 1) { if (at < REL_MOST) pairs[at] = word[i >> 2][i & 3]; at++; }
+        for (int i = 0; i < 8; i++) if (flags >> i & 1) pairs[at++] = word[i >> 2][i & 3];
     }
     return total;
 }
@@ -213,7 +219,7 @@ static struct RelCount { double n[2] = {}, pieces[2] = {}, rels[2] = {}, same = 
 struct Rows { u32 pieces, off, all, rel_off; };
 constexpr u32 PIECE_ROW = rn::H, REL_ROW = REL_COLUMNS;  // bytes
 // All rows that lead from `from` to `pos`, for side(s) `sides` (1, 2 or both), into the list.
-__device__ inline Rows find_rows(const Net& net, const Planes& pos, const Planes& from, u32 sides, const u32* blocks, const u32* flips, bool first, u32* list, u32 lane) {
+__device__ inline Rows find_rows(const Net& net, const Planes& pos, const Planes& from, u32 sides, const u32* blocks, const u32* flips, bool first, u32* list, u32 lane W_SUB_PARAM) {
     const u64 d = changed(pos, from), add = d & (pos.q0 | pos.q1 | pos.q2), sub = d & (from.q0 | from.q1 | from.q2);
     const u8* const boards = (const u8*)(list + AT_BOARDS);
     rel_boards(pos, from, list + AT_BOARDS, lane, first);
@@ -226,12 +232,14 @@ __device__ inline Rows find_rows(const Net& net, const Planes& pos, const Planes
     const u32 total = min(found & 0xffffu, 256u - 64 - NW_ROWS_AT - NW_REL_AT), places = (total + NW_REL_AT - 1) / NW_REL_AT * NW_REL_AT;
     rows.all = rows.pieces + places;
     rows.rel_off = 128 * places - (found >> 16);
+    W_SUB(26)
     for (u32 i = lane; i < rows.pieces; i += 32) {  // a thread a piece
         const bool gone = i >= plus, on = i < plus + minus;
         const u32 s = on ? rel_nth(gone ? sub : add, gone ? i - plus : i) : 0, code = boards[gone * 64 + s] - 1;
         for (u32 q = 0; q < 2; q++) if (sides >> q & 1) list[at_rows(q) + i] = on ? (blocks[q] + (code >> 3 == q ? 0 : 384) + (code & 7) * 64 + (s ^ flips[q])) * PIECE_ROW | (u32)gone : net.none * PIECE_ROW;
     }
     __syncwarp();
+    W_SUB(27)
     for (u32 i = lane; i < places; i += 32) {  // a thread a pair
         const bool on = i < total;
         const u32 p = on ? list[AT_PAIRS + i] : 1 << 6, a = p & 63, v = p >> 6 & 63, gone = p >> 12, ca = boards[gone * 64 + a] - 1, cv = boards[gone * 64 + v] - 1, ka = ca & 7, kv = cv & 7;
@@ -283,7 +291,7 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
         if (q && same) { rows[1] = rows[0]; break; }
         Planes from = {0, 0, 0, 0};
         if (picks[q] < NW_SLOTS) from = kept->at[picks[q]];
-        rows[q] = find_rows(net, pos, from, same ? 3u : 1u << q, blocks, flips, !q, list, lane);
+        rows[q] = find_rows(net, pos, from, same ? 3u : 1u << q, blocks, flips, !q, list, lane W_SUB_HAND);
     }
     W_SUB(24)
 #ifdef NW_COUNT  // the stand-in counts the rows a side of an evaluation needs

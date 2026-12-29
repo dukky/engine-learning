@@ -59,6 +59,35 @@ The aim was 97%. What was tried, and what it was worth:
 It is not the amount of work. Weighted by how often each step runs and how many games share it, the walkers of both programs come to about the same: 844 warp instructions and 13.9 loads a node here, 889 and 13.7 by hand (`stepcount.py` for the plain count). Nor is it the number of steps. In the profile
 fewer threads work together in the generation of moves (46% against 58%) and a game stays there longer (218,000 cycles against 187,000); why is not known.
 
+### 29 December: the net with relations, and what the old card dislikes
+
+The net step (`../gpu-search/cuda/net_rel.h`) is shared, so the generated program has it without a change. **Exact on the card itself:** 11,728 scores, 2,000 searches at 5,000 nodes, 2,000 at 25,000 and 1,000 with 8 sets of values, against the engine's main (2bfc4f3d).
+RfpDeepStep and ProbcutMargin can now differ from game to game (two lines in `rules/card.txt`); also right in the build that watches narrow registers, with values at the ends of their ranges.
+
+GTX 1080 Ti, 150 W, M nodes/s; a tune at 25,000 nodes, two rounds in turn, seconds 30 to 60:
+
+| net | generated | by hand | |
+|---|---|---|---|
+| with relations, each at its best split (14:5 and 15:4.5) | 12.10, 12.10 | 12.40, 12.40 | 97.6% |
+| of release 1.1, 13:5 both | 13.48, 13.48 | 14.04, 14.01 | 96.1% |
+
+**Where the loss is.** One part at a time was made the bottleneck by the split (one player, 25,000 nodes; the first two rows two rounds in turn, the last one run):
+
+| bottleneck | split | generated | by hand | |
+|---|---|---|---|---|
+| walkers | 16:6 | 10.31, 10.30 | 10.86, 10.84 | -5.0% |
+| makers of moves | 14:3 | 9.41, 9.42 | 9.76, 9.76 | -3.6% |
+| net (the same code in both) | 8:6 | 9.51 | 9.58 | -0.7% |
+
+So both generated parts are slower, not one step. It is not spilled registers: the 330 bytes against 142 are nearly all used in the generator of moves, whose code does the same number of such loads and stores in both programs (37 and 26 places here, 35 and 23 by hand). It is not the tests between steps either: groups of 10 steps
+instead of 5 had changed nothing. What is left, and not shown, is that a game makes about twice as many stops a node, each reading shared memory anew.
+
+**Tried, none worth 1%:**
+
+- `gives_check` taken from the makers of moves to the walkers, as by hand: 2.7% slower (single runs).
+- 4 threads a game instead of 2 on the walkers, 8 instead of 4 on the makers of moves: 31% and 17% slower (single runs). Smaller teams than today's do not fit into shared memory.
+- Half a processor more for the makers of moves (12:5.5): +0.3% in a tune, -0.7% with one player.
+
 ## How numbers are kept
 
 The engine and the recursive form hold everything in 32 bits, the card in as few bytes as `ops.txt` says. A build with `-DGEN_CHECKED` stops when a register is given a value it cannot hold; `rules_check.sh` runs it over every reference set and with option values at the ends of a tune's ranges. The tightest value

@@ -1,5 +1,7 @@
 # A warp a game: how it is judged
 
+(29 December: the engine's net with relations, its kernel and its speeds are in `THREATS.md`. New for all programs: `--parts N:M` may end in .5, half of one processor's warps; RfpDeepStep and ProbcutMargin can be tuned; `hold.NAME=1` in `--tune` keeps a constant.)
+
 Written 26 December, 09:40 UTC, before the program was first compiled for the card or timed there.
 
 **What.** `-DRG_WARPGAME`: one kernel (`cuda/warp.h`, `port/rd_warp.h`) in which the 32 threads of a warp search one game, the net included. The open node stands
