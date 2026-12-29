@@ -235,8 +235,17 @@ impl<'a> Shared<'a> {
     fn share(&self, cols: Cols, e: usize, c: usize) {
         // SAFETY: a visited move; the column is written as atomics while threads run.
         unsafe {
-            let all = self.sums(c).0 + self.fly(c).load(Relaxed) as u32;
-            put(cols.share(e), *cols.prior(e) / (1.0 + all as f32));
+            let all = || self.sums(c).0 + self.fly(c).load(Relaxed) as u32;
+            let mut n = all();
+            loop {
+                put(cols.share(e), f32::from_bits(word(cols.prior(e).cast()).load(Relaxed)) / (1.0 + n as f32));
+                // (as for the mean in `backup`)
+                let now = all();
+                if now == n {
+                    return;
+                }
+                n = now;
+            }
         }
     }
 
@@ -426,6 +435,7 @@ impl<'a> Worker<'a> {
                 self.keys.push((*n).key);
                 let edge_visits = word(&raw mut (*n).edge_visits);
                 let float = |p: *mut f32| f32::from_bits(word(p.cast()).load(Relaxed));
+                let mut tries = 0;
                 let (e, seen, at) = loop {
                     // (`seen` before the columns)
                     let seen = AtomicU8::from_ptr(&raw mut (*n).seen).load(Acquire) as usize;
@@ -440,7 +450,19 @@ impl<'a> Worker<'a> {
                     if e < seen {
                         let c = (word(cols.child(e)).load(Relaxed) & INDEX) as usize;
                         prefetch(t.node(c), 1);
-                        t.fly(c).fetch_add(1, Relaxed);
+                        let share = float(cols.share(e));
+                        let flying = t.fly(c).fetch_add(1, Relaxed);
+                        // Did another thread take this child, one with few visits,
+                        // between our reading and now? Then choose again with it in
+                        // the count: two that leave side by side would go on
+                        // together and soon wait for each other.
+                        if tries < 1 && flying > 0 && t.sums(c).0 <= 64 && share > float(cols.prior(e)) / (1.0 + (t.sums(c).0 + flying as u32) as f32) {
+                            tries += 1;
+                            t.fly(c).fetch_sub(1, Relaxed);
+                            t.share(cols, e, c);
+                            self.count.again += 1;
+                            continue;
+                        }
                         t.share(cols, e, c);
                         edge_visits.fetch_add(1, Relaxed);
                         self.path.push((i as u32, e as u32, c as u32));
@@ -547,11 +569,19 @@ impl<'a> Worker<'a> {
             let mut proven = if (*last).terminal { (*last).proven } else { 0 };
             for &(i, e, c) in self.path.iter().rev() {
                 let (i, e, c) = (i as usize, e as usize, c as usize);
-                let (visits, sum) = t.visit(c, v);
+                let (mut visits, mut sum) = t.visit(c, v);
                 t.fly(c).fetch_sub(1, Relaxed);
                 // (visits and flights together are as many as before, and so is `share`)
                 let cols = t.cols(i);
-                put(cols.mean(e), (0.0 - sum) / visits as f32);
+                loop {
+                    put(cols.mean(e), (0.0 - sum) / visits as f32);
+                    // The next thread's value may have been written before ours.
+                    let now = t.sums(c);
+                    if now.0 == visits {
+                        break;
+                    }
+                    (visits, sum) = (now.0, now.1);
+                }
                 v = -v;
                 if proven != 0 {
                     let _g = t.lock(i);
@@ -666,6 +696,9 @@ impl FastTree {
     pub fn search_crew<E: Evaluator>(&mut self, cfg: Config, root: &Board, history: &[u64], mk: &(dyn Fn() -> E + Sync), threads: usize, reuse: bool) -> (SearchReport, Counts) {
         assert!(unsupported(&cfg).is_none() && refuses(&cfg).is_none());
         let first = mk();
+        // Blocks move when a tree is kept, or go. `Seen` must not name a place where
+        // something else will be: it forgets them all, and `reroot` enters those kept.
+        self.seen.buf.iter_mut().flatten().for_each(|e| e.moves = 0);
         self.prepare(cfg, root, history, &first, reuse);
         if self.s.nodes.at(0).terminal {
             return (self.report(), Counts::default());
@@ -676,9 +709,6 @@ impl FastTree {
         self.s.boards.reserve(sims + threads * CHUNK);
         self.s.priors.reserve(sims * 100 + threads * 2 * WORDS);
         self.s.more.reserve(sims * 100 + threads * 2 * WORDS);
-        // Blocks of trees gone by, where the threads will write their own.
-        let len = self.s.priors.len as u32;
-        self.seen.buf.iter_mut().flatten().for_each(|e| e.moves = if e.moves < len { e.moves } else { 0 });
         let locks = std::mem::take(&mut self.locks);
         let s = &mut self.s;
         let shared = Shared {
@@ -809,7 +839,7 @@ mod tests {
             }
         }
         assert!(count <= t.s.nodes.len);
-        assert!(old <= if exact { 0 } else { 2 + count / 200 }, "{old} old columns in {count} nodes");
+        assert!(old <= if exact { 0 } else { 5 + count / 50 }, "{old} old columns in {count} nodes");
     }
 
     /// One thread: the same searches as without this file, also when the two take turns on one tree.

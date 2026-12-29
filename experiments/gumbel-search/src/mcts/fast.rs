@@ -325,7 +325,9 @@ unsafe fn rank_words(block: *mut u32, n: usize, mut done: usize, k: usize) -> us
         let p = block.add(HEAD) as *mut f32;
         let m = p.add(n) as *mut Move;
         while done <= k {
-            let best = done + best_of::<8>(n - done, |i| *p.add(done + i)).1;
+            // (read in eights: what lies behind the priors is read too and not used, though threads may be writing there)
+            let past = |i: usize| cfg!(feature = "race-check") && done + i >= n;
+            let best = done + best_of::<8>(n - done, |i| if past(i) { 0.0 } else { *p.add(done + i) }).1;
             std::ptr::swap(p.add(done), p.add(best));
             std::ptr::swap(m.add(done), m.add(best));
             done += 1;
@@ -707,7 +709,14 @@ impl FastTree {
                 unsafe {
                     let c = *new.cols(i).child(e);
                     let to = copy(old, new, (c & INDEX) as usize) as u32;
-                    *new.cols(i).child(e) = to | (c & !INDEX);
+                    let cols = new.cols(i);
+                    *cols.child(e) = to | (c & !INDEX);
+                    if self.stale {
+                        // threads may have left a column one visit old
+                        let child = new.nodes.at(to as usize);
+                        *cols.mean(e) = (0.0 - child.vsum) / child.visits as f32;
+                        *cols.share(e) = *cols.prior(e) / (1.0 + child.visits as f32);
+                    }
                     if c & INDEX == n.go {
                         new.nodes.at_mut(i).go = to;
                     }
