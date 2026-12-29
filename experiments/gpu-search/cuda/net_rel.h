@@ -50,7 +50,7 @@ static Net make_rel(ng::HostNet& s, UP up) {
     // the place of a value in a thread's 16 bytes: words 0-3 of a round's first halves, then their partners; two bytes of a word belong to one word of sums
     const auto place = [](int w, int h) { return (w / 2) * 4 + (w & 1) + 2 * h; };
     const auto neuron = [](int r, int t, int w, int h) { return (r * 32 + t) * 8 + (w & 3) * 2 + h + (w >= 4 ? rn::HALF : 0); };
-    std::vector<u8> ft(s.rows8.size()), rel(bytes);
+    std::vector<u8> ft(s.rows8.size() + rn::H, 0x80), rel(bytes + columns, 0x80);  // the last row of each: nothing, for places left over
     for (size_t f = 0; f < (size_t)s.lay.blocks * 768; f++)
         for (int r = 0; r < NR; r++) for (int t = 0; t < 32; t++) for (int w = 0; w < 8; w++) for (int h = 0; h < 2; h++)
             ft[f * rn::H + (r * 32 + t) * 16 + place(w, h)] = (u8)s.rows8[f * rn::H + neuron(r, t, w, h)] ^ 0x80;
@@ -80,6 +80,7 @@ static Net make_rel(ng::HostNet& s, UP up) {
     n.bias = (const int4*)up(bias.data(), bias.size() * 2);
     n.w1 = (const int4*)up(w1.data(), w1.size() * 2);
     n.tail = (const float*)up(s.tail.data(), s.tail.size() * 4);
+    n.none = s.lay.blocks * 768;
     n.rel = (const int4*)up(rel.data(), rel.size());
     n.rel_pair = (const unsigned short*)up(pair.data(), pair.size() * 2);
     return n;
@@ -89,7 +90,7 @@ __device__ inline int rel_top(u64 x) {  // the highest bit; -1 if there is none
     const u32 hi = (u32)(x >> 32), lo = (u32)x;
     return hi ? 63 - __clz((int)hi) : 31 - __clz((int)lo);
 }
-__device__ inline u32 rel_prefix(u32 mine, u32& total, u32 lane) {  // the thread's first place; total: of all
+__device__ inline u32 rel_prefix(u32 mine, u32& total, u32 lane) {  // the thread's first place; total: of all. Two counts of 16 bits can go together
     u32 at = mine;
     for (int o = 1; o < 32; o <<= 1) { const u32 y = __shfl_up_sync(NF_ALL, at, o); if (lane >= (u32)o) at += y; }
     total = __shfl_sync(NF_ALL, at, 31);
@@ -111,7 +112,7 @@ __device__ inline void rel_boards(const Planes& pos, const Planes& from, u32* bo
     const u32 w = four(p.q0) | four(p.q1) << 1 | four(p.q2) << 2 | four(p.blk) << 3;
     if (first || (lane & 16)) boards[lane] = w;
 }
-// Pairs that changed: attacker's square, victim's << 6, and 1 << 12 if it is gone.
+// Pairs that changed: attacker's square, victim's << 6, and 1 << 12 if it is gone. Both ways of finding them give their number, and that of the gone ones << 16.
 constexpr u32 VICTIMS = 0x3e3e, KNIGHTS = 0x0404;  // sets of codes: a bit each
 __device__ inline u64 rel_reach(u32 code, int s, u64 occ) {
     const u32 k = (code & 7) - 1;
@@ -141,8 +142,8 @@ __device__ inline u32 rel_by_piece(const Planes& pos, const Planes& from, const 
             // an attacker that stays: a victim counts if it is another one or was not reached before
             if (!(d >> s & 1)) { const Planes& o = gone ? pos : from; const u64 other = o.q0 | o.q1 | o.q2; b &= d | ~rel_reach(code, s, other); }
         }
-        u32 found, at = total + rel_prefix(POPC(b), found, lane);
-        total += found;
+        u32 found, at = (total & 0xffff) + rel_prefix(POPC(b), found, lane);
+        total += gone ? found * 0x10001u : found;
         for (; b; b &= b - 1, at++) if (at < REL_MOST) pairs[at] = s | (u32)CTZ(b) << 6 | gone << 12;
     }
     return total;
@@ -194,7 +195,7 @@ __device__ inline u32 rel_by_ray(const Planes& pos, const Planes& from, u64 d, c
             word[k][3] = t | x << 6 | k << 12;
             flags |= (out | past | in << 1 | jumps << 2 | jumped << 3) << 4 * k;
         }
-        u32 all, at = total + rel_prefix(__popc(flags), all, lane);
+        u32 all, at = total + rel_prefix(__popc(flags) | __popc(flags >> 4) << 16, all, lane) & 0xffff;
         total += all;
         NW_ONCE
         for (int i = 0; i < 8; i++) if (flags >> i & 1) { if (at < REL_MOST) pairs[at] = word[i >> 2][i & 3]; at++; }
@@ -207,7 +208,10 @@ static struct RelCount { double n[2] = {}, pieces[2] = {}, rels[2] = {}, same = 
     ~RelCount() { const double all = n[0] + n[1]; fprintf(stderr, "ROWS a side: from nothing %.1f%% of the sides with %.1f rows of pieces and %.1f of relations; else %.2f and %.2f (%.1f%% of all have 10 of pieces or more); both sides from one position %.1f%%\n",
         100 * n[1] / all, pieces[1] / n[1], rels[1] / n[1], pieces[0] / n[0], rels[0] / n[0], 100 * big / all, 100 * same / all); } } rel_count;
 #endif
-struct Rows { u32 pieces, off, all; };  // a side's rows in the list: of pieces, what these add to every value, and all with those of relations
+// A side's rows in the list, as the byte where each starts in its table, and 1 if it is taken off: `pieces` places for rows of pieces, then up to `all` those of
+// relations, both filled up with rows of nothing to what is asked for at once. off, rel_off: what the rows' offsets add to every value.
+struct Rows { u32 pieces, off, all, rel_off; };
+constexpr u32 PIECE_ROW = rn::H, REL_ROW = REL_COLUMNS;  // bytes
 // All rows that lead from `from` to `pos`, for side(s) `sides` (1, 2 or both), into the list.
 __device__ inline Rows find_rows(const Net& net, const Planes& pos, const Planes& from, u32 sides, const u32* blocks, const u32* flips, bool first, u32* list, u32 lane) {
     const u64 d = changed(pos, from), add = d & (pos.q0 | pos.q1 | pos.q2), sub = d & (from.q0 | from.q1 | from.q2);
@@ -215,39 +219,43 @@ __device__ inline Rows find_rows(const Net& net, const Planes& pos, const Planes
     rel_boards(pos, from, list + AT_BOARDS, lane, first);
     __syncwarp();
     Rows rows;
-    const u32 plus = POPC(add);
-    rows.pieces = plus + POPC(sub);
-    rows.off = 128 * plus + 127 * (rows.pieces - plus) << net.shift;
-    const u32 total = min(POPC(d) >= NW_BY_PIECE ? rel_by_piece(pos, from, boards, list + AT_PAIRS, lane) : rel_by_ray(pos, from, d, boards, list + AT_PAIRS, lane), REL_MOST - 64);
-    rows.all = rows.pieces + total;
+    const u32 plus = POPC(add), minus = POPC(sub);
+    rows.pieces = (plus + minus + NW_ROWS_AT - 1) / NW_ROWS_AT * NW_ROWS_AT;
+    rows.off = 128 * rows.pieces - minus << net.shift;
+    const u32 found = POPC(d) >= NW_BY_PIECE ? rel_by_piece(pos, from, boards, list + AT_PAIRS, lane) : rel_by_ray(pos, from, d, boards, list + AT_PAIRS, lane);
+    const u32 total = min(found & 0xffffu, 256u - 64 - NW_ROWS_AT - NW_REL_AT), places = (total + NW_REL_AT - 1) / NW_REL_AT * NW_REL_AT;
+    rows.all = rows.pieces + places;
+    rows.rel_off = 128 * places - (found >> 16);
     for (u32 i = lane; i < rows.pieces; i += 32) {  // a thread a piece
-        const bool gone = i >= plus;
-        const u32 s = rel_nth(gone ? sub : add, gone ? i - plus : i), code = boards[gone * 64 + s] - 1;
-        for (u32 q = 0; q < 2; q++) if (sides >> q & 1) list[at_rows(q) + i] = blocks[q] + (code >> 3 == q ? 0 : 384) + (code & 7) * 64 + (s ^ flips[q]) | (u32)gone << 31;
+        const bool gone = i >= plus, on = i < plus + minus;
+        const u32 s = on ? rel_nth(gone ? sub : add, gone ? i - plus : i) : 0, code = boards[gone * 64 + s] - 1;
+        for (u32 q = 0; q < 2; q++) if (sides >> q & 1) list[at_rows(q) + i] = on ? (blocks[q] + (code >> 3 == q ? 0 : 384) + (code & 7) * 64 + (s ^ flips[q])) * PIECE_ROW | (u32)gone : net.none * PIECE_ROW;
     }
     __syncwarp();
-    for (u32 i = lane; i < total; i += 32) {  // a thread a pair
-        const u32 p = list[AT_PAIRS + i], a = p & 63, v = p >> 6 & 63, gone = p >> 12, ca = boards[gone * 64 + a] - 1, cv = boards[gone * 64 + v] - 1, ka = ca & 7, kv = cv & 7;
+    for (u32 i = lane; i < places; i += 32) {  // a thread a pair
+        const bool on = i < total;
+        const u32 p = on ? list[AT_PAIRS + i] : 1 << 6, a = p & 63, v = p >> 6 & 63, gone = p >> 12, ca = boards[gone * 64 + a] - 1, cv = boards[gone * 64 + v] - 1, ka = ca & 7, kv = cv & 7;
         u32 n[2] = {0, 0};
-        for (u32 q = 0; q < 2; q++) if (sides >> q & 1) n[q] = __ldg(net.rel_pair + ((ka == 0 && ca >> 3 != q ? 6 : ka) * 4096 + (a ^ flips[q]) * 64 + (v ^ flips[q])));
-        for (u32 q = 0; q < 2; q++) if (sides >> q & 1) list[at_rows(q) + rows.pieces + i] = (((ca >> 3) ^ q) * REL_A_SIDE + n[q]) * REL_VICTIMS + ((cv >> 3) ^ q) * 5 + kv | gone << 31;
+        for (u32 q = 0; q < 2; q++) if (sides >> q & 1) n[q] = __ldg(net.rel_pair + (on ? (ka == 0 && ca >> 3 != q ? 6 : ka) * 4096 + (a ^ flips[q]) * 64 + (v ^ flips[q]) : 0));
+        for (u32 q = 0; q < 2; q++) if (sides >> q & 1) list[at_rows(q) + rows.pieces + i] = (on ? (((ca >> 3) ^ q) * REL_A_SIDE + n[q]) * REL_VICTIMS + ((cv >> 3) ^ q) * 5 + kv : REL_ROWS) * REL_ROW | gone;
     }
     __syncwarp();
     return rows;
 }
-// A row's bytes onto a thread's sums, two a word: x are offset by 128; turned round, a byte b counts as 255 - b.
-__device__ inline void rows_onto(u32* sums, const int4* x, const u32* turn, const u32* mask, int rows) {
+// Rows' bytes onto a thread's sums, two a word: x are offset by 128; turned round, a byte b counts as 255 - b.
+__device__ inline void rows_onto(u32* sums, const int4* x, const u32* turn, int rows) {
     NW_ONCE
     for (int j = 0; j < 4; j++) {
         u32 low = 0, high = 0;
         NW_ONCE
         for (int i = 0; i < rows; i++) {
             const u32 v = (u32)(j == 0 ? x[i].x : j == 1 ? x[i].y : j == 2 ? x[i].z : x[i].w);
-            low += (v ^ turn[i]) & mask[i]; high += (v >> 8 ^ turn[i]) & mask[i];
+            low += (v ^ turn[i]) & 0x00ff00ffu; high += (v >> 8 ^ turn[i]) & 0x00ff00ffu;
         }
         sums[2 * j] += low; sums[2 * j + 1] += high;
     }
 }
+__device__ inline const int4* row_at(const int4* mine, u32 r) { return (const int4*)((const char*)mine + (r & ~1u)); }  // mine: the thread's part of the table's first row
 // All 32 threads together; the engine's static eval in every thread (net_warp.h).
 __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, int ply, int4* acc, Kept* kept, u32* list, u32 lane W_SUB_PARAM) {
     const u64 occ = pos.q0 | pos.q1 | pos.q2;
@@ -284,26 +292,26 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
     u32 listed = 0;
     for (int q = 0; q < 2; q++) {
         const u32 slot = picks[q];
-        const u32 *const mine = list + at_rows(q), pieces = rows[q].pieces, all = rows[q].all, off = rows[q].off;
+const u32 *const mine = list + at_rows(q), pieces = rows[q].pieces, all = rows[q].all;
         const int4* const src = slot < NW_SLOTS ? acc + (slot * 2 + q) * NW_SIDE + lane : net.bias + lane;
         int4* const dst = acc + (here * 2 + q) * NW_SIDE + lane;
-        u32 a[NR][8], rel_off = 0;
+        u32 a[NR][8];
         for (int r = 0; r < NR; r++) for (int w = 0; w < 8; w++) a[r][w] = 0;
         W_SUB(1)
-        for (u32 i = 0; i < pieces; i += NW_ROWS_AT) {  // several rows at a time; places left over are masked out
+        const int4 *const ft = net.ft + lane, *const rel = net.rel + lane;
+        for (u32 i = 0; i < pieces; i += NW_ROWS_AT) {  // several rows at a time
             int4 x[NR][NW_ROWS_AT];
-            u32 turn[NW_ROWS_AT], mask[NW_ROWS_AT];
+            u32 turn[NW_ROWS_AT];
             NW_ONCE
             for (u32 j = 0; j < NW_ROWS_AT; j++) {
-                const bool on = i + j < pieces;
-                const u32 r = mine[on ? i + j : i];
-                const int4* const row = net.ft + (size_t)(r & 0x7fffffff) * (rn::H / 16) + lane;
+                const u32 r = mine[i + j];
+                const int4* const row = row_at(ft, r);
                 NW_ONCE
                 for (int k = 0; k < NR; k++) x[k][j] = __ldg(row + k * 32);
-                mask[j] = on ? 0x00ff00ffu : 0; turn[j] = (u32)((int)r >> 31);
+                turn[j] = 0u - (r & 1);
             }
             NW_ONCE
-            for (int k = 0; k < NR; k++) rows_onto(a[k], x[k], turn, mask, NW_ROWS_AT);
+            for (int k = 0; k < NR; k++) rows_onto(a[k], x[k], turn, NW_ROWS_AT);
         }
         for (int r = 0; r < NR; r++) for (int w = 0; w < 8; w++) a[r][w] <<= net.shift;
         W_SUB(2)
@@ -312,23 +320,17 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
 #endif
         for (u32 i = pieces; i < all; i += NW_REL_AT) {
             int4 x[NW_REL_AT];
-            u32 turn[NW_REL_AT], mask[NW_REL_AT];
+            u32 turn[NW_REL_AT];
             NW_ONCE
-            for (u32 j = 0; j < NW_REL_AT; j++) {
-                const bool on = i + j < all;
-                const u32 r = mine[on ? i + j : i];
-                x[j] = __ldg(net.rel + (size_t)(r & 0x7fffffff) * (REL_COLUMNS / 16) + lane);
-                mask[j] = on ? 0x00ff00ffu : 0; turn[j] = (u32)((int)r >> 31);
-                rel_off += on ? 128 - (r >> 31) : 0;
-            }
-            rows_onto(a[0], x, turn, mask, NW_REL_AT);
+            for (u32 j = 0; j < NW_REL_AT; j++) { const u32 r = mine[i + j]; x[j] = __ldg(row_at(rel, r)); turn[j] = 0u - (r & 1); }
+            rows_onto(a[0], x, turn, NW_REL_AT);
         }
         W_SUB(25)
 #if !NW_EARLY
         const int4 old[2 * NR] = {src[0], src[32], src[64], src[96]};
 #endif
 static_assert(NR == 2);
-        const u32 offs[NR] = {(off + rel_off) * 0x10001u, off * 0x10001u};
+        const u32 offs[NR] = {(rows[q].off + rows[q].rel_off) * 0x10001u, rows[q].off * 0x10001u};
         const int p = q ^ stm;  // 0: the side to move
         u32 found = 0, xs[2 * NR];
         for (int r = 0; r < NR; r++) {

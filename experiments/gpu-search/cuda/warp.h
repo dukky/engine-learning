@@ -2,6 +2,7 @@
 // (port/rd_warp.h). It stands in the place of step_k and net_k of rdsearch.cu; jobs, results and games stay as they are.
 // `--slots` warps run at once for `--slice` thousand cycles. Games wait in rings for the kind of work they need next, and there are more games than
 // slots, so that nobody waits for the host. `--parts N:M`: N processors for the net, M for the moves, the rest walk the trees; without it every one does all.
+// N and M may end in .5: half of one processor's warps.
 #pragma once
 #ifdef RG_WPROF  // clock cycles and visits of each phase, added up by thread 0
 #define W_PROF_PARAM , unsigned long long* prof
@@ -47,6 +48,17 @@ __device__ inline u32 w_processor() {
 #endif
 }
 
+// The upper half of a processor's warps may have another part than the lower: 1 for those (4 to 7 and 12 to 15, so that every scheduler gets some of both).
+__device__ inline u32 w_half() {
+#ifdef GPU_EMU
+    return 0;
+#else
+    u32 w;
+    asm("mov.u32 %0, %%warpid;" : "=r"(w));
+    return w >> 2 & 1;
+#endif
+}
+
 constexpr u8 PART_ALL = 255;
 constexpr int MOST_PROCESSORS = 1024;
 // Which processors are there: their numbers may have gaps.
@@ -61,7 +73,7 @@ __global__ void processors_k(u32* seen) {
 #ifndef GPU_EMU
 __global__ __launch_bounds__(32, W_WARPS)
 #endif
-void warp_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, u32* ctr, Done* done, u32 budget, Rings* rings, u32* ids, Room* rooms, u32 slots, const u8* parts WHO_PARAM,  // parts: by processor, PART_ALL for all of it
+void warp_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, u32* ctr, Done* done, u32 budget, Rings* rings, u32* ids, Room* rooms, u32 slots, const u8* parts WHO_PARAM,  // parts: by processor, then once more for the other half of its warps; PART_ALL for all of it
            
             NETS_PARAM, int4* accs, NetHead* heads, EvalPair* cache, u32 stride, u32 mask W_PROF_PARAM) {
     __shared__ Desk desk;
@@ -69,7 +81,7 @@ void warp_k(Lane* lanes, u32 count, short* tables, StepCfg STEP_CFG, u32* ctr, D
     asm volatile("" : : "r"(&desk) : "memory");
 #endif
     if (blockIdx.x >= slots) return;
-    const u32 begun = W_NOW(), lane = threadIdx.x, part = parts[w_processor()];
+    const u32 begun = W_NOW(), lane = threadIdx.x, part = parts[w_processor() + MOST_PROCESSORS * w_half()];
 #define W_ALL_OF_IT begun, rings, ids, rooms WHO_PASS, NETS_PASS, accs, heads, cache, stride, mask, &desk
 #if W_GROUPS == 1
     if (part == PART_ALL) { warp_play<-1, 32>(lanes, count, tables, STEP_CFG, ctr, done, budget, W_ALL_OF_IT, 0, lane W_PROF_PASS); return; }

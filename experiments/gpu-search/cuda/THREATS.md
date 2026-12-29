@@ -1,4 +1,41 @@
-# Relation inputs on the card: an estimate
+# Relation inputs on the card
+
+29 December 2026. **The engine's net with relations (main 2bfc4f3d: 1,024 columns, 512 of them with 75,040 rows for attacks and defences) plays on the card exactly as in the engine.** Kernel: `cuda/net_rel.h`, built with `-DNW_REL=1 -DRN_H=1024`; checks and speeds: `cuda/threat.sh`.
+The test of 28 December and the estimate before it stand below, as they were written.
+
+SPEEDS
+
+**Exact:**
+
+- 11,728 scores: 5,727 positions by the engine's plain reference (`scripts/netref.py points`), 6,001 from walks through games by the engine (`net_points`). The same positions three times over on the CPU stand-in with three ways of finding relations.
+- 2,000 searches at 5,000 nodes, 2,000 at 25,000 and 1,000 with 8 sets of constants, made by main itself with the card's small tables: move, score, depth, nodes. REPLAY
+- **Main's search rules are those the card has.** Since release 1.1's port (ddd1b1a1) `search.rs` changed in one rule: tablebase scores in the hash table no longer count above a fifty-move clock of 50. The card has no tablebases. In theory a mate score lowered by a margin into the range of tablebase scores could
+  meet that rule too; in these searches and games it did not.
+
+**What made it faster than the test step** (tune, seconds 15 to 30, 16:4 or 17:4, single runs; the same program repeated differs by up to 1.5%, the first of a turn is the fastest because the card is cool):
+
+| step | M nodes/s |
+|---|---|
+| whole kernel for 1,024 columns; relations found from the changed squares outwards, eight directions and eight knight's jumps, a thread each, instead of two attack sets a piece | 11.26 (17:4) |
+| many loads at once: four rows of pieces, eight of relations a wait | nothing (11.17): the net's processors are short of instructions, not waiting |
+| the threads work out one row number each instead of all 32 working out all; two boards of a byte a square in shared memory; one copy of the finding code | 12.15 to 12.37 (16:4) |
+| 4.5 processors for the moves: the upper half of one processor's warps have another part (`--parts 15:4.5`) | 12.50 against 12.19 and 12.28 at 15:4 |
+
+**Did not pay:** accumulators kept by king block (`NW_FAR` 2, 4, 8: -1 to -2%, though 6.5% of the sides start from nothing, with 22 rows of pieces and 26 of relations); the earlier position's sums asked for earlier; four inputs of the first layer a wait; other limits for looking piece by piece (8, 17); six relations a wait.
+All within 1.5%. Half a processor for the net and half for the walkers: -3 to -4%. Two of the three big pieces of code on one processor cost more than the finer split brings; moves and walkers get on.
+
+**Rows, counted** (100 searches of 25,000 nodes): an accumulator that starts from a kept one needs 3.3 rows of pieces and 9.5 of relations a side; in 77% of the evaluations both sides start from the same position.
+
+**Too many games:** 7,168 games of a tune need more memory than the card has. Windows then moves some to the host's memory without a word, and the speed falls to a tenth, which looks like a program that hangs. `RG_KEEP_FREE_MB=0` refuses that; `threat.sh` sets it.
+
+**Which choices in the kernel follow from the shape of the net, and which are taste:**
+
+- *From the shape:* rounds of 256 pairs (columns / 512), relations in the first round only (their columns are the first and the third quarter), numbers of rows, 16 outputs of the first layer and the last one straight to the result, 8 output buckets, king map from `--net`. Sums in whole units, as relation rows are not divided by 4.
+  At most 512 inputs a side, so both sides fit into the list and the emergency exit of the 1,536-column kernel is gone.
+- *Taste, changeable without changing a result:* accumulators with the bias and 0x8000 in them (they are then unsigned, and all additions are plain ones on whole words; needs the engine's proof that 16 bits are enough); rows stored with 128 added; rows a wait (2 and 4); 8 plies kept; from 12 changed squares on piece by piece.
+- *Between the two:* that 512 relation columns fill one round exactly makes a relation row look like a piece row of one round. 256 columns would leave half of every load unused.
+
+# The test of 28 December, and the estimate before it
 
 28 December 2026. **The test has been made; its results come first. Everything below "The estimate before the test" was written before it and was too hopeful.** Relations: a row for each pair of pieces where one attacks or defends the other (75,040 rows, engine `docs/net-inputs-1226.md`, branch net-inputs-1226), added to 256 or 512 of 1,536 columns.
 

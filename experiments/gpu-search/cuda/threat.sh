@@ -4,7 +4,7 @@
 #   threat.sh tune SECONDS "PROGRAM SPLIT [GAMES [EVAL [SLICE]]]"...      speeds of a tune, 25,000 nodes a move, the second half of the time counted; "wt" and other programs of the old net begin with w
 #   threat.sh one "PROGRAM SPLIT [GAMES [SECONDS]]"...   speeds with one player a game, 25,000 nodes; a program built with -DRG_WPROF -DRG_WSUB leaves its profile in W/prof-PROGRAM.txt
 #   threat.sh games PROGRAM NODES GAMES  whole games of a tune with their moves, for port/tunereplay.cpp
-cd "$(dirname "$0")/.."; export PATH=$HOME/cuda-12.8/bin:/usr/lib/wsl/lib:$PATH; W=${W:-$HOME/agent-runs/gpu-threat}; what=$1; shift; export RG_KEEP_FREE_MB=${RG_KEEP_FREE_MB:-250}  # less, and Windows moves games to the host's memory: a tenth of the speed
+cd "$(dirname "$0")/.."; export PATH=$HOME/cuda-12.8/bin:/usr/lib/wsl/lib:$PATH; W=${W:-$HOME/agent-runs/gpu-threat}; what=$1; shift; export RG_KEEP_FREE_MB=${RG_KEEP_FREE_MB:-0}  # refuses more games than fit: Windows would move some to the host's memory, at a tenth of the speed
 N=${NETFILE:-$W/eng/net/nnue.bin,$W/eng/net/rel.bin}:@$W/rel/map+skip; OLD=$HOME/agent-runs/gpu-search-speed/day2/n3/A.nnue:a+skip; G=$HOME/agent-runs/gpu-search-speed/day2/starts40k.bin; K="tt=0 tt8=4096 cont=14 corr=12 keep=7"
 r="nice -n 5 taskset -c 6,7"; O=$W/results.txt; say() { echo "$(date -u +%T) $*" | tee -a $O; }
 case $what in

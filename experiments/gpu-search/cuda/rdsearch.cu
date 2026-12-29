@@ -729,6 +729,7 @@ struct Device {
 #ifdef RG_WARPGAME
     int slots = 224, slice = 15000;  // warps at once; thousand cycles a launch
     int for_net = 0, for_moves = 0;  // processors of the net and of the moves; the rest walk the trees
+    int half_net = 0, half_moves = 0;  // 1: and half the warps of one more
     bool balance = false;            // the split follows who waits (--parts auto)
     int processors = 0;
     std::vector<int> number_of;      // their numbers
@@ -754,17 +755,18 @@ struct Device {
         if ((int)number_of.size() != processors) printf("processors: %d by the driver, %zu seen\n", processors, number_of.size());
 #endif
     }
-    ~Device() { if (parts && for_net) printf("SPLIT net %d, moves %d, walkers %d of %d processors%s\n", for_net, for_moves, processors - for_net - for_moves, processors, balance ? ", found by itself" : ""); }
+    ~Device() { if (parts && for_net) printf("SPLIT net %d, moves %d, walkers %d of %d processors%s%s%s\n", for_net, for_moves, processors - for_net - for_moves, processors, balance ? ", found by itself" : "", half_net ? ", half a one more for the net" : "", half_moves ? ", half a one more for the moves" : ""); }
     void deal_parts() {  // in the kernels' own order: launches from now on have the new split
         if (number_of.empty()) find_processors();
-        if (!parts) { parts = (u8*)gpu_alloc(MOST_PROCESSORS); host_parts = (u8*)pinned(MOST_PROCESSORS * 64); }
-        u8* const h = host_parts + moved++ % 64 * MOST_PROCESSORS;
-        memset(h, for_net ? (int)W_WALK : (int)PART_ALL, MOST_PROCESSORS);
-        for (size_t i = 0; i < number_of.size() && for_net; i++) h[number_of[i]] = (int)i < for_net ? W_NET : (int)i < for_net + for_moves ? W_MOVES : W_WALK;
+        if (!parts) { parts = (u8*)gpu_alloc(2 * MOST_PROCESSORS); host_parts = (u8*)pinned(2 * MOST_PROCESSORS * 64); }
+        u8* const h = host_parts + moved++ % 64 * 2 * MOST_PROCESSORS;
+        memset(h, for_net ? (int)W_WALK : (int)PART_ALL, 2 * MOST_PROCESSORS);
+        const int nets_ = 2 * for_net + half_net, both = nets_ + 2 * for_moves + half_moves;
+        for (int i = 0; i < 2 * (int)number_of.size() && for_net; i++) h[number_of[i / 2] + i % 2 * MOST_PROCESSORS] = i < nets_ ? W_NET : i < both ? W_MOVES : W_WALK;
 #ifdef GPU_EMU
-        memcpy(parts, h, MOST_PROCESSORS);
+        memcpy(parts, h, 2 * MOST_PROCESSORS);
 #else
-        cudaMemcpyAsync(parts, h, MOST_PROCESSORS, cudaMemcpyHostToDevice, stream);
+        cudaMemcpyAsync(parts, h, 2 * MOST_PROCESSORS, cudaMemcpyHostToDevice, stream);
 #endif
     }
     // Every 64 launches: a processor goes from the part that waits most to the one that waits least, if about one stands idle there. The next 64 show whether that was
@@ -1181,7 +1183,7 @@ int main(int argc, char** argv) {
     u32 used = 0;  // --used N: reference searches with a limit N higher that start with N nodes used up; same results expected
     size_t ballast = 0;
     bool profile = false, gaps = false, follow = false;  // --follow 1: the list of matches may grow while they are played
-    int every_gen = 1, every_list = 1, every_root = 1, skip = 0, slots = 0, slice = 15000, for_net = 0, for_moves = 0;
+    int every_gen = 1, every_list = 1, every_root = 1, skip = 0, slots = 0, slice = 15000, for_net = 0, for_moves = 0, half_net = 0, half_moves = 0;
 #ifndef GPU_EMU
     cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);  // wait asleep, not spinning a CPU core
 #endif
@@ -1217,7 +1219,7 @@ int main(int argc, char** argv) {
         else if (a == "--seed") data.seed = std::stoull(v); else if (a == "--first") data.first = std::stoul(v);
         else if (a == "--halt") data.halt = std::stod(v); else if (a == "--windows") data.windows = v;
         else if (a == "--drop") data.drop = std::stoi(v);
-        else if (a == "--slots") slots = std::stoi(v); else if (a == "--slice") slice = std::stoi(v); else if (a == "--parts") { if (v == "auto") for_net = -1; else { for_net = std::stoi(v); for_moves = std::stoi(v.substr(v.find(':') + 1)); } }  // NET:MOVES processors, or auto  // of a warp a game
+        else if (a == "--slots") slots = std::stoi(v); else if (a == "--slice") slice = std::stoi(v); else if (a == "--parts") { if (v == "auto") for_net = -1; else { for_net = std::stoi(v); for_moves = std::stoi(v.substr(v.find(':') + 1)); half_net = v.substr(0, v.find(':')).find(".5") != std::string::npos; half_moves = v.substr(v.find(':')).find(".5") != std::string::npos; } }  // NET:MOVES processors, or auto  // of a warp a game
         else if (a == "--halves") halves = std::stoi(v);
         else if (a == "--used") used = std::stoul(v);
         else if (a == "--scores") scores_path = v;
@@ -1361,7 +1363,7 @@ int main(int argc, char** argv) {
     if (!slots) slots = 4;
 #endif
     if ((long)slots * std::max(W_GROUPS, W_MGROUPS) > W_PLACES && !getenv("RG_SHORT_RING")) { fprintf(stderr, "%d warps need a longer ring than W_PLACES = %d\n", slots, W_PLACES); return 1; }
-    dev.slots = slots; dev.slice = slice; dev.for_net = for_net; dev.for_moves = for_moves;
+    dev.slots = slots; dev.slice = slice; dev.for_net = for_net; dev.for_moves = for_moves; dev.half_net = half_net; dev.half_moves = half_moves;
     if (for_net < 0) {  // about right for 25,000 nodes a move; then the split follows who waits
         dev.find_processors();
         dev.balance = true;

@@ -81,6 +81,7 @@ struct Net {
 #ifdef NW_REL
     const unsigned short* rel_pair;  // net_rel.h
     const int4* rel;
+    u32 none;          // the row of pieces that is nothing
 #endif
     int table, any;    // net_warp.h: number of its layout in nw_layouts; 1: evaluate_any's form
 #endif

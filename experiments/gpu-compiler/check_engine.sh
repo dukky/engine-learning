@@ -8,7 +8,7 @@
 # FORCE=1 goes on although the rules are not the engine's: with an engine whose rules were changed on purpose this script has to fail in every step (tried 27 December).
 # N, GAMES, NET, STARTS, CPUS (a taskset list) and JOBS can be set.
 repo=$(cd "$1" && pwd) || exit 2; cd "$(dirname "$0")"; ref=$(git -C "$repo" rev-parse --verify "${2:-HEAD}^{commit}") || exit 2; N=${N:-1000}; GAMES=${GAMES:-200}
-net=${NET:-$HOME/agent-runs/gpu-search-speed/day2/n3/A.nnue}; G=${STARTS:-$HOME/agent-runs/gpu-search-speed/day2/starts40k.bin}; r="nice -n 19 taskset -c ${CPUS:-0-3}"; w=$PWD/out/engine-${ref:0:8}; mkdir -p $w bin
+net=${NET:-$HOME/agent-runs/gpu-search-speed/day2/n3/A.nnue}; G=${STARTS:-$HOME/agent-runs/gpu-search-speed/day2/starts40k.bin}; r="nice -n 19 taskset -c ${CPUS:-4,5}"; w=$PWD/out/engine-${ref:0:8}; mkdir -p $w bin
 K="tt=0 tt8=4096 cont=14 corr=12"; S="tt=9 cont=0 corr=10"; KM=tt8=32768,ways=8,cont=16384,corr=12; SM=tt=9,cont=0,corr=10; s=../gpu-search
 rm -f $w/failed; say() { echo "$1: $2"; [ "$2" = "${2#WRONG}" ] || touch $w/failed; }  # a file: most of these run in a pipe, whose variables are lost
 [ -d $w/src ] || { mkdir -p $w/src && git -C "$repo" archive $ref Cargo.toml src | tar -x -C $w/src; }
