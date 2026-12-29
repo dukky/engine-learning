@@ -129,52 +129,67 @@ const MAX_NODES: usize = NEW as usize;
 #[repr(C, align(64))]
 struct Node {
     key: u64,
-    /// The position's own evaluation, or the result of a finished game.
-    value: f32,
+    /// Visits and the sum of their values: `crew` changes the two as one word.
     visits: u32,
-    edge_visits: u32,
     vsum: f32,
     vsq: f32,
+    edge_visits: u32,
+    /// The position's own evaluation, or the result of a finished game.
+    value: f32,
     seen_prior: f32,
     /// Word of `priors` (0: no policy yet).
     moves: u32,
-    /// Word of `more` where the columns are, if `cap` is over `INLINE`.
-    more: u32,
-    /// Visited moves, all moves (at most 218), and the logarithm of the columns' room.
+    /// Where the columns are: a word of `more`, a multiple of 32, plus the
+    /// logarithm of their room. With room for `INLINE` they are in the node.
+    slot: u32,
+    /// Visited moves, and all moves (at most 218).
     seen: u8,
     n: u8,
-    cap: u8,
+    /// Place of `go` among the visited moves.
+    edge: u8,
     proven: i8,
     terminal: bool,
     /// Some visited move has a proven child.
     any_proven: bool,
-    /// Place of `go` among the visited moves.
-    edge: u8,
+    /// For `crew`: whether the value or the moves are being worked out, and a
+    /// lock. All 0 between searches, as is `fly`.
+    state: u8,
+    lock: u8,
     /// The first unvisited move and its prior (-1: none, or no policy yet).
-    next_move: Option<Move>,
-    /// First move of a gaining capture line, for `Config::quick`.
-    quick: Option<Move>,
     next: f32,
     /// The next simulation that comes here goes to this child, or makes a new
     /// one (`NEW`). Found when the last one came back (`choose`): then all the
     /// nodes of its path are at hand and can be worked on side by side, while
     /// on the way down each would have to wait for the one above it.
     go: u32,
-    /// For `crew`: simulations under way through this node, whether its value or
-    /// moves are being worked out, and its lock. All 0 between searches.
+    next_move: Option<Move>,
+    /// First move of a gaining capture line, for `Config::quick`.
+    quick: Option<Move>,
+    /// For `crew`: simulations under way through this node.
     fly: u16,
-    state: u8,
-    lock: u8,
     /// The columns of up to four visited moves.
     cols: [u32; 4 * INLINE],
 }
 
 impl Node {
     const NEW: Node = Node {
-        key: 0, value: 0.0, visits: 0, edge_visits: 0, vsum: 0.0, vsq: 0.0, seen_prior: 0.0, moves: 0, more: 0, seen: 0, n: 0, cap: INLINE.trailing_zeros() as u8, proven: 0,
-        terminal: false, any_proven: false, edge: 0, next_move: None, quick: None, next: -1.0, go: NEW, fly: 0, state: 0, lock: 0, cols: [0; 4 * INLINE],
+        key: 0, visits: 0, vsum: 0.0, vsq: 0.0, edge_visits: 0, value: 0.0, seen_prior: 0.0, moves: 0, slot: INLINE.trailing_zeros(),
+        seen: 0, n: 0, edge: 0, proven: 0, terminal: false, any_proven: false, state: 0, lock: 0, next: -1.0, go: NEW, next_move: None, quick: None, fly: 0, cols: [0; 4 * INLINE],
     };
+
+    /// Room of the columns.
+    #[inline(always)]
+    fn cap(&self) -> usize {
+        1 << (self.slot & 31)
+    }
+
+    /// Word of `more` where the columns are, if `cap` is over `INLINE`.
+    #[inline(always)]
+    fn more(&self) -> u32 {
+        self.slot & !31
+    }
 }
+const _: () = assert!(std::mem::size_of::<Node>() == 128 && std::mem::offset_of!(Node, visits) == 8 && std::mem::offset_of!(Node, vsum) == 12 && std::mem::offset_of!(Node, cols) == 64);
 
 /// Columns of a node's visited moves: prior, mean value, prior over visits + 1, child.
 /// The visits of a move and the sum of its values are its child's own, the sum with
@@ -335,6 +350,19 @@ fn priors_of(cfg: &Config, board: &chesscore::Position, eval: &dyn Evaluator, pr
     legal
 }
 
+/// A value of a column, which threads of `crew` may be writing (see there).
+#[inline(always)]
+unsafe fn read(p: *mut u32) -> u32 {
+    // SAFETY: the caller's.
+    unsafe {
+        if cfg!(feature = "race-check") {
+            std::sync::atomic::AtomicU32::from_ptr(p).load(std::sync::atomic::Ordering::Relaxed)
+        } else {
+            *p
+        }
+    }
+}
+
 /// What `pick` needs of a node beside its columns.
 struct At {
     /// `spread_factor`, or 1 without `vspread`.
@@ -356,13 +384,13 @@ fn pick(cfg: &Config, node: &At, cols: Cols) -> usize {
     let c = cfg.cpuct * node.spread * (node.edge_visits.max(1) as f32).sqrt();
     let fpu = node.value - cfg.fpu * node.seen_prior.sqrt();
     // SAFETY: `n` visited moves have their columns filled.
-    let score = |k: usize| unsafe { *cols.mean(k) + c * *cols.share(k) };
+    let score = |k: usize| unsafe { f32::from_bits(read(cols.mean(k).cast())) + c * f32::from_bits(read(cols.share(k).cast())) };
     let (mut best, mut top) = (0usize, f32::NEG_INFINITY);
     if node.any_proven {
         for k in 0..n {
             let mut s = score(k);
             // SAFETY: as above.
-            match unsafe { *cols.child(k) } & !INDEX {
+            match unsafe { read(cols.child(k)) } & !INDEX {
                 LOST => return k,
                 WON => s -= 1e9,
                 _ => {}
@@ -372,12 +400,12 @@ fn pick(cfg: &Config, node: &At, cols: Cols) -> usize {
             }
         }
     } else {
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(target_arch = "aarch64", not(feature = "race-check")))]
         // SAFETY: the columns of `n` visited moves; NEON is baseline.
         {
             (top, best) = unsafe { best_neon(cols, n, c) };
         }
-        #[cfg(not(target_arch = "aarch64"))]
+        #[cfg(any(not(target_arch = "aarch64"), feature = "race-check"))]
         {
             // (a block has a multiple of 4, or of 8, places; those past `n` hold anything)
             (top, best) = if cols.cap == INLINE { best_of::<4>(n, score) } else { best_of::<8>(n, score) };
@@ -415,11 +443,11 @@ impl Space {
     #[inline(always)]
     fn cols(&mut self, i: usize) -> Cols {
         let n = self.nodes.at_mut(i);
-        let cap = 1 << n.cap;
+        let cap = n.cap();
         if cap == INLINE {
             Cols { p: n.cols.as_mut_ptr(), cap }
         } else {
-            let at = n.more as usize;
+            let at = n.more() as usize;
             debug_assert!(at + 4 * cap <= self.more.len);
             // SAFETY: a block given out by `block`.
             Cols { p: unsafe { self.more.buf.as_mut_ptr().add(at) }, cap }
@@ -434,7 +462,7 @@ impl Space {
     #[inline(always)]
     fn append(&mut self, i: usize, prior: f32, child: u32) {
         let n = self.nodes.at(i);
-        if n.seen as usize == 1 << n.cap {
+        if n.seen as usize == n.cap() {
             self.widen(i);
         }
         let k = self.nodes.at(i).seen as usize;
@@ -470,7 +498,7 @@ impl Space {
 
     #[cold]
     fn widen(&mut self, i: usize) {
-        let (cap, n) = (1usize << self.nodes.at(i).cap, self.nodes.at(i).seen as usize);
+        let (cap, n) = (self.nodes.at(i).cap(), self.nodes.at(i).seen as usize);
         let new = self.block(2 * cap);
         let from = self.cols(i);
         // SAFETY: two different blocks (or the node), both of their full size.
@@ -480,12 +508,12 @@ impl Space {
                 std::ptr::copy_nonoverlapping(from.p.add(c * cap), to.p.add(c * 2 * cap), n);
             }
         }
-        let old = self.nodes.at(i).more;
+        let old = self.nodes.at(i).more();
         if cap > INLINE {
             self.free[cap.trailing_zeros() as usize].push(old);
         }
         let n = self.nodes.at_mut(i);
-        (n.more, n.cap) = (new, n.cap + 1);
+        n.slot = new | (n.slot & 31) + 1;
     }
 
     /// Puts the moves of a block up to number `k` in their places by falling
@@ -667,11 +695,11 @@ impl FastTree {
                     new.priors.buf[to as usize + 4] = i as u32;
                 }
             }
-            if 1 << n.cap > INLINE {
-                let k = 4 << n.cap;
-                let to = new.block(1 << n.cap);
-                new.more.buf[to as usize..to as usize + k].copy_from_slice(&old.more.buf[n.more as usize..n.more as usize + k]);
-                new.nodes.at_mut(i).more = to;
+            if n.cap() > INLINE {
+                let k = 4 * n.cap();
+                let to = new.block(n.cap());
+                new.more.buf[to as usize..to as usize + k].copy_from_slice(&old.more.buf[n.more() as usize..n.more() as usize + k]);
+                new.nodes.at_mut(i).slot = to | n.slot & 31;
             }
             for e in 0..n.seen as usize {
                 // SAFETY: a visited move; the columns are read again after each node
@@ -704,15 +732,7 @@ impl FastTree {
         let value = if stuck { terminal_value(&Board::from_core_plain(board)) } else { 0.0 };
         let terminal = stuck || draw;
         *self.s.boards.at_mut(j) = board;
-        // (the columns are written before they are read)
-        let n = self.s.nodes.at_mut(i);
-        n.key = key;
-        n.value = value;
-        (n.visits, n.edge_visits, n.vsum, n.vsq, n.seen_prior) = (0, 0, 0.0, 0.0, 0.0);
-        (n.moves, n.more, n.seen, n.n, n.cap) = (0, 0, 0, 0, INLINE.trailing_zeros() as u8);
-        (n.next_move, n.quick, n.next, n.go, n.edge) = (None, None, -1.0, NEW, 0);
-        (n.fly, n.state, n.lock) = (0, 0, 0);
-        (n.proven, n.terminal, n.any_proven) = (if terminal && value <= -1.0 { -1 } else { 0 }, terminal, false);
+        *self.s.nodes.at_mut(i) = Node { key, value, terminal, proven: if terminal && value <= -1.0 { -1 } else { 0 }, ..Node::NEW };
         (i, !terminal)
     }
 

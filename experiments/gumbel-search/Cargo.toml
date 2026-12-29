@@ -11,6 +11,10 @@ chesscore-nnue = { path = "../chesscore-nnue" }
 own-net = { path = "../own-net" }
 own-net-512 = { path = "../own-net-512" }
 
+[features]
+# the threaded tree reads its columns one atomic value at a time, for a race detector
+race-check = []
+
 [profile.release]
 opt-level = 3
 lto = "fat"

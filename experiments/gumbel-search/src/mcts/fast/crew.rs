@@ -3,11 +3,18 @@
 //! thread the search is that of `FastTree`, simulation for simulation.
 //!
 //! Who may touch what:
-//! * A node's `lock` guards its columns, `seen`, `cap`, `more`, `next*`,
-//!   `seen_prior`, `edge_visits`, `proven`, `any_proven`, and of each of its
-//!   children `visits`, `vsum`, `vsq` and `fly`. A thread holds one node's lock
-//!   at a time. The three sums are also read without the lock, as atomics: a
-//!   choice may see numbers one visit old.
+//! * Counts and sums of a node (`visits` with `vsum`, `vsq`, `edge_visits`,
+//!   `fly`) change by atomic steps, so none is lost. The columns `mean` and
+//!   `share` follow from them; every thread that changes the numbers writes the
+//!   columns after them. Choosing takes no lock: it may see numbers that are a
+//!   visit or two old, or some new and some old. It reads the columns as
+//!   vectors, which is outside Rust's rules for shared memory but sound on the
+//!   machines there are: each value is old or new, none is torn (the feature
+//!   `race-check` reads one value at a time, for a race detector).
+//! * A node's `lock` guards what a new child changes (`seen`, `slot`, `next*`,
+//!   `seen_prior`) and the marks of proven moves. `seen` is stored last, so
+//!   whoever counts a child finds its columns. Columns that moved to a larger
+//!   block leave the old one untouched until the threads have ended.
 //! * `state`: a new node is `PENDING` while the thread that made it works out
 //!   its position and value; one thread at a time is `EXPANDING` it. What they
 //!   write (`key`, `value`, `terminal`, the board; `n`, `moves`, the block) is
@@ -23,7 +30,7 @@
 //! out again after a search of this kind (`FastTree::stale`).
 
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering::*};
+use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
 use std::time::Instant;
 
 use super::*;
@@ -43,6 +50,8 @@ pub struct Counts {
     pub depth: u64,
     pub waits: u64,
     pub wait_ns: u64,
+    /// A child was made by another thread meanwhile: chosen again.
+    pub again: u64,
 }
 
 struct Shared<'a> {
@@ -85,6 +94,8 @@ struct Worker<'a> {
     priors: Range<usize>,
     more: Range<usize>,
     blocks: [Vec<u32>; 9],
+    /// Blocks of columns left behind: others may still read them.
+    left: [Vec<u32>; 9],
     /// Node, place of the move, child.
     path: Vec<(u32, u32, u32)>,
     keys: Vec<u64>,
@@ -95,6 +106,25 @@ struct Worker<'a> {
 unsafe fn word<'a>(p: *mut u32) -> &'a AtomicU32 {
     // SAFETY: aligned and alive (callers).
     unsafe { AtomicU32::from_ptr(p) }
+}
+
+#[inline(always)]
+unsafe fn put(p: *mut f32, x: f32) {
+    // SAFETY: the caller's.
+    unsafe { word(p.cast()).store(x.to_bits(), Relaxed) }
+}
+
+/// Visits and sum of a node as one word.
+#[inline(always)]
+unsafe fn stat<'a>(n: *mut Node) -> &'a AtomicU64 {
+    // SAFETY: the two lie side by side at a multiple of 8 (checked at `Node`).
+    unsafe { AtomicU64::from_ptr((&raw mut (*n).visits).cast()) }
+}
+
+/// (Little-endian, as all the machines this runs on.)
+#[inline(always)]
+fn halves(s: u64) -> (u32, f32) {
+    (s as u32, f32::from_bits((s >> 32) as u32))
 }
 
 /// Spin a little, then let others run.
@@ -147,37 +177,66 @@ impl<'a> Shared<'a> {
         lock(unsafe { AtomicU8::from_ptr(&raw mut (*self.node(i)).lock) })
     }
 
-    /// Visits, sum and squares of a node, perhaps one visit old.
+    /// Visits, sum and squares of a node.
     #[inline(always)]
     fn sums(&self, i: usize) -> (u32, f32, f32) {
         let n = self.node(i);
         // SAFETY: only used as atomics while threads run.
-        unsafe { (word(&raw mut (*n).visits).load(Relaxed), f32::from_bits(word((&raw mut (*n).vsum).cast()).load(Relaxed)), f32::from_bits(word((&raw mut (*n).vsq).cast()).load(Relaxed))) }
+        unsafe {
+            let (visits, vsum) = halves(stat(n).load(Relaxed));
+            (visits, vsum, f32::from_bits(word((&raw mut (*n).vsq).cast()).load(Relaxed)))
+        }
     }
 
-    /// One more visit worth `v` to node `i` itself. Its parent must be locked.
+    /// One more visit worth `v` to node `i` itself: visits and sum after it.
     #[inline(always)]
     fn visit(&self, i: usize, v: f32) -> (u32, f32) {
-        let (a, b, c) = self.sums(i);
-        let (a, b, c) = (a + 1, b + v, c + v * v);
         let n = self.node(i);
-        // SAFETY: as in `sums`; only the holder of the parent's lock writes.
+        // SAFETY: as in `sums`.
         unsafe {
-            word(&raw mut (*n).visits).store(a, Relaxed);
-            word((&raw mut (*n).vsum).cast()).store(b.to_bits(), Relaxed);
-            word((&raw mut (*n).vsq).cast()).store(c.to_bits(), Relaxed);
+            let sq = word((&raw mut (*n).vsq).cast());
+            let mut old = sq.load(Relaxed);
+            while let Err(x) = sq.compare_exchange_weak(old, (f32::from_bits(old) + v * v).to_bits(), Relaxed, Relaxed) {
+                old = x;
+            }
+            let s = stat(n);
+            let mut old = s.load(Relaxed);
+            loop {
+                let (a, b) = halves(old);
+                let new = (a + 1, b + v);
+                match s.compare_exchange_weak(old, new.0 as u64 | (new.1.to_bits() as u64) << 32, Relaxed, Relaxed) {
+                    Ok(_) => return new,
+                    Err(x) => old = x,
+                }
+            }
         }
-        (a, b)
     }
 
-    /// The node must be locked.
     #[inline(always)]
-    unsafe fn cols(&self, i: usize) -> Cols {
+    fn fly(&self, i: usize) -> &'a AtomicU16 {
+        // SAFETY: only used as an atomic while threads run.
+        unsafe { AtomicU16::from_ptr(&raw mut (*self.node(i)).fly) }
+    }
+
+    /// The columns of node `i`, for its first `seen` moves if that was loaded before.
+    #[inline(always)]
+    fn cols(&self, i: usize) -> Cols {
         let n = self.node(i);
         // SAFETY: the columns of a node are in it or in a block of `more`.
         unsafe {
-            let cap = 1usize << (*n).cap;
-            Cols { p: if cap == INLINE { (&raw mut (*n).cols).cast() } else { self.more.add((*n).more as usize) }, cap }
+            let slot = word(&raw mut (*n).slot).load(Acquire);
+            let cap = 1usize << (slot & 31);
+            Cols { p: if cap == INLINE { (&raw mut (*n).cols).cast() } else { self.more.add((slot & !31) as usize) }, cap }
+        }
+    }
+
+    /// `share` of the move at `e` to child `c`, after its visits or flights changed.
+    #[inline(always)]
+    fn share(&self, cols: Cols, e: usize, c: usize) {
+        // SAFETY: a visited move; the column is written as atomics while threads run.
+        unsafe {
+            let all = self.sums(c).0 + self.fly(c).load(Relaxed) as u32;
+            put(cols.share(e), *cols.prior(e) / (1.0 + all as f32));
         }
     }
 
@@ -276,21 +335,6 @@ impl<'a> Worker<'a> {
         Self::take(&mut self.more, self.t, 2, WORDS, 4 * cap, |_| ()).map(|b| b as u32)
     }
 
-    fn next(t: &Shared, i: usize) {
-        let n = t.node(i);
-        // SAFETY: node `i` is locked, or being expanded by this thread.
-        unsafe {
-            let (block, k, all) = ((*n).moves, (*n).seen as usize, (*n).n as usize);
-            ((*n).next_move, (*n).next) = if k < all {
-                t.rank(block, k);
-                let (m, p) = t.move_at(block, all, k);
-                (Some(m), p)
-            } else {
-                (None, -1.0)
-            };
-        }
-    }
-
     /// `FastTree::expand`: false if there is no room.
     fn expand(&mut self, i: usize) -> bool {
         let t = self.t;
@@ -380,57 +424,82 @@ impl<'a> Worker<'a> {
                     return Some(false);
                 }
                 self.keys.push((*n).key);
-                let (visits, vsum, vsq) = t.sums(i);
-                let guard = t.lock(i);
-                let cols = t.cols(i);
-                let at = At {
-                    spread: if t.cfg.vspread > 0.0 { spread_factor(t.cfg, visits, vsum, vsq) } else { 1.0 },
-                    edge_visits: (*n).edge_visits, value: (*n).value, seen_prior: (*n).seen_prior, next: (*n).next, seen: (*n).seen as usize, n: (*n).n as usize, any_proven: (*n).any_proven,
+                let edge_visits = word(&raw mut (*n).edge_visits);
+                let float = |p: *mut f32| f32::from_bits(word(p.cast()).load(Relaxed));
+                let (e, seen, at) = loop {
+                    // (`seen` before the columns)
+                    let seen = AtomicU8::from_ptr(&raw mut (*n).seen).load(Acquire) as usize;
+                    let cols = t.cols(i);
+                    let (visits, vsum, vsq) = t.sums(i);
+                    let at = At {
+                        spread: if t.cfg.vspread > 0.0 { spread_factor(t.cfg, visits, vsum, vsq) } else { 1.0 },
+                        edge_visits: edge_visits.load(Relaxed), value: (*n).value, seen_prior: float(&raw mut (*n).seen_prior), next: float(&raw mut (*n).next), seen, n: (*n).n as usize,
+                        any_proven: AtomicBool::from_ptr(&raw mut (*n).any_proven).load(Relaxed),
+                    };
+                    let e = pick(t.cfg, &at, cols);
+                    if e < seen {
+                        let c = (word(cols.child(e)).load(Relaxed) & INDEX) as usize;
+                        prefetch(t.node(c), 1);
+                        t.fly(c).fetch_add(1, Relaxed);
+                        t.share(cols, e, c);
+                        edge_visits.fetch_add(1, Relaxed);
+                        self.path.push((i as u32, e as u32, c as u32));
+                        break (c, seen, None);
+                    }
+                    break (e, seen, Some(at));
                 };
-                let e = pick(t.cfg, &at, cols);
-                if e < at.seen {
-                    let c = (*cols.child(e) & INDEX) as usize;
-                    let child = t.node(c);
-                    prefetch(child, 1);
-                    (*child).fly += 1;
-                    *cols.share(e) = *cols.prior(e) / (1.0 + (t.sums(c).0 + (*child).fly as u32) as f32);
-                    (*n).edge_visits += 1;
-                    drop(guard);
-                    self.path.push((i as u32, e as u32, c as u32));
-                    i = c;
+                let Some(at) = at else {
+                    i = e;
+                    continue;
+                };
+                // a new child
+                let guard = t.lock(i);
+                if (*n).seen as usize != seen {
+                    self.count.again += 1;
+                    self.keys.pop();
                     continue;
                 }
-                // a new child
-                let wide = (*n).seen as usize == cols.cap;
+                let mut cols = t.cols(i);
+                let wide = seen == cols.cap;
                 let room = if wide { self.columns(2 * cols.cap) } else { Some(0) };
                 let (Some(room), Some(c)) = (room, self.new_node()) else {
                     drop(guard);
                     self.undo();
                     return None;
                 };
-                let mut cols = cols;
                 if wide {
                     let to = Cols { p: t.more.add(room as usize), cap: 2 * cols.cap };
                     for x in 0..4 {
-                        std::ptr::copy_nonoverlapping(cols.p.add(x * cols.cap), to.p.add(x * to.cap), cols.cap);
+                        for k in 0..seen {
+                            word(to.p.add(x * to.cap + k)).store(word(cols.p.add(x * cols.cap + k)).load(Relaxed), Relaxed);
+                        }
                     }
                     if cols.cap > INLINE {
-                        self.blocks[cols.cap.trailing_zeros() as usize].push((*n).more);
+                        self.left[cols.cap.trailing_zeros() as usize].push((*n).more());
                     }
-                    ((*n).more, (*n).cap) = (room, (*n).cap + 1);
+                    word(&raw mut (*n).slot).store(room | to.cap.trailing_zeros(), Release);
                     cols = to;
                 }
-                let mv = (*n).next_move.expect("a new child has a move");
+                // (under the lock these are the node's own)
+                let (mv, prior) = ((*n).next_move.expect("a new child has a move"), (*n).next);
                 t.node(c).write(Node { state: PENDING, fly: 1, ..Node::NEW });
-                *cols.prior(e) = at.next;
+                put(cols.prior(e), prior);
                 // (without a value it counts as a move not visited yet)
-                *cols.mean(e) = at.value - t.cfg.fpu * at.seen_prior.sqrt();
-                *cols.share(e) = at.next / 2.0;
-                *cols.child(e) = c as u32;
-                (*n).seen += 1;
-                (*n).seen_prior += at.next;
-                (*n).edge_visits += 1;
-                Self::next(t, i);
+                put(cols.mean(e), at.value - t.cfg.fpu * (*n).seen_prior.sqrt());
+                put(cols.share(e), prior / 2.0);
+                word(cols.child(e)).store(c as u32, Relaxed);
+                put(&raw mut (*n).seen_prior, (*n).seen_prior + prior);
+                let next = if e + 1 < at.n {
+                    t.rank((*n).moves, e + 1);
+                    let (m, p) = t.move_at((*n).moves, at.n, e + 1);
+                    (Some(m), p)
+                } else {
+                    (None, -1.0)
+                };
+                (*n).next_move = next.0;
+                put(&raw mut (*n).next, next.1);
+                AtomicU8::from_ptr(&raw mut (*n).seen).store(e as u8 + 1, Release);
+                edge_visits.fetch_add(1, Relaxed);
                 drop(guard);
                 self.path.push((i as u32, e as u32, c as u32));
                 let open = self.fill(c, (*t.boards.add(i)).play(mv));
@@ -472,38 +541,39 @@ impl<'a> Worker<'a> {
     /// `FastTree::backup` along `path`, `v` for the side to move at its end.
     fn backup(&mut self, mut v: f32) {
         let t = self.t;
-        // SAFETY: each node is locked while it and its child's sums are changed.
+        // SAFETY: the rules at the top of this file.
         unsafe {
-            let last = self.path.last().map_or(0, |p| p.2 as usize);
-            let mut proven = if (*t.node(last)).terminal { (*t.node(last)).proven } else { 0 };
+            let last = t.node(self.path.last().map_or(0, |p| p.2 as usize));
+            let mut proven = if (*last).terminal { (*last).proven } else { 0 };
             for &(i, e, c) in self.path.iter().rev() {
                 let (i, e, c) = (i as usize, e as usize, c as usize);
-                let _g = t.lock(i);
-                let n = t.node(i);
                 let (visits, sum) = t.visit(c, v);
-                (*t.node(c)).fly -= 1;
+                t.fly(c).fetch_sub(1, Relaxed);
+                // (visits and flights together are as many as before, and so is `share`)
                 let cols = t.cols(i);
-                *cols.mean(e) = (0.0 - sum) / visits as f32;
-                // (visits and flights together are as many as before)
+                put(cols.mean(e), (0.0 - sum) / visits as f32);
                 v = -v;
                 if proven != 0 {
-                    let x = cols.child(e);
-                    *x = *x & INDEX | if proven == -1 { LOST } else { WON };
-                    (*n).any_proven = true;
-                    if (*n).proven != 0 {
-                        proven = 0;
+                    let _g = t.lock(i);
+                    let (n, cols) = (t.node(i), t.cols(i));
+                    let x = word(cols.child(e));
+                    x.store(x.load(Relaxed) & INDEX | if proven == -1 { LOST } else { WON }, Relaxed);
+                    AtomicBool::from_ptr(&raw mut (*n).any_proven).store(true, Relaxed);
+                    let known = AtomicI8::from_ptr(&raw mut (*n).proven);
+                    proven = if known.load(Relaxed) != 0 {
+                        0
                     } else if proven == -1 {
-                        (*n).proven = 1;
-                        proven = 1;
-                    } else if (*n).seen == (*n).n && (0..(*n).n as usize).all(|x| *cols.child(x) & !INDEX == WON) {
-                        (*n).proven = -1;
-                        proven = -1;
+                        1
+                    } else if (*n).seen == (*n).n && (0..(*n).n as usize).all(|x| word(cols.child(x)).load(Relaxed) & !INDEX == WON) {
+                        -1
                     } else {
-                        proven = 0;
+                        0
+                    };
+                    if proven != 0 {
+                        known.store(proven, Relaxed);
                     }
                 }
             }
-            let _g = t.lock(0);
             t.visit(0, v);
         }
         self.count.depth += self.path.len() as u64;
@@ -515,11 +585,9 @@ impl<'a> Worker<'a> {
         // SAFETY: as in `backup`.
         unsafe {
             for &(i, e, c) in self.path.iter().rev() {
-                let _g = t.lock(i as usize);
-                (*t.node(c as usize)).fly -= 1;
-                (*t.node(i as usize)).edge_visits -= 1;
-                let cols = t.cols(i as usize);
-                *cols.share(e as usize) = *cols.prior(e as usize) / (1.0 + (t.sums(c as usize).0 + (*t.node(c as usize)).fly as u32) as f32);
+                t.fly(c as usize).fetch_sub(1, Relaxed);
+                word(&raw mut (*t.node(i as usize)).edge_visits).fetch_sub(1, Relaxed);
+                t.share(t.cols(i as usize), e as usize, c as usize);
             }
         }
     }
@@ -553,20 +621,20 @@ impl<'a> Worker<'a> {
     /// `FastTree::decided`, or the root is proven.
     fn over(&self, threads: usize) -> bool {
         let t = self.t;
-        // SAFETY: the root is locked.
+        // SAFETY: the rules at the top of this file.
         unsafe {
-            let _g = t.lock(0);
             let n = t.node(0);
-            if (*n).proven != 0 && (t.cfg.early_stop || t.cfg.deadline.is_some()) {
+            if AtomicI8::from_ptr(&raw mut (*n).proven).load(Relaxed) != 0 && (t.cfg.early_stop || t.cfg.deadline.is_some()) {
                 return true;
             }
             if !t.cfg.early_stop {
                 return false;
             }
+            let seen = AtomicU8::from_ptr(&raw mut (*n).seen).load(Acquire) as usize;
             let c = t.cols(0);
             let (mut a, mut b) = (0u32, 0u32);
-            for k in 0..(*n).seen as usize {
-                let v = t.sums((*c.child(k) & INDEX) as usize).0;
+            for k in 0..seen {
+                let v = t.sums((word(c.child(k)).load(Relaxed) & INDEX) as usize).0;
                 if v > a {
                     (b, a) = (a, v);
                 } else if v > b {
@@ -634,16 +702,18 @@ impl FastTree {
         let total = std::sync::Mutex::new(Counts::default());
         let work = |eval: &dyn Evaluator, mine: [Vec<u32>; 9]| {
             let _alarm = Alarm(&shared.dead);
-            let mut w = Worker { t: &shared, eval, nodes: 0..0, priors: 0..0, more: 0..0, blocks: mine, path: Vec::new(), keys: Vec::new(), count: Counts::default() };
+            let mut w = Worker { t: &shared, eval, nodes: 0..0, priors: 0..0, more: 0..0, blocks: mine, left: Default::default(), path: Vec::new(), keys: Vec::new(), count: Counts::default() };
             w.work(threads);
             let mut all = blocks.lock().unwrap();
             all.iter_mut().zip(&mut w.blocks).for_each(|(a, b)| a.append(b));
+            all.iter_mut().zip(&mut w.left).for_each(|(a, b)| a.append(b));
             let mut c = total.lock().unwrap();
             c.sims += w.count.sims;
             c.evals += w.count.evals;
             c.depth += w.count.depth;
             c.waits += w.count.waits;
             c.wait_ns += w.count.wait_ns;
+            c.again += w.count.again;
         };
         let mine = std::mem::take(&mut *blocks.lock().unwrap());
         std::thread::scope(|sc| {
@@ -705,8 +775,8 @@ mod tests {
     }
 
     /// Every node's numbers follow from its children's, and nothing is left locked or under way.
-    fn check(t: &mut FastTree) {
-        let (mut todo, mut count) = (vec![0usize], 0);
+    fn check(t: &mut FastTree, exact: bool) {
+        let (mut todo, mut count, mut old) = (vec![0usize], 0, 0);
         while let Some(i) = todo.pop() {
             count += 1;
             let n = *t.s.nodes.at(i);
@@ -717,12 +787,11 @@ mod tests {
                 // SAFETY: a visited move.
                 let (prior, mean, share, child) = unsafe { (*c.prior(k), *c.mean(k), *c.share(k), (*c.child(k) & INDEX) as usize) };
                 let d = *t.s.nodes.at(child);
-                assert_eq!(share, prior / (1.0 + d.visits as f32));
+                // (two threads can write a column in the wrong order; the next visit puts it right)
+                old += (share != prior / (1.0 + d.visits as f32)) as usize;
                 assert_eq!(prior, t.s.prior_of(n.moves, k));
                 assert!(k == 0 || prior <= t.s.prior_of(n.moves, k - 1));
-                if d.visits > 0 {
-                    assert_eq!(mean, (0.0 - d.vsum) / d.visits as f32);
-                }
+                old += (d.visits > 0 && mean != (0.0 - d.vsum) / d.visits as f32) as usize;
                 let after = t.s.boards.at(i).play(t.s.move_of(n.moves, k));
                 assert_eq!((after.hash(), d.key), (d.key, t.s.boards.at(child).hash()));
                 visits += d.visits;
@@ -740,6 +809,7 @@ mod tests {
             }
         }
         assert!(count <= t.s.nodes.len);
+        assert!(old <= if exact { 0 } else { 2 + count / 200 }, "{old} old columns in {count} nodes");
     }
 
     /// One thread: the same searches as without this file, also when the two take turns on one tree.
@@ -757,7 +827,7 @@ mod tests {
                     assert_eq!((got.leaf_evals, count.sims as usize), (want.leaf_evals, one.sims_done()));
                     let got = if ply % 2 == 0 { turns.search_crew(c, board, hist, &|| noise(true), 1, true).0 } else { turns.search(c, board, hist, &eval, true) };
                     assert_eq!(visits(&got), visits(&want), "taking turns, {fen} {sims} {ply}");
-                    check(&mut crew);
+                    check(&mut crew, true);
                     want.best_move
                 });
             }
@@ -781,7 +851,7 @@ mod tests {
                     if ply % 2 == 1 {
                         assert_eq!(count.sims, sims as u64);
                     }
-                    check(&mut t);
+                    check(&mut t, false);
                     r.best_move
                 });
             }
@@ -818,6 +888,6 @@ mod tests {
         t.room = Some(20_000);
         let (r, count) = t.search_crew(config(200_000, false), &board, &[], &|| noise(true), 4, true);
         assert!(count.sims > 5_000 && count.sims < 200_000 && r.best_move.is_some(), "{count:?}");
-        check(&mut t);
+        check(&mut t, false);
     }
 }
