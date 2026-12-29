@@ -87,6 +87,12 @@ impl Move {
         Move(unsafe { std::num::NonZeroU16::new_unchecked(bits) })
     }
 
+    /// The packed form (see `new`).
+    #[inline(always)]
+    pub fn bits(self) -> u16 {
+        self.0.get()
+    }
+
     #[inline(always)]
     pub fn from(self) -> u8 {
         (self.0.get() & 0x3f) as u8

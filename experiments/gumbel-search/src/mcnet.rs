@@ -41,7 +41,7 @@ pub struct McNet {
     b1: Vec<f32>,
     w2: Vec<f32>, // [sides * h1][h2]
     b2: Vec<f32>,
-    wp: Vec<f32>, // [N_POL][h2] (transposed at load: one row per move)
+    wp: Buf<f32>, // [N_POL][h2] (transposed at load: one row per move)
     bp: Vec<f32>,
     wv1: Vec<f32>, // [h2][32]
     bv1: Vec<f32>,
@@ -537,8 +537,19 @@ impl McNet {
     fn move_rows(&self, board: &Board, moves: &[Move]) -> [u16; 256] {
         let black = board.side_to_move() == Color::Black;
         let mut rows = [0; 256];
+        // from * 64 + to, and for the few under-promotions `move_index`
+        let flip = if black { 56 * 65 } else { 0 };
+        let mut special = 0u16;
         for (r, &mv) in rows.iter_mut().zip(moves) {
-            *r = move_index(mv, black) as u16;
+            let b = mv.bits();
+            *r = ((b & 63) << 6 | b >> 6 & 63) ^ flip;
+            // kinds 1 to 3 are knight, bishop and rook promotions
+            special |= ((b >> 12 & 7).wrapping_sub(1) < 3) as u16;
+        }
+        if special != 0 {
+            for (r, &mv) in rows.iter_mut().zip(moves) {
+                *r = move_index(mv, black) as u16;
+            }
         }
         rows
     }
@@ -588,7 +599,7 @@ impl McNet {
         if off != data.len() {
             return Err(format!("net file has {} bytes, its header asks for {off}", data.len()));
         }
-        let mut wp = vec![0f32; npol * h2];
+        let mut wp = Buf::<f32>::zeroed(npol * h2);
         for i in 0..h2 {
             for j in 0..npol {
                 wp[j * h2 + i] = wp_in[i * npol + j];
@@ -1314,7 +1325,7 @@ mod tests {
     use super::*;
 
     /// A net file with random weights of realistic size.
-    fn random_net(states: usize, h1: usize, h2: usize) -> McNet {
+    pub(super) fn random_net(states: usize, h1: usize, h2: usize) -> McNet {
         random_net_file(states, h1, h2, 1)
     }
 
@@ -1692,5 +1703,30 @@ mod tests {
                 assert!(some_on > 1000);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    /// `move_rows` gives `move_index` for every legal move of random positions and of ones with promotions.
+    #[test]
+    fn rows_of_moves() {
+        let net = super::tests::random_net(1, 64, 16);
+        let mut ps = sample_positions(600);
+        for f in ["1n2k3/P1P5/8/8/8/8/1p1p4/R3K2R w KQ - 0 1", "1n2k3/P1P5/8/8/8/8/1p1p4/R1B1K3 b - - 0 1"] {
+            ps.push(Board::from_fen_plain(f).unwrap());
+        }
+        let mut under = 0;
+        for p in ps {
+            let m = p.legal_moves();
+            let rows = net.move_rows(&p, &m);
+            for (r, &mv) in rows.iter().zip(&m) {
+                assert_eq!(*r as usize, move_index(mv, p.side_to_move() == Color::Black));
+                under += (*r >= 4096) as u32;
+            }
+        }
+        assert!(under > 10);
     }
 }
