@@ -29,7 +29,7 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
     let Config {
         root_puct, full_gumbel_interior, graph, best_mix, lcb, proven_mean, rep_count, max_nodes, clock_from, fpu_mean, cgrow, mate1, solver,
         // followed
-        simulations: _, cpuct: _, fpu: _, ptemp: _, twin: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
+        simulations: _, cpuct: _, fpu: _, ptemp: _, twin: _, quick: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
         // the summary of the root (`Tree::finish`)
         maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, seed: _, gumbel_scale,
         // details of refused settings
@@ -138,6 +138,8 @@ struct Node {
     edge: u8,
     /// The first unvisited move and its prior (-1: none, or no policy yet).
     next_move: Option<Move>,
+    /// First move of a gaining capture line, for `Config::quick`.
+    quick: Option<Move>,
     next: f32,
     /// The next simulation that comes here goes to this child, or makes a new
     /// one (`NEW`). Found when the last one came back (`choose`): then all the
@@ -594,7 +596,7 @@ impl FastTree {
         n.value = value;
         (n.visits, n.edge_visits, n.vsum, n.vsq, n.seen_prior) = (0, 0, 0.0, 0.0, 0.0);
         (n.moves, n.more, n.seen, n.n, n.cap) = (0, 0, 0, 0, INLINE.trailing_zeros() as u8);
-        (n.next_move, n.next, n.go, n.edge) = (None, -1.0, NEW, 0);
+        (n.next_move, n.quick, n.next, n.go, n.edge) = (None, None, -1.0, NEW, 0);
         (n.proven, n.terminal, n.any_proven) = (if terminal && value <= -1.0 { -1 } else { 0 }, terminal, false);
         (i, !terminal)
     }
@@ -618,6 +620,9 @@ impl FastTree {
                 self.computed.0 += 1;
                 let value = eval.evaluate(&Board::from_core_plain(*self.s.boards.at(i)), &[]).value;
                 self.seen.put(Entry { key, value, moves: 0 });
+                if self.cfg.quick > 0 {
+                    self.s.nodes.at_mut(i).quick = eval.first_capture().filter(|c| c.1 >= self.cfg.quick).map(|c| c.0);
+                }
                 value
             }
         };
@@ -683,6 +688,46 @@ impl FastTree {
                 self.seen.put(Entry { key, value, moves: at as u32 });
             }
         }
+    }
+
+    /// The capture for the second visit of node `i`, if it goes there without the policy.
+    #[inline(always)]
+    fn quick(&mut self, i: usize) -> Option<Move> {
+        let n = self.s.nodes.at(i);
+        let (Some(mv), true, key) = (n.quick, n.seen == 0 && i != 0, n.key) else { return None };
+        let known = self.seen.get(key).map_or(0, |e| e.moves);
+        (!self.s.is_block_of(known, key)).then_some(mv)
+    }
+
+    /// Node `i` went to its capture first and has its moves now: that one
+    /// takes the first place, in a block of its own if it is not the best.
+    #[cold]
+    fn settle(&mut self, i: usize) {
+        let n = self.s.nodes.at(i);
+        let (from, mv, count) = (n.moves, n.quick, n.n as usize);
+        let at = (0..count).find(|&k| Some(self.s.move_of(from, k)) == mv).expect("the capture is a legal move");
+        if at > 0 {
+            let to = self.s.priors.take(Space::words(count));
+            self.s.priors.buf.copy_within(from as usize..from as usize + Space::words(count), to);
+            self.s.priors.buf[to + 2] = count as u32;
+            self.s.priors.buf[to + 4] = i as u32;
+            // SAFETY: the block's `count` priors and moves.
+            unsafe {
+                let p = self.s.priors.buf.as_mut_ptr().add(to + HEAD);
+                std::ptr::swap(p, p.add(at));
+                let m = p.add(count) as *mut Move;
+                std::ptr::swap(m, m.add(at));
+            }
+            self.s.nodes.at_mut(i).moves = to as u32;
+        }
+        let block = self.s.nodes.at(i).moves;
+        self.s.priors.buf[block as usize + 2] = count as u32 | (self.s.priors.buf[block as usize + 2] >> 16).max(1) << 16;
+        let p = self.s.prior_of(block, 0);
+        // SAFETY: the one visited move.
+        unsafe { *self.s.cols(i).prior(0) = p };
+        self.s.nodes.at_mut(i).seen_prior = p;
+        self.s.set_next(i);
+        self.choose(i);
     }
 
     /// `Tree::pick_puct_edge`: the visited move to follow, or the number of
@@ -809,8 +854,15 @@ impl FastTree {
         self.keys.clear();
         let mut i = 0usize;
         loop {
+            let mut first = None;
             if self.s.nodes.at(i).moves == 0 {
-                self.expand(i, eval);
+                first = self.quick(i);
+                if first.is_none() {
+                    self.expand(i, eval);
+                    if self.s.nodes.at(i).seen == 1 {
+                        self.settle(i);
+                    }
+                }
             }
             let node = self.s.nodes.at(i);
             let (e, go) = (node.edge as usize, node.go);
@@ -826,7 +878,7 @@ impl FastTree {
                 continue;
             }
             let node = self.s.nodes.at(i);
-            let (Some(mv), prior) = (node.next_move, node.next) else { unreachable!("a new child without a move") };
+            let (Some(mv), prior) = first.map_or((node.next_move, node.next), |m| (Some(m), 0.0)) else { unreachable!("a new child without a move") };
             let board = self.s.boards.at(i).play(mv);
             let key = board.hash();
             prefetch(self.seen.set(key), 1);

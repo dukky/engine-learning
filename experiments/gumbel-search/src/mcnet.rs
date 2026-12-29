@@ -987,6 +987,8 @@ pub struct McNetEvaluator<'a> {
     pub nresolve: bool,
     /// Reused NNUE position for leaf evaluation (no per-leaf allocation).
     pub scratch: std::cell::RefCell<Option<Board>>,
+    /// For `first_capture`.
+    pub capture: std::cell::Cell<Option<(Move, i32)>>,
     /// The NNUE's value of recent positions, by their keys.
     pub ends: Ends,
 }
@@ -999,7 +1001,7 @@ pub fn no_ends() -> Ends {
 
 impl<'a> McNetEvaluator<'a> {
     pub fn new(net: &'a McNet) -> Self {
-        McNetEvaluator { net, vnet: None, shadow: None, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, vresolve: false, nresolve: false, scratch: Default::default(), ends: no_ends() }
+        McNetEvaluator { net, vnet: None, shadow: None, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, vresolve: false, nresolve: false, scratch: Default::default(), ends: no_ends(), capture: Default::default() }
     }
 }
 
@@ -1041,6 +1043,7 @@ struct LineEnd {
     gain: i32,
     /// The other side is to move at the end.
     odd: bool,
+    first: Option<Move>,
     /// Result for the side to move at the end, if the game is over there.
     exact: Option<f32>,
 }
@@ -1049,7 +1052,7 @@ impl LineEnd {
     fn new(leaf: &chesscore::Position, depth: u32) -> LineEnd {
         let (gain, line) = crate::policy::material_line(leaf, depth);
         let pos = (!line.is_empty()).then(|| line.iter().fold(*leaf, |p, &mv| p.play(mv)));
-        LineEnd { gain, odd: line.len() % 2 == 1, exact: pos.as_ref().and_then(exact_value), pos }
+        LineEnd { gain, odd: line.len() % 2 == 1, first: line.first().copied(), exact: pos.as_ref().and_then(exact_value), pos }
     }
 }
 
@@ -1112,6 +1115,7 @@ impl Evaluator for McNetEvaluator<'_> {
                 s.ahead(e.pos.as_ref().unwrap_or(board.core()));
             }
         }
+        self.capture.set(end.as_ref().and_then(|e| e.first.map(|m| (m, e.gain))));
         let at_end = end.as_ref().filter(|_| vresolve).and_then(|e| self.net_at_end(e));
         let o = match (self.vnet, at_end) {
             // the NNUE alone gives the value: the value net has nothing to say
@@ -1176,6 +1180,10 @@ impl Evaluator for McNetEvaluator<'_> {
 
     fn lazy(&self) -> bool {
         self.vnet.is_some()
+    }
+
+    fn first_capture(&self) -> Option<(Move, i32)> {
+        self.capture.get()
     }
 
     fn policy_hint(&self, board: &Board) {

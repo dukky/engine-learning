@@ -85,6 +85,10 @@ pub struct Config {
     /// Compact tree only (`fast`): a new leaf whose position was searched before
     /// with at least this many visits starts with the mean found there (0 = off).
     pub twin: u32,
+    /// Compact tree only: a leaf whose best capture line wins at least this much
+    /// (centipawns) goes to its first capture on the second visit, without the
+    /// policy; that runs on the third, if there is one (0 = off).
+    pub quick: i32,
     /// Policy temperature: priors are softmax(logits / temp).
     pub ptemp: f32,
     /// Exploration grows with the visits of a node: cpuct + cgrow * ln(1 + visits / cbase).
@@ -141,6 +145,7 @@ impl Default for Config {
             fpu: 0.0,
             fpu_mean: false,
             twin: 0,
+            quick: 0,
             ptemp: 1.0,
             cgrow: 0.0,
             cbase: 4000.0,
@@ -191,6 +196,10 @@ pub trait Evaluator {
     /// them with `policy` when it first selects a move at the node.
     /// `policy` of this position follows soon: load what it needs. A hint.
     fn policy_hint(&self, _board: &Board) {}
+    /// First move and gain of the best capture line of the position evaluated last, if there is one.
+    fn first_capture(&self) -> Option<(Move, i32)> {
+        None
+    }
 
     fn lazy(&self) -> bool {
         false
