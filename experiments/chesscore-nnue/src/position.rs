@@ -211,6 +211,8 @@ mod tests {
         let wants = match crate::EMBEDDED_NET_FILE.len() {
             38_605_344 => [24, -261, 8, 74],
             76_354_088 => [26, -238, 11, 41],
+            // 2bfc4f3d, the net with attack inputs: printed by a test added to Rustduck at that commit
+            50_638_120 => [18, -147, 12, -19],
             n => panic!("no reference values for a net of {n} bytes: record them from Rustduck"),
         };
         let fens = [
