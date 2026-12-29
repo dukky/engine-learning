@@ -204,3 +204,4 @@ on a to d; `mirror` in `src/pack.rs`, input kind `finemirror`) need not learn bo
 - Screen: 2048/256, 100,000 steps from nothing, seed 1, all 14 data folders, once as it is and once mirrored; the held-out file mirrored the same way. About 17 minutes of the card each.
 - **Bar: loss at least 0.020 lower than the plain run** (about 14 Elo by the rough rate), else closed. If it passes: speed in the engine at least 0.98 of the plain net's, then 400,000 steps with a bar of its own, then games.
 - Expected: 0.005 to 0.025 lower; the king stands on files a to d in a minority of positions, so I give it one chance in three.
+- Row cache, counted before training: 8.71 rows a call with mirroring, 8.64 without (12 games, 4,000 simulations a move; policy-2048-xl's weights, which mean nothing mirrored, so the trees differ). Kings on files a to d: 21% of game positions.
