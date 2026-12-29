@@ -8,7 +8,8 @@ into the program that plays thousands of games on a graphics card. How a change 
 | File | What it is |
 |---|---|
 | `rules/rustduck.rs`, `rules/options.txt` | The rules and the options' values, taken from the engine by `sync.py`; `rules/card.txt` names the options every game may have its own value of |
-| `rules/toy.rs` | A small search with the same features, for testing the tool |
+| `rules/mini.rs` | The smallest search worth showing: plain alpha-beta with quiescence, 66 lines. 29 December: recursion and state machine alike in 1,536 of 1,536 searches of 1,000 and 5,000 nodes (`build.sh check mini`; on a CPU, not on the card). An empty move list must be dealt with before `pick`: without that line the two forms went different ways |
+| `rules/toy.rs` | A small search with the same features, for testing the tool. **Out of date:** it does not follow today's `ops.txt` |
 | `ops.txt` | What the rules may ask the runtime for: which of it is a shared step, which part of the card does it, what the card leaves out |
 | `rules_subset.py` | Its parser, and by itself a check that a file stays inside the subset; the engine has the same file in its CI |
 | `rulec.py` | The compiler: Rust subset in; recursive C++, a state machine and the staged form out. Python's standard library only |
