@@ -323,13 +323,13 @@ __device__ inline Rows find_rows(const Net& net, const Planes& pos, const Planes
     rows.rel_off = 128 * places - (found >> 16);
     }
     W_SUB(26)
-    for (u32 i = lane; i < rows.pieces; i += 32) {  // a thread a piece
+    if (!NW_OWN_NAMES) for (u32 i = lane; i < rows.pieces; i += 32) {  // a thread a piece
         const bool gone = i >= plus, on = i < plus + minus;
         const u32 s = on ? rel_nth(gone ? sub : add, gone ? i - plus : i) : 0, code = RELS ? boards[gone * 64 + s] - 1 : code_at(gone ? from : pos, s);
         for (u32 q = 0; q < 2; q++) if (sides >> q & 1) list[at_rows(q) + i] = on ? (blocks[q] + (code >> 3 == q ? 0 : 384) + (code & 7) * 64 + (s ^ flips[q])) * PIECE_ROW | (u32)gone : net.none * PIECE_ROW;
     }
+    if (!RELS) { if (!NW_OWN_NAMES) __syncwarp(); return rows; }
     __syncwarp();
-    if (!RELS) return rows;
     W_SUB(27)
     for (u32 i = lane; i < places; i += 32) {  // a thread a pair
         const bool on = i < total;
@@ -383,11 +383,13 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
         blocks[q] = (ctx & 255) * 768; flips[q] = (q ? 56 : 0) ^ (ctx & 256 ? 7 : 0);
     }
     Rows rows[2];
+    Planes froms[2];
     const bool same = picks[0] == picks[1];  // both sides mostly start from the same position
     for (int q = 0; q < 2; q++) {
-        if (q && same) { rows[1] = rows[0]; break; }
+        if (q && same) { rows[1] = rows[0]; froms[1] = froms[0]; break; }
         Planes from = {0, 0, 0, 0};
         if (picks[q] < NW_SLOTS) from = kept->at[picks[q]];
+        froms[q] = from;
         rows[q] = find_rows(net, pos, from, same ? 3u : 1u << q, blocks, flips, !q, list, lane W_SUB_HAND);
     }
     W_SUB(24)
@@ -405,6 +407,21 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
         u32 a[NR][8];
         for (int r = 0; r < NR; r++) for (int w = 0; w < 8; w++) a[r][w] = 0;
         W_SUB(1)
+        int4 old[2 * NR];
+        if (NW_OLD_FIRST) {
+            NW_ONCE
+            for (int k = 0; k < 2 * NR; k++) old[k] = src[k * 32];
+        }
+        const u64 differs = NW_OWN_NAMES ? changed(pos, froms[q]) : 0;
+        u64 add = differs & occ, sub = differs & (froms[q].q0 | froms[q].q1 | froms[q].q2);
+        const auto next = [&] {  // the next row's place, worked out by every thread for itself
+            const bool gone = !add;
+            const u64 b = gone ? sub : add;
+            if (!b) return net.none * PIECE_ROW;
+            const u32 s = CTZ(b), code = code_at(gone ? froms[q] : pos, s);
+            if (gone) sub &= sub - 1; else add &= add - 1;
+            return (blocks[q] + (code >> 3 == (u32)q ? 0 : 384) + (code & 7) * 64 + (s ^ flips[q])) * PIECE_ROW | (u32)gone;
+        };
         const int4 *const ft = net.ft + lane, *const rel = net.rel + lane;
         for (u32 i = 0; i < pieces; i += NW_ROWS_AT) {  // several rows at a time
             constexpr int LOADS = NR * shape::PIECE_BYTES;
@@ -412,7 +429,7 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
             u32 turn[NW_ROWS_AT];
             NW_ONCE
             for (u32 j = 0; j < NW_ROWS_AT; j++) {
-                const u32 r = mine[i + j];
+                const u32 r = NW_OWN_NAMES ? next() : mine[i + j];
                 const int4* const row = row_at(ft, r);
                 NW_ONCE
                 for (int k = 0; k < LOADS; k++) x[k][j] = __ldg(row + k * 32);
@@ -449,9 +466,10 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
             }
         }
         W_SUB(25)
-        int4 old[2 * NR];
-        NW_ONCE
-        for (int k = 0; k < 2 * NR; k++) old[k] = src[k * 32];
+        if (!NW_OLD_FIRST) {
+            NW_ONCE
+            for (int k = 0; k < 2 * NR; k++) old[k] = src[k * 32];
+        }
         const u32 off = rows[q].off * 0x10001u, off_rel = (rows[q].off + rows[q].rel_off) * 0x10001u;
         const int p = q ^ stm;  // 0: the side to move
         u32 found = 0, xs[2 * NR];

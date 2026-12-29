@@ -613,7 +613,7 @@ __global__ void scores_k(const ScoreRef* in, u32 n, nf::Net net, int4* acc, NetH
     for (u32 k = lane; k < 2 * NW_SLOTS; k += 32) kept->ctx[k & 1][k >> 1] = ~0u;
     __syncwarp();
     int v = 0;
-    for (int k = min((int)i, (int)NW_CHAIN); k >= 0; k--) v = nf::evaluate_warp(net, k ? in[i - k].p : p, in[i - k].stm, NW_CHAIN - k, acc + (size_t)i * RG_STRIDE, kept, share[threadIdx.x / 32], lane
+    for (int k = (int)i < NW_CHAIN ? (int)i : NW_CHAIN; k >= 0; k--) v = nf::evaluate_warp(net, k ? in[i - k].p : p, in[i - k].stm, NW_CHAIN - k, acc + (size_t)i * RG_STRIDE, kept, share[threadIdx.x / 32], lane
 #ifdef RG_WSUB
         , share[threadIdx.x / 32] + NW_LIST  // not looked at
 #endif

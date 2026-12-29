@@ -13,7 +13,8 @@ import argparse, importlib.util, subprocess, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-CHOICES = {"plies_kept": "NW_SLOTS", "rows_a_wait": "NW_ROWS_AT", "relations_a_wait": "NW_REL_AT", "inputs_a_wait": "NW_INPUTS_AT", "by_piece_from": "NW_BY_PIECE"}
+CHOICES = {"plies_kept": "NW_SLOTS", "rows_a_wait": "NW_ROWS_AT", "relations_a_wait": "NW_REL_AT", "inputs_a_wait": "NW_INPUTS_AT", "by_piece_from": "NW_BY_PIECE",
+           "own_names": "NW_OWN_NAMES", "old_first": "NW_OLD_FIRST"}
 
 
 def netref(desc):
