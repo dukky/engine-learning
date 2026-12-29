@@ -18,7 +18,7 @@ use chesscore_nnue::Position as Board;
 
 use crate::buf::Buf;
 use crate::mcts::{EvalOut, Evaluator};
-use crate::simd::{self, Codes, Kernel};
+use crate::simd::{self, Codes, Four, Kernel};
 
 pub const N_IN: usize = 772;
 pub const N_POL: usize = 4096 + 66;
@@ -65,6 +65,8 @@ pub struct McNet {
     x_scale: f32,
     /// x_scale / s1: layer-1 sums to activations.
     k1: f32,
+    /// Sums up to this one give no activation.
+    quiet: i16,
     /// [group of 4 units, the other side's after ours][h2p][4], see `simd::layer2`.
     w2q: Buf<i8>,
     w2s: Vec<f32>, // per output: 1 / (weight scale * x_scale)
@@ -79,9 +81,23 @@ const CACHE: usize = 64;
 struct Scratch {
     /// One per side.
     views: Vec<View>,
-    x: Buf<u8>,
+    /// The active groups of four units, one side after the other: their
+    /// numbers, layer-1 sums and activations.
     nnz: Vec<u32>,
+    sums: Vec<Four<i16>>,
+    x: Vec<Four<u8>>,
     h: Buf<f32>,
+    /// The position of the last `hint`, as `changed` takes it, and what it gave.
+    ahead: Option<(Codes, u64, u8, Changed)>,
+}
+
+/// Rows to add to and to subtract from the sums of cache entry `near`.
+struct Changed {
+    near: usize,
+    adds: [u16; 68],
+    na: usize,
+    subs: [u16; 68],
+    ns: usize,
 }
 
 /// The recent positions as one side sees them.
@@ -100,9 +116,11 @@ impl Scratch {
     fn new(net: &McNet) -> Self {
         Scratch {
             views: (0..net.sides).map(|_| View::new(net)).collect(),
-            x: Buf::zeroed(net.sides * net.h1p),
-            nnz: vec![0; net.sides * net.h1p / 4 + 16],
+            nnz: vec![0; net.sides * net.h1p / 4 + 32],
+            sums: vec![[0; 4]; net.sides * net.h1p / 4 + 32],
+            x: vec![[0; 4]; net.sides * net.h1p / 4 + 32],
             h: Buf::zeroed(net.h2p),
+            ahead: None,
         }
     }
 }
@@ -152,6 +170,24 @@ fn group_units(on: &[Vec<u64>]) -> Vec<usize> {
         }
     }
     order
+}
+
+/// The order found for a net by a long search on positions of whole games
+/// (`t80-bootstrap/regroup`): fewer active groups than `group_units` gives.
+/// A file: a print of layer 2 (`print_of`), then the units as u16.
+static ORDERS: [&[u8]; 1] = [include_bytes!("../orders/policy-2048-long.order")];
+
+fn known_order(w2: &[f32], h1: usize) -> Option<Vec<usize>> {
+    let print = print_of(w2).to_le_bytes();
+    let f = ORDERS.iter().find(|f| f.len() > 8 && f[..8] == print && f.len() == 8 + 2 * h1)?;
+    let order: Vec<usize> = f[8..].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize).collect();
+    let mut seen = vec![false; h1];
+    order.iter().all(|&u| u < h1 && !std::mem::replace(&mut seen[u], true)).then_some(order)
+}
+
+/// FNV-1a over the weights' bits.
+pub fn print_of(w: &[f32]) -> u64 {
+    w.iter().fold(0xcbf29ce484222325, |h, x| (h ^ x.to_bits() as u64).wrapping_mul(0x100000001b3))
 }
 
 /// Positions for `group_units`: random games from a few openings and
@@ -278,6 +314,12 @@ fn other_side(feats: &[usize], states: usize) -> Vec<usize> {
     feats.iter().map(|&f| if f < first { f / 768 * 768 + ((f % 768 + 384) % 768 ^ 56) } else { first + ((f - first) ^ 2) }).collect()
 }
 
+/// The occupied squares as the side to move sees them.
+fn side_occupied(board: &Board) -> u64 {
+    let occ = board.core().board().occ_all();
+    if board.side_to_move() == Color::Black { occ.swap_bytes() } else { occ }
+}
+
 /// `other_side` for codes and castling bits.
 fn other_codes(c: &Codes, occ: u64, castling: u8) -> (Codes, u64, u8) {
     let mut o = Codes([0; 64]);
@@ -335,8 +377,7 @@ impl McNet {
             return f(&self.trunk_float(&self.inputs(board)));
         }
         let (codes, castling) = self.codes(board);
-        let occ = board.core().board().occ_all();
-        let occ = if board.side_to_move() == Color::Black { occ.swap_bytes() } else { occ };
+        let occ = side_occupied(board);
         if (occ.count_ones() + castling.count_ones()) as usize > self.max_active {
             // the i16 layer-1 sums could overflow
             return f(&self.trunk_float1(&self.inputs(board)));
@@ -347,14 +388,21 @@ impl McNet {
                 all.len() - 1
             });
             let s = &mut *all[i].1;
-            let mut c = self.sums_cached(&mut s.views[0], &codes, occ, castling, &mut s.x[..self.h1p], &mut s.nnz);
+            let changed = match s.ahead.take() {
+                Some((c, o, r, changed)) if c == codes && o == occ && r == castling => changed,
+                _ => self.changed(&s.views[0], &codes, occ, castling),
+            };
+            let mut c = self.sums_cached(&mut s.views[0], &changed, &codes, occ, castling, &mut s.nnz, &mut s.sums);
             if self.sides == 2 {
                 let (codes, occ, castling) = other_codes(&codes, occ, castling);
-                let more = self.sums_cached(&mut s.views[1], &codes, occ, castling, &mut s.x[self.h1p..], &mut s.nnz[c..]);
+                let changed = self.changed(&s.views[1], &codes, occ, castling);
+                let more = self.sums_cached(&mut s.views[1], &changed, &codes, occ, castling, &mut s.nnz[c..], &mut s.sums[c..]);
                 s.nnz[c..c + more].iter_mut().for_each(|g| *g += self.h1p as u32 / 4);
                 c += more;
             }
-            simd::layer2(self.kernel, &s.x, &s.nnz[..c], &self.w2q, &self.w2s, &self.b2p, &mut s.h);
+            let all = c.next_multiple_of(16);
+            simd::activate(self.kernel, &s.sums[..all], self.k1, &mut s.x[..all]);
+            simd::layer2(self.kernel, &s.x[..c], &s.nnz[..c], &self.w2q, &self.w2s, &self.b2p, &mut s.h);
             f(&s.h[..self.h2])
         })
     }
@@ -369,17 +417,15 @@ impl McNet {
                 *q = (a[u] * self.x_scale + 0.5).clamp(0.0, 127.0) as u8;
             }
         }
-        let nnz: Vec<u32> = (0..x.len() / 4).filter(|&g| x[4 * g..4 * g + 4] != [0; 4]).map(|g| g as u32).collect();
+        let (nnz, x): (Vec<u32>, Vec<Four<u8>>) = x.chunks_exact(4).enumerate().filter(|(_, x)| *x != [0; 4]).map(|(g, x)| (g as u32, [x[0], x[1], x[2], x[3]])).unzip();
         let mut h = vec![0f32; self.h2p];
         simd::layer2(self.kernel, &x, &nnz, &self.w2q, &self.w2s, &self.b2p, &mut h);
         h.truncate(self.h2);
         h
     }
 
-    /// Quantised layer 1 from the nearest cached position; the result replaces
-    /// the oldest entry. Activations in `x`, their nonzero groups in `nnz`: the
-    /// number of those.
-    fn sums_cached(&self, s: &mut View, codes: &Codes, occ: u64, castling: u8, x: &mut [u8], nnz: &mut [u32]) -> usize {
+    /// The rows between a position and the nearest cached one.
+    fn changed(&self, s: &View, codes: &Codes, occ: u64, castling: u8) -> Changed {
         let (near, mut diff) = simd::nearest(self.kernel, codes, occ, &s.codes, &s.occ);
         let (mut adds, mut subs) = ([0u16; 68], [0u16; 68]);
         let (mut na, mut ns) = (0, 0);
@@ -405,12 +451,42 @@ impl McNet {
                 ns += 1;
             }
         }
+        Changed { near, adds, na, subs, ns }
+    }
+
+    /// `policy` or `wdl` of this position follows: its first-layer rows, which
+    /// mostly come from memory, start loading. Changes no result.
+    pub fn hint(&self, board: &Board) {
+        if !self.quant || self.sides != 1 {
+            return;
+        }
+        let (codes, castling) = self.codes(board);
+        let occ = side_occupied(board);
+        if (occ.count_ones() + castling.count_ones()) as usize > self.max_active {
+            return;
+        }
+        SCRATCH.with_borrow_mut(|all| {
+            let Some((_, s)) = all.iter_mut().find(|(id, _)| *id == self.id) else { return };
+            let c = self.changed(&s.views[0], &codes, occ, castling);
+            for &f in c.adds[..c.na].iter().chain(&c.subs[..c.ns]) {
+                simd::prefetch(self.w1q.as_ptr().wrapping_add(f as usize * self.h1p), self.h1p);
+            }
+            s.ahead = Some((codes, occ, castling, c));
+        });
+    }
+
+    /// Quantised layer 1 from the nearest cached position; the result replaces
+    /// the oldest entry. The active groups in `nnz`, their sums in `sums`; returns
+    /// how many.
+    fn sums_cached(&self, s: &mut View, changed: &Changed, codes: &Codes, occ: u64, castling: u8, nnz: &mut [u32], sums: &mut [Four<i16>]) -> usize {
+        let Changed { near, adds, na, subs, ns } = changed;
+        let (near, na, ns) = (*near, *na, *ns);
         let n = self.h1p;
         let (from, to) = (s.row[near], s.row[CACHE]);
         debug_assert!(from != to);
         let (lo, hi) = s.acc.split_at_mut(from.max(to) * n);
         let (src, dst) = if from < to { (&lo[from * n..][..n], &mut hi[..n]) } else { (&hi[..n], &mut lo[to * n..][..n]) };
-        let c = simd::update(self.kernel, dst, src, &self.w1q, &adds[..na], &subs[..ns], self.k1, x, nnz);
+        let c = simd::update(self.kernel, dst, src, &self.w1q, &adds[..na], &subs[..ns], self.quiet, nnz, sums);
         let e = s.next;
         s.next = (e + 1) % CACHE;
         s.row.swap(e, CACHE);
@@ -425,6 +501,10 @@ impl McNet {
 
     /// Policy logits only (`moves` order).
     pub fn policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
+        // the rows of the head are loading while the trunk is worked out
+        for &r in self.move_rows(board, &moves[..moves.len().min(256)]).iter().take(moves.len()) {
+            simd::prefetch(self.wp.as_ptr().wrapping_add(r as usize * self.h2), self.h2);
+        }
         self.with_trunk(board, |h| self.policy_head(h, board, moves))
     }
 
@@ -440,15 +520,28 @@ impl McNet {
     }
 
     fn policy_head(&self, h: &[f32], board: &Board, moves: &[Move]) -> Vec<f32> {
-        let black = board.side_to_move() == Color::Black;
-        moves
-            .iter()
-            .map(|&mv| {
+        let mut o = vec![0.0; moves.len()];
+        if self.h2 % 8 == 0 && moves.len() <= 256 {
+            simd::head(self.kernel, h, &self.wp, &self.bp, &self.move_rows(board, moves)[..moves.len()], &mut o);
+        } else {
+            let black = board.side_to_move() == Color::Black;
+            for (o, &mv) in o.iter_mut().zip(moves) {
                 let j = move_index(mv, black);
-                self.bp[j] + dot(&self.wp[j * self.h2..(j + 1) * self.h2], h)
-            })
-            .collect()
+                *o = self.bp[j] + dot(&self.wp[j * self.h2..(j + 1) * self.h2], h);
+            }
+        }
+        o
     }
+
+    fn move_rows(&self, board: &Board, moves: &[Move]) -> [u16; 256] {
+        let black = board.side_to_move() == Color::Black;
+        let mut rows = [0; 256];
+        for (r, &mv) in rows.iter_mut().zip(moves) {
+            *r = move_index(mv, black) as u16;
+        }
+        rows
+    }
+
 
     pub fn load<P: AsRef<Path>>(path: P) -> Result<McNet, String> {
         let data = fs::read(path.as_ref()).map_err(|e| format!("{}: {e}", path.as_ref().display()))?;
@@ -517,6 +610,7 @@ impl McNet {
             order: Vec::new(),
             x_scale: 0.0,
             k1: 0.0,
+            quiet: 0,
             w2q: Buf::zeroed(0),
             w2s: Vec::new(),
             b2p: Vec::new(),
@@ -525,11 +619,9 @@ impl McNet {
         Ok(net)
     }
 
-    /// Build the quantised trunk from the float weights.
-    fn quantise(&mut self, x_scale: f32) {
-        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-        self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let (h1, h2, n, m) = (self.h1, self.h2, self.h1p, self.h2p);
+    /// `group_units` on random positions, for a net without a known order.
+    fn sampled_order(&self, x_scale: f32) -> Vec<usize> {
+        let h1 = self.h1;
         let samples = sample_positions(if self.quant { 512 } else { 0 });
         let views: Vec<Vec<usize>> = samples
             .iter()
@@ -545,10 +637,19 @@ impl McNet {
                 on[u][i / 64] |= ((*x * x_scale >= 0.5) as u64) << (i % 64);
             }
         }
-        let order = group_units(&on);
+        group_units(&on)
+    }
+
+    /// Build the quantised trunk from the float weights.
+    fn quantise(&mut self, x_scale: f32) {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let (h1, h2, n, m) = (self.h1, self.h2, self.h1p, self.h2p);
+        let order = if self.quant { known_order(&self.w2, h1) } else { None }.unwrap_or_else(|| self.sampled_order(x_scale));
         let top = |v: &[f32]| v.iter().fold(0f32, |m, &x| m.max(x.abs()));
         let s1 = (32000.0 / (top(&self.b1) + self.max_active as f32 * top(&self.w1)).max(1e-6)).min(1024.0);
         self.k1 = x_scale / s1;
+        self.quiet = simd::quiet(self.k1);
         self.w1q = Buf::zeroed(self.w1.len() / h1 * n);
         self.b1q = Buf::zeroed(n);
         for (to, &u) in order.iter().enumerate() {
@@ -1026,6 +1127,10 @@ impl Evaluator for McNetEvaluator<'_> {
 
     fn lazy(&self) -> bool {
         self.vnet.is_some()
+    }
+
+    fn policy_hint(&self, board: &Board) {
+        self.net.hint(board);
     }
 
     fn policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {

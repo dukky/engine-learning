@@ -18,6 +18,7 @@
 use std::time::Instant;
 
 use super::{spread_factor, terminal_value, Board, Config, Edge as OldEdge, Evaluator, Node as OldNode, SearchReport, Tree, NO_CHILD};
+use crate::simd::prefetch;
 use chesscore::hugemem::HugeBuf;
 use chesscore::Move;
 
@@ -101,17 +102,6 @@ impl<T: Copy> Pool<T> {
     }
 }
 
-#[inline(always)]
-fn prefetch<T>(p: *const T) {
-    #[cfg(target_arch = "x86_64")]
-    // SAFETY: a prefetch reads nothing the program sees and faults on nothing.
-    unsafe {
-        std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(p as *const i8)
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    let _ = p;
-}
-
 const INLINE: usize = 4;
 /// Top bits of a child's index: the child is proven lost, or won, for its side to move.
 const LOST: u32 = 1 << 31;
@@ -141,6 +131,10 @@ struct Node {
     terminal: bool,
     /// Some visited move has a proven child.
     any_proven: bool,
+    /// Prior of the first unvisited move (-1: none, or no policy yet).
+    next: f32,
+    /// The child gone to last time: the most likely one, to be loaded ahead.
+    last: u32,
     /// The columns of up to four visited moves.
     cols: [u32; 4 * INLINE],
 }
@@ -170,6 +164,58 @@ impl Cols {
     #[inline(always)]
     fn child(self, i: usize) -> *mut u32 {
         unsafe { self.p.add(3 * self.cap + i) }
+    }
+}
+
+/// The highest of the scores of `0..n` and the first place that has it, `L` (4 or 8) at a time.
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+#[inline(always)]
+fn best_of<const L: usize>(n: usize, score: impl Fn(usize) -> f32) -> (f32, usize) {
+    let (mut max, mut at) = ([f32::NEG_INFINITY; L], [0u32; L]);
+    for k in (0..n).step_by(L) {
+        let s: [f32; L] = std::array::from_fn(|l| score(k + l));
+        for l in 0..L {
+            let more = (s[l] > max[l]) & (((k + l) as u32) < n as u32);
+            max[l] = if more { s[l] } else { max[l] };
+            at[l] = if more { (k + l) as u32 } else { at[l] };
+        }
+    }
+    // halves: the higher one, on ties the earlier place
+    let mut w = L / 2;
+    while w > 0 {
+        for l in 0..w {
+            let up = (max[l + w] > max[l]) | ((max[l + w] == max[l]) & (at[l + w] < at[l]));
+            max[l] = if up { max[l + w] } else { max[l] };
+            at[l] = if up { at[l + w] } else { at[l] };
+        }
+        w /= 2;
+    }
+    (max[0], at[0] as usize)
+}
+
+/// `best_of` the scores in `FastTree::pick`, four at a time.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+unsafe fn best_neon(c: Cols, n: usize, explore: f32) -> (f32, usize) {
+    use std::arch::aarch64::*;
+    // SAFETY: per the caller; a block has a multiple of 4 places.
+    unsafe {
+        let (mut max, mut at) = (vdupq_n_f32(f32::NEG_INFINITY), vdupq_n_u32(0));
+        let mut ids = vld1q_u32([0u32, 1, 2, 3].as_ptr());
+        let (one, end) = (vdupq_n_f32(1.0), vdupq_n_u32(n as u32));
+        for k in (0..n).step_by(4) {
+            let v = vcvtq_f32_u32(vld1q_u32(c.visits(k)));
+            let q = vdivq_f32(vld1q_f32(c.sum(k)), v);
+            let u = vmulq_n_f32(vdivq_f32(vld1q_f32(c.prior(k)), vaddq_f32(one, v)), explore);
+            let s = vaddq_f32(q, u);
+            let more = vandq_u32(vcgtq_f32(s, max), vcltq_u32(ids, end));
+            max = vbslq_f32(more, s, max);
+            at = vbslq_u32(more, ids, at);
+            ids = vaddq_u32(ids, vdupq_n_u32(4));
+        }
+        let top = vmaxvq_f32(max);
+        let best = vminvq_u32(vbslq_u32(vceqq_f32(max, vdupq_n_f32(top)), at, vdupq_n_u32(u32::MAX)));
+        (top, best as usize)
     }
 }
 
@@ -279,6 +325,16 @@ impl Space {
         let n = self.nodes.at_mut(i);
         n.seen += 1;
         n.seen_prior += prior;
+        n.last = child;
+        self.set_next(i);
+    }
+
+    /// `next` of node `i`, after a move was visited or the moves were found.
+    #[inline(always)]
+    fn set_next(&mut self, i: usize) {
+        let n = self.nodes.at(i);
+        let p = if n.seen < n.n { self.prior_of(n.moves, n.seen as usize) } else { -1.0 };
+        self.nodes.at_mut(i).next = p;
     }
 
     #[cold]
@@ -467,6 +523,9 @@ impl FastTree {
                     let c = *new.cols(i).child(e);
                     let to = copy(old, new, (c & INDEX) as usize) as u32;
                     *new.cols(i).child(e) = to | (c & !INDEX);
+                    if c & INDEX == n.last {
+                        new.nodes.at_mut(i).last = to;
+                    }
                 }
             }
             i += 1;
@@ -494,6 +553,7 @@ impl FastTree {
         n.value = value;
         (n.visits, n.edge_visits, n.vsum, n.vsq, n.seen_prior) = (0, 0, 0.0, 0.0, 0.0);
         (n.moves, n.more, n.seen, n.n, n.cap) = (0, 0, 0, 0, INLINE as u16);
+        (n.next, n.last) = (-1.0, 0);
         (n.proven, n.terminal, n.any_proven) = (if terminal && value <= -1.0 { -1 } else { 0 }, terminal, false);
         (i, !terminal)
     }
@@ -544,15 +604,24 @@ impl FastTree {
             let n = self.s.priors.buf[known as usize + 2] as u16;
             let node = self.s.nodes.at_mut(i);
             (node.moves, node.n) = (known, n);
+            self.s.set_next(i);
             return;
         }
         self.computed.1 += 1;
         let board = *self.s.boards.at(i);
+        eval.policy_hint(&Board::from_core_plain(board));
         let legal = board.legal_list();
         let logits = eval.policy(&Board::from_core_plain(board), &legal);
-        let temp = self.cfg.ptemp;
-        let priors = if temp == 1.0 { super::softmax_shifted(&logits) } else { super::softmax_shifted(&logits.iter().map(|l| l / temp).collect::<Vec<_>>()) };
         let n = legal.len();
+        // `softmax_shifted` of the logits over `ptemp`
+        let mut priors = [0f32; 256];
+        let priors = &mut priors[..n];
+        let temp = self.cfg.ptemp;
+        priors.iter_mut().zip(&logits).for_each(|(p, &l)| *p = if temp == 1.0 { l } else { l / temp });
+        let max = priors.iter().fold(f32::NEG_INFINITY, |a, &b| if b > a { b } else { a });
+        priors.iter_mut().for_each(|p| *p = (*p - max).exp());
+        let sum: f32 = priors.iter().sum();
+        priors.iter_mut().for_each(|p| *p /= sum);
         // falling priors
         let mut order = [0u64; 256];
         for (k, &p) in priors.iter().enumerate() {
@@ -582,6 +651,7 @@ impl FastTree {
         }
         let node = self.s.nodes.at_mut(i);
         (node.moves, node.n) = (at as u32, n as u16);
+        self.s.set_next(i);
         match self.seen.get(key) {
             Some(e) => e.moves = at as u32,
             None => {
@@ -623,35 +693,19 @@ impl FastTree {
                     (top, best) = (s, k);
                 }
             }
-        } else if n <= 8 {
-            for k in 0..n {
-                let s = score(k);
-                let b = s > top;
-                top = if b { s } else { top };
-                best = if b { k } else { best };
-            }
         } else {
-            let mut all = [f32::NEG_INFINITY; 256];
-            let m = n.next_multiple_of(8).min(cols.cap);
-            // (columns past `n` hold anything: whatever they give is written over)
-            for k in (0..m).step_by(8) {
-                let mut s = [0f32; 8];
-                for (l, s) in s.iter_mut().enumerate() {
-                    *s = score(k + l);
-                }
-                all[k..k + 8].copy_from_slice(&s);
+            // (a block has a multiple of 4, or of 8, places; those past `n` hold anything)
+            #[cfg(target_arch = "aarch64")]
+            // SAFETY: the columns of `n` visited moves; NEON is baseline.
+            {
+                (top, best) = unsafe { best_neon(cols, n, c) };
             }
-            all[n..m].fill(f32::NEG_INFINITY);
-            let mut max = [f32::NEG_INFINITY; 8];
-            for k in (0..m).step_by(8) {
-                for l in 0..8 {
-                    max[l] = if all[k + l] > max[l] { all[k + l] } else { max[l] };
-                }
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                (top, best) = if cols.cap == INLINE { best_of::<4>(n, score) } else { best_of::<8>(n, score) };
             }
-            top = max.iter().fold(f32::NEG_INFINITY, |a, &b| if b > a { b } else { a });
-            best = all[..n].iter().position(|&s| s == top).unwrap_or(0);
         }
-        if n < node.n as usize && fpu + c * self.s.prior_of(node.moves, n) > top {
+        if n < node.n as usize && fpu + c * node.next > top {
             best = n;
         }
         best
@@ -710,6 +764,7 @@ impl FastTree {
         self.keys.clear();
         let mut i = 0usize;
         loop {
+            prefetch(self.s.nodes.buf.as_ptr().wrapping_add(self.s.nodes.at(i).last as usize), 1);
             if self.s.nodes.at(i).moves == 0 {
                 self.expand(i, eval);
             }
@@ -717,11 +772,16 @@ impl FastTree {
             self.path.push((i as u32, e as u32));
             self.keys.push(self.s.nodes.at(i).key);
             if e < self.s.nodes.at(i).seen as usize {
+                let from = i;
                 // SAFETY: a visited move.
-                i = (unsafe { *self.s.cols(i).child(e) } & INDEX) as usize;
-                let n: *const Node = self.s.nodes.at(i);
-                prefetch(n);
-                prefetch((n as *const u8).wrapping_add(64));
+                let (child, visits) = unsafe { (*self.s.cols(i).child(e), *self.s.cols(i).visits(e)) };
+                i = (child & INDEX) as usize;
+                if visits <= 4 {
+                    // it gets its moves, or a new child, soon: its board will be needed
+                    prefetch(self.s.boards.buf.as_ptr().wrapping_add(i), 1);
+                }
+                self.s.nodes.at_mut(from).last = i as u32;
+                prefetch(self.s.nodes.at(i), 1);
                 if self.s.nodes.at(i).terminal {
                     self.backup(i, self.s.nodes.at(i).value);
                     return false;
@@ -732,7 +792,7 @@ impl FastTree {
             let (mv, prior) = (self.s.move_of(block, e), self.s.prior_of(block, e));
             let board = self.s.boards.at(i).play(mv);
             let key = board.hash();
-            prefetch(self.seen.set(key));
+            prefetch(self.seen.set(key), 1);
             let repeated = self.history.contains(&key) || self.keys.contains(&key);
             let (child, open) = self.add_node(board, key, repeated);
             self.s.append(i, prior, child as u32);

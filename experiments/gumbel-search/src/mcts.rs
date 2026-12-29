@@ -189,6 +189,9 @@ pub trait Evaluator {
 
     /// Lazy evaluators return no logits from `evaluate`; the search asks for
     /// them with `policy` when it first selects a move at the node.
+    /// `policy` of this position follows soon: load what it needs. A hint.
+    fn policy_hint(&self, _board: &Board) {}
+
     fn lazy(&self) -> bool {
         false
     }
