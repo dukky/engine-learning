@@ -128,6 +128,7 @@ fn main() {
         Some("repack") => return pack::repack(&args[2], &args[3], args[4].parse().unwrap()),
         Some("unpack") => return pack::unpack(&args[2], args[3].parse().unwrap(), args[4].parse().unwrap(), pack::Extra::parse(args.get(5)), args.get(6).map(|s| s == "quiet").unwrap_or(false)),
         Some("widen") => return pack::widen(&args[2], args[3].parse().unwrap(), if args.len() > 4 { pack::Extra::parse(args.get(4)) } else { pack::Extra::Wide }),
+        Some("mirror") => return pack::mirror_file(),
         Some("unquiet") => return pack::unquiet(args[2].parse().unwrap()),
         Some("resolve") => return pack::resolve(),
         Some("own32") => return pack::own32(&args[2], &args[3], args[4].parse().unwrap(), args[5].parse().unwrap(), args.get(6).map_or(1, |v| v.parse().unwrap())),

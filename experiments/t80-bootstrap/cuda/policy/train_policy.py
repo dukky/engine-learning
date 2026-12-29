@@ -193,7 +193,7 @@ def main():
     ap.add_argument("--pack", required=True)
     ap.add_argument("--val", required=True, help="fine records (convert widen)")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--inputs", choices=["fine", "finepin"], default="fine")
+    ap.add_argument("--inputs", choices=["fine", "finepin", "finemirror"], default="fine")
     # taken so that a train2.py command line works as it is; nothing else is possible here
     ap.add_argument("--heads", type=int, choices=[1], default=1)
     ap.add_argument("--device", choices=["cuda"], default="cuda")
@@ -225,7 +225,7 @@ def main():
             raise SystemExit(f"{spath} belongs to another run: {state['args']}")
         done = state["step"]
         os.environ["UNPACK_SKIP"] = str(done * args.batch)
-    tr = Stream(args.pack, args.seed, True)
+    tr = Stream(args.pack, args.seed, "finemirror" if args.inputs == "finemirror" else True)
     os.environ.pop("UNPACK_SKIP", None)
     net = Net(args.inputs, 1, args.h1, args.h2).to("cuda")
     if state:

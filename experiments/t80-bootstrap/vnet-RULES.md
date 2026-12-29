@@ -196,3 +196,11 @@ K186 was trained on the errors of cc39ca13; the engine has used 2bfc4f3d since q
 - To games if that error is not higher than K186's there, nor on 4,000 positions of our own trees (nodes that asked for a policy, drawn evenly; truth: Rustduck at 100,000 nodes, a judge related to n, so this is a check for
   harm and no more). Question 36 is the warning: a net closer to such a judge lost 37 Elo.
 - Games: 1,000 at 16,000 simulations against K186, new openings: +10 Elo or more goes on; then the usual timed match, adopted if the lower end is above 0. Expected +3 to +10, a guess.
+
+## 29 December, 20:15 UTC: a mirrored policy net (rules written before training)
+
+Training and held-out loss of policy-2048-xl are equal (2.17): the net lacks capacity, not data. A net that sees every position with its king on files e to h (board, moves, castling rights and threat states reversed when it stands
+on a to d; `mirror` in `src/pack.rs`, input kind `finemirror`) need not learn both halves of the board. It costs no arithmetic; what it costs is the row cache: when the king crosses the middle every row changes.
+- Screen: 2048/256, 100,000 steps from nothing, seed 1, all 14 data folders, once as it is and once mirrored; the held-out file mirrored the same way. About 17 minutes of the card each.
+- **Bar: loss at least 0.020 lower than the plain run** (about 14 Elo by the rough rate), else closed. If it passes: speed in the engine at least 0.98 of the plain net's, then 400,000 steps with a bar of its own, then games.
+- Expected: 0.005 to 0.025 lower; the king stands on files a to d in a minority of positions, so I give it one chance in three.
