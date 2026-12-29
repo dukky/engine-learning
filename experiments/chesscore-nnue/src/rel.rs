@@ -563,6 +563,12 @@ impl Lists {
     }
 }
 
+/// Positions `update_near` chooses from.
+fn near() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| crate::env_var("NEAR").ok().and_then(|v| v.parse().ok()).unwrap_or(16))
+}
+
 /// The relation sums of an `NnueState`, and what sides start from whose king crossed the middle.
 pub(crate) struct State {
     /// One per ply of its stack.
@@ -570,11 +576,13 @@ pub(crate) struct State {
     /// `[perspective][king on files e-h]`: the last position the side was rebuilt for, and its sums.
     entries: Box<[[(Extra, Seen); 2]; 2]>,
     lists: Box<Lists>,
+    /// The next ply `update_near` overwrites.
+    next: usize,
 }
 
 impl Clone for State {
     fn clone(&self) -> Self {
-        State { plies: self.plies.clone(), entries: self.entries.clone(), lists: Lists::new() }
+        State { plies: self.plies.clone(), entries: self.entries.clone(), lists: Lists::new(), next: self.next }
     }
 }
 
@@ -586,6 +594,7 @@ impl State {
             plies: unsafe { HugeBuf::zeroed(0) },
             entries: Box::new([[(Extra::ZERO, Seen::EMPTY); 2]; 2]),
             lists: Lists::new(),
+            next: 0,
         };
         if used {
             s.grow(8);
@@ -610,8 +619,26 @@ impl State {
 
     /// Works out ply `top`, whose board is `b`. `known`: the last ply below it whose sums are those of its board, if
     /// any. `mirror`: whether each perspective's king is on files e-h.
-    #[inline(never)]
+    #[inline(always)]
     pub(crate) fn update(&mut self, rows: &Rows, b: &BoardBB, top: usize, known: Option<usize>, mirror: [bool; 2]) {
+        self.work_out::<false>(rows, b, top, known, mirror);
+    }
+
+    /// For a stream of leaves of a search tree: starts from the most similar of the last `near()` positions given to
+    /// this function and returns the ply whose sums (`sums`) are this board's. Not to be mixed with a line of moves.
+    #[inline(always)]
+    pub(crate) fn update_near(&mut self, rows: &Rows, b: &BoardBB, mirror: [bool; 2]) -> usize {
+        let top = self.next;
+        self.next = if top + 1 >= near() { 0 } else { top + 1 };
+        self.work_out::<true>(rows, b, top, None, mirror);
+        top
+    }
+
+    #[inline(never)]
+    fn work_out<const NEAR: bool>(&mut self, rows: &Rows, b: &BoardBB, top: usize, known: Option<usize>, mirror: [bool; 2]) {
+        if NEAR && self.plies.len() < near() {
+            self.grow(near());
+        }
         // One more than there are plies: `base` looks at the one above, too.
         if top + 1 >= self.plies.len() {
             self.grow(2 * (top + 2));
@@ -628,6 +655,15 @@ impl State {
         // Start from the position with fewer squares changed: the last one known below, or the last one on this ply.
         let (mut from, mut old) = unsafe { (ply as *const Ply, &(*ply).seen[(*ply).last & 1]) };
         let mut at = changed(old, new);
+        if NEAR {
+            let mut least = at.count_ones();
+            for ply in &self.plies[..near()] {
+                let than = changed(ply.last(), new);
+                if than.count_ones() < least {
+                    (from, old, at, least) = (ply, ply.last(), than, than.count_ones());
+                }
+            }
+        }
         if let Some(k) = known {
             let below = &self.plies[k];
             let than = changed(below.last(), new);

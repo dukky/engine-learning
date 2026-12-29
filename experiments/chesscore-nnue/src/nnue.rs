@@ -1965,7 +1965,10 @@ impl<L: Layout> NnueState<L> {
         m.wanted.set(false);
         m.related.set(false);
         m.known = None;
-        self.evaluate_here(board)
+        let (stm, pieces, flips) = (board.side_to_move, board.occ_all().count_ones(), m.ctx.map(|c| c.flip != 0));
+        let Some(rows) = self.net.rel.as_ref() else { return self.evaluate_with(stm, pieces, None) };
+        let i = self.rel.get_mut().update_near(rows, &BoardBB::of(board), flips);
+        self.evaluate_with(stm, pieces, Some(self.rel.borrow().sums(i)))
     }
 
     /// Rebuild from scratch and reset the stack to one entry. The finny table
