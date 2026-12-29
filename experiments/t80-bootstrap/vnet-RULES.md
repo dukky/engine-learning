@@ -175,3 +175,8 @@ it; I expect a third to a half. The visits here are sharper than Lc0's, so the r
 (b) Games at equal simulations. A node's policy is moved a fifth of the way towards the visits of a small search of its own; control: moved as far at the T80-like nodes only (all moves on the way with 20%
 prior or more) or at as many nodes drawn at random; the full answer beside it as the ceiling. **Bar: the fifth gains 20 Elo or more with the lower end above 0, and clearly more than the control.** Details, code review and
 core-hours before it starts.
+
+**Net 3, part (a): failed, idea closed** (17:53 UTC, 1,497 positions, 12 minutes on the MacBook). At equal visit entropy and number of moves the KL distance is the same on tree positions as on T80 positions:
+**-0.001 [-0.048, +0.046]** drawn by visits, where +0.05 was asked; +0.026 [-0.022, +0.073] drawn evenly. Unweighted: T80 0.965, tree by visits 0.938, evenly 0.924; best move foreseen 40.4%, 40.9%, 44.2%.
+So the policy is not worse in our side lines than in games, and (b) is not played. 70% of the policy calls and 47% of the visits (each counted once per level) lie behind a move with a prior under 5%; there the
+distance is 1.03, against 0.71 to 0.87 behind likelier moves. That is small and not separated from harder positions. Not tested: whether our own search's visits are better targets than Lc0's on any kind of position.
