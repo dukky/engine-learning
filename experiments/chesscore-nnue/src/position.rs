@@ -71,6 +71,13 @@ impl Position {
         }
     }
 
+    /// `evaluate_as` of this position follows soon: load what it needs. A hint.
+    pub fn ahead(&self, core: &chesscore::Position) {
+        if let Some(st) = self.nnue.as_ref() {
+            st.ahead(core.board());
+        }
+    }
+
     fn with_net(pos: chesscore::Position) -> Self {
         let nnue = NnueState::new(default_net(), pos.board());
         Position { pos, nnue: Some(Box::new(nnue)) }

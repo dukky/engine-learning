@@ -61,6 +61,15 @@ impl OwnNet {
         })
     }
 
+    /// `output` of this position follows soon: load what it needs. A hint.
+    pub fn ahead(&self, pos: &chesscore::Position) {
+        STATE.with_borrow(|all| {
+            if let Some((_, s)) = all.iter().find(|(id, _)| *id == self.id) {
+                s.ahead(pos.board());
+            }
+        })
+    }
+
     /// Win minus loss probability for the side to move.
     pub fn value(&self, pos: &chesscore::Position) -> f32 {
         (self.output(pos) as f32 / SCALE).tanh()

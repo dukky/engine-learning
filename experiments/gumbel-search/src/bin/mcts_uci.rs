@@ -431,6 +431,7 @@ fn evaluator<'a>(net: &'a McNet, vnet: Option<&'a ValueNet>, shadow: Option<&'a 
         vresolve: envf("MCTS_VRESOLVE", 0.0) != 0.0,
         nresolve,
         scratch: Default::default(),
+        ends: gumbel_search::mcnet::no_ends(),
     }
 }
 

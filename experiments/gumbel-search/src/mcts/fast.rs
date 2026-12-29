@@ -652,7 +652,8 @@ impl FastTree {
         let board = *self.s.boards.at(i);
         eval.policy_hint(&Board::from_core_plain(board));
         let legal = board.legal_list();
-        let logits = eval.policy(&Board::from_core_plain(board), &legal);
+        // (an only move has prior 1 whatever the policy says)
+        let logits = if legal.len() == 1 { vec![0.0] } else { eval.policy(&Board::from_core_plain(board), &legal) };
         let n = legal.len();
         // `softmax_shifted` of the logits over `ptemp`
         let mut priors = [0f32; 256];
@@ -777,7 +778,11 @@ impl FastTree {
                     proven = 0;
                 }
             }
-            self.choose(i);
+        }
+        // In a loop of its own: read as vectors right after single values in
+        // them were written, the columns would have to wait for the cache.
+        for k in 0..self.path.len() {
+            self.choose(self.path[k].0 as usize);
         }
     }
 

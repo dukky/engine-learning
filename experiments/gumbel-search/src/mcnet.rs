@@ -468,7 +468,8 @@ impl McNet {
         SCRATCH.with_borrow_mut(|all| {
             let Some((_, s)) = all.iter_mut().find(|(id, _)| *id == self.id) else { return };
             let c = self.changed(&s.views[0], &codes, occ, castling);
-            for &f in c.adds[..c.na].iter().chain(&c.subs[..c.ns]) {
+            // (on Apple's cores asking for them costs more than it saves)
+            for &f in c.adds[..c.na].iter().chain(&c.subs[..c.ns]).filter(|_| cfg!(target_arch = "x86_64")) {
                 simd::prefetch(self.w1q.as_ptr().wrapping_add(f as usize * self.h1p), self.h1p);
             }
             s.ahead = Some((codes, occ, castling, c));
@@ -926,6 +927,16 @@ impl ValueNet {
         }
     }
 
+    /// `wdl` of this position follows soon: load what it needs. A hint.
+    pub fn ahead(&self, board: &Board) {
+        match self {
+            ValueNet::Mc(n) => n.hint(board),
+            ValueNet::Own(n) => n.ahead(board.core()),
+            ValueNet::Own512(n) => n.ahead(board.core()),
+            ValueNet::Search(_) => {}
+        }
+    }
+
     /// Win, draw and loss probabilities (the own net knows only W - L: no draws).
     pub fn wdl(&self, board: &Board) -> [f32; 3] {
         match self {
@@ -936,6 +947,9 @@ impl ValueNet {
         }
     }
 }
+
+/// Which value nets' rows load ahead: 1 the value net's, during the capture search, 2 the NNUE's, during the value net.
+const AHEAD: u32 = 0;
 
 /// Evaluator for the search: priors from the net; value from the net, or
 /// (ablation) from the NNUE with an optional capture-only search, or a mix.
@@ -962,11 +976,19 @@ pub struct McNetEvaluator<'a> {
     pub nresolve: bool,
     /// Reused NNUE position for leaf evaluation (no per-leaf allocation).
     pub scratch: std::cell::RefCell<Option<Board>>,
+    /// The NNUE's value of recent positions, by their keys.
+    pub ends: Ends,
+}
+
+const ENDS: usize = 1 << 13;
+pub type Ends = Box<[std::cell::Cell<(u64, i32)>]>;
+pub fn no_ends() -> Ends {
+    vec![std::cell::Cell::new((0, 0)); ENDS].into()
 }
 
 impl<'a> McNetEvaluator<'a> {
     pub fn new(net: &'a McNet) -> Self {
-        McNetEvaluator { net, vnet: None, shadow: None, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, vresolve: false, nresolve: false, scratch: Default::default() }
+        McNetEvaluator { net, vnet: None, shadow: None, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, vresolve: false, nresolve: false, scratch: Default::default(), ends: no_ends() }
     }
 }
 
@@ -1046,7 +1068,15 @@ impl McNetEvaluator<'_> {
 
     /// The NNUE's centipawns for the side to move at `pos`.
     fn nnue_cp(&self, pos: &chesscore::Position) -> i32 {
-        self.scratch.borrow_mut().get_or_insert_with(|| Board::from_core(*pos)).evaluate_as(pos)
+        // The line of a leaf and that of the child it leads to end in the same position.
+        let key = pos.hash();
+        let slot = &self.ends[key as usize % ENDS];
+        if slot.get().0 == key {
+            return slot.get().1;
+        }
+        let v = self.scratch.borrow_mut().get_or_insert_with(|| Board::from_core(*pos)).evaluate_as(pos);
+        slot.set((key, v));
+        v
     }
 
     /// The same with the NNUE: its value in -1..1 at the end of the line.
@@ -1062,7 +1092,15 @@ impl Evaluator for McNetEvaluator<'_> {
         let t0 = prof_now();
         let vresolve = self.vresolve && self.value_mode != 1;
         let nresolve = self.nresolve && self.value_mode != 0 && self.qmode == 1;
+        if let Some(v) = self.vnet.filter(|_| AHEAD & 1 != 0 && !vresolve && self.value_mode != 1) {
+            v.ahead(board);
+        }
         let end = (vresolve || nresolve).then(|| LineEnd::new(board.core(), self.qdepth));
+        if let (Some(e), true, Some(s)) = (&end, AHEAD & 2 != 0 && nresolve, self.scratch.borrow().as_ref()) {
+            if e.exact.is_none() {
+                s.ahead(e.pos.as_ref().unwrap_or(board.core()));
+            }
+        }
         let at_end = end.as_ref().filter(|_| vresolve).and_then(|e| self.net_at_end(e));
         let o = match (self.vnet, at_end) {
             // the NNUE alone gives the value: the value net has nothing to say
@@ -1085,7 +1123,7 @@ impl Evaluator for McNetEvaluator<'_> {
             let mut resolved = None;
             let cp = if let Some(e) = end.as_ref().filter(|_| nresolve) {
                 resolved = Some(self.nnue_at_end(board.core(), e));
-                (resolved.unwrap().clamp(-0.9999, 0.9999).atanh() * self.nnue_scale) as i32 // for the dump
+                if dumping() { (resolved.unwrap().clamp(-0.9999, 0.9999).atanh() * self.nnue_scale) as i32 } else { 0 }
             } else if self.qmode == 1 {
                 let g = end.as_ref().map(|e| e.gain).unwrap_or_else(|| crate::policy::material_q(board.core(), 0, 30_000, self.qdepth));
                 if board.has_net() {

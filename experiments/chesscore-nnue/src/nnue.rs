@@ -1971,6 +1971,48 @@ impl<L: Layout> NnueState<L> {
         self.evaluate_with(stm, pieces, Some(self.rel.borrow().sums(i)))
     }
 
+    /// `evaluate_board` of this board follows soon: the rows its accumulators
+    /// lack, and what they start from, begin to load. Changes no result.
+    pub(crate) fn ahead(&self, board: &Board) {
+        if !L::REFRESH {
+            return;
+        }
+        let (rows, stride) = self.net.row_layout();
+        let load = |p: *const u8, bytes: usize| {
+            for i in (0..bytes).step_by(if cfg!(target_arch = "aarch64") { 128 } else { 64 }) {
+                let p = p.wrapping_add(i);
+                // SAFETY: a prefetch is a hint that never faults or writes memory.
+                #[cfg(target_arch = "x86_64")]
+                unsafe {
+                    std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(p as *const i8)
+                }
+                // SAFETY: as above.
+                #[cfg(target_arch = "aarch64")]
+                unsafe {
+                    std::arch::asm!("prfm pldl1keep, [{0}]", in(reg) p, options(nostack, readonly, preserves_flags))
+                }
+                #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+                let _ = p;
+            }
+        };
+        let cache = self.cache.borrow();
+        let bb = board.pieces_by_color();
+        for (pi, persp) in [Color::White, Color::Black].into_iter().enumerate() {
+            let k = board_ctx::<L>(board, persp);
+            let e = &cache[pi * 2 * L::KB + k.slot()];
+            load(e.acc.as_ptr() as *const u8, 2 * H);
+            for c in 0..2 {
+                for t in 0..6 {
+                    let mut x = bb[c][t] ^ e.bb[c][t];
+                    while x != 0 {
+                        load(rows.wrapping_add(feature_ck(persp, c, t, x.trailing_zeros() as u8, k) * stride), stride);
+                        x &= x - 1;
+                    }
+                }
+            }
+        }
+    }
+
     /// Rebuild from scratch and reset the stack to one entry. The finny table
     /// stays: its entries hold for the net, whatever the position.
     pub(crate) fn refresh(&mut self, board: &Board) {
