@@ -12,8 +12,9 @@ import os, platform, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__)) + "/gate/"
 # The embedded NNUE decides the scores: GATE_NNUE=cc39ca13 for a build with Rustduck's newer net.
-NEW = os.environ.get("GATE_NNUE", "").startswith("cc39ca13")
-REFERENCE = HERE + ("reference-cc39ca13.txt" if NEW else "reference.txt")
+NNUE = os.environ.get("GATE_NNUE", "")[:8]
+SCALE = {"cc39ca13": "309", "2bfc4f3d": "297"}.get(NNUE)  # 2bfc4f3d: the net with attack inputs
+REFERENCE = HERE + (f"reference-{NNUE}.txt" if SCALE else "reference.txt")
 OFF = {"MCTS_SIMD": "avx2", "RUSTDUCK_NO_AVX512": "1", "RUSTDUCK_NO_VNNI": "1", "RUSTDUCK_NO_NNZ_COMPRESS": "1"}
 SETTINGS = {
     "today": {},
@@ -34,7 +35,7 @@ def searches(uci, nets, extra):
             want += 1
         elif not l.startswith("#"):
             lines.append(l.strip())
-    env = {**os.environ, "MCTS_NET": nets + "/p1b.mcn", "MCTS_VNET": nets + "/v1.mcn", "MCTS_QMODE": "1", "MCTS_ROOTPUCT": "1", "MCTS_CONVERT": "0", **({"MCTS_NNUE_SCALE": "309"} if NEW else {})}
+    env = {**os.environ, "MCTS_NET": nets + "/p1b.mcn", "MCTS_VNET": nets + "/v1.mcn", "MCTS_QMODE": "1", "MCTS_ROOTPUCT": "1", "MCTS_CONVERT": "0", **({"MCTS_NNUE_SCALE": SCALE} if SCALE else {})}
     out = []
     for name, s in SETTINGS.items():
         s = {k: v.replace("NETS", nets) for k, v in s.items()}

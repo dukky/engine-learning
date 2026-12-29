@@ -1,0 +1,26 @@
+#!/bin/bash
+# ci-opponents.sh jackal|lc0...: other engines from their official GitHub releases, as black boxes -> opp/
+# Jackal 2.0.0 (GPL-3.0), the published binary for this CPU. Lc0 v0.32.1 (GPL-3.0) publishes no Linux binary: built from the
+# release tag; its net 791556 is the one inside the official CPU release. Nothing of theirs is stored in this repository.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"; mkdir -p opp; cd opp; G=https://github.com
+for w in "$@"; do case $w in
+jackal)
+  if grep -q avx512vl /proc/cpuinfo; then v=v4 h=9870e83ac911fa7673d9f0b87170ce2ce7fab4a002599aea64e7f4ed45916261; else v=v3 h=2b706718b0f5be7f815182b9bcb73cc6b0295d5e01aaeca7a84d84901cfec106; fi
+  curl -sSfL -o jackal $G/TomaszJaworski777/Jackal/releases/download/2.0.0/jackal-2.0.0-x86-64-$v
+  echo "$h  jackal" | sha256sum -c; chmod +x jackal; echo "Jackal build: $v" ;;
+lc0-openblas|lc0-dnnl)
+  if [ ! -f 791556.pb.gz ]; then
+    curl -sSfL -o rel.zip $G/LeelaChessZero/lc0/releases/download/v0.32.1/lc0-v0.32.1-windows-cpu-dnnl.zip
+    echo "b9cfcfbd3dabffbfd452f6e8e087c22273721bef48eba19640b6d92006c142f5  rel.zip" | sha256sum -c
+    python3 -I -c "import zipfile; zipfile.ZipFile('rel.zip').extract('791556.pb.gz')"; rm rel.zip
+    sudo apt-get -qq update; sudo apt-get -qq install -y meson ninja-build libopenblas-dev libdnnl-dev zlib1g-dev > /dev/null
+    sudo apt-get -qq install -y ispc > /dev/null || echo "no ispc"
+    git clone -q --depth 1 -b v0.32.1 --recurse-submodules --shallow-submodules $G/LeelaChessZero/lc0.git lc0-src
+  fi
+  o="-Dopenblas=true"; [ $w = lc0-dnnl ] && o="-Dopenblas=false -Ddnnl=true"
+  command -v ispc > /dev/null || o="$o -Dispc=false"
+  (cd lc0-src && meson setup ../b-$w --buildtype release -Dgtest=false $o > ../$w.log 2>&1 && ninja -C ../b-$w lc0 >> ../$w.log 2>&1) || { tail -40 $w.log; exit 1; }
+  grep -iE "blas|dnnl|ispc|eigen" $w.log | head -12 || true
+  cp b-$w/lc0 $w ;;
+esac; done

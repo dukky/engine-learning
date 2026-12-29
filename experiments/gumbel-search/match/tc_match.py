@@ -7,8 +7,8 @@ in the command's environment (e.g. MCTS_NET=..), so no setoption is sent.
 
 usage: tc_match.py --a CMD --b CMD --tc 10+0.1 --openings FILE --pairs 100 --concurrency 2 --jsonl out
 """
-import argparse, json, math, random, shlex, subprocess, threading, time
-from multiprocessing import Pool
+import argparse, json, math, os, random, shlex, subprocess, threading, time
+from multiprocessing import Pool, Queue
 
 import chess
 
@@ -16,11 +16,16 @@ from match import drawn, load_openings, elo
 
 
 class Uci:
-    def __init__(self, cmd):
+    def __init__(self, cmd, options=()):
         self.p = subprocess.Popen(shlex.split(cmd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, text=True, bufsize=1)
         self.hung, self.nodes = False, 0  # nodes: of the last search, as the engine reports them
-        self.send("uci"); self.wait("uciok"); self.send("isready"); self.wait("readyok")
+        self.nps, self.cpu, self.rss = 0, 0.0, 0
+        self.send("uci"); self.wait("uciok")
+        for o in options:
+            name, value = o.split("=", 1)
+            self.send(f"setoption name {name} value {value}")
+        self.send("isready"); self.wait("readyok")
 
     def send(self, line):
         self.p.stdin.write(line + "\n"); self.p.stdin.flush()
@@ -35,6 +40,8 @@ class Uci:
                     raise RuntimeError(f"not the threads asked for: {line.strip()}")
                 if line.startswith("info ") and " nodes " in line:
                     self.nodes = int(line.split(" nodes ")[1].split()[0])
+                    if " nps " in line:
+                        self.nps = int(line.split(" nps ")[1].split()[0])
                 if line.startswith(prefix):
                     return line
         finally:
@@ -42,6 +49,16 @@ class Uci:
         if self.hung and prefix == "bestmove":
             return None
         raise RuntimeError(f"no {prefix}: engine " + ("hung" if self.hung else "exited"))
+
+    def usage(self):
+        """Seconds of CPU used so far and peak memory in MB (Linux; the command must be the engine itself, or `env`)."""
+        try:
+            f = open(f"/proc/{self.p.pid}/stat").read().rsplit(")", 1)[1].split()
+            self.cpu = (int(f[11]) + int(f[12])) / os.sysconf("SC_CLK_TCK")
+            self.rss = next(int(l.split()[1]) // 1024 for l in open(f"/proc/{self.p.pid}/status") if l.startswith("VmHWM"))
+        except (OSError, StopIteration):
+            pass
+        return self.cpu
 
     def kill_hung(self):
         self.hung = True
@@ -57,9 +74,15 @@ class Uci:
             self.p.kill()
 
 
+def pin(q):
+    """Each worker keeps to its own CPUs; the engines it starts inherit them."""
+    if q is not None:
+        os.sched_setaffinity(0, q.get())
+
+
 def play(job):
-    a_cmd, b_cmd, op, a_white, base, inc, plies, grace, nodes, nodes_b = job
-    ea, eb = Uci(a_cmd), Uci(b_cmd)
+    a_cmd, b_cmd, op, a_white, base, inc, plies, grace, nodes, nodes_b, opt_a, opt_b = job
+    ea, eb = Uci(a_cmd, opt_a), Uci(b_cmd, opt_b)
     start, op_moves = op
     board = chess.Board() if start == "startpos" else chess.Board(start[4:])
     moves = list(op_moves)
@@ -70,6 +93,7 @@ def play(job):
     eng = {chess.WHITE: ea if a_white else eb, chess.BLACK: eb if a_white else ea}
     for e in (ea, eb):
         e.send("ucinewgame")
+    cpu0, took, nps = {e: e.usage() for e in (ea, eb)}, {ea: 0.0, eb: 0.0}, {ea: [], eb: []}
     nodes_of = {ea: [], eb: []}  # reported nodes per search (our engine: positions evaluated)
     ms = []  # wall time of every move in ms, from the first engine move
     res_w, reason = None, None
@@ -95,7 +119,9 @@ def play(job):
         used = time.perf_counter() - t0
         ms.append(round(used * 1000))
         nodes_of[e].append(e.nodes)
-        e.nodes = 0
+        nps[e].append(e.nps)
+        took[e] += used
+        e.nodes = e.nps = 0
         clock[board.turn] -= 0 if nodes else used
         if clock[board.turn] < -grace:
             res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), "time"; break
@@ -108,9 +134,10 @@ def play(job):
         if mv is None or mv not in board.legal_moves:
             res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), f"illegal {bm}"; break
         board.push(mv); moves.append(bm)
+    use = {k: {"s": round(took[e], 2), "cpu": round(e.usage() - cpu0[e], 2), "mb": e.rss, "nps": sorted(nps[e])[len(nps[e]) // 2] if nps[e] else 0} for k, e in (("a", ea), ("b", eb))}
     ea.close(); eb.close()
     res_a = res_w if a_white else 1.0 - res_w
-    return {"start": start, "clock_left": {"a": round(clock[a_white], 2), "b": round(clock[not a_white], 2)}, "a_white": a_white, "res_a": res_a, "reason": reason, "plies": len(moves), "moves": moves, "ms": ms,
+    return {"start": start, "clock_left": {"a": round(clock[a_white], 2), "b": round(clock[not a_white], 2)}, "a_white": a_white, "res_a": res_a, "reason": reason, "plies": len(moves), "moves": moves, "ms": ms, "use": use,
             "nodes": {"a": sum(nodes_of[ea]), "b": sum(nodes_of[eb]), "moves_a": len(nodes_of[ea]), "moves_b": len(nodes_of[eb])}, "first_mover_a": (start_turn == chess.WHITE) == a_white}
 
 
@@ -124,14 +151,23 @@ def main():
     ap.add_argument("--skip", type=int, default=0, help="skip this many openings (for sharding)")
     ap.add_argument("--nodes", type=int, default=0, help="go nodes N for both engines instead of a clock")
     ap.add_argument("--nodes-b", type=int, default=0, help="nodes for B when they differ (with --nodes)")
+    ap.add_argument("--a-option", action="append", default=[], help="NAME=VALUE, sent as setoption"); ap.add_argument("--b-option", action="append", default=[])
+    ap.add_argument("--pin", default="", help="CPUs for each game at a time, e.g. '0;2' or '0,1,2,3' (Linux)")
     args = ap.parse_args()
     base, inc = (float(x) for x in args.tc.split("+"))
     ops = load_openings(args.openings)
     random.Random(args.seed).shuffle(ops)
-    jobs = [(args.a, args.b, op, w, base, inc, args.plies, args.grace, args.nodes, args.nodes_b or args.nodes) for op in ops[args.skip: args.skip + args.pairs] for w in (True, False)]
+    jobs = [(args.a, args.b, op, w, base, inc, args.plies, args.grace, args.nodes, args.nodes_b or args.nodes, args.a_option, args.b_option) for op in ops[args.skip: args.skip + args.pairs] for w in (True, False)]
     log = open(args.jsonl, "w") if args.jsonl else None
     w = d = l = 0
-    with Pool(args.concurrency) as pool:
+    cpus = None
+    if args.pin:
+        sets = [{int(c) for c in s.split(",")} for s in args.pin.split(";")]
+        assert len(sets) == args.concurrency, "--pin needs one set for each game at a time"
+        cpus = Queue()
+        for s in sets:
+            cpus.put(s)
+    with Pool(args.concurrency, pin, (cpus,)) as pool:
         for r in pool.imap_unordered(play, jobs):
             w += r["res_a"] == 1.0; d += r["res_a"] == 0.5; l += r["res_a"] == 0.0
             if log:
