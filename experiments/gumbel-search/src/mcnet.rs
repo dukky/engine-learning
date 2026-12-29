@@ -170,7 +170,7 @@ fn group_units(on: &[Vec<u64>]) -> Vec<usize> {
 }
 
 /// The order found for a net by a long search on positions of whole games
-/// (`t80-bootstrap/regroup`): fewer active groups than `group_units` gives.
+/// (`experiments/t80-bootstrap/regroup`): fewer active groups than `group_units` gives.
 /// A file: a print of layer 2 (`print_of`), then the units as u16.
 static ORDERS: [&[u8]; 1] = [include_bytes!("../orders/policy-2048-long.order")];
 

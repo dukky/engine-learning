@@ -2,15 +2,15 @@
  "max_parallel": 6,
  "jobs": [
   {
-   "name": "q55-quick",
+   "name": "q56-threads",
    "get": "",
-   "a": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 MCTS_THREADS=1 MCTS_QUICK=100 ../../../mcts",
-   "b": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 MCTS_THREADS=1 ../../../mcts",
-   "pairs": 100,
-   "skip": 6100,
-   "shards": 12,
-   "conc": 2,
-   "pin": "0;2"
+   "a": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 MCTS_THREADS=4 ../../../mcts",
+   "b": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 MCTS_THREADS=4 MCTS_FAST=0 ../../../mcts",
+   "pairs": 25,
+   "skip": 7300,
+   "shards": 8,
+   "conc": 1,
+   "pin": "0,1,2,3"
   }
  ]
 }

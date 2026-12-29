@@ -1,0 +1,55 @@
+# Speed pass and threads, 29 December 2026: state, tools, open ideas
+
+Branch `mcts-speed-1229`, from 5c3533a (question 54, rating 3384 with one thread). Reviewed: 6e3c4f6 (speed), 99cad6e (threads).
+
+## State
+- **One thread, the same searches as before**, simulations a second against 5c3533a, 95% intervals: AVX2 1.137 [1.124, 1.150], AVX-512 1.123
+  [1.112, 1.135] (Ryzen 9600X, quiet), NEON 1.229 [1.219, 1.241] (M3). Proof: 1,839 searches of 12 whole games, the gate, all kernels.
+- What gave it: the next child is chosen when a simulation comes back (`choose`), not on the way down; moves ranked only as needed (`rank`);
+  the policy net works only on groups of units with an active one, in a better order (144 to 112 groups, `orders/`); vector code for its
+  head; line ends remembered (`ends`); no policy run for an only move; memory loaded a simulation ahead.
+- **Several threads**: `src/mcts/fast/crew.rs`, used with `MCTS_THREADS` > 1 unless `MCTS_FAST=0` or UCI `Hash` is set (then the old
+  shared tree). Four threads on the M3: 1.15 to 1.19 times the old tree. x86 and playing strength: see the results at the end.
+- `MCTS_QUICK=100` (off): the second visit takes a winning capture without the policy net. Question 55.
+- Parked: branch `mcts-round-1229` (own exp and tanh, i16 policy head, spread at every eighth visit), 0 to 3%.
+
+## Tools
+- `match/speed/ab.py NODES ROUNDS A B...`: engines alive side by side, search by search in turn. The only way that gave +-1% on a shared
+  machine; whole runs one after the other scatter by 7 to 10% there. `POS=match/speed/positions.txt PRE="taskset -c 10"`. Put a copy of A
+  among the engines as a control. For AVX2 on a CPU with AVX-512: `MCTS_SIMD=avx2 RUSTDUCK_NO_AVX512=1 RUSTDUCK_NO_VNNI=1 RUSTDUCK_NO_NNZ_COMPRESS=1`.
+- `match/speed/threads.sh ENGINE`: 1, 2, 4 threads, new tree against old.
+- `match/same_games.py`: same searches over whole games. `match/gate.py`: run it with no `MCTS_*` in the environment, or it fails.
+- `../t80-bootstrap/regroup`: a unit order for a new policy net. Worth about 20% of layer 2, no change of results: do it for every new net.
+- Race detector (Linux, rust-src): `RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Zsanitizer=thread cargo test -Zbuild-std --release --features race-check
+  --target x86_64-unknown-linux-gnu --lib --no-run`, then the test binary under `setarch -R` with `fast::crew --test-threads 1`.
+- Waiting for memory by function (Zen 5): `perf record -e ex_no_retire.load_not_complete:u`.
+- Known failing test, also at 5c3533a: `every_option_is_followed_or_refused` (`MCTS_PROVENMEAN`, `MCTS_QPRUNE`: no effect at the test's value).
+
+## Where the time goes now (AVX-512, one thread, same-search build)
+Policy net with move list 35%, tree walk 17%, Rustduck's net 18%, correction net 9%, capture search 8%. 36% of the cycles wait for a
+load; no single place stands out, and most of it is net weights from the third cache.
+
+## Tried, no gain (same searches unless said)
+- Two descents at once: 11 to 12% slower on x86, 10% on the M3, before any loss from the changed search. Closed.
+- Accumulators from the nearest of 16, 32 or 64 recent positions: fewer rows (8.8 to 5.9), but no faster on AVX-512, 4 to 5% slower on NEON.
+- Loading net rows ahead (policy, correction net, NNUE): nothing on x86, 1.6 to 3% slower on NEON.
+- Leaving out unit groups that are only faintly active: 2 to 8% fewer groups, not worth a match.
+- i8 policy head: the policy's first move changes in 5% of positions; i16: 0.3%.
+
+## Open ideas, with ceilings (shares of the time of one thread; estimates unless said)
+1. **A small search of our own at nodes with 32 or more visits.** From branch `mcts-nets-1229`, `match/misses-RULES.md`: of 116 moves that lost
+   games, a Rustduck search put in at such nodes repairs 37% with 50 nodes, 38% with 500, 56% with 5,000; Rustduck's net alone (1 node) 12%, the
+   right policy 13%. So a better net alone will hardly mend them. It has to be the engine's own search, not Rustduck's. Caution: on the 163
+   control positions the 50-node judge made 12 choices wrong, the 500-node one 4, no help 3. And question 37 (a small search at *every* leaf) is
+   related: read it first. The test there was at equal simulations, so the time of the small search is not paid for yet.
+2. Cheaper nets: one value net in place of two (up to 9%), a smaller policy net (up to about 18%, costs strength). Same-search work alone will
+   not reach the 1.7 times that was hoped for.
+3. AVX2 only: add the products of several unit groups in i16 before widening, as Rustduck's `Merged` does: up to 3%.
+4. Policy layer 1 with i8 rows: up to 4%, changes results.
+5. Threads: keep the crew and its evaluators for a whole game (about 2 ms a search with four threads); `MCTS_QUICK` and `MCTS_TWIN` are not
+   supported there; the kept tree is copied by one thread between moves (not measured).
+
+## Results still to come when this was written
+- Question 55 (`MCTS_QUICK=100`, 2,400 games, run 52587937644). Rule in `t80-bootstrap/MATCHES.md`.
+- Question 56 (four threads, new tree against old, 400 games).
+- Thread timing on x86, `match/speed/threads.sh`.
