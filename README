@@ -1,2 +1,9 @@
 Own value nets of the MCTS engine (question 17). Trained on Lc0 test80 data (ODbL 1.0 / DbCL 1.0; see CREDITS.md on the main branches).
 Fetched by mcts-match.yml; this branch may be deleted when the question is closed.
+
+own-K186.bin (28 December 2026, published on 29 December; sha256 fdff7948b58b86ad2426d2194c2ddb27b97a0db39b338e7e8b26a77f97691736): our own value net
+with 512 columns a side, trained by us as a correction to Rustduck's net cc39ca13 (vnet-RULES.md on the main branches, "Partner nets", K = 1.86).
+Data: Leela Chess Zero test80 training games of 2024, never March: first 8.0 G samples of quiet positions (January, February, April to June), then one pass
+over 210.5 M positions of every kind (about 40 hourly files, April to December). Labels: the expected score of Lc0's search, moved away from what Rustduck's
+net says. The Lc0 training data collection is made available under the Open Database License 1.0 (http://opendatacommons.org/licenses/odbl/1.0/); rights in
+its individual contents are under the Database Contents License 1.0 (http://opendatacommons.org/licenses/dbcl/1.0/).
