@@ -775,6 +775,22 @@ impl FastTree {
         out
     }
 
+    /// The nodes below the root that have asked for a policy: position, depth, visits of its moves, the smallest prior
+    /// on the way from the root, and whether the solver has settled it. For measurements; the search does not use it.
+    pub fn policy_nodes(&mut self) -> Vec<(chesscore::Position, u32, u32, f32, bool)> {
+        let (mut out, mut todo) = (Vec::new(), vec![(0usize, 0u32, 1f32)]);
+        while let Some((i, depth, least)) = todo.pop() {
+            let node = *self.s.nodes.at(i);
+            if depth > 0 && node.moves != 0 && !node.terminal {
+                out.push((*self.s.boards.at(i), depth, node.edge_visits, least, node.proven != 0));
+            }
+            let c = self.s.cols(i);
+            // SAFETY: visited moves.
+            todo.extend((0..node.seen as usize).map(|e| unsafe { ((*c.child(e) & INDEX) as usize, depth + 1, least.min(*c.prior(e))) }));
+        }
+        out
+    }
+
     /// `Tree::decided`.
     fn decided(&mut self) -> bool {
         let root = *self.s.nodes.at(0);

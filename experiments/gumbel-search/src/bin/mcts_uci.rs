@@ -676,6 +676,66 @@ fn main() {
         }
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("policygap") {
+        // policygap TREE_SIMS SIMS N < FENS: how well does the policy foresee a search, in game positions and in positions of our own trees?
+        // Each FEN is searched with TREE_SIMS; N nodes that asked for a policy are drawn by their visits and N evenly. The FEN and these nodes are
+        // then searched afresh with SIMS. A line each: `P line kind depth visits least-prior plies-since root-value | visits.. | log policy..` (kind g, v, e);
+        // and `T line`, then calls and visits by the smallest prior on the way (under 1%, 5%, 20%, the rest), and calls and visits at depth 1-2, 3-5, 6+.
+        use gumbel_search::mcts::Evaluator;
+        let num = |i: usize| args[i].parse::<u32>().expect("a number");
+        let (tree_sims, sims, draws) = (num(2), num(3), num(4) as usize);
+        let e = evaluator(eng.net.as_ref().expect("MCTS_NET"), eng.vnet.as_ref(), None, eng.value_mode, eng.qdepth);
+        let mut tree = gumbel_search::mcts::fast::FastTree::new();
+        let mut rng = 0x9E37_79B9_7F4A_7C15u64;
+        for (id, line) in io::stdin().lock().lines().map_while(Result::ok).enumerate() {
+            let root = Position::from_fen_plain(line.trim()).expect("FEN");
+            let cfg = |n: u32| Config {
+                simulations: n, gumbel_scale: 0.0, full_gumbel_interior: false, root_puct: true, solver: true, early_stop: false,
+                cpuct: 1.8, fpu: 0.3, ptemp: envf("MCTS_PTEMP", 1.0), vspread: envf("MCTS_VSPREAD", 0.0), vref: envf("MCTS_VREF", 0.15), ..Config::default()
+            };
+            tree.clear();
+            tree.search(cfg(tree_sims), &root, &[], &e, false);
+            let nodes = tree.policy_nodes();
+            let (mut by, mut deep) = ([(0u64, 0u64); 4], [(0u64, 0u64); 3]);
+            for n in &nodes {
+                let k = [0.01, 0.05, 0.2].iter().filter(|&&x| n.3 >= x).count();
+                let d = if n.1 < 3 { 0 } else if n.1 < 6 { 1 } else { 2 };
+                (by[k].0, by[k].1) = (by[k].0 + 1, by[k].1 + n.2 as u64);
+                (deep[d].0, deep[d].1) = (deep[d].0 + 1, deep[d].1 + n.2 as u64);
+            }
+            println!("T {id} {by:?} {deep:?}");
+            let mut todo = vec![('g', *root.core(), 0, 0, 1.0)];
+            let open: Vec<_> = nodes.iter().filter(|n| !n.4).collect();
+            let all: u64 = open.iter().map(|n| n.2 as u64).sum();
+            for k in 0..2 * draws {
+                rng ^= rng << 13;
+                rng ^= rng >> 7;
+                rng ^= rng << 17;
+                if all == 0 { break; }
+                let n = if k < draws {
+                    let mut at = rng % all;
+                    open.iter().find(|n| if at < n.2 as u64 { true } else { at -= n.2 as u64; false }).unwrap()
+                } else {
+                    &open[(rng % open.len() as u64) as usize]
+                };
+                todo.push((if k < draws { 'v' } else { 'e' }, n.0, n.1, n.2, n.3));
+            }
+            for (kind, p, depth, n, least) in todo {
+                let p = Position::from_core_plain(p);
+                tree.clear();
+                let rep = tree.search(cfg(sims), &p, &[], &e, false);
+                let moves: Vec<_> = rep.edges.iter().map(|x| x.mv).collect();
+                if moves.len() < 2 { continue; }
+                let l = e.policy(&p, &moves);
+                let top = l.iter().fold(f32::MIN, |a, &b| a.max(b));
+                let z = l.iter().map(|x| (x - top).exp()).sum::<f32>().ln() + top;
+                let v: Vec<String> = rep.edges.iter().map(|x| x.visits.to_string()).collect();
+                let l: Vec<String> = l.iter().map(|x| format!("{:.4}", x - z)).collect();
+                println!("P {id} {kind} {depth} {n} {least:.5} {} {:.4} | {} | {}", p.halfmove_clock(), rep.root_value, v.join(" "), l.join(" "));
+            }
+        }
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("values") {
         // win - loss of MCTS_VNET for each FEN on stdin (check against the trainer)
         let v = eng.vnet.as_ref().expect("MCTS_VNET");

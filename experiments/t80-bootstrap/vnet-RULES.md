@@ -162,3 +162,16 @@ Exchange rates, both from earlier matches and rough: 1% speed = 1.6 Elo, 0.01 of
 kernels layer 2 is about 8% of the cycles there (AVX-512, interim figure of the speed work; 24% on NEON before), so halving the groups at no loss of quality is worth 4%, about 6 Elo. (The first bar, 5 Elo, came
 from the NEON share.) If the best arm gains at least 3 Elo on the control by these rates, with that 8%, its l1 becomes a setting of the next long policy run; it gets no match of its own, because 1,200
 games cannot show 3 Elo. Else closed. Before that: `--l1 0 --exact-order` gives the parent's bytes, and the logged sum falls with l1.
+
+**Net 3, idea: the policy trained on positions of our own search trees, with our own search's visits as targets** (ceiling test only; written at 17:45 UTC on 29 December, before any number).
+T80 has positions of games between strong players; most policy calls fall on side lines. No training unless both parts pass.
+
+(a) `mcts_uci policygap 60000 10000 2` on 1,500 held-out T80 positions past ply 12 (`leafdata/policygap.py` reads the output). Each position is searched with 60,000 simulations as in a game; two nodes that asked for
+a policy are drawn by their visits, two evenly. Position and nodes are then searched afresh with 10,000 simulations, and the policy is scored by its KL distance to the visits, which leaves out the visits'
+own entropy. One temperature for all, fitted on the T80 positions. Tree positions drawn by visits are weighted so that visit entropy and number of legal moves are spread as in the T80 positions.
+**Bar: that KL is higher on tree positions by 0.05 or more, and the lower end of the 95% interval (drawn by root) is above 0.03.** 0.05 is worth about 35 Elo by the rate above if training closed all of
+it; I expect a third to a half. The visits here are sharper than Lc0's, so the rate is rough. Reported beside it: unweighted figures, evenly drawn nodes, agreement on the best move, shares of calls and visits.
+
+(b) Games at equal simulations. A node's policy is moved a fifth of the way towards the visits of a small search of its own; control: moved as far at the T80-like nodes only (all moves on the way with 20%
+prior or more) or at as many nodes drawn at random; the full answer beside it as the ceiling. **Bar: the fifth gains 20 Elo or more with the lower end above 0, and clearly more than the control.** Details, code review and
+core-hours before it starts.
