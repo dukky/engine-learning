@@ -87,8 +87,6 @@ struct Scratch {
     sums: Vec<Four<i16>>,
     x: Vec<Four<u8>>,
     h: Buf<f32>,
-    /// The position of the last `hint`, as `changed` takes it, and what it gave.
-    ahead: Option<(Codes, u64, u8, Changed)>,
 }
 
 /// Rows to add to and to subtract from the sums of cache entry `near`.
@@ -120,7 +118,6 @@ impl Scratch {
             sums: vec![[0; 4]; net.sides * net.h1p / 4 + 32],
             x: vec![[0; 4]; net.sides * net.h1p / 4 + 32],
             h: Buf::zeroed(net.h2p),
-            ahead: None,
         }
     }
 }
@@ -388,10 +385,7 @@ impl McNet {
                 all.len() - 1
             });
             let s = &mut *all[i].1;
-            let changed = match s.ahead.take() {
-                Some((c, o, r, changed)) if c == codes && o == occ && r == castling => changed,
-                _ => self.changed(&s.views[0], &codes, occ, castling),
-            };
+            let changed = self.changed(&s.views[0], &codes, occ, castling);
             let mut c = self.sums_cached(&mut s.views[0], &changed, &codes, occ, castling, &mut s.nnz, &mut s.sums);
             if self.sides == 2 {
                 let (codes, occ, castling) = other_codes(&codes, occ, castling);
@@ -452,28 +446,6 @@ impl McNet {
             }
         }
         Changed { near, adds, na, subs, ns }
-    }
-
-    /// `policy` or `wdl` of this position follows: its first-layer rows, which
-    /// mostly come from memory, start loading. Changes no result.
-    pub fn hint(&self, board: &Board) {
-        if !self.quant || self.sides != 1 {
-            return;
-        }
-        let (codes, castling) = self.codes(board);
-        let occ = side_occupied(board);
-        if (occ.count_ones() + castling.count_ones()) as usize > self.max_active {
-            return;
-        }
-        SCRATCH.with_borrow_mut(|all| {
-            let Some((_, s)) = all.iter_mut().find(|(id, _)| *id == self.id) else { return };
-            let c = self.changed(&s.views[0], &codes, occ, castling);
-            // (on Apple's cores asking for them costs more than it saves)
-            for &f in c.adds[..c.na].iter().chain(&c.subs[..c.ns]).filter(|_| cfg!(target_arch = "x86_64")) {
-                simd::prefetch(self.w1q.as_ptr().wrapping_add(f as usize * self.h1p), self.h1p);
-            }
-            s.ahead = Some((codes, occ, castling, c));
-        });
     }
 
     /// Quantised layer 1 from the nearest cached position; the result replaces
@@ -1165,10 +1137,6 @@ impl Evaluator for McNetEvaluator<'_> {
 
     fn first_capture(&self) -> Option<(Move, i32)> {
         self.capture.get()
-    }
-
-    fn policy_hint(&self, board: &Board) {
-        self.net.hint(board);
     }
 
     fn policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {

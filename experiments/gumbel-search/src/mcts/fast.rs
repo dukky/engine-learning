@@ -655,7 +655,6 @@ impl FastTree {
         }
         self.computed.1 += 1;
         let board = *self.s.boards.at(i);
-        eval.policy_hint(&Board::from_core_plain(board));
         let legal = board.legal_list();
         // (an only move has prior 1 whatever the policy says)
         let logits = if legal.len() == 1 { vec![0.0] } else { eval.policy(&Board::from_core_plain(board), &legal) };

@@ -194,8 +194,6 @@ pub trait Evaluator {
 
     /// Lazy evaluators return no logits from `evaluate`; the search asks for
     /// them with `policy` when it first selects a move at the node.
-    /// `policy` of this position follows soon: load what it needs. A hint.
-    fn policy_hint(&self, _board: &Board) {}
     /// First move and gain of the best capture line of the position evaluated last, if there is one.
     fn first_capture(&self) -> Option<(Move, i32)> {
         None
