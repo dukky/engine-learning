@@ -7,7 +7,7 @@
 //! * `Node`: 128 bytes. The visited moves are kept as columns (prior, visits,
 //!   sum of values, child), the first four in the node, more of them in a block
 //!   of `more`. Means and priors over visits are computed when they are needed.
-//! * `priors`: the moves of an expanded node by falling prior, never changed.
+//! * `priors`: the moves of an expanded node, by falling prior as far as they are needed.
 //!   Nodes with the same position share one block, so a transposition needs no
 //!   move generation, no net and no memory for it.
 //! * `Seen`: value and moves by position, a fixed table with old entries
@@ -68,12 +68,12 @@ impl<T: Copy> Pool<T> {
         Pool { buf: unsafe { HugeBuf::zeroed(cap) }, len: 0 }
     }
 
-    /// Room for `n` more; the index of the first.
+    /// Room for `n` more (and 8 behind them, for reading in vectors); the index of the first.
     #[inline(always)]
     fn take(&mut self, n: usize) -> usize {
         let at = self.len;
-        if at + n > self.buf.len() {
-            self.grow(at + n);
+        if at + n + 8 > self.buf.len() {
+            self.grow(at + n + 8);
         }
         self.len += n;
         at
@@ -107,7 +107,9 @@ const INLINE: usize = 4;
 const LOST: u32 = 1 << 31;
 const WON: u32 = 1 << 30;
 const INDEX: u32 = WON - 1;
-const MAX_NODES: usize = INDEX as usize;
+/// No child yet (`Node::go`).
+const NEW: u32 = INDEX;
+const MAX_NODES: usize = NEW as usize;
 
 #[derive(Clone, Copy)]
 #[repr(C, align(64))]
@@ -124,17 +126,24 @@ struct Node {
     moves: u32,
     /// Word of `more` where the columns are, if `cap` is over `INLINE`.
     more: u32,
-    seen: u16,
-    n: u16,
-    cap: u16,
+    /// Visited moves, all moves (at most 218), and the logarithm of the columns' room.
+    seen: u8,
+    n: u8,
+    cap: u8,
     proven: i8,
     terminal: bool,
     /// Some visited move has a proven child.
     any_proven: bool,
-    /// Prior of the first unvisited move (-1: none, or no policy yet).
+    /// Place of `go` among the visited moves.
+    edge: u8,
+    /// The first unvisited move and its prior (-1: none, or no policy yet).
+    next_move: Option<Move>,
     next: f32,
-    /// The child gone to last time: the most likely one, to be loaded ahead.
-    last: u32,
+    /// The next simulation that comes here goes to this child, or makes a new
+    /// one (`NEW`). Found when the last one came back (`choose`): then all the
+    /// nodes of its path are at hand and can be worked on side by side, while
+    /// on the way down each would have to wait for the one above it.
+    go: u32,
     /// The columns of up to four visited moves.
     cols: [u32; 4 * INLINE],
 }
@@ -219,7 +228,7 @@ unsafe fn best_neon(c: Cols, n: usize, explore: f32) -> (f32, usize) {
     }
 }
 
-/// Words before the priors of a block: key (2), number of moves, new place while
+/// Words before the priors of a block: key (2), number of moves and (high half) of those in place, new place while
 /// copying, and a node with this position, the first or the most visited one (`twin`).
 const HEAD: usize = 5;
 
@@ -291,7 +300,7 @@ impl Space {
     #[inline(always)]
     fn cols(&mut self, i: usize) -> Cols {
         let n = self.nodes.at_mut(i);
-        let cap = n.cap as usize;
+        let cap = 1 << n.cap;
         if cap == INLINE {
             Cols { p: n.cols.as_mut_ptr(), cap }
         } else {
@@ -310,7 +319,7 @@ impl Space {
     #[inline(always)]
     fn append(&mut self, i: usize, prior: f32, child: u32) {
         let n = self.nodes.at(i);
-        if n.seen == n.cap {
+        if n.seen as usize == 1 << n.cap {
             self.widen(i);
         }
         let k = self.nodes.at(i).seen as usize;
@@ -325,7 +334,6 @@ impl Space {
         let n = self.nodes.at_mut(i);
         n.seen += 1;
         n.seen_prior += prior;
-        n.last = child;
         self.set_next(i);
     }
 
@@ -333,13 +341,20 @@ impl Space {
     #[inline(always)]
     fn set_next(&mut self, i: usize) {
         let n = self.nodes.at(i);
-        let p = if n.seen < n.n { self.prior_of(n.moves, n.seen as usize) } else { -1.0 };
-        self.nodes.at_mut(i).next = p;
+        let (block, k) = (n.moves, n.seen as usize);
+        let next = if n.seen < n.n {
+            self.rank(block, k);
+            (Some(self.move_of(block, k)), self.prior_of(block, k))
+        } else {
+            (None, -1.0)
+        };
+        let n = self.nodes.at_mut(i);
+        (n.next_move, n.next) = next;
     }
 
     #[cold]
     fn widen(&mut self, i: usize) {
-        let (cap, n) = (self.nodes.at(i).cap as usize, self.nodes.at(i).seen as usize);
+        let (cap, n) = (1usize << self.nodes.at(i).cap, self.nodes.at(i).seen as usize);
         let new = self.block(2 * cap);
         let from = self.cols(i);
         // SAFETY: two different blocks (or the node), both of their full size.
@@ -354,7 +369,33 @@ impl Space {
             self.free[cap.trailing_zeros() as usize].push(old);
         }
         let n = self.nodes.at_mut(i);
-        (n.more, n.cap) = (new, 2 * cap as u16);
+        (n.more, n.cap) = (new, n.cap + 1);
+    }
+
+    /// Puts the moves of a block up to number `k` in their places by falling
+    /// prior: each time the best of the rest (the first of equals) changes
+    /// places with the first of the rest, as in `Tree`. Most nodes need only
+    /// their first few moves, so they are not all sorted.
+    #[inline(always)]
+    fn rank(&mut self, block: u32, k: usize) {
+        let b = block as usize;
+        let (n, mut done) = ((self.priors.buf[b + 2] & 0xffff) as usize, (self.priors.buf[b + 2] >> 16) as usize);
+        if k < done {
+            return;
+        }
+        debug_assert!(k < n && b + Self::words(n) + 8 <= self.priors.buf.len());
+        // SAFETY: a block of `n` moves, with room for 8 more words behind it (`Pool::take`).
+        unsafe {
+            let p = self.priors.buf.as_mut_ptr().add(b + HEAD) as *mut f32;
+            let m = p.add(n) as *mut Move;
+            while done <= k {
+                let best = done + best_of::<8>(n - done, |i| *p.add(done + i)).1;
+                std::ptr::swap(p.add(done), p.add(best));
+                std::ptr::swap(m.add(done), m.add(best));
+                done += 1;
+            }
+        }
+        self.priors.buf[b + 2] = (n | done << 16) as u32;
     }
 
     #[inline(always)]
@@ -363,7 +404,7 @@ impl Space {
     }
 
     fn move_of(&self, block: u32, i: usize) -> Move {
-        let n = *self.priors.at(block as usize + 2) as usize;
+        let n = (*self.priors.at(block as usize + 2) & 0xffff) as usize;
         debug_assert!(i < n);
         // SAFETY: the moves follow the `n` priors, two to a word.
         unsafe { *(self.priors.buf.as_ptr().add(block as usize + HEAD + n) as *const Move).add(i) }
@@ -510,9 +551,9 @@ impl FastTree {
                     new.priors.buf[to as usize + 4] = i as u32;
                 }
             }
-            if n.cap as usize > INLINE {
-                let k = 4 * n.cap as usize;
-                let to = new.block(n.cap as usize);
+            if 1 << n.cap > INLINE {
+                let k = 4 << n.cap;
+                let to = new.block(1 << n.cap);
                 new.more.buf[to as usize..to as usize + k].copy_from_slice(&old.more.buf[n.more as usize..n.more as usize + k]);
                 new.nodes.at_mut(i).more = to;
             }
@@ -523,8 +564,8 @@ impl FastTree {
                     let c = *new.cols(i).child(e);
                     let to = copy(old, new, (c & INDEX) as usize) as u32;
                     *new.cols(i).child(e) = to | (c & !INDEX);
-                    if c & INDEX == n.last {
-                        new.nodes.at_mut(i).last = to;
+                    if c & INDEX == n.go {
+                        new.nodes.at_mut(i).go = to;
                     }
                 }
             }
@@ -552,8 +593,8 @@ impl FastTree {
         n.key = key;
         n.value = value;
         (n.visits, n.edge_visits, n.vsum, n.vsq, n.seen_prior) = (0, 0, 0.0, 0.0, 0.0);
-        (n.moves, n.more, n.seen, n.n, n.cap) = (0, 0, 0, 0, INLINE as u16);
-        (n.next, n.last) = (-1.0, 0);
+        (n.moves, n.more, n.seen, n.n, n.cap) = (0, 0, 0, 0, INLINE.trailing_zeros() as u8);
+        (n.next_move, n.next, n.go, n.edge) = (None, -1.0, NEW, 0);
         (n.proven, n.terminal, n.any_proven) = (if terminal && value <= -1.0 { -1 } else { 0 }, terminal, false);
         (i, !terminal)
     }
@@ -601,7 +642,7 @@ impl FastTree {
         let key = self.s.nodes.at(i).key;
         let known = self.seen.get(key).map_or(0, |e| e.moves);
         if self.s.is_block_of(known, key) {
-            let n = self.s.priors.buf[known as usize + 2] as u16;
+            let n = self.s.priors.buf[known as usize + 2] as u8;
             let node = self.s.nodes.at_mut(i);
             (node.moves, node.n) = (known, n);
             self.s.set_next(i);
@@ -622,35 +663,17 @@ impl FastTree {
         priors.iter_mut().for_each(|p| *p = (*p - max).exp());
         let sum: f32 = priors.iter().sum();
         priors.iter_mut().for_each(|p| *p /= sum);
-        // falling priors
-        let mut order = [0u64; 256];
-        for (k, &p) in priors.iter().enumerate() {
-            order[k] = (!p.to_bits() as u64) << 32 | k as u64;
-        }
-        order[..n].sort_unstable();
-        if order[..n].windows(2).any(|w| w[0] >> 32 == w[1] >> 32) {
-            // equal priors (rare): in the order in which `Tree`, swapping the next best move forward, takes them
-            order[..n].sort_unstable_by_key(|o| o & 0xff);
-            for a in 0..n {
-                let m = (a + 1..n).fold(a, |m, k| if order[k] >> 32 < order[m] >> 32 { k } else { m });
-                order.swap(a, m);
-            }
-        }
         let at = self.s.priors.take(Space::words(n)); // (no gaps: an old block's key could be left in one)
         let b = &mut self.s.priors.buf[at..];
         (b[0], b[1], b[2], b[3], b[4]) = (key as u32, (key >> 32) as u32, n as u32, 0, i as u32);
-        for (k, &o) in order[..n].iter().enumerate() {
-            b[HEAD + k] = priors[(o & 0xff) as usize].to_bits();
-        }
+        b[HEAD..HEAD + n].iter_mut().zip(&*priors).for_each(|(b, p)| *b = p.to_bits());
         // SAFETY: `words` has the room; moves are two bytes.
         unsafe {
             let m = b.as_mut_ptr().add(HEAD + n) as *mut Move;
-            for (k, &o) in order[..n].iter().enumerate() {
-                *m.add(k) = legal[(o & 0xff) as usize];
-            }
+            std::ptr::copy_nonoverlapping(legal.as_ptr(), m, n);
         }
         let node = self.s.nodes.at_mut(i);
-        (node.moves, node.n) = (at as u32, n as u16);
+        (node.moves, node.n) = (at as u32, n as u8);
         self.s.set_next(i);
         match self.seen.get(key) {
             Some(e) => e.moves = at as u32,
@@ -754,7 +777,24 @@ impl FastTree {
                     proven = 0;
                 }
             }
+            self.choose(i);
         }
+    }
+
+    /// Where the next simulation goes from node `i`: after each change of it.
+    #[inline(always)]
+    fn choose(&mut self, i: usize) {
+        let e = self.pick(i);
+        // SAFETY: a visited move.
+        let (go, visits) = if e < self.s.nodes.at(i).seen as usize { unsafe { (*self.s.cols(i).child(e) & INDEX, *self.s.cols(i).visits(e)) } } else { (NEW, 0) };
+        // what the next simulation needs, if it comes this way
+        let next = if go == NEW { i } else { go as usize };
+        prefetch(self.s.nodes.buf.as_ptr().wrapping_add(next), 1);
+        if visits <= 4 {
+            prefetch(self.s.boards.buf.as_ptr().wrapping_add(next), 1);
+        }
+        let n = self.s.nodes.at_mut(i);
+        (n.go, n.edge) = (go, e as u8);
     }
 
     /// One simulation; true if it evaluated a leaf.
@@ -764,32 +804,24 @@ impl FastTree {
         self.keys.clear();
         let mut i = 0usize;
         loop {
-            prefetch(self.s.nodes.buf.as_ptr().wrapping_add(self.s.nodes.at(i).last as usize), 1);
             if self.s.nodes.at(i).moves == 0 {
                 self.expand(i, eval);
             }
-            let e = self.pick(i);
+            let node = self.s.nodes.at(i);
+            let (e, go) = (node.edge as usize, node.go);
             self.path.push((i as u32, e as u32));
-            self.keys.push(self.s.nodes.at(i).key);
-            if e < self.s.nodes.at(i).seen as usize {
-                let from = i;
-                // SAFETY: a visited move.
-                let (child, visits) = unsafe { (*self.s.cols(i).child(e), *self.s.cols(i).visits(e)) };
-                i = (child & INDEX) as usize;
-                if visits <= 4 {
-                    // it gets its moves, or a new child, soon: its board will be needed
-                    prefetch(self.s.boards.buf.as_ptr().wrapping_add(i), 1);
-                }
-                self.s.nodes.at_mut(from).last = i as u32;
-                prefetch(self.s.nodes.at(i), 1);
+            self.keys.push(node.key);
+            if go != NEW {
+                i = go as usize;
+                prefetch(self.s.nodes.buf.as_ptr().wrapping_add(i), 1);
                 if self.s.nodes.at(i).terminal {
                     self.backup(i, self.s.nodes.at(i).value);
                     return false;
                 }
                 continue;
             }
-            let block = self.s.nodes.at(i).moves;
-            let (mv, prior) = (self.s.move_of(block, e), self.s.prior_of(block, e));
+            let node = self.s.nodes.at(i);
+            let (Some(mv), prior) = (node.next_move, node.next) else { unreachable!("a new child without a move") };
             let board = self.s.boards.at(i).play(mv);
             let key = board.hash();
             prefetch(self.seen.set(key), 1);
@@ -868,6 +900,8 @@ impl FastTree {
     pub fn search(&mut self, cfg: Config, root: &Board, history: &[u64], eval: &dyn Evaluator, reuse: bool) -> SearchReport {
         assert!(unsupported(&cfg).is_none() && eval.lazy());
         self.start = Instant::now();
+        let rules = |c: &Config| [c.cpuct, c.fpu, c.vspread, c.vref].map(f32::to_bits);
+        let same = rules(&self.cfg) == rules(&cfg);
         self.cfg = cfg;
         self.history.clear();
         self.history.extend_from_slice(history);
@@ -875,6 +909,9 @@ impl FastTree {
         match if reuse { self.find(root) } else { None } {
             Some(i) => {
                 self.reroot(i);
+                if !same {
+                    (0..self.s.nodes.len).for_each(|i| if self.s.nodes.at(i).moves != 0 { self.choose(i) });
+                }
                 self.start = Instant::now();
             }
             None => {
@@ -910,6 +947,9 @@ impl FastTree {
     /// `Tree::finish` on a tree that has only this root.
     fn report(&mut self) -> SearchReport {
         let root = *self.s.nodes.at(0);
+        if root.n > 0 {
+            self.s.rank(root.moves, root.n as usize - 1);
+        }
         let c = self.s.cols(0);
         let edges = (0..root.n as usize)
             .map(|k| {
