@@ -3,7 +3,5 @@
 plies_kept          8    # accumulators a game, one a ply: a power of two, at most 16
 rows_a_wait         2    # rows of pieces asked for at once
 relations_a_wait    4    # rows of relations
-inputs_a_wait       2    # inputs of the first small layer
+weights_a_wait      4    # loads of the first small layer's weights: an input takes 2 if it is up to 16 wide, else 4
 by_piece_from      12    # from so many changed squares on, relations are looked for piece by piece and not from the squares outwards
-own_names           0    # 1: every thread works out the row numbers of all pieces that changed; 0: each one of them, handed on through shared memory
-old_first           0    # 1: the earlier sums are asked for before the rows, 0: after them

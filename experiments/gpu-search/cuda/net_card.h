@@ -1,7 +1,7 @@
 // The net's kernel for any shape the generator takes (cuda/netcard.py: net/desc/NAME.net in, net_shape.h out). One kernel with parts that the compiler
 // leaves out; net_shape.h has the shape as constants (namespace shape) and the choices that are the card's own (cuda/card.tune). Built with
-// -DNW_GEN -I<folder of net_shape.h>; the program is told the net as before, --net NET[,ROWS]:@MAP. What it replaces, both with their speeds in NETCARD.md:
-// net_warp.h's evaluate_warp (net of release 1.1, still there for programs built without NW_GEN) and net_rel.h (the first net with relations).
+// -DNW_GEN -I<folder of net_shape.h>; the program is told the net as before, --net NET[,ROWS]:@MAP. What it replaces (speeds: NETCARD.md):
+// net_warp.h's evaluate_warp (net of release 1.1, still there for programs built without NW_GEN) and net_rel.h (the first net with relations; branch gpu-threat-1229).
 //
 // - Rounds of 256 pairs, a thread 8 of them; a pair is neuron j with j + half. Pairs with relations come first, and spread over the threads: 128 of them are
 //   4 a thread, half a load. Which pair of the file a place holds: file_pair().
@@ -30,6 +30,7 @@ constexpr int NR = rn::HALF / 256, RR = (REL_COLUMNS + 511) / 512;  // rounds, a
 constexpr int REL_PAIRS = !RELS ? 0 : REL_COLUMNS >= 512 ? 8 : REL_COLUMNS / 64;  // a thread's pairs with relations in such a round: 8 or 4
 constexpr int FIRST = shape::FIRST <= 16 ? 16 : 32, W1_LOADS = FIRST / 8;         // the first small layer, filled up with neurons that never fire
 constexpr int SECOND_IN = shape::FIRST - shape::STRAIGHT;                         // its neurons that go into the second layer
+constexpr int NW_INPUTS_AT = NW_WEIGHTS_AT > W1_LOADS ? NW_WEIGHTS_AT / W1_LOADS : 1;  // inputs a wait
 static_assert(rn::H == shape::COLUMNS && rn::HALF % 256 == 0 && rn::HALF <= 768 && NW_LIST == 1024, "512, 1,024 or 1,536 columns");
 static_assert(REL_COLUMNS == 0 || REL_COLUMNS == 256 || (REL_COLUMNS % 512 == 0 && REL_COLUMNS <= rn::H), "relations in 256 columns or in whole rounds");
 static_assert(!NW_ANY && !NW_FAR, "accumulators kept by king block (NW_FAR) were tried and cost 1%");
@@ -313,7 +314,7 @@ __device__ inline Rows find_rows(const Net& net, const Planes& pos, const Planes
     Rows rows;
     const u32 plus = POPC(add), minus = POPC(sub);
     rows.pieces = (plus + minus + NW_ROWS_AT - 1) / NW_ROWS_AT * NW_ROWS_AT;
-    rows.off = WORDS ? 0 : 128 * rows.pieces - minus << net.shift;
+    rows.off = WORDS ? 0 : 128 * rows.pieces - minus << shape::SHIFT;
     rows.all = rows.pieces; rows.rel_off = 0;
     u32 found = 0, total = 0, places = 0;
     if (RELS) {
@@ -323,13 +324,13 @@ __device__ inline Rows find_rows(const Net& net, const Planes& pos, const Planes
     rows.rel_off = 128 * places - (found >> 16);
     }
     W_SUB(26)
-    if (!NW_OWN_NAMES) for (u32 i = lane; i < rows.pieces; i += 32) {  // a thread a piece
+    for (u32 i = lane; i < rows.pieces; i += 32) {  // a thread a piece
         const bool gone = i >= plus, on = i < plus + minus;
         const u32 s = on ? rel_nth(gone ? sub : add, gone ? i - plus : i) : 0, code = RELS ? boards[gone * 64 + s] - 1 : code_at(gone ? from : pos, s);
         for (u32 q = 0; q < 2; q++) if (sides >> q & 1) list[at_rows(q) + i] = on ? (blocks[q] + (code >> 3 == q ? 0 : 384) + (code & 7) * 64 + (s ^ flips[q])) * PIECE_ROW | (u32)gone : net.none * PIECE_ROW;
     }
-    if (!RELS) { if (!NW_OWN_NAMES) __syncwarp(); return rows; }
     __syncwarp();
+    if (!RELS) return rows;
     W_SUB(27)
     for (u32 i = lane; i < places; i += 32) {  // a thread a pair
         const bool on = i < total;
@@ -383,13 +384,11 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
         blocks[q] = (ctx & 255) * 768; flips[q] = (q ? 56 : 0) ^ (ctx & 256 ? 7 : 0);
     }
     Rows rows[2];
-    Planes froms[2];
     const bool same = picks[0] == picks[1];  // both sides mostly start from the same position
     for (int q = 0; q < 2; q++) {
-        if (q && same) { rows[1] = rows[0]; froms[1] = froms[0]; break; }
+        if (q && same) { rows[1] = rows[0]; break; }
         Planes from = {0, 0, 0, 0};
         if (picks[q] < NW_SLOTS) from = kept->at[picks[q]];
-        froms[q] = from;
         rows[q] = find_rows(net, pos, from, same ? 3u : 1u << q, blocks, flips, !q, list, lane W_SUB_HAND);
     }
     W_SUB(24)
@@ -407,21 +406,6 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
         u32 a[NR][8];
         for (int r = 0; r < NR; r++) for (int w = 0; w < 8; w++) a[r][w] = 0;
         W_SUB(1)
-        int4 old[2 * NR];
-        if (NW_OLD_FIRST) {
-            NW_ONCE
-            for (int k = 0; k < 2 * NR; k++) old[k] = src[k * 32];
-        }
-        const u64 differs = NW_OWN_NAMES ? changed(pos, froms[q]) : 0;
-        u64 add = differs & occ, sub = differs & (froms[q].q0 | froms[q].q1 | froms[q].q2);
-        const auto next = [&] {  // the next row's place, worked out by every thread for itself
-            const bool gone = !add;
-            const u64 b = gone ? sub : add;
-            if (!b) return net.none * PIECE_ROW;
-            const u32 s = CTZ(b), code = code_at(gone ? froms[q] : pos, s);
-            if (gone) sub &= sub - 1; else add &= add - 1;
-            return (blocks[q] + (code >> 3 == (u32)q ? 0 : 384) + (code & 7) * 64 + (s ^ flips[q])) * PIECE_ROW | (u32)gone;
-        };
         const int4 *const ft = net.ft + lane, *const rel = net.rel + lane;
         for (u32 i = 0; i < pieces; i += NW_ROWS_AT) {  // several rows at a time
             constexpr int LOADS = NR * shape::PIECE_BYTES;
@@ -429,7 +413,7 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
             u32 turn[NW_ROWS_AT];
             NW_ONCE
             for (u32 j = 0; j < NW_ROWS_AT; j++) {
-                const u32 r = NW_OWN_NAMES ? next() : mine[i + j];
+                const u32 r = mine[i + j];
                 const int4* const row = row_at(ft, r);
                 NW_ONCE
                 for (int k = 0; k < LOADS; k++) x[k][j] = __ldg(row + k * 32);
@@ -443,7 +427,7 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
                 for (u32 j = 0; j < NW_ROWS_AT; j++) { const u32 u = turn[j]; o[0] += ((u32)x[k][j].x ^ u) - u; o[1] += ((u32)x[k][j].y ^ u) - u; o[2] += ((u32)x[k][j].z ^ u) - u; o[3] += ((u32)x[k][j].w ^ u) - u; }
             }
         }
-        if (!WORDS) for (int r = 0; r < NR; r++) for (int w = 0; w < 8; w++) a[r][w] <<= net.shift;
+        if (!WORDS) for (int r = 0; r < NR; r++) for (int w = 0; w < 8; w++) a[r][w] <<= shape::SHIFT;
         W_SUB(2)
         if (RELS) for (u32 i = pieces; i < all; i += NW_REL_AT) {
             u32 turn[NW_REL_AT];
@@ -466,10 +450,9 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
             }
         }
         W_SUB(25)
-        if (!NW_OLD_FIRST) {
-            NW_ONCE
-            for (int k = 0; k < 2 * NR; k++) old[k] = src[k * 32];
-        }
+        int4 old[2 * NR];  // the earlier sums, asked for when the rows are there
+        NW_ONCE
+        for (int k = 0; k < 2 * NR; k++) old[k] = src[k * 32];
         const u32 off = rows[q].off * 0x10001u, off_rel = (rows[q].off + rows[q].rel_off) * 0x10001u;
         const int p = q ^ stm;  // 0: the side to move
         u32 found = 0, xs[2 * NR];

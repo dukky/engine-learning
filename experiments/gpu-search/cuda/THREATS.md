@@ -1,5 +1,7 @@
 # Relation inputs on the card
 
+**Since the afternoon of 29 December the kernel comes from the net's description: [`NETCARD.md`](NETCARD.md).** It is this one, made general (`net_card.h`); `net_rel.h` as described below is on branch `gpu-threat-1229`, 192ffe3.
+
 29 December 2026. **The engine's net with relations (main 2bfc4f3d: 1,024 columns, 512 of them with 75,040 rows for attacks and defences) plays on the card exactly as in the engine.** Kernel: `cuda/net_rel.h`, built with `-DNW_REL=1 -DRN_H=1024`; checks and speeds: `cuda/threat.sh`.
 The test of 28 December and the estimate before it stand below, as they were written.
 

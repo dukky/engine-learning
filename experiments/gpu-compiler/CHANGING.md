@@ -21,7 +21,7 @@ The search is one file: `src/shared/rules.rs` in the engine. The engine compiles
 | A new history | the table in the engine and on the card, its place in the scoring of quiets (the engine has AVX-512 and AVX2 kernels for that), the functions as above |
 | Something only the card wants to know | `with=` in `ops.txt`: it is given the variable of that name; the rules do not mention it |
 | Something only the engine needs | `never` in `ops.txt`: the card leaves it out with everything that hangs on it |
-| Another net | the card's net kernel; not a matter of the rules |
+| Another net | nothing: its description and two commands, [`../gpu-search/cuda/NETCARD.md`](../gpu-search/cuda/NETCARD.md); a new kind of input or layer needs a new part there |
 
 Rust outside the subset is refused with its line, here and in the engine's CI (`rules_subset.py`, the compiler's own parser; the same file in both places, which `sync.py --check` compares).
 

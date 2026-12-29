@@ -1,0 +1,145 @@
+## GTX 1080 Ti, turn 1
+Tue Dec 29 12:18:17 UTC 2026
+h1024-k SCORES 11728 of 11728 equal to the engine's, mean size 567
+h1024-t SCORES 11728 of 11728 equal to the engine's, mean size 567
+shipped-k SCORES 11454 of 11454 equal to the engine's, mean size 583
+shipped-t SCORES 11454 of 11454 equal to the engine's, mean size 583
+r256-t SCORES 11454 of 11454 equal to the engine's, mean size 519
+r512-t SCORES 11454 of 11454 equal to the engine's, mean size 548
+r10-t SCORES 11454 of 11454 equal to the engine's, mean size 554
+r256b-t SCORES 1200 of 1200 equal to the engine's, mean size 616
+r512b-t SCORES 1200 of 1200 equal to the engine's, mean size 656
+h1024 h5k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9915676 nodes in 1.16s, 0 overflows
+h1024 hsets.ref: IDENTICAL 1000 of 1000 searches (move, score, depth, nodes); 4964853 nodes in 0.88s, 0 overflows
+h1024 h25k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 49207550 nodes in 6.24s, 0 overflows
+shipped k5k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9930120 nodes in 1.10s, 0 overflows
+shipped ksets.ref: IDENTICAL 1000 of 1000 searches (move, score, depth, nodes); 4964993 nodes in 0.81s, 0 overflows
+shipped k25k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 49131602 nodes in 5.81s, 0 overflows
+shipped wt 13:5:  
+shipped 13:5: exact 14.297 M nodes/s, 596 moves/s,
+h1024 o0t 15:4.5:  
+h1024 15:4.5: exact 12.557 M nodes/s, 496 moves/s,
+shipped wt 13:5:  
+shipped 13:5: exact 14.107 M nodes/s, 598 moves/s,
+h1024 o0t 15:4.5:  
+h1024 15:4.5: exact 12.439 M nodes/s, 478 moves/s,
+shipped_4 13:5: exact 14.081 M nodes/s, 599 moves/s,
+shipped_1 13:5: exact 14.108 M nodes/s, 599 moves/s,
+r10 13:5: exact 12.605 M nodes/s, 486 moves/s,
+r10 14:5: exact 13.016 M nodes/s, 539 moves/s,
+r10 15:4.5: exact 12.387 M nodes/s, 472 moves/s,
+r256b 14:5: exact 10.764 M nodes/s, 412 moves/s,
+r256b 15:4.5: exact 11.334 M nodes/s, 414 moves/s,
+r256b 16:4: exact 11.401 M nodes/s, 412 moves/s,
+r256b_1 15:4.5: exact 11.557 M nodes/s, 415 moves/s,
+r512b 15:4.5: exact 8.234 M nodes/s, 372 moves/s,
+r512b 16:4: exact 8.771 M nodes/s, 407 moves/s,
+r512b 17:4: exact 9.270 M nodes/s, 410 moves/s,
+r512b_1 16:4: exact 9.013 M nodes/s, 409 moves/s,
+Tue Dec 29 12:35:49 UTC 2026
+TURN-DONE
+## GTX 1080 Ti, turn 2
+Tue Dec 29 12:39:28 UTC 2026
+shipped wt 13:5: exact 14.301 M nodes/s, 606 moves/s,
+shipped shipped-t 13:5: exact 14.156 M nodes/s, 598 moves/s,
+shipped e110-61 13:5: exact 13.958 M nodes/s, 603 moves/s,
+shipped e111-61 13:5: exact 13.941 M nodes/s, 602 moves/s,
+h1024 o0t 15:4.5: exact 12.419 M nodes/s, 474 moves/s,
+h1024 h1024-t 15:4.5: exact 12.402 M nodes/s, 472 moves/s,
+h1024 dthe0-61 15:4.5: exact 11.193 M nodes/s, 414 moves/s,
+h1024 dthe1-61 15:4.5: exact 11.199 M nodes/s, 414 moves/s,
+shipped wt 13:5: exact 14.011 M nodes/s, 601 moves/s,
+shipped shipped-t 13:5: exact 14.057 M nodes/s, 598 moves/s,
+shipped e110-61 13:5: exact 13.920 M nodes/s, 601 moves/s,
+shipped e111-61 13:5: exact 13.916 M nodes/s, 600 moves/s,
+h1024 o0t 15:4.5: exact 12.399 M nodes/s, 471 moves/s,
+h1024 h1024-t 15:4.5: exact 12.396 M nodes/s, 471 moves/s,
+h1024 dthe0-61 15:4.5: exact 11.195 M nodes/s, 414 moves/s,
+h1024 dthe1-61 15:4.5: exact 11.190 M nodes/s, 414 moves/s,
+Tue Dec 29 12:55:35 UTC 2026
+TURN-DONE
+## GTX 1080 Ti, turn 3
+Tue Dec 29 12:58:20 UTC 2026
+h1024 h5k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9915676 nodes in 1.17s, 0 overflows
+h1024 hsets.ref: IDENTICAL 1000 of 1000 searches (move, score, depth, nodes); 4964853 nodes in 0.88s, 0 overflows
+h1024 h25k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 49207550 nodes in 6.28s, 0 overflows
+shipped k5k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9930120 nodes in 1.10s, 0 overflows
+shipped ksets.ref: IDENTICAL 1000 of 1000 searches (move, score, depth, nodes); 4964993 nodes in 0.82s, 0 overflows
+shipped k25k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 49131602 nodes in 5.83s, 0 overflows
+h1024 h5k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9915676 nodes in 1.18s, 0 overflows
+h1024 hsets.ref: IDENTICAL 1000 of 1000 searches (move, score, depth, nodes); 4964853 nodes in 0.88s, 0 overflows
+h1024 h25k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 49207550 nodes in 6.32s, 0 overflows
+shipped k5k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9930120 nodes in 1.11s, 0 overflows
+shipped ksets.ref: IDENTICAL 1000 of 1000 searches (move, score, depth, nodes); 4964993 nodes in 0.82s, 0 overflows
+shipped k25k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 49131602 nodes in 5.87s, 0 overflows
+shipped wt 13:5: exact 14.169 M nodes/s, 605 moves/s,
+shipped n11p0 13:5: exact 14.165 M nodes/s, 598 moves/s,
+shipped n11p1 13:5: exact 14.091 M nodes/s, 597 moves/s,
+h1024 o0t 15:4.5: exact 12.426 M nodes/s, 475 moves/s,
+h1024 nthp0 15:4.5: exact 12.424 M nodes/s, 475 moves/s,
+h1024 nthp1 15:4.5: exact 12.437 M nodes/s, 476 moves/s,
+r10 n10p0 14:5: exact 13.083 M nodes/s, 547 moves/s,
+r256b n256p0 16:4: exact 11.457 M nodes/s, 413 moves/s,
+r10 n10p1 14:5: exact 13.060 M nodes/s, 544 moves/s,
+r256b n256p1 16:4: exact 11.460 M nodes/s, 414 moves/s,
+shipped wt 13:5: exact 14.017 M nodes/s, 601 moves/s,
+shipped n11p0 13:5: exact 14.115 M nodes/s, 598 moves/s,
+shipped n11p1 13:5: exact 14.063 M nodes/s, 598 moves/s,
+h1024 o0t 15:4.5: exact 12.405 M nodes/s, 472 moves/s,
+h1024 nthp0 15:4.5: exact 12.420 M nodes/s, 475 moves/s,
+h1024 nthp1 15:4.5: exact 12.440 M nodes/s, 477 moves/s,
+r10 n10p0 14:5: exact 13.099 M nodes/s, 549 moves/s,
+r256b n256p0 16:4: exact 11.462 M nodes/s, 414 moves/s,
+r10 n10p1 14:5: exact 13.058 M nodes/s, 545 moves/s,
+r256b n256p1 16:4: exact 11.476 M nodes/s, 414 moves/s,
+Tue Dec 29 13:19:05 UTC 2026
+TURN-DONE
+## GTX 1080 Ti, turn 4
+Tue Dec 29 13:26:47 UTC 2026
+h1024-k SCORES 11728 of 11728 equal to the engine's, mean size 567
+h1024-t SCORES 11728 of 11728 equal to the engine's, mean size 567
+shipped-k SCORES 11454 of 11454 equal to the engine's, mean size 583
+shipped-t SCORES 11454 of 11454 equal to the engine's, mean size 583
+r10-t SCORES 11454 of 11454 equal to the engine's, mean size 554
+r256-t SCORES 11454 of 11454 equal to the engine's, mean size 519
+r512-t SCORES 11454 of 11454 equal to the engine's, mean size 548
+r256b-t SCORES 1200 of 1200 equal to the engine's, mean size 616
+r512b-t SCORES 1200 of 1200 equal to the engine's, mean size 656
+h1024 h5k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9915676 nodes in 1.14s, 0 overflows
+h1024 hsets.ref: IDENTICAL 1000 of 1000 searches (move, score, depth, nodes); 4964853 nodes in 0.87s, 0 overflows
+h1024 h25k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 49207550 nodes in 6.23s, 0 overflows
+h1024 h5k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9915676 nodes in 1.25s, 0 overflows
+h1024 hsets.ref: IDENTICAL 1000 of 1000 searches (move, score, depth, nodes); 4964853 nodes in 0.99s, 0 overflows
+h1024 h25k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 49207550 nodes in 6.77s, 0 overflows
+h1024 h5k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9915676 nodes in 1.12s, 0 overflows
+shipped k5k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9930120 nodes in 1.09s, 0 overflows
+shipped ksets.ref: IDENTICAL 1000 of 1000 searches (move, score, depth, nodes); 4964993 nodes in 0.81s, 0 overflows
+shipped k25k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 49131602 nodes in 5.79s, 0 overflows
+shipped k5k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9930120 nodes in 1.22s, 0 overflows
+shipped ksets.ref: IDENTICAL 1000 of 1000 searches (move, score, depth, nodes); 4964993 nodes in 0.96s, 0 overflows
+shipped k25k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 49131602 nodes in 6.35s, 0 overflows
+shipped k5k.ref: IDENTICAL 2000 of 2000 searches (move, score, depth, nodes); 9930120 nodes in 1.05s, 0 overflows
+shipped wt 13:5: exact 14.315 M nodes/s, 607 moves/s,
+shipped shipped-t 13:5: exact 14.233 M nodes/s, 599 moves/s,
+shipped staged-shipped-gt 13:5: exact 13.704 M nodes/s, 592 moves/s,
+h1024 o0t 15:4.5: exact 12.453 M nodes/s, 478 moves/s,
+h1024 h1024-t 15:4.5: exact 12.453 M nodes/s, 479 moves/s,
+h1024 staged-h1024-gt 14:5: exact 12.155 M nodes/s, 432 moves/s,
+r10 r10-t 14:5: exact 13.129 M nodes/s, 554 moves/s,
+r256b r256b-t 16:4: exact 11.454 M nodes/s, 413 moves/s,
+r512b r512b-t 17:4: exact 9.543 M nodes/s, 412 moves/s,
+shipped wt 13:5: exact 14.088 M nodes/s, 603 moves/s,
+shipped shipped-t 13:5: exact 14.110 M nodes/s, 598 moves/s,
+shipped staged-shipped-gt 13:5: exact 13.643 M nodes/s, 590 moves/s,
+h1024 o0t 15:4.5: exact 12.408 M nodes/s, 473 moves/s,
+h1024 h1024-t 15:4.5: exact 12.427 M nodes/s, 475 moves/s,
+h1024 staged-h1024-gt 14:5: exact 12.139 M nodes/s, 431 moves/s,
+r10 r10-t 14:5: exact 13.118 M nodes/s, 552 moves/s,
+r256b r256b-t 16:4: exact 11.450 M nodes/s, 413 moves/s,
+r512b r512b-t 17:4: exact 9.539 M nodes/s, 411 moves/s,
+r512b r512b-t 18:4: exact 9.117 M nodes/s, 408 moves/s,
+r256b r256b-t 17:4: exact 10.904 M nodes/s, 410 moves/s,
+r256 r256-t 17:4: exact 10.662 M nodes/s, 409 moves/s,
+r512 r512-t 18:4: exact 8.974 M nodes/s, 409 moves/s,
+Tue Dec 29 13:49:43 UTC 2026
+TURN-DONE

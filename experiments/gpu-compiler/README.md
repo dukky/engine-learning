@@ -61,7 +61,7 @@ fewer threads work together in the generation of moves (46% against 58%) and a g
 
 ### 29 December: the net with relations, and what the old card dislikes
 
-The net step (`../gpu-search/cuda/net_rel.h`) is shared, so the generated program has it without a change. **Exact on the card itself:** 11,728 scores, 2,000 searches at 5,000 nodes, 2,000 at 25,000 and 1,000 with 8 sets of values, against the engine's main (2bfc4f3d).
+The net step (`../gpu-search/cuda/net_rel.h`, now `net_card.h`) is shared, so the generated program has it without a change. **Exact on the card itself:** 11,728 scores, 2,000 searches at 5,000 nodes, 2,000 at 25,000 and 1,000 with 8 sets of values, against the engine's main (2bfc4f3d).
 RfpDeepStep and ProbcutMargin can now differ from game to game (two lines in `rules/card.txt`); also right in the build that watches narrow registers, with values at the ends of their ranges.
 
 GTX 1080 Ti, 150 W, M nodes/s; a tune at 25,000 nodes, two rounds in turn, seconds 30 to 60:

@@ -13,8 +13,7 @@ import argparse, importlib.util, subprocess, sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-CHOICES = {"plies_kept": "NW_SLOTS", "rows_a_wait": "NW_ROWS_AT", "relations_a_wait": "NW_REL_AT", "inputs_a_wait": "NW_INPUTS_AT", "by_piece_from": "NW_BY_PIECE",
-           "own_names": "NW_OWN_NAMES", "old_first": "NW_OLD_FIRST"}
+CHOICES = {"plies_kept": "NW_SLOTS", "rows_a_wait": "NW_ROWS_AT", "relations_a_wait": "NW_REL_AT", "weights_a_wait": "NW_WEIGHTS_AT", "by_piece_from": "NW_BY_PIECE"}
 
 
 def netref(desc):
@@ -71,14 +70,14 @@ def choices(files, settings):
     return value
 
 
-def shape(d, ref, name, chosen):
+def shape(d, ref, name, chosen, shift):
     f, s = d.first, {k: int(v) for k, v in d.score.items()}
     inverse = ref.f32(1 / ref.f32(255 * 255 / (1 << int(d.product["shift"])) * int(f["weights"])))
     c = lambda t, k, v: f"constexpr {t} {k} = {v};"
     lines = ["// Written by cuda/netcard.py from " + name + ".net: the net's shape, then the card's choices. Not to be changed by hand.", "#pragma once",
              f"#define RN_H {d.columns}", f"#define RN_OUT {d.outputs}", f"#define NW_FOLD {int(d.map.fold)}", "namespace shape {", f'constexpr const char* NAME = "{name}";']
     lines += [c("int", k, v) for k, v in {
-        "COLUMNS": d.columns, "BLOCKS": d.map.blocks, "PIECE_BYTES": 1 if d.form == "bytes" else 2, "REL_COLUMNS": len(d.rel_columns),
+        "COLUMNS": d.columns, "BLOCKS": d.map.blocks, "PIECE_BYTES": 1 if d.form == "bytes" else 2, "SHIFT": shift, "REL_COLUMNS": len(d.rel_columns),
         "REL_BYTES": 1 if d.rel_row and d.rel_form == "bytes" else 2, "PRODUCT_ADD": d.product["add"], "PRODUCT_SHIFT": d.product["shift"], "FIRST": d.n1,
         "W1_STEP": int(f["fixed"]) // int(f["weights"]), "W1_LIMIT": f["limit"], "SECOND": d.n2, "ONE": s["one"], "LIMIT": s["limit"], "HALVED": s["halved"]}.items()]
     lines += [c("bool", "STRAIGHT", str(d.straight).lower()), c("bool", "LINEAR", str(d.linear).lower()), c("float", "FIXED1", f"{f['fixed']}.0f"), c("float", "FIXED2", f"{d.fixed2}.0f"),
@@ -112,7 +111,7 @@ def main():
         sys.exit("the net has a linear output, the description none")
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    text = shape(d, ref, name, chosen)
+    text = shape(d, ref, name, chosen, net.shift)
     if not (out / "net_shape.h").exists() or (out / "net_shape.h").read_text() != text:  # so that a program is not built again for nothing
         (out / "net_shape.h").write_text(text)
     (out / "king.map").write_text(subprocess.run([sys.executable, ref.__file__, "cardmap", a.desc], capture_output=True, text=True, check=True).stdout)

@@ -147,6 +147,7 @@ struct HostNet {
         else {
             if (memcmp(file.data(), "RDN8", 4) || file[7] || file[4] > 7) fail("no header of byte rows");
             shift = file[4];
+            if (shift != shape::SHIFT) fail("its rows are shifted otherwise");
             for (int b = 0; b < rn::OUT; b++) out_scale[b] = 1.0 / (1u << (((file[5] | file[6] << 8) >> (2 * b)) & 3));
             rows8.assign((const int8_t*)file.data() + 8, (const int8_t*)file.data() + 8 + n);
         }

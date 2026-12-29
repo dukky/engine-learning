@@ -1418,6 +1418,8 @@ Taken at 55% of the time for the net; strength is another matter and would need 
 
 ## Processors with parts, several games a warp (26 December)
 
+**A new net needs no card code of its own since 29 December: [`cuda/NETCARD.md`](cuda/NETCARD.md).**
+
 **Since 27 December this is the program to use for everything** (tune, matches of nets, training data at 5,000 nodes): speeds, checks, settings and the rule for ending won games early are in [`cuda/WARP.md`](cuda/WARP.md), "Release 1.1's search". Settings: `--parts 13:5 --slice 25000`
 at 25,000 nodes, `--parts 12:6 --slice 25000 --lanes 10240` with `eval=15` for the small player at 5,000. The table of "What a change costs" below is of 26 December.
 
