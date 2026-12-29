@@ -42,7 +42,8 @@ int main(int argc, char** argv) {
     TuneRefHead h;
     if (!f || fread(&h, sizeof h, 1, f) != 1 || memcmp(h.magic, "RDREFS2", 8)) { fprintf(stderr, "no reference file\n"); return 1; }
     fseek(f, 0, SEEK_END); const long ints = (ftell(f) - (long)sizeof h - (long)h.n * (long)sizeof(Ref)) / 4; fseek(f, sizeof h, SEEK_SET);
-    std::vector<int> values(h.sets * TP_COUNT, SEDBL_OFF); if (fread(values.data(), 4, ints, f) != (size_t)ints || (h.sets > 1 && ints != h.sets * TP_COUNT)) return 1;
+    std::vector<int> values; for (int s = 0; s < h.sets; s++) values.insert(values.end(), TP_DEFAULT, TP_DEFAULT + TP_COUNT);
+    if (fread(values.data(), 4, ints, f) != (size_t)ints || (h.sets > 1 && ints != h.sets * TP_COUNT)) return 1;
     std::vector<Ref> refs(h.n); if (fread(refs.data(), sizeof(Ref), h.n, f) != (size_t)h.n) return 1;
     fclose(f);
     if (nodes) h.nodes = nodes;

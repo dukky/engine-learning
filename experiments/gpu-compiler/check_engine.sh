@@ -26,8 +26,8 @@ for f in "k|$K" "s|$S" "sets|$K"; do for m in "" "--extreme 5"; do [ "${f%%|*}$m
   $r bin/check-checked $net --ref $w/${f%%|*}.ref $m ${f#*|} 2>&1 | sed 's/recursive and machine the same: \([0-9]*\) of \([0-9]*\); recursive and known results: \([0-9]*\) of/both forms \1; known \3 of/' > $w/c; grep -q NARROW $w/c && say "3 registers" "WRONG: $(grep NARROW $w/c)"
   n=$(sed -n 's/^both forms \([0-9]*\);.* of \([0-9]*\);.*/\1 \2/p' $w/c); set -- $n; [ -n "$1" ] && [ "$1" = "$2" ] || say "3 two forms, ${f%%|*} $m" "WRONG: $(tail -1 $w/c)"; right "3 recursion and machine, ${f%%|*}${m:+, values at the ends of their ranges}" "^both forms" < $w/c; done; done
 for f in "k k k" "s s s" "sets k t"; do set -- $f; REFS=$w NET=$net $r ./stand.sh stand-eng$3 $1 $2 2>&1 | right "4 staged on a CPU, $1" "IDENTICAL|NO ANSWER"; done
-rm -f $w/g.log $w/g.dump; $r bin/stand-engt --net $net:a+skip --starts $G --lanes 128 --slots 8 --slice 20 --parts 2:1 --a "$K keep=7 eval=13 nodes=500" --tune log=$w/g.log,iterations=40,pairs=8,skip=0,dump=$w/g.dump,dumped=$GAMES > $w/g.out 2>&1
+rm -f $w/g.log $w/g.dump; $r bin/stand-engt --net $net:${LAYOUT:-a}+skip --starts $G --lanes 128 --slots 8 --slice 20 --parts 2:1 --a "$K keep=7 eval=13 nodes=500" --tune log=$w/g.log,iterations=40,pairs=8,skip=0,dump=$w/g.dump,dumped=$GAMES > $w/g.out 2>&1
 $r $s/bin/tunereplay $w/g.dump $GAMES $KM 500 $KM 500 2>&1 | tee $w/games.txt | tail -1 | right "4 whole games, repeated by the engine" "."
 for x in $PROGRAMS; do p=${x%:*}; case ${x#*:} in k) f=k a=$K q=13:5;; s) f=s a=$S q=12:6;; t) f=sets a=$K q=13:5;; esac
-  nice -n 5 taskset -c 8,9 bin/$p --net $net:a+skip --ref $w/$f.ref --lanes 2000 --parts $q --a "$a keep=7 eval=13" 2>&1 | right "5 card, $p" "^IDENTICAL"; done
+  nice -n 5 taskset -c 8,9 bin/$p --net $net:${LAYOUT:-a}+skip --ref $w/$f.ref --lanes 2000 --parts $q --a "$a keep=7 eval=13" 2>&1 | right "5 card, $p" "^IDENTICAL"; done
 [ -e $w/failed ] && { echo "DIFFERENT: engine ${ref:0:8} and the card's search"; exit 1; }; echo "ALIKE: engine ${ref:0:8} and the card's search"

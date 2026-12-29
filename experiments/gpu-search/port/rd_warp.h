@@ -967,7 +967,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 break;
             }
             if (!ex && zw && depth <= 7 && iabs(beta) < MATE - 1000) {
-                int margin = depth == 1 ? 43 : depth == 2 ? PAR(TP_RFP2) : PAR(TP_RFP3) + (depth - 3) * 91;
+                int margin = depth == 1 ? 43 : depth == 2 ? PAR(TP_RFP2) : PAR(TP_RFP3) + (depth - 3) * PAR(TP_RFPD);
                 if (f.improving) margin -= margin / 4;
                 margin = by_fullness(margin, PAR(TP_FULLPCT), cur);
                 if (se - margin >= beta) { ret = se; phase = PH_RETURN; break; }
@@ -993,7 +993,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
             const int beta = f.beta, depth = f.depth;
             f.pick = PK_MAIN;
             if (g.probcut && !f.ex && beta - f.alpha <= 1 && depth >= 5 && iabs(beta) < MATE - MAXP * 2 &&
-                !(f.tt && e_depth(f.tt) >= depth - 3 && from_tt(e_score(f.tt), f.ply) < beta + 223))
+                !(f.tt && e_depth(f.tt) >= depth - 3 && from_tt(e_score(f.tt), f.ply) < beta + PAR(TP_PCM)))
                 f.pick = PK_PROBCUT;
             phase = PH_GEN;
         } while (0);
@@ -1048,11 +1048,11 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 break;
             case R_PCQ:
                 phase = PH_NEXT;
-                if (score >= beta + 223) { again = R_PCN; d = depth - 4; a = -(beta + 223); b = a + 1; cut = !f.cut; }
+                if (score >= beta + PAR(TP_PCM)) { again = R_PCN; d = depth - 4; a = -(beta + PAR(TP_PCM)); b = a + 1; cut = !f.cut; }
                 break;
             case R_PCN:
                 phase = PH_NEXT;
-                if (score >= beta + 223) {
+                if (score >= beta + PAR(TP_PCM)) {
                     W_KEEP(depth - 3, to_tt(score, ply), LOWER, mv, f.tt_pv)
                     ret = score;
                 }
@@ -1271,7 +1271,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                     break;
                 }
                 f.test = pick == PK_PROBCUT || (pick == PK_QCAPS && stage == SG_TT);
-                f.thr = pick == PK_PROBCUT ? f.beta + 223 - f.se : 0;
+                f.thr = pick == PK_PROBCUT ? f.beta + PAR(TP_PCM) - f.se : 0;
                 phase = PH_GO;
                 break;
             }
@@ -1358,7 +1358,7 @@ __device__ inline void warp_play(Lane* lanes, u32 count, short* tables, const St
                 const int red = idx >= 4 && depth >= 5;
                 if (!idx) w_call_neg<N>(L, fp, f, RR_FIRST, depth - 1, -beta, -alpha, 1, mv, true, gives, false, lane);
                 else w_call_neg<N>(L, fp, f, red ? RR_RED : RR_ZW, depth - 1 - red, -alpha - 1, -alpha, 1, mv, true, gives, true, lane);
-            } else if (f.pick == PK_PROBCUT) w_call_qs<N>(L, fp, f, R_PCQ, -(beta + 223), -(beta + 223) + 1, ply + 1, mv, gives, lane);
+            } else if (f.pick == PK_PROBCUT) w_call_qs<N>(L, fp, f, R_PCQ, -(beta + PAR(TP_PCM)), -(beta + PAR(TP_PCM)) + 1, ply + 1, mv, gives, lane);
             else if (f.pick != PK_MAIN) w_call_qs<N>(L, fp, f, R_QS, -beta, -alpha, ply + 1, mv, gives, lane);
             else w_call_neg<N>(L, fp, f, R_FIRST, depth - 1 + f.ext, -beta, -alpha, ply + 1, mv, true, gives, beta - f.alpha0 <= 1 && !f.cut, lane);
             cur = d;

@@ -14,8 +14,11 @@
 #define INL static inline
 #endif
 
+#ifndef RN_H
+#define RN_H 1536  // neurons a side; -DRN_H=1024 for the net with relations (cuda/net_rel.h)
+#endif
 namespace rn {
-constexpr int H = 1536, HALF = 768, BLOCKS = 64, OUT = 8, H1 = 32, H2 = 32;
+constexpr int H = RN_H, HALF = H / 2, BLOCKS = 64, OUT = 8, H1 = 32, H2 = 32;
 constexpr int ACC_CHUNKS = H / 16;    // accumulator work: 16 values a chunk, 3 a lane
 constexpr int EVAL_CHUNKS = H / 8;    // output work: 8 pairs a chunk, per perspective 96
 struct alignas(16) i8x16 { int32_t v[4]; };  // one 16-byte load on a card

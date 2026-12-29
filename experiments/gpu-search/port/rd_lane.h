@@ -37,14 +37,14 @@ constexpr int HISTORY_MAX = 16384, CORR_BOUND = MATE - 2 * MAXP - 1;
 #endif
 // The search's constants that a tune moves, with the engine's defaults: release 1.1 (engine commit ddd1b1a1), which this search equals.
 // TP_FULL is off there. TP_SEDBL at SEDBL_OFF: no double extension. Built with -DRG_TUNE each game reads its own set; else the compiler knows them.
-enum { TP_ASP, TP_CUT, TP_PRIO, TP_NMP, TP_RFP2, TP_RFP3, TP_FUT, TP_SEEQ, TP_SEM, TP_TTPV, TP_FULL, TP_FULLPCT, TP_CHILD, TP_EXTRA, TP_DIV, TP_BASE, TP_SEDBL, TP_COUNT };
+enum { TP_ASP, TP_CUT, TP_PRIO, TP_NMP, TP_RFP2, TP_RFP3, TP_FUT, TP_SEEQ, TP_SEM, TP_TTPV, TP_FULL, TP_FULLPCT, TP_CHILD, TP_EXTRA, TP_DIV, TP_BASE, TP_SEDBL, TP_RFPD, TP_PCM, TP_COUNT };
 constexpr int SEDBL_OFF = 100000;
 struct Params {
     int v[TP_COUNT];
     short lmr[4096];  // [depth][move], 1/1024 ply: from TP_DIV and TP_BASE (lmr_fill)
     u32 limit, soft; int rule;  // with RG_TUNE: this player's node_limit, soft_limit and soft_rule (see CfgBase)
 };
-#define TP_VALUES {20, 2240, 1016, 4704, 94, 235, 74, 16, 29, 1104, 0, -8, 1168, 1112, 1920, -250, 44}
+#define TP_VALUES {20, 2240, 1016, 4704, 94, 235, 74, 16, 29, 1104, 0, -8, 1168, 1112, 1920, -250, 44, 91, 223}
 constexpr int TP_DEFAULT[TP_COUNT] = TP_VALUES;
 INL constexpr int tp_default(int k) { constexpr int v[TP_COUNT] = TP_VALUES; return v[k]; }  // a card's code cannot read the array above
 #ifdef RG_TUNE
@@ -1015,7 +1015,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 break;
             }
             if (!ex && zw && depth <= 7 && iabs(beta) < MATE - 1000) {
-                int margin = depth == 1 ? 43 : depth == 2 ? PAR(TP_RFP2) : PAR(TP_RFP3) + (depth - 3) * 91;
+                int margin = depth == 1 ? 43 : depth == 2 ? PAR(TP_RFP2) : PAR(TP_RFP3) + (depth - 3) * PAR(TP_RFPD);
                 if (f.improving) margin -= margin / 4;
                 margin = by_fullness(margin, PAR(TP_FULLPCT), cur);
                 if (se - margin >= beta) { ret = se; phase = PH_RETURN; break; }
@@ -1043,7 +1043,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
             int beta = f.beta, depth = f.depth;
             f.pick = PK_MAIN;
             if (g.probcut && !f.ex && beta - f.alpha <= 1 && depth >= 5 && iabs(beta) < MATE - MAXP * 2 &&
-                !(f.tt && e_depth(f.tt) >= depth - 3 && from_tt(e_score(f.tt), ply) < beta + 223))
+                !(f.tt && e_depth(f.tt) >= depth - 3 && from_tt(e_score(f.tt), ply) < beta + PAR(TP_PCM)))
                 f.pick = PK_PROBCUT;
             phase = PH_GEN;
         } while (0);
@@ -1260,15 +1260,15 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 break;
             case R_PCQ:
                 phase = PH_NEXT;
-                if (score >= beta + 223) {
-                    call_neg(L, fp, f, R_PCN, depth - 4, -(beta + 223), -(beta + 223) + 1, ply + 1, mv, true, f.gives, !f.cut);
+                if (score >= beta + PAR(TP_PCM)) {
+                    call_neg(L, fp, f, R_PCN, depth - 4, -(beta + PAR(TP_PCM)), -(beta + PAR(TP_PCM)) + 1, ply + 1, mv, true, f.gives, !f.cut);
                     cur = L->P[ply + 1];
                     phase = PH_ENTER;
                 }
                 break;
             case R_PCN:
                 phase = PH_NEXT;
-                if (score >= beta + 223) {
+                if (score >= beta + PAR(TP_PCM)) {
                     tt_store(g, tt, L->age, cur.key, depth - 3, to_tt(score, ply), true, f.raw, LOWER, mv, f.tt_pv);
                     ret = score;
                     phase = PH_RETURN;
@@ -1601,7 +1601,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                     break;
                 }
                 f.test = f.pick == PK_PROBCUT || (f.pick == PK_QCAPS && stage == SG_TT);
-                f.thr = f.pick == PK_PROBCUT ? f.beta + 223 - f.se : 0;
+                f.thr = f.pick == PK_PROBCUT ? f.beta + PAR(TP_PCM) - f.se : 0;
                 phase = PH_GO;
                 break;
             }
@@ -1725,7 +1725,7 @@ int lane_step(Lane* L, const G& g, Slot* tt, short* w, int budget,
                 const int red = idx >= 4 && depth >= 5;
                 if (!idx) call_neg(L, fp, f, RR_FIRST, depth - 1, -beta, -alpha, 1, mv, true, gives, false);
                 else call_neg(L, fp, f, red ? RR_RED : RR_ZW, depth - 1 - red, -alpha - 1, -alpha, 1, mv, true, gives, true);
-            } else if (f.pick == PK_PROBCUT) call_qs(L, fp, f, R_PCQ, -(beta + 223), -(beta + 223) + 1, ply + 1, mv, gives);
+            } else if (f.pick == PK_PROBCUT) call_qs(L, fp, f, R_PCQ, -(beta + PAR(TP_PCM)), -(beta + PAR(TP_PCM)) + 1, ply + 1, mv, gives);
             else if (f.pick != PK_MAIN) call_qs(L, fp, f, R_QS, -beta, -alpha, ply + 1, mv, gives);
             else if (!idx) call_neg(L, fp, f, R_FIRST, depth - 1 + f.ext, -beta, -alpha, ply + 1, mv, true, gives, beta - f.alpha0 <= 1 && !f.cut);
             else {

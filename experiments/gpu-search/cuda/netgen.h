@@ -105,7 +105,17 @@ struct HostNet {
     std::vector<float> tail;
     int16_t out_b[rn::OUT];
     double out_scale[rn::OUT];  // the 8-bit form can hold output weights at a scale of their own
-    HostNet(const std::string& path, const std::string& layout) {
+    std::vector<uint8_t> rel;   // the relations' rows, header and all: a second file after a comma, NET,ROWS (cuda/net_rel.h)
+    HostNet(const std::string& paths, const std::string& layout) {
+        const size_t comma = paths.find(',');
+        const std::string path = paths.substr(0, comma);
+        if (comma != std::string::npos) {
+            FILE* f = fopen(paths.c_str() + comma + 1, "rb");
+            uint8_t buffer[65536];
+            for (size_t n; f && (n = fread(buffer, 1, sizeof buffer, f)) > 0;) rel.insert(rel.end(), buffer, buffer + n);
+            if (f) fclose(f);
+            if (rel.empty()) { fprintf(stderr, "cannot read the rows in %s\n", paths.c_str()); exit(1); }
+        }
         for (double& x : out_scale) x = 1.0;
         skip = layout.size() > 5 && layout.compare(layout.size() - 5, 5, "+skip") == 0;
         if (!make_layout(skip ? layout.substr(0, layout.size() - 5) : layout, lay)) { fprintf(stderr, "unknown layout %s\n", layout.c_str()); exit(1); }

@@ -51,14 +51,14 @@ margin_full_pct TP_FULLPCT  # -8
 nmp_eval_margin 7
 null_reduction_base_1024 TP_NMP  # 4704
 null_reduction_depth_1024 259
-probcut_margin 223
+probcut_margin TP_PCM  # 223
 probcut_min_depth 5
 razor_margin_d1 117
 razor_margin_d2 226
 reverse_futility_margin_d1 43
 reverse_futility_margin_d2 TP_RFP2  # 94
 reverse_futility_margin_d3 TP_RFP3  # 235
-rfp_deep_step 91
+rfp_deep_step TP_RFPD  # 91
 rule50_div 180
 se_double_margin TP_SEDBL  # 44
 se_margin_per_depth_16 TP_SEM  # 29

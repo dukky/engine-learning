@@ -16,7 +16,8 @@ namespace nf {
 #ifndef NW_FAR_FROM
 #define NW_FAR_FROM 10  // looked at only when the nearest by ply is at least so many rows away
 #endif
-#define NW_STRIDE ((NW_SLOTS + NW_FAR) * 2 * 192 + NW_FAR * 2 * 3)   // int4s a game: accumulators by ply, by block, and what the latter are of (Far)
+#define NW_SIDE (rn::H / 8)  // int4s of one side's accumulator
+#define NW_STRIDE ((NW_SLOTS + NW_FAR) * 2 * NW_SIDE + NW_FAR * 2 * 3)   // int4s a game: accumulators by ply, by block, and what the latter are of (Far)
 #define NW_LIST 1024
 constexpr u32 SUM_UP = 0x2000;           // 32 rows of -128..127 stay within
 #ifndef NW_ANY
@@ -38,6 +39,12 @@ static u8 nw_layouts[8][760];
 __constant__ u8 nw_layouts[8][760];  // the king layouts of the nets in use (ng::Layout): 208 bytes `side`, 40 `count`, 512 `block`; Net::skip has the number
 #endif
 
+#ifdef NW_REL
+template <class UP>
+static Net make_rel(ng::HostNet& s, UP up);  // net_rel.h
+#else
+static_assert(rn::H == 1536, "the kernels here are for 1,536 neurons; net_rel.h has the one for 1,024 with relations");
+#endif
 template <class UP>
 static Net make_warp(ng::HostNet& s, UP up) {
     const bool any = !cheap_fits(s);
@@ -57,6 +64,9 @@ static Net make_warp(ng::HostNet& s, UP up) {
         cudaMemcpyToSymbol(nw_layouts, mine.data(), 760, which * 760);
 #endif
     }
+#ifdef NW_REL
+    { static int nets = 0; Net n = make_rel(s, up); n.table = (int)which; n.serial = ++nets & 0x3fff; return n; }
+#endif
     if (any) { Net n = make_any(s, up); n.table = (int)which; n.any = 1; return n; }
     int most = 0;
     for (int16_t b : s.ft_b) most = std::max(most, std::abs((int)b));
@@ -109,6 +119,7 @@ void nw_early(const int4* w1, const u32* list, u32 n, int* early, u32 lane, u32 
     }
     __syncwarp();
 }
+#ifndef NW_REL
 // All 32 threads together; the engine's static eval in every thread. acc: NW_STRIDE int4s; list: NW_LIST words of shared memory.
 __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, int ply, int4* acc, Kept* kept, u32* list, u32 lane W_SUB_PARAM) {
     const u64 occ = pos.q0 | pos.q1 | pos.q2;
@@ -306,6 +317,7 @@ __device__ inline int evaluate_warp(const Net& net, const Planes& pos, int stm, 
     W_SUB(6)
     return (int)r / 2;
 }
+#endif
 #if NW_ANY
 // The same for a net of any shape that make_any takes, with net_fast.h's arithmetic (accumulators with bias and shift, 16 bits that may wrap) and its scores.
 __device__ inline int evaluate_any(const Net& net, const Planes& pos, int stm, int ply, int4* acc, Kept* kept, u32* list, u32 lane) {
@@ -450,3 +462,6 @@ __device__ inline int evaluate_any(const Net& net, const Planes& pos, int stm, i
 }
 #endif
 }  // namespace nf
+#ifdef NW_REL
+#include "net_rel.h"  // the same for a net of 1,024 neurons with rows for attacks and defences
+#endif

@@ -1,5 +1,5 @@
 // SPSA on the card, and matches between two sets of constants. Each game's two players read their own set (Params).
-//   --tune log=FILE,iterations=N,pairs=P[,skip=OPENING][,seed=S][,rate=R][,start.NAME=VALUE...]     a tune
+//   --tune log=FILE,iterations=N,pairs=P[,skip=OPENING][,seed=S][,rate=R][,start.NAME=VALUE...][,hold.NAME=1...]     a tune
 //   --tune log=FILE,fixed=SETS,pairs=P[,skip=OPENING]    a match: SETS has two lines of TUNED numbers, A's and B's
 //   --tune log=FILE,matches=LIST[,seed=S]        several matches in one run, dealt in the order of LIST, so that short games fill the end of long ones:
 //       set NAME VALUES...                                      TUNED numbers
@@ -41,6 +41,7 @@ static int play_tune(D& dev, const std::vector<std::string>& words, const std::s
     unsigned long long from = 0, from_plies = 0;
     double rate = 1;  // times r_end: for quick checks of the machinery only
     double value[TUNED];
+    bool held[TUNED] = {};
     for (int i = 0; i < TUNED; i++) value[i] = TUNE[i].start;
     for (const std::string& w : words) {
         const size_t e = w.find('=');
@@ -50,7 +51,10 @@ static int play_tune(D& dev, const std::vector<std::string>& words, const std::s
         else if (k == "skip") skip = std::stoi(v); else if (k == "seed") seed = std::stoull(v); else if (k == "dumped") dumped = std::stoi(v); else if (k == "rate") rate = std::stod(v); else if (k == "every") every = std::stod(v); else if (k == "seconds") seconds = std::stod(v); else if (k == "spendA") spends[0] = v; else if (k == "spendB") spends[1] = v; else if (k == "clock") clock_words[0] = clock_words[1] = v; else if (k == "clockA") clock_words[0] = v; else if (k == "clockB") clock_words[1] = v;
         else {
             bool known = false;
-            for (int i = 0; i < TUNED; i++) if (k == std::string("start.") + TUNE[i].name) { value[i] = std::stod(v); known = true; }
+            for (int i = 0; i < TUNED; i++) {
+                if (k == std::string("start.") + TUNE[i].name) { value[i] = std::stod(v); known = true; }
+                if (k == std::string("hold.") + TUNE[i].name) { held[i] = v != "0"; known = true; }  // stays where it is
+            }
             if (!known) { fprintf(stderr, "unknown word: %s\n", w.c_str()); return 2; }
         }
     }
@@ -184,7 +188,7 @@ static int play_tune(D& dev, const std::vector<std::string>& words, const std::s
         for (int i = 0; i < TUNED; i++) {
             it.sign[i] = rng() >> 40 & 1 ? 1 : -1;
             for (int p = 0; p < 2; p++)
-                it.values[p][i] = fixed ? bout.sets[p][i] : std::min(std::max(draw(value[i] + (p ? -1 : 1) * it.sign[i] * c * TUNE[i].c_end, rng), TUNE[i].low), TUNE[i].high);
+                it.values[p][i] = fixed ? bout.sets[p][i] : std::min(std::max(draw(value[i] + (held[i] ? 0 : p ? -1 : 1) * it.sign[i] * c * TUNE[i].c_end, rng), TUNE[i].low), TUNE[i].high);
         }
         for (int p = 0; p < 2; p++) {
             if (fixed) { it.slot[p] = 2 * bout_of[at] + p; if (at == bout.first) put(it.slot[p], it.values[p], bout.spend[p]); }
@@ -229,7 +233,7 @@ static int play_tune(D& dev, const std::vector<std::string>& words, const std::s
         if (!fixed) {
             for (int i = 0; i < TUNED; i++) {
                 const double step = rate * TUNE[i].r_end * TUNE[i].c_end * std::pow((A + N) / (A + it.k), 0.602) / std::pow(N / it.k, 0.101);
-                value[i] = std::min(std::max(value[i] + it.sign[i] * step * it.net, (double)TUNE[i].low), (double)TUNE[i].high);
+                if (!held[i]) value[i] = std::min(std::max(value[i] + it.sign[i] * step * it.net, (double)TUNE[i].low), (double)TUNE[i].high);
             }
             for (int p = 0; p < 2; p++) free_slots.push_back(it.slot[p]);
         }

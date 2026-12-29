@@ -15,3 +15,5 @@ lmr_extra_1024 TP_EXTRA
 se_double_margin TP_SEDBL
 lmr_table_div TP_DIV
 lmr_table_base TP_BASE
+rfp_deep_step TP_RFPD
+probcut_margin TP_PCM
