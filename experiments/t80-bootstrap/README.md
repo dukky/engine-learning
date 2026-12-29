@@ -5,7 +5,10 @@ result): `PLAN.md`. Data licence: `CREDITS.md` (Lc0 test80, ODbL 1.0 / DbCL 1.0)
 
 ## State (22 Dec 2026, 07:00 UTC)
 
-**Best engine: policy net policy-2048-long + value net own-B** (since 23 Dec; the ratings below are with p1b + v1; p1b is p1 trained longer: +23 Elo [+11, +35] over p1 at equal simulations, same
+**Today's engine (29 Dec 2026): policy net policy-2048-xl, correction net own-K186, Rustduck's net 2bfc4f3d.** policy-2048-xl is policy-2048-long trained twice as long (held-out loss 2.1699 against
+2.1759, same speed). It was taken by the owner's decision, without a match that shows a gain; every rating below was played with older nets.
+
+Before it: policy net policy-2048-long + value net own-B (since 23 Dec; the ratings below are with p1b + v1; p1b is p1 trained longer: +23 Elo [+11, +35] over p1 at equal simulations, same
 cost; question 3). The numbers below were measured with p1. Read them with their caveats:
 
 - **Rating with the compact tree (28 Dec 2026, one thread): 3373 [3341, 3410]** at 10+0.1 (question 45, 700 games, the anchors and openings of question 35; same nets and settings, the same
@@ -44,8 +47,8 @@ Then policy-18-more in place of policy-18 (four times the training, twice the da
 (twice as wide; +15 [+6, +24], question 32). Together the newer NNUE is worth +8 [-2, +17] (question 12), so do not
 add the two figures; the rating of question 13 gives the total.
 
-Run it with `MCTS_NET=policy-2048-long.mcn MCTS_VNET=nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=309 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 mcts_uci` (first `cat nets/policy-2048-long.mcn.a nets/policy-2048-long.mcn.b > policy-2048-long.mcn`), built with
-`chesscore-nnue/net/nnue.bin` from Rustduck cc39ca13 (md5 3eb4bf08f6136d78f61c6a3077b9324e; the scale belongs to that net).
+Run it with `MCTS_NET=policy-2048-xl.mcn MCTS_VNET=own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 mcts_uci`. `ci-build.sh` fetches
+the two nets (branch `nets-own`; the policy net in two parts, `cat policy-2048-xl.mcn.a policy-2048-xl.mcn.b > policy-2048-xl.mcn`) and Rustduck's `nnue.bin` and `rel.bin` from 2bfc4f3d, and builds the engine; the scale belongs to that net.
 
 ## In progress and parked (22 Dec 2026, 12:20 UTC)
 

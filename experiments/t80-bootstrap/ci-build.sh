@@ -10,8 +10,8 @@ export RUSTFLAGS="-C target-cpu=native"
 cargo build -q --release --manifest-path experiments/gumbel-search/Cargo.toml --bin mcts_uci
 cargo build -q --release --manifest-path experiments/chesscore/Cargo.toml --bin perft_bench
 cp experiments/gumbel-search/target/release/mcts_uci mcts
-cat $T/nets/policy-2048-long.mcn.a $T/nets/policy-2048-long.mcn.b > policy.mcn
-echo "0d0c5e25b191068e500288ad1b9df91a2ce4e6c0512be5ad709ac69a21920a82  policy.mcn" | sha256sum -c
+for x in a b; do curl -sSfL "https://raw.githubusercontent.com/dukky/engine-learning/nets-own/policy-2048-xl.mcn.$x"; done > policy.mcn
+echo "ff537cc7fafd4d7e77292df25a4716bf3d9072466150e1012e14fbc6dc9dbe39  policy.mcn" | sha256sum -c
 curl -sSfL -o own-K186.bin "https://raw.githubusercontent.com/dukky/engine-learning/nets-own/own-K186.bin"
 echo "fdff7948b58b86ad2426d2194c2ddb27b97a0db39b338e7e8b26a77f97691736  own-K186.bin" | sha256sum -c
 GATE_NNUE=2bfc4f3d python3 experiments/gumbel-search/match/gate.py ./mcts experiments/chesscore/target/release/perft_bench $T/nets
