@@ -224,3 +224,6 @@ against K186's 0.0383. The script now follows links; both seeds are trained agai
 T80, 200,000 positions: 0.03816 against 0.03832, -0.00015 [-0.00019, -0.00011]; own trees, 4,000 positions: 0.10392 against 0.10350, **+0.00042 [+0.00011, +0.00073]**, where "not higher" was asked.
 The gain on T80 is 0.4%; from own-B to K186 it was 7% (0.0412 to 0.0383) for about +10 to +23 Elo. So a correction fitted to today's net has next to nothing more to give, and K186 stays.
 Seed 2 was not trained: less than 25 GB free on the desktop's disk stopped it (my own files of the evening, 5 GB, since deleted), and seeds differ by less than what was missing (the two void runs by 0.00003).
+
+**The switch to policy-2048-xl is done** (29 December, about 20:35 UTC; branch mcts-xl-1229, net on nets-own). Own order of units: 102.9 active groups (the present net's 113.5); speed 1.006 [0.990, 1.022] of policy-2048-long on the MacBook.
+Guard match, 400 games at 16,000 simulations (`openings-f.txt` 7500-7699): +60 =276 -64, **-3 Elo [-24, +17]**, no crash, no illegal move. Not stopped by the rule (upper end below 0); it shows no gain either.
