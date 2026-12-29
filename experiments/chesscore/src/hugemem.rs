@@ -17,6 +17,8 @@ pub struct HugeBuf<T> {
     ptr: NonNull<T>,
     len: usize,
     layout: Layout,
+    /// From `reserved`: given back with munmap.
+    mapped: bool,
 }
 
 // SAFETY: HugeBuf owns its elements like a Box<[T]>.
@@ -45,8 +47,48 @@ impl<T> HugeBuf<T> {
         }
         // SAFETY: `p` is valid for `bytes` writes.
         unsafe { std::ptr::write_bytes(p, 0, bytes) };
-        Self { ptr: NonNull::new(p as *mut T).unwrap(), len, layout }
+        Self { ptr: NonNull::new(p as *mut T).unwrap(), len, layout, mapped: false }
     }
+
+    /// `len` zeroed elements that take memory only where they are used: room
+    /// for a tree whose final size is not known.
+    ///
+    /// # Safety
+    /// As `zeroed`.
+    pub unsafe fn reserved(len: usize) -> Self {
+        #[cfg(unix)]
+        {
+            let bytes = (len * std::mem::size_of::<T>()).max(1).next_multiple_of(HUGE);
+            let layout = Layout::from_size_align(bytes, HUGE).expect("buffer too large");
+            // Read and write; private, anonymous, no swap kept for it.
+            const FLAGS: i32 = if cfg!(target_os = "linux") { 0x2 | 0x20 | 0x4000 } else { 0x2 | 0x1000 | 0x40 };
+            // SAFETY: a new mapping, a huge page longer than needed; what lies
+            // before the first and behind the last whole one is given back.
+            unsafe {
+                let p = mmap(std::ptr::null_mut(), bytes + HUGE, 3, FLAGS, -1, 0) as *mut u8;
+                if p as isize != -1 {
+                    let skip = p.align_offset(HUGE);
+                    if skip > 0 {
+                        munmap(p as *mut _, skip);
+                    }
+                    if skip < HUGE {
+                        munmap(p.add(skip + bytes) as *mut _, HUGE - skip);
+                    }
+                    let p = p.add(skip);
+                    advise_huge(p, bytes);
+                    return Self { ptr: NonNull::new(p as *mut T).unwrap(), len, layout, mapped: true };
+                }
+            }
+        }
+        // SAFETY: the caller's promise.
+        unsafe { Self::zeroed(len) }
+    }
+}
+
+#[cfg(unix)]
+extern "C" {
+    fn mmap(addr: *mut std::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut std::ffi::c_void;
+    fn munmap(addr: *mut std::ffi::c_void, len: usize) -> i32;
 }
 
 impl<T: Copy> Clone for HugeBuf<T> {
@@ -65,6 +107,11 @@ impl<T> Drop for HugeBuf<T> {
         // first (no-op for the plain-data types used here).
         unsafe {
             std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(self.ptr.as_ptr(), self.len));
+            #[cfg(unix)]
+            if self.mapped {
+                munmap(self.ptr.as_ptr() as *mut _, self.layout.size());
+                return;
+            }
             dealloc(self.ptr.as_ptr() as *mut u8, self.layout);
         }
     }

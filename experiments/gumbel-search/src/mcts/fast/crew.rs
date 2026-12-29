@@ -1,0 +1,823 @@
+//! Several threads on one compact tree. Rules as in `par`: a simulation under
+//! way counts as a visit without a value when the next one chooses. With one
+//! thread the search is that of `FastTree`, simulation for simulation.
+//!
+//! Who may touch what:
+//! * A node's `lock` guards its columns, `seen`, `cap`, `more`, `next*`,
+//!   `seen_prior`, `edge_visits`, `proven`, `any_proven`, and of each of its
+//!   children `visits`, `vsum`, `vsq` and `fly`. A thread holds one node's lock
+//!   at a time. The three sums are also read without the lock, as atomics: a
+//!   choice may see numbers one visit old.
+//! * `state`: a new node is `PENDING` while the thread that made it works out
+//!   its position and value; one thread at a time is `EXPANDING` it. What they
+//!   write (`key`, `value`, `terminal`, the board; `n`, `moves`, the block) is
+//!   written once and read after `state`, or `moves`, says so.
+//! * Blocks of priors belong to all nodes with the position: the best moves are
+//!   put in front under a lock bit in the block, and read once counted there.
+//! * Memory: nodes, words of `priors` and of `more` are handed to the threads
+//!   in chunks. The buffers do not move while threads run; if one is used up,
+//!   the search ends.
+//! * `Seen` has a lock for each 1/1024 of its sets.
+//!
+//! `go`, `edge`, `few` belong to the search with one thread, which works them
+//! out again after a search of this kind (`FastTree::stale`).
+
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering::*};
+use std::time::Instant;
+
+use super::*;
+
+const PENDING: u8 = 1;
+const EXPANDING: u8 = 2;
+const CHUNK: usize = 64;
+const WORDS: usize = 1 << 13;
+const LOCKS: usize = 1024;
+/// In word 2 of a block: somebody puts its moves in order.
+const RANKING: u32 = 1 << 31;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Counts {
+    pub sims: u64,
+    pub evals: u64,
+    pub depth: u64,
+    pub waits: u64,
+    pub wait_ns: u64,
+}
+
+struct Shared<'a> {
+    cfg: &'a Config,
+    history: &'a [u64],
+    nodes: *mut Node,
+    boards: *mut chesscore::Position,
+    priors: *mut u32,
+    more: *mut u32,
+    seen: *mut [Entry; 4],
+    seen_mask: usize,
+    seen_locks: Vec<AtomicU8>,
+    /// First free place and end of nodes, priors and more.
+    free: [AtomicUsize; 3],
+    end: [usize; 3],
+    tickets: AtomicU32,
+    stop: AtomicBool,
+    /// A thread ended by a panic: the others must not wait for it.
+    dead: AtomicBool,
+    start: Instant,
+}
+
+// SAFETY: the rules above.
+unsafe impl Sync for Shared<'_> {}
+
+/// Sets the flag if its thread panics.
+struct Alarm<'a>(&'a AtomicBool);
+impl Drop for Alarm<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.store(true, SeqCst);
+        }
+    }
+}
+
+struct Worker<'a> {
+    t: &'a Shared<'a>,
+    eval: &'a dyn Evaluator,
+    nodes: Range<usize>,
+    priors: Range<usize>,
+    more: Range<usize>,
+    blocks: [Vec<u32>; 9],
+    /// Node, place of the move, child.
+    path: Vec<(u32, u32, u32)>,
+    keys: Vec<u64>,
+    count: Counts,
+}
+
+#[inline(always)]
+unsafe fn word<'a>(p: *mut u32) -> &'a AtomicU32 {
+    // SAFETY: aligned and alive (callers).
+    unsafe { AtomicU32::from_ptr(p) }
+}
+
+/// Spin a little, then let others run.
+#[inline]
+fn pause(spins: &mut u32) {
+    *spins += 1;
+    if *spins % 64 == 0 {
+        std::thread::yield_now();
+    } else {
+        std::hint::spin_loop();
+    }
+}
+
+struct Guard<'a>(&'a AtomicU8);
+impl Drop for Guard<'_> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.0.store(0, Release);
+    }
+}
+
+#[inline(always)]
+fn lock(l: &AtomicU8) -> Guard<'_> {
+    let mut spins = 0;
+    while l.swap(1, Acquire) != 0 {
+        while l.load(Relaxed) != 0 {
+            pause(&mut spins);
+        }
+    }
+    Guard(l)
+}
+
+impl<'a> Shared<'a> {
+    #[inline(always)]
+    fn node(&self, i: usize) -> *mut Node {
+        debug_assert!(i < self.end[0]);
+        // SAFETY: every index was given out below the end.
+        unsafe { self.nodes.add(i) }
+    }
+
+    #[inline(always)]
+    fn state(&self, i: usize) -> &'a AtomicU8 {
+        // SAFETY: a byte of a node, only used as an atomic while threads run.
+        unsafe { AtomicU8::from_ptr(&raw mut (*self.node(i)).state) }
+    }
+
+    #[inline(always)]
+    fn lock(&self, i: usize) -> Guard<'a> {
+        // SAFETY: as above.
+        lock(unsafe { AtomicU8::from_ptr(&raw mut (*self.node(i)).lock) })
+    }
+
+    /// Visits, sum and squares of a node, perhaps one visit old.
+    #[inline(always)]
+    fn sums(&self, i: usize) -> (u32, f32, f32) {
+        let n = self.node(i);
+        // SAFETY: only used as atomics while threads run.
+        unsafe { (word(&raw mut (*n).visits).load(Relaxed), f32::from_bits(word((&raw mut (*n).vsum).cast()).load(Relaxed)), f32::from_bits(word((&raw mut (*n).vsq).cast()).load(Relaxed))) }
+    }
+
+    /// One more visit worth `v` to node `i` itself. Its parent must be locked.
+    #[inline(always)]
+    fn visit(&self, i: usize, v: f32) -> (u32, f32) {
+        let (a, b, c) = self.sums(i);
+        let (a, b, c) = (a + 1, b + v, c + v * v);
+        let n = self.node(i);
+        // SAFETY: as in `sums`; only the holder of the parent's lock writes.
+        unsafe {
+            word(&raw mut (*n).visits).store(a, Relaxed);
+            word((&raw mut (*n).vsum).cast()).store(b.to_bits(), Relaxed);
+            word((&raw mut (*n).vsq).cast()).store(c.to_bits(), Relaxed);
+        }
+        (a, b)
+    }
+
+    /// The node must be locked.
+    #[inline(always)]
+    unsafe fn cols(&self, i: usize) -> Cols {
+        let n = self.node(i);
+        // SAFETY: the columns of a node are in it or in a block of `more`.
+        unsafe {
+            let cap = 1usize << (*n).cap;
+            Cols { p: if cap == INLINE { (&raw mut (*n).cols).cast() } else { self.more.add((*n).more as usize) }, cap }
+        }
+    }
+
+    fn seen<R>(&self, key: u64, f: impl FnOnce(&mut [Entry; 4]) -> R) -> R {
+        let i = key as usize & self.seen_mask;
+        let _g = lock(&self.seen_locks[i % LOCKS]);
+        // SAFETY: below the table's size (a power of two), and the set is ours while locked.
+        f(unsafe { &mut *self.seen.add(i) })
+    }
+
+    fn known(&self, key: u64) -> Option<(f32, u32)> {
+        self.seen(key, |s| s.iter().find(|e| e.key == key).map(|e| (e.value, e.moves)))
+    }
+
+    /// Value and block of a position, in place of what is there or as the newest.
+    fn remember(&self, key: u64, value: f32, moves: u32) {
+        self.seen(key, |s| {
+            if let Some(e) = s.iter_mut().find(|e| e.key == key) {
+                e.moves = if moves != 0 { moves } else { e.moves };
+            } else {
+                s.copy_within(0..3, 1);
+                s[0] = Entry { key, value, moves };
+            }
+        })
+    }
+
+    /// Whether `block` is one of this position. (`Seen` gives only blocks that
+    /// were there before the threads started, or complete ones: its lock orders the writes.)
+    fn is_block_of(&self, block: u32, key: u64) -> bool {
+        let b = block as usize;
+        // SAFETY: below the end; those two words are atomics while threads run.
+        b >= 16 && b + HEAD <= self.end[1] && unsafe { word(self.priors.add(b)).load(Relaxed) == key as u32 && word(self.priors.add(b + 1)).load(Relaxed) == (key >> 32) as u32 }
+    }
+
+    /// `Space::rank`, by one thread at a time for each block.
+    fn rank(&self, block: u32, k: usize) {
+        // SAFETY: a complete block; its places from the count on are ours with the lock bit set.
+        unsafe {
+            let b = self.priors.add(block as usize);
+            let head = word(b.add(2));
+            let mut spins = 0;
+            loop {
+                let w = head.load(Acquire);
+                if k < (w >> 16 & 0x7fff) as usize {
+                    return;
+                }
+                if w & RANKING == 0 && head.compare_exchange_weak(w, w | RANKING, Acquire, Relaxed).is_ok() {
+                    let n = (w & 0xffff) as usize;
+                    let done = rank_words(b, n, (w >> 16) as usize, k);
+                    head.store((n | done << 16) as u32, Release);
+                    return;
+                }
+                pause(&mut spins);
+            }
+        }
+    }
+
+    /// Move and prior number `k` of a block, once ranked.
+    #[inline(always)]
+    fn move_at(&self, block: u32, n: usize, k: usize) -> (Move, f32) {
+        // SAFETY: `k < n`, and a ranked place is not written any more.
+        unsafe {
+            let p = self.priors.add(block as usize + HEAD);
+            (*(p.add(n) as *const Move).add(k), f32::from_bits(*p.add(k)))
+        }
+    }
+}
+
+impl<'a> Worker<'a> {
+    /// `n` places from the thread's own chunk, or a new chunk of them. `None`: the buffer is used up.
+    fn take(own: &mut Range<usize>, t: &Shared, which: usize, chunk: usize, n: usize, fresh: impl Fn(Range<usize>)) -> Option<usize> {
+        if own.len() < n {
+            let size = chunk.max(n);
+            let at = t.free[which].fetch_add(size, Relaxed);
+            if at + size > t.end[which] {
+                t.free[which].fetch_sub(size, Relaxed);
+                return None;
+            }
+            *own = at..at + size;
+            fresh(own.clone());
+        }
+        own.start += n;
+        Some(own.start - n)
+    }
+
+    fn new_node(&mut self) -> Option<usize> {
+        let t = self.t;
+        // (a place never used must read as a node without moves)
+        Self::take(&mut self.nodes, t, 0, CHUNK, 1, |r| r.for_each(|i| unsafe { (*t.node(i)).moves = 0 }))
+    }
+
+    fn columns(&mut self, cap: usize) -> Option<u32> {
+        if let Some(b) = self.blocks[cap.trailing_zeros() as usize].pop() {
+            return Some(b);
+        }
+        Self::take(&mut self.more, self.t, 2, WORDS, 4 * cap, |_| ()).map(|b| b as u32)
+    }
+
+    fn next(t: &Shared, i: usize) {
+        let n = t.node(i);
+        // SAFETY: node `i` is locked, or being expanded by this thread.
+        unsafe {
+            let (block, k, all) = ((*n).moves, (*n).seen as usize, (*n).n as usize);
+            ((*n).next_move, (*n).next) = if k < all {
+                t.rank(block, k);
+                let (m, p) = t.move_at(block, all, k);
+                (Some(m), p)
+            } else {
+                (None, -1.0)
+            };
+        }
+    }
+
+    /// `FastTree::expand`: false if there is no room.
+    fn expand(&mut self, i: usize) -> bool {
+        let t = self.t;
+        let n = t.node(i);
+        // SAFETY: this thread is the one expanding node `i`; nobody reads what is
+        // written before `moves` is there.
+        unsafe {
+            let key = (*n).key;
+            let known = t.known(key).map_or(0, |e| e.1);
+            let (block, count) = if t.is_block_of(known, key) {
+                (known, (word(t.priors.add(known as usize + 2)).load(Relaxed) & 0xffff) as usize)
+            } else {
+                let mut priors = [0f32; 256];
+                let legal = priors_of(t.cfg, &*t.boards.add(i), self.eval, &mut priors);
+                let count = legal.len();
+                let Some(at) = Self::take(&mut self.priors, t, 1, WORDS, Space::words(count) + 8, |_| ()) else { return false };
+                let b = t.priors.add(at);
+                word(b.add(2)).store(count as u32, Relaxed);
+                (*b.add(3), *b.add(4)) = (0, i as u32);
+                std::ptr::copy_nonoverlapping(priors.as_ptr() as *const u32, b.add(HEAD), count);
+                std::ptr::copy_nonoverlapping(legal.as_ptr(), b.add(HEAD + count) as *mut Move, count);
+                word(b).store(key as u32, Relaxed);
+                word(b.add(1)).store((key >> 32) as u32, Relaxed);
+                t.remember(key, (*n).value, at as u32);
+                (at as u32, count)
+            };
+            (*n).n = count as u8;
+            // `next` reads `moves`; the others see it once it is stored for good
+            t.rank(block, 0);
+            let (m, p) = t.move_at(block, count, 0);
+            ((*n).next_move, (*n).next) = (Some(m), p);
+            word(&raw mut (*n).moves).store(block, Release);
+        }
+        true
+    }
+
+    /// Wait until node `i` has its value, and its moves if it is not terminal. False: give up.
+    fn arrive(&mut self, i: usize) -> bool {
+        let t = self.t;
+        let (state, mut spins, mut since) = (t.state(i), 0u32, None);
+        // SAFETY: `moves` is an atomic while threads run; `terminal` is read after `state`.
+        let ok = unsafe {
+            loop {
+                let s = state.load(Acquire);
+                if s == 0 {
+                    if (*t.node(i)).terminal || word(&raw mut (*t.node(i)).moves).load(Acquire) != 0 {
+                        break true;
+                    }
+                    if state.compare_exchange(0, EXPANDING, Acquire, Relaxed).is_ok() {
+                        // (somebody may have been here in between)
+                        let ok = word(&raw mut (*t.node(i)).moves).load(Acquire) != 0 || self.expand(i);
+                        state.store(0, Release);
+                        break ok;
+                    }
+                    continue;
+                }
+                since.get_or_insert_with(Instant::now);
+                if t.dead.load(Relaxed) {
+                    break false;
+                }
+                pause(&mut spins);
+            }
+        };
+        if let Some(s) = since {
+            self.count.waits += 1;
+            self.count.wait_ns += s.elapsed().as_nanos() as u64;
+        }
+        ok
+    }
+
+    /// One simulation. `None`: no room or a dead thread; else whether a leaf was evaluated.
+    fn simulate(&mut self) -> Option<bool> {
+        let t = self.t;
+        self.path.clear();
+        self.keys.clear();
+        let mut i = 0usize;
+        loop {
+            if !self.arrive(i) {
+                self.undo();
+                return None;
+            }
+            let n = t.node(i);
+            // SAFETY: the rules at the top of this file.
+            unsafe {
+                if (*n).terminal {
+                    self.backup((*n).value);
+                    return Some(false);
+                }
+                self.keys.push((*n).key);
+                let (visits, vsum, vsq) = t.sums(i);
+                let guard = t.lock(i);
+                let cols = t.cols(i);
+                let at = At {
+                    spread: if t.cfg.vspread > 0.0 { spread_factor(t.cfg, visits, vsum, vsq) } else { 1.0 },
+                    edge_visits: (*n).edge_visits, value: (*n).value, seen_prior: (*n).seen_prior, next: (*n).next, seen: (*n).seen as usize, n: (*n).n as usize, any_proven: (*n).any_proven,
+                };
+                let e = pick(t.cfg, &at, cols);
+                if e < at.seen {
+                    let c = (*cols.child(e) & INDEX) as usize;
+                    let child = t.node(c);
+                    prefetch(child, 1);
+                    (*child).fly += 1;
+                    *cols.share(e) = *cols.prior(e) / (1.0 + (t.sums(c).0 + (*child).fly as u32) as f32);
+                    (*n).edge_visits += 1;
+                    drop(guard);
+                    self.path.push((i as u32, e as u32, c as u32));
+                    i = c;
+                    continue;
+                }
+                // a new child
+                let wide = (*n).seen as usize == cols.cap;
+                let room = if wide { self.columns(2 * cols.cap) } else { Some(0) };
+                let (Some(room), Some(c)) = (room, self.new_node()) else {
+                    drop(guard);
+                    self.undo();
+                    return None;
+                };
+                let mut cols = cols;
+                if wide {
+                    let to = Cols { p: t.more.add(room as usize), cap: 2 * cols.cap };
+                    for x in 0..4 {
+                        std::ptr::copy_nonoverlapping(cols.p.add(x * cols.cap), to.p.add(x * to.cap), cols.cap);
+                    }
+                    if cols.cap > INLINE {
+                        self.blocks[cols.cap.trailing_zeros() as usize].push((*n).more);
+                    }
+                    ((*n).more, (*n).cap) = (room, (*n).cap + 1);
+                    cols = to;
+                }
+                let mv = (*n).next_move.expect("a new child has a move");
+                t.node(c).write(Node { state: PENDING, fly: 1, ..Node::NEW });
+                *cols.prior(e) = at.next;
+                // (without a value it counts as a move not visited yet)
+                *cols.mean(e) = at.value - t.cfg.fpu * at.seen_prior.sqrt();
+                *cols.share(e) = at.next / 2.0;
+                *cols.child(e) = c as u32;
+                (*n).seen += 1;
+                (*n).seen_prior += at.next;
+                (*n).edge_visits += 1;
+                Self::next(t, i);
+                drop(guard);
+                self.path.push((i as u32, e as u32, c as u32));
+                let open = self.fill(c, (*t.boards.add(i)).play(mv));
+                self.backup((*t.node(c)).value);
+                return Some(open);
+            }
+        }
+    }
+
+    /// Position and value of the new node `c`, as `FastTree::add_node` and `evaluate`; true if it is no finished game.
+    unsafe fn fill(&mut self, c: usize, board: chesscore::Position) -> bool {
+        let t = self.t;
+        let key = board.hash();
+        prefetch(t.seen.wrapping_add(key as usize & t.seen_mask), 1);
+        let repeated = t.history.contains(&key) || self.keys.contains(&key);
+        let known = t.known(key);
+        let stuck = known.is_none() && !board.has_legal_move();
+        let terminal = stuck || repeated || board.halfmove_clock() >= 100 || board.insufficient_material();
+        let value = if terminal {
+            if stuck { terminal_value(&Board::from_core_plain(board)) } else { 0.0 }
+        } else if let Some((v, _)) = known {
+            v.clamp(-1.0, 1.0)
+        } else {
+            let v = self.eval.evaluate(&Board::from_core_plain(board), &[]).value;
+            t.remember(key, v, 0);
+            v.clamp(-1.0, 1.0)
+        };
+        self.count.evals += !terminal as u64;
+        // SAFETY: nobody else touches this part of a pending node.
+        unsafe {
+            t.boards.add(c).write(board);
+            let n = t.node(c);
+            ((*n).key, (*n).value, (*n).terminal, (*n).proven) = (key, value, terminal, if terminal && value <= -1.0 { -1 } else { 0 });
+        }
+        t.state(c).store(0, Release);
+        !terminal
+    }
+
+    /// `FastTree::backup` along `path`, `v` for the side to move at its end.
+    fn backup(&mut self, mut v: f32) {
+        let t = self.t;
+        // SAFETY: each node is locked while it and its child's sums are changed.
+        unsafe {
+            let last = self.path.last().map_or(0, |p| p.2 as usize);
+            let mut proven = if (*t.node(last)).terminal { (*t.node(last)).proven } else { 0 };
+            for &(i, e, c) in self.path.iter().rev() {
+                let (i, e, c) = (i as usize, e as usize, c as usize);
+                let _g = t.lock(i);
+                let n = t.node(i);
+                let (visits, sum) = t.visit(c, v);
+                (*t.node(c)).fly -= 1;
+                let cols = t.cols(i);
+                *cols.mean(e) = (0.0 - sum) / visits as f32;
+                // (visits and flights together are as many as before)
+                v = -v;
+                if proven != 0 {
+                    let x = cols.child(e);
+                    *x = *x & INDEX | if proven == -1 { LOST } else { WON };
+                    (*n).any_proven = true;
+                    if (*n).proven != 0 {
+                        proven = 0;
+                    } else if proven == -1 {
+                        (*n).proven = 1;
+                        proven = 1;
+                    } else if (*n).seen == (*n).n && (0..(*n).n as usize).all(|x| *cols.child(x) & !INDEX == WON) {
+                        (*n).proven = -1;
+                        proven = -1;
+                    } else {
+                        proven = 0;
+                    }
+                }
+            }
+            let _g = t.lock(0);
+            t.visit(0, v);
+        }
+        self.count.depth += self.path.len() as u64;
+    }
+
+    /// Takes back a simulation that cannot go on.
+    fn undo(&mut self) {
+        let t = self.t;
+        // SAFETY: as in `backup`.
+        unsafe {
+            for &(i, e, c) in self.path.iter().rev() {
+                let _g = t.lock(i as usize);
+                (*t.node(c as usize)).fly -= 1;
+                (*t.node(i as usize)).edge_visits -= 1;
+                let cols = t.cols(i as usize);
+                *cols.share(e as usize) = *cols.prior(e as usize) / (1.0 + (t.sums(c as usize).0 + (*t.node(c as usize)).fly as u32) as f32);
+            }
+        }
+    }
+
+    fn work(&mut self, threads: usize) {
+        let t = self.t;
+        let (budget, deadline) = (t.cfg.simulations, t.cfg.deadline);
+        // every 64 simulations of all threads together
+        let every = (64 / threads as u64).max(1);
+        while !t.stop.load(Relaxed) && !t.dead.load(Relaxed) {
+            if t.tickets.fetch_add(1, Relaxed) >= budget {
+                t.tickets.fetch_sub(1, Relaxed);
+                return;
+            }
+            let Some(evaluated) = self.simulate() else {
+                t.tickets.fetch_sub(1, Relaxed);
+                t.stop.store(true, Relaxed);
+                return;
+            };
+            self.count.sims += 1;
+            let sims = self.count.sims;
+            if deadline.is_some_and(|d| sims % 16 == 0 && Instant::now() >= d) {
+                t.stop.store(true, Relaxed);
+            }
+            if sims % every == 0 && (evaluated || threads > 1) && self.over(threads) {
+                t.stop.store(true, Relaxed);
+            }
+        }
+    }
+
+    /// `FastTree::decided`, or the root is proven.
+    fn over(&self, threads: usize) -> bool {
+        let t = self.t;
+        // SAFETY: the root is locked.
+        unsafe {
+            let _g = t.lock(0);
+            let n = t.node(0);
+            if (*n).proven != 0 && (t.cfg.early_stop || t.cfg.deadline.is_some()) {
+                return true;
+            }
+            if !t.cfg.early_stop {
+                return false;
+            }
+            let c = t.cols(0);
+            let (mut a, mut b) = (0u32, 0u32);
+            for k in 0..(*n).seen as usize {
+                let v = t.sums((*c.child(k) & INDEX) as usize).0;
+                if v > a {
+                    (b, a) = (a, v);
+                } else if v > b {
+                    b = v;
+                }
+            }
+            let given = t.tickets.load(Relaxed);
+            let left = (threads as u32 - 1)
+                + match t.cfg.deadline {
+                    Some(d) => {
+                        let now = Instant::now();
+                        let run = now.duration_since(t.start).as_secs_f64().max(1e-6);
+                        (given as f64 / run * d.saturating_duration_since(now).as_secs_f64()) as u32
+                    }
+                    None => t.cfg.simulations.saturating_sub(given),
+                };
+            a > b.saturating_add((left as f64 * t.cfg.stop_share as f64) as u32)
+        }
+    }
+}
+
+/// What the threads' search does not know, beside `unsupported`.
+pub fn refuses(cfg: &Config) -> Option<&'static str> {
+    [(cfg.twin != 0, "twin"), (cfg.quick != 0, "quick")].iter().find(|x| x.0).map(|x| x.1)
+}
+
+impl FastTree {
+    /// `search` with several threads, each with an evaluator of its own from `mk`.
+    pub fn search_crew<E: Evaluator>(&mut self, cfg: Config, root: &Board, history: &[u64], mk: &(dyn Fn() -> E + Sync), threads: usize, reuse: bool) -> (SearchReport, Counts) {
+        assert!(unsupported(&cfg).is_none() && refuses(&cfg).is_none());
+        let first = mk();
+        self.prepare(cfg, root, history, &first, reuse);
+        if self.s.nodes.at(0).terminal {
+            return (self.report(), Counts::default());
+        }
+        let sims = (self.cfg.simulations as usize).min(8_000_000);
+        // More than any position takes on average (measured: 60 words of priors, 25 of columns).
+        self.s.nodes.reserve(sims + threads * CHUNK);
+        self.s.boards.reserve(sims + threads * CHUNK);
+        self.s.priors.reserve(sims * 100 + threads * 2 * WORDS);
+        self.s.more.reserve(sims * 100 + threads * 2 * WORDS);
+        // Blocks of trees gone by, where the threads will write their own.
+        let len = self.s.priors.len as u32;
+        self.seen.buf.iter_mut().flatten().for_each(|e| e.moves = if e.moves < len { e.moves } else { 0 });
+        let locks = std::mem::take(&mut self.locks);
+        let s = &mut self.s;
+        let shared = Shared {
+            cfg: &self.cfg,
+            history: &self.history,
+            nodes: s.nodes.buf.as_mut_ptr(),
+            boards: s.boards.buf.as_mut_ptr(),
+            priors: s.priors.buf.as_mut_ptr(),
+            more: s.more.buf.as_mut_ptr(),
+            seen: self.seen.buf.as_mut_ptr(),
+            seen_mask: self.seen.buf.len() - 1,
+            seen_locks: if locks.is_empty() { (0..LOCKS).map(|_| AtomicU8::new(0)).collect() } else { locks },
+            free: [s.nodes.len, s.priors.len, s.more.len].map(AtomicUsize::new),
+            end: [s.nodes.buf.len().min(self.room.unwrap_or(usize::MAX)), s.priors.buf.len() - 8, s.more.buf.len() - 8],
+            tickets: AtomicU32::new(0),
+            stop: AtomicBool::new(false),
+            dead: AtomicBool::new(false),
+            start: self.start,
+        };
+        let blocks = std::sync::Mutex::new(std::mem::take(&mut s.free));
+        let total = std::sync::Mutex::new(Counts::default());
+        let work = |eval: &dyn Evaluator, mine: [Vec<u32>; 9]| {
+            let _alarm = Alarm(&shared.dead);
+            let mut w = Worker { t: &shared, eval, nodes: 0..0, priors: 0..0, more: 0..0, blocks: mine, path: Vec::new(), keys: Vec::new(), count: Counts::default() };
+            w.work(threads);
+            let mut all = blocks.lock().unwrap();
+            all.iter_mut().zip(&mut w.blocks).for_each(|(a, b)| a.append(b));
+            let mut c = total.lock().unwrap();
+            c.sims += w.count.sims;
+            c.evals += w.count.evals;
+            c.depth += w.count.depth;
+            c.waits += w.count.waits;
+            c.wait_ns += w.count.wait_ns;
+        };
+        let mine = std::mem::take(&mut *blocks.lock().unwrap());
+        std::thread::scope(|sc| {
+            // also when a thread cannot be started
+            let _alarm = Alarm(&shared.dead);
+            for _ in 1..threads {
+                sc.spawn(|| work(&mk(), Default::default()));
+            }
+            work(&first, mine);
+        });
+        let used: [usize; 3] = std::array::from_fn(|k| shared.free[k].load(Relaxed));
+        self.locks = shared.seen_locks;
+        (s.nodes.len, s.boards.len, s.priors.len, s.more.len) = (used[0], used[0], used[1], used[2]);
+        s.free = blocks.into_inner().unwrap();
+        let count = total.into_inner().unwrap();
+        (self.next_sim, self.stale) = (count.sims as usize, true);
+        self.leaf_evals += count.evals as u32;
+        let mut r = self.report();
+        r.elapsed_ms = self.start.elapsed().as_secs_f64() * 1000.0;
+        (r, count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::tree_rules::{cfg, noise};
+    use super::*;
+
+    const STARTS: [&str; 5] = [
+        "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+        "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1",
+        "8/8/8/4k3/8/3K4/4Q3/8 w - - 90 1",
+        "7k/8/8/8/8/8/R7/1R5K w - - 0 1",
+    ];
+
+    fn config(sims: u32, early: bool) -> Config {
+        Config { vspread: 1.0, vref: 0.25, ptemp: 1.2, fpu: 0.3, cpuct: 1.8, solver: true, gumbel_scale: 0.0, early_stop: early, ..cfg(sims) }
+    }
+
+    fn visits(r: &SearchReport) -> Vec<(String, u32, u32)> {
+        r.edges.iter().map(|e| (Board::uci(e.mv), e.visits, e.q_value.to_bits())).collect()
+    }
+
+    /// Plays a game, `play` finding each move.
+    fn game(fen: &str, plies: usize, mut play: impl FnMut(&Board, &[u64], usize) -> Option<Move>) {
+        let (mut board, mut hist) = (Board::from_fen_plain(fen).unwrap(), Vec::new());
+        for ply in 0..plies {
+            let Some(mv) = play(&board, &hist, ply) else { return };
+            hist.push(board.hash());
+            board = board.play(mv);
+            if board.halfmove_clock() == 0 {
+                hist.clear();
+            }
+            if board.legal_moves().is_empty() {
+                return;
+            }
+        }
+    }
+
+    /// Every node's numbers follow from its children's, and nothing is left locked or under way.
+    fn check(t: &mut FastTree) {
+        let (mut todo, mut count) = (vec![0usize], 0);
+        while let Some(i) = todo.pop() {
+            count += 1;
+            let n = *t.s.nodes.at(i);
+            assert_eq!((n.fly, n.state, n.lock), (0, 0, 0));
+            let c = t.s.cols(i);
+            let (mut visits, mut sum, mut mass) = (0, 0f64, 0f32);
+            for k in 0..n.seen as usize {
+                // SAFETY: a visited move.
+                let (prior, mean, share, child) = unsafe { (*c.prior(k), *c.mean(k), *c.share(k), (*c.child(k) & INDEX) as usize) };
+                let d = *t.s.nodes.at(child);
+                assert_eq!(share, prior / (1.0 + d.visits as f32));
+                assert_eq!(prior, t.s.prior_of(n.moves, k));
+                assert!(k == 0 || prior <= t.s.prior_of(n.moves, k - 1));
+                if d.visits > 0 {
+                    assert_eq!(mean, (0.0 - d.vsum) / d.visits as f32);
+                }
+                let after = t.s.boards.at(i).play(t.s.move_of(n.moves, k));
+                assert_eq!((after.hash(), d.key), (d.key, t.s.boards.at(child).hash()));
+                visits += d.visits;
+                sum -= d.vsum as f64;
+                mass += prior;
+                todo.push(child);
+            }
+            assert_eq!(visits, n.edge_visits);
+            assert!((mass - n.seen_prior).abs() < 1e-4);
+            if n.terminal {
+                assert_eq!(n.seen, 0);
+            } else if i != 0 || n.visits > n.edge_visits {
+                assert_eq!(n.visits, visits + 1);
+                assert!((n.vsum as f64 - sum - n.value as f64).abs() < 0.02 * (1.0 + (n.visits as f64).sqrt()), "{} {sum} {}", n.vsum, n.value);
+            }
+        }
+        assert!(count <= t.s.nodes.len);
+    }
+
+    /// One thread: the same searches as without this file, also when the two take turns on one tree.
+    #[test]
+    fn one_thread_is_the_plain_search() {
+        let eval = noise(true);
+        for fen in STARTS {
+            for sims in [60, 700, 5000] {
+                let (mut one, mut crew, mut turns) = (FastTree::new(), FastTree::new(), FastTree::new());
+                game(fen, if sims > 1000 { 24 } else { 80 }, |board, hist, ply| {
+                    let c = config(sims, ply % 3 != 0);
+                    let want = one.search(c.clone(), board, hist, &eval, true);
+                    let (got, count) = crew.search_crew(c.clone(), board, hist, &|| noise(true), 1, true);
+                    assert_eq!(visits(&got), visits(&want), "{fen} {sims} {ply}");
+                    assert_eq!((got.leaf_evals, count.sims as usize), (want.leaf_evals, one.sims_done()));
+                    let got = if ply % 2 == 0 { turns.search_crew(c, board, hist, &|| noise(true), 1, true).0 } else { turns.search(c, board, hist, &eval, true) };
+                    assert_eq!(visits(&got), visits(&want), "taking turns, {fen} {sims} {ply}");
+                    check(&mut crew);
+                    want.best_move
+                });
+            }
+        }
+    }
+
+    /// Many threads: whole games with the tree kept, all numbers add up, the simulations asked for are done.
+    #[test]
+    fn numbers_add_up_with_threads() {
+        for fen in STARTS {
+            for threads in [2, 4, 16] {
+                let mut t = FastTree::new();
+                game(fen, 30, |board, hist, ply| {
+                    let sims = [50, 3000, 20000][ply % 3];
+                    let before = t.next_sim;
+                    let (r, count) = t.search_crew(config(sims, ply % 2 == 0), board, hist, &|| noise(true), threads, true);
+                    let _ = before;
+                    if t.s.nodes.at(0).terminal {
+                        return None;
+                    }
+                    if ply % 2 == 1 {
+                        assert_eq!(count.sims, sims as u64);
+                    }
+                    check(&mut t);
+                    r.best_move
+                });
+            }
+        }
+    }
+
+    /// A panic in one evaluator ends all threads.
+    #[test]
+    fn a_panic_ends_the_search() {
+        struct Bad(std::sync::atomic::AtomicU32);
+        impl Evaluator for &Bad {
+            fn evaluate(&self, _: &Board, _: &[Move]) -> super::super::super::EvalOut {
+                if self.0.fetch_add(1, Relaxed) == 2000 {
+                    panic!("on purpose");
+                }
+                super::super::super::EvalOut { logits: Vec::new(), value: 0.0 }
+            }
+            fn lazy(&self) -> bool {
+                true
+            }
+        }
+        let bad = Bad(Default::default());
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            FastTree::new().search_crew(config(1_000_000, false), &Board::from_fen_plain(STARTS[0]).unwrap(), &[], &|| &bad, 4, true);
+        }));
+        assert!(r.is_err());
+    }
+
+    /// Too little room ends the search early with a sound tree.
+    #[test]
+    fn a_full_tree_ends_the_search() {
+        let mut t = FastTree::new();
+        let board = Board::from_fen_plain(STARTS[1]).unwrap();
+        t.room = Some(20_000);
+        let (r, count) = t.search_crew(config(200_000, false), &board, &[], &|| noise(true), 4, true);
+        assert!(count.sims > 5_000 && count.sims < 200_000 && r.best_move.is_some(), "{count:?}");
+        check(&mut t);
+    }
+}

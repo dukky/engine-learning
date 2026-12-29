@@ -16,6 +16,9 @@
 
 use std::time::Instant;
 
+mod crew;
+pub use crew::{refuses, Counts};
+
 use super::{spread_factor, terminal_value, Board, Config, Edge as OldEdge, Evaluator, Node as OldNode, SearchReport, Tree, NO_CHILD};
 use crate::simd::prefetch;
 use chesscore::hugemem::HugeBuf;
@@ -86,6 +89,18 @@ impl<T: Copy> Pool<T> {
         self.buf = b;
     }
 
+    /// Room for `n` more without moving again. Memory is taken where it is used.
+    fn reserve(&mut self, n: usize) {
+        let need = self.len + n + 8;
+        if need > self.buf.len() {
+            // SAFETY: as in `new`.
+            // (more than asked for: used pages stay with a buffer that stays)
+            let mut b = unsafe { HugeBuf::reserved(2 * need) };
+            b[..self.len].copy_from_slice(&self.buf[..self.len]);
+            self.buf = b;
+        }
+    }
+
     #[inline(always)]
     fn at(&self, i: usize) -> &T {
         debug_assert!(i < self.len);
@@ -145,8 +160,20 @@ struct Node {
     /// nodes of its path are at hand and can be worked on side by side, while
     /// on the way down each would have to wait for the one above it.
     go: u32,
+    /// For `crew`: simulations under way through this node, whether its value or
+    /// moves are being worked out, and its lock. All 0 between searches.
+    fly: u16,
+    state: u8,
+    lock: u8,
     /// The columns of up to four visited moves.
     cols: [u32; 4 * INLINE],
+}
+
+impl Node {
+    const NEW: Node = Node {
+        key: 0, value: 0.0, visits: 0, edge_visits: 0, vsum: 0.0, vsq: 0.0, seen_prior: 0.0, moves: 0, more: 0, seen: 0, n: 0, cap: INLINE.trailing_zeros() as u8, proven: 0,
+        terminal: false, any_proven: false, edge: 0, next_move: None, quick: None, next: -1.0, go: NEW, fly: 0, state: 0, lock: 0, cols: [0; 4 * INLINE],
+    };
 }
 
 /// Columns of a node's visited moves: prior, mean value, prior over visits + 1, child.
@@ -275,6 +302,93 @@ impl Seen {
     }
 }
 
+/// `Space::rank` of the block of `n` moves at `block`, the first `done` of them in place: how many are now.
+#[inline(always)]
+unsafe fn rank_words(block: *mut u32, n: usize, mut done: usize, k: usize) -> usize {
+    // SAFETY: the caller's block, with room for 8 more words behind it.
+    unsafe {
+        let p = block.add(HEAD) as *mut f32;
+        let m = p.add(n) as *mut Move;
+        while done <= k {
+            let best = done + best_of::<8>(n - done, |i| *p.add(done + i)).1;
+            std::ptr::swap(p.add(done), p.add(best));
+            std::ptr::swap(m.add(done), m.add(best));
+            done += 1;
+        }
+    }
+    done
+}
+
+/// The legal moves of a position and their priors, in the order of the moves.
+fn priors_of(cfg: &Config, board: &chesscore::Position, eval: &dyn Evaluator, priors: &mut [f32; 256]) -> chesscore::MoveList {
+    let legal = board.legal_list();
+    // (an only move has prior 1 whatever the policy says)
+    let logits = if legal.len() == 1 { vec![0.0] } else { eval.policy(&Board::from_core_plain(*board), &legal) };
+    // `softmax_shifted` of the logits over `ptemp`
+    let priors = &mut priors[..legal.len()];
+    let temp = cfg.ptemp;
+    priors.iter_mut().zip(&logits).for_each(|(p, &l)| *p = if temp == 1.0 { l } else { l / temp });
+    let max = priors.iter().fold(f32::NEG_INFINITY, |a, &b| if b > a { b } else { a });
+    priors.iter_mut().for_each(|p| *p = (*p - max).exp());
+    let sum: f32 = priors.iter().sum();
+    priors.iter_mut().for_each(|p| *p /= sum);
+    legal
+}
+
+/// What `pick` needs of a node beside its columns.
+struct At {
+    /// `spread_factor`, or 1 without `vspread`.
+    spread: f32,
+    edge_visits: u32,
+    value: f32,
+    seen_prior: f32,
+    next: f32,
+    seen: usize,
+    n: usize,
+    any_proven: bool,
+}
+
+/// `Tree::pick_puct_edge`: the visited move to follow, or the number of
+/// visited moves for the next new one.
+#[inline(always)]
+fn pick(cfg: &Config, node: &At, cols: Cols) -> usize {
+    let n = node.seen;
+    let c = cfg.cpuct * node.spread * (node.edge_visits.max(1) as f32).sqrt();
+    let fpu = node.value - cfg.fpu * node.seen_prior.sqrt();
+    // SAFETY: `n` visited moves have their columns filled.
+    let score = |k: usize| unsafe { *cols.mean(k) + c * *cols.share(k) };
+    let (mut best, mut top) = (0usize, f32::NEG_INFINITY);
+    if node.any_proven {
+        for k in 0..n {
+            let mut s = score(k);
+            // SAFETY: as above.
+            match unsafe { *cols.child(k) } & !INDEX {
+                LOST => return k,
+                WON => s -= 1e9,
+                _ => {}
+            }
+            if s > top {
+                (top, best) = (s, k);
+            }
+        }
+    } else {
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: the columns of `n` visited moves; NEON is baseline.
+        {
+            (top, best) = unsafe { best_neon(cols, n, c) };
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            // (a block has a multiple of 4, or of 8, places; those past `n` hold anything)
+            (top, best) = if cols.cap == INLINE { best_of::<4>(n, score) } else { best_of::<8>(n, score) };
+        }
+    }
+    if n < node.n && fpu + c * node.next > top {
+        best = n;
+    }
+    best
+}
+
 struct Space {
     nodes: Pool<Node>,
     boards: Pool<chesscore::Position>,
@@ -381,22 +495,13 @@ impl Space {
     #[inline(always)]
     fn rank(&mut self, block: u32, k: usize) {
         let b = block as usize;
-        let (n, mut done) = ((self.priors.buf[b + 2] & 0xffff) as usize, (self.priors.buf[b + 2] >> 16) as usize);
+        let (n, done) = ((self.priors.buf[b + 2] & 0xffff) as usize, (self.priors.buf[b + 2] >> 16) as usize);
         if k < done {
             return;
         }
         debug_assert!(k < n && b + Self::words(n) + 8 <= self.priors.buf.len());
         // SAFETY: a block of `n` moves, with room for 8 more words behind it (`Pool::take`).
-        unsafe {
-            let p = self.priors.buf.as_mut_ptr().add(b + HEAD) as *mut f32;
-            let m = p.add(n) as *mut Move;
-            while done <= k {
-                let best = done + best_of::<8>(n - done, |i| *p.add(done + i)).1;
-                std::ptr::swap(p.add(done), p.add(best));
-                std::ptr::swap(m.add(done), m.add(best));
-                done += 1;
-            }
-        }
+        let done = unsafe { rank_words(self.priors.buf.as_mut_ptr().add(b), n, done, k) };
         self.priors.buf[b + 2] = (n | done << 16) as u32;
     }
 
@@ -433,6 +538,12 @@ pub struct FastTree {
     path: Vec<(u32, u32)>,
     keys: Vec<u64>,
     history: Vec<u64>,
+    /// The last search was one of `crew`: `go` and its like are to be worked out.
+    stale: bool,
+    /// Less room than `crew` would take (tests).
+    room: Option<usize>,
+    /// `crew`'s locks on `seen`.
+    locks: Vec<std::sync::atomic::AtomicU8>,
     leaf_evals: u32,
     next_sim: usize,
     start: Instant,
@@ -458,6 +569,9 @@ impl FastTree {
             path: Vec::new(),
             keys: Vec::new(),
             history: Vec::new(),
+            stale: false,
+            room: None,
+            locks: Vec::new(),
             leaf_evals: 0,
             next_sim: 0,
             start: Instant::now(),
@@ -597,6 +711,7 @@ impl FastTree {
         (n.visits, n.edge_visits, n.vsum, n.vsq, n.seen_prior) = (0, 0, 0.0, 0.0, 0.0);
         (n.moves, n.more, n.seen, n.n, n.cap) = (0, 0, 0, 0, INLINE.trailing_zeros() as u8);
         (n.next_move, n.quick, n.next, n.go, n.edge) = (None, None, -1.0, NEW, 0);
+        (n.fly, n.state, n.lock) = (0, 0, 0);
         (n.proven, n.terminal, n.any_proven) = (if terminal && value <= -1.0 { -1 } else { 0 }, terminal, false);
         (i, !terminal)
     }
@@ -655,23 +770,13 @@ impl FastTree {
         }
         self.computed.1 += 1;
         let board = *self.s.boards.at(i);
-        let legal = board.legal_list();
-        // (an only move has prior 1 whatever the policy says)
-        let logits = if legal.len() == 1 { vec![0.0] } else { eval.policy(&Board::from_core_plain(board), &legal) };
-        let n = legal.len();
-        // `softmax_shifted` of the logits over `ptemp`
         let mut priors = [0f32; 256];
-        let priors = &mut priors[..n];
-        let temp = self.cfg.ptemp;
-        priors.iter_mut().zip(&logits).for_each(|(p, &l)| *p = if temp == 1.0 { l } else { l / temp });
-        let max = priors.iter().fold(f32::NEG_INFINITY, |a, &b| if b > a { b } else { a });
-        priors.iter_mut().for_each(|p| *p = (*p - max).exp());
-        let sum: f32 = priors.iter().sum();
-        priors.iter_mut().for_each(|p| *p /= sum);
+        let legal = priors_of(&self.cfg, &board, eval, &mut priors);
+        let n = legal.len();
         let at = self.s.priors.take(Space::words(n)); // (no gaps: an old block's key could be left in one)
         let b = &mut self.s.priors.buf[at..];
         (b[0], b[1], b[2], b[3], b[4]) = (key as u32, (key >> 32) as u32, n as u32, 0, i as u32);
-        b[HEAD..HEAD + n].iter_mut().zip(&*priors).for_each(|(b, p)| *b = p.to_bits());
+        b[HEAD..HEAD + n].iter_mut().zip(&priors).for_each(|(b, p)| *b = p.to_bits());
         // SAFETY: `words` has the room; moves are two bytes.
         unsafe {
             let m = b.as_mut_ptr().add(HEAD + n) as *mut Move;
@@ -734,51 +839,15 @@ impl FastTree {
         self.choose(i);
     }
 
-    /// `Tree::pick_puct_edge`: the visited move to follow, or the number of
-    /// visited moves for the next new one.
     #[inline(always)]
     fn pick(&mut self, i: usize) -> usize {
         let cols = self.s.cols(i);
-        let node = self.s.nodes.at(i);
-        let n = node.seen as usize;
-        let mut c = self.cfg.cpuct;
-        if self.cfg.vspread > 0.0 {
-            c *= spread_factor(&self.cfg, node.visits, node.vsum, node.vsq);
-        }
-        let c = c * (node.edge_visits.max(1) as f32).sqrt();
-        let fpu = node.value - self.cfg.fpu * node.seen_prior.sqrt();
-        // SAFETY: `n` visited moves have their columns filled.
-        let score = |k: usize| unsafe { *cols.mean(k) + c * *cols.share(k) };
-        let (mut best, mut top) = (0usize, f32::NEG_INFINITY);
-        if node.any_proven {
-            for k in 0..n {
-                let mut s = score(k);
-                // SAFETY: as above.
-                match unsafe { *cols.child(k) } & !INDEX {
-                    LOST => return k,
-                    WON => s -= 1e9,
-                    _ => {}
-                }
-                if s > top {
-                    (top, best) = (s, k);
-                }
-            }
-        } else {
-            // (a block has a multiple of 4, or of 8, places; those past `n` hold anything)
-            #[cfg(target_arch = "aarch64")]
-            // SAFETY: the columns of `n` visited moves; NEON is baseline.
-            {
-                (top, best) = unsafe { best_neon(cols, n, c) };
-            }
-            #[cfg(not(target_arch = "aarch64"))]
-            {
-                (top, best) = if cols.cap == INLINE { best_of::<4>(n, score) } else { best_of::<8>(n, score) };
-            }
-        }
-        if n < node.n as usize && fpu + c * node.next > top {
-            best = n;
-        }
-        best
+        let n = self.s.nodes.at(i);
+        let at = At {
+            spread: if self.cfg.vspread > 0.0 { spread_factor(&self.cfg, n.visits, n.vsum, n.vsq) } else { 1.0 },
+            edge_visits: n.edge_visits, value: n.value, seen_prior: n.seen_prior, next: n.next, seen: n.seen as usize, n: n.n as usize, any_proven: n.any_proven,
+        };
+        pick(&self.cfg, &at, cols)
     }
 
     /// `Tree::backup_from`.
@@ -966,28 +1035,11 @@ impl FastTree {
 
     /// `search_reuse`. `reuse`: go on from the last search if `root` is in its tree.
     pub fn search(&mut self, cfg: Config, root: &Board, history: &[u64], eval: &dyn Evaluator, reuse: bool) -> SearchReport {
-        assert!(unsupported(&cfg).is_none() && eval.lazy());
-        self.start = Instant::now();
-        let rules = |c: &Config| [c.cpuct, c.fpu, c.vspread, c.vref].map(f32::to_bits);
-        let same = rules(&self.cfg) == rules(&cfg);
-        self.cfg = cfg;
-        self.history.clear();
-        self.history.extend_from_slice(history);
-        (self.leaf_evals, self.next_sim) = (0, 0);
-        match if reuse { self.find(root) } else { None } {
-            Some(i) => {
-                self.reroot(i);
-                if !same {
-                    (0..self.s.nodes.len).for_each(|i| if self.s.nodes.at(i).moves != 0 { self.choose(i) });
-                }
-                self.start = Instant::now();
-            }
-            None => {
-                self.s.clear();
-                if self.add_node(*root.core(), root.hash(), false).1 {
-                    self.evaluate(0, eval);
-                }
-            }
+        assert!(unsupported(&cfg).is_none());
+        let same = self.prepare(cfg, root, history, eval, reuse) && !self.stale;
+        self.stale = false;
+        if !same {
+            (0..self.s.nodes.len).for_each(|i| if self.s.nodes.at(i).moves != 0 { self.choose(i) });
         }
         if self.s.nodes.at(0).terminal {
             return self.report();
@@ -1010,6 +1062,32 @@ impl FastTree {
             }
         }
         self.report()
+    }
+
+    /// Settings, history and a tree with an evaluated root for a search; true if
+    /// the settings that a choice depends on are those of the last search.
+    fn prepare(&mut self, cfg: Config, root: &Board, history: &[u64], eval: &dyn Evaluator, reuse: bool) -> bool {
+        assert!(eval.lazy());
+        self.start = Instant::now();
+        let rules = |c: &Config| [c.cpuct, c.fpu, c.vspread, c.vref].map(f32::to_bits);
+        let same = rules(&self.cfg) == rules(&cfg);
+        self.cfg = cfg;
+        self.history.clear();
+        self.history.extend_from_slice(history);
+        (self.leaf_evals, self.next_sim) = (0, 0);
+        match if reuse { self.find(root) } else { None } {
+            Some(i) => {
+                self.reroot(i);
+                self.start = Instant::now();
+            }
+            None => {
+                self.s.clear();
+                if self.add_node(*root.core(), root.hash(), false).1 {
+                    self.evaluate(0, eval);
+                }
+            }
+        }
+        same
     }
 
     /// `Tree::finish` on a tree that has only this root.

@@ -206,6 +206,22 @@ impl Engine {
         if let (true, Some(x)) = (shared, refused) {
             println!("info string {x} works with one thread only: searching with one thread");
         }
+        // several threads on the compact tree, if it knows all that is asked for
+        let crew = setup.threads > 1 && setup.inflight <= 1 && setup.vloss == 0.0 && refused.is_none() && envf("MCTS_FAST", 1.0) != 0.0 && self.hash_mb.is_none() && vnet.is_some();
+        if crew && gumbel_search::mcts::fast::unsupported(&cfg).or(gumbel_search::mcts::fast::refuses(&cfg)).is_none() {
+            let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
+            let tree = self.fast.get_or_insert_with(Default::default);
+            let (rep, st) = tree.search_crew(cfg, pos, hist, &mk, setup.threads, envf("MCTS_REUSE", 1.0) != 0.0);
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            if rep.leaf_evals >= 64 && ms > 1.0 {
+                let r = rep.leaf_evals as f64 / ms;
+                self.rate = if self.rate <= 0.0 { r } else { 0.7 * self.rate + 0.3 * r };
+            }
+            if std::env::var("MCTS_PROF").is_ok() || std::env::var("MCTS_PARSTAT").is_ok() {
+                eprintln!("crew: {st:?} ms {ms:.1} waiting {:.2}% of thread time, mean depth {:.1}, nodes {}", st.wait_ns as f64 / 1e4 / ms / setup.threads as f64, st.depth as f64 / st.sims.max(1) as f64, tree.len());
+            }
+            return (rep.best_move, info_line(&rep, ms));
+        }
         // the memory cap of the one-thread search (`go` leaves it to the shared tree)
         let cfg = Config { simulations: if shared && refused.is_some() && self.hash_mb.is_none() { cfg.simulations.min(4_000_000) } else { cfg.simulations }, ..cfg };
         if shared && refused.is_none() {
@@ -402,7 +418,9 @@ impl Engine {
         self.rate = 0.0;
         self.cache.borrow_mut().clear();
         self.last = None;
-        self.fast = None;
+        if let Some(t) = &mut self.fast {
+            t.clear();
+        }
         if let Some((tree, cache)) = &mut self.shared {
             tree.reset(&mkpos(START).unwrap());
             cache.clear();
