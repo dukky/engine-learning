@@ -156,7 +156,9 @@ Games: question 44.
 at +10 Elo or more, then 1,200 at 10+0.1. Its data are fewer than planned then: the 420 M positions and 53 M of pack3 (10 files; the server refused the rest). The hour list of pack2 was not found: that it
 has nothing of March or July rests on the note above. Check of two of 64 buckets (`old/` too): of the held-out hour nothing past ply 40 is in pack2.
 
-**Net 2, a cheaper second layer** (`train_policy.py --l1`, `cuda/policy/activity.py`). The second layer costs about a quarter of the search's time, in proportion to the groups of four units with one
+**Net 2, a cheaper second layer** (`train_policy.py --l1`, `cuda/policy/activity.py`). The second layer's cost goes in proportion to the groups of four units with one
 active. A penalty on the first layer's outputs makes fewer active. Ceiling test: 40,000 steps from policy-2048-xl at learning rate 2e-4 with l1 = 0 (control), 1e-4, 3e-4, 1e-3.
-Exchange rates, both from earlier matches and rough: 1% speed = 1.6 Elo, 0.01 of loss = 7 Elo. The best arm goes on (longer training, own order of units, then a timed match) only if by these rates
-and the measured share of layer 2 in the search with the new kernels it gains at least 5 Elo on the control. Before that: `--l1 0 --exact-order` gives the parent's bytes, and the logged sum falls with l1.
+Exchange rates, both from earlier matches and rough: 1% speed = 1.6 Elo, 0.01 of loss = 7 Elo. Bar, changed at about 17:50 UTC, before the test ran: what counts is x86, where we play. With the new
+kernels layer 2 is about 8% of the cycles there (AVX-512, interim figure of the speed work; 24% on NEON before), so halving the groups at no loss of quality is worth 4%, about 6 Elo. (The first bar, 5 Elo, came
+from the NEON share.) If the best arm gains at least 3 Elo on the control by these rates, with that 8%, its l1 becomes a setting of the next long policy run; it gets no match of its own, because 1,200
+games cannot show 3 Elo. Else closed. Before that: `--l1 0 --exact-order` gives the parent's bytes, and the logged sum falls with l1.
