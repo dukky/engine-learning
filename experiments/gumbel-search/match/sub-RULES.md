@@ -38,3 +38,9 @@ The work was asked to be tried in games, and the screen's time limit hides wheth
 32 visits, at 16,000 simulations (the small searches are free), 920 games against the head (all the fresh openings left in `openings-e.txt`). **It cannot adopt anything.** If the lower end is
 +20 Elo or more, making the small search 2 to 3 times cheaper (it takes about 550 ns a node) is worth doing, with a new registered match
 afterwards; else the idea is closed.
+
+## Result of question 58 (30 December, run 52711639613): closed
+
+300 nodes at 32 visits with its time free, 920 games against none: **-80 [-95, -66]** (+93 =525 -302). The lower end had to be +20. The small search
+makes the engine weaker even when it costs nothing: `MCTS_SUB` is closed. Question 59 in the same run, a penalty on moves that lose material:
+0.5 **-13 [-22, -3]**, 1.0 **-39 [-50, -29]** (1,000 games each): no gain from adding what static exchange knows as a penalty.
