@@ -1159,6 +1159,22 @@ fn add_check_bonus(logits: &mut [f32], board: &Board, moves: &[Move]) {
             }
         }
     }
+    let sp = see_penalty();
+    if sp != 0.0 {
+        for (l, &mv) in logits.iter_mut().zip(moves) {
+            if !chesscore::see_ge(board.core().board(), mv, 0) {
+                *l -= sp;
+            }
+        }
+    }
+}
+
+/// Taken from the policy logit of a move that loses material by static
+/// exchange (MCTS_SEEPEN, off): the net is not told where a move lands
+/// (`experiments/t80-bootstrap/NETS-DESIGN.md`).
+fn see_penalty() -> f32 {
+    static P: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *P.get_or_init(|| std::env::var("MCTS_SEEPEN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0))
 }
 
 /// Is a leaf dump asked for (see `dump_leaf`)?

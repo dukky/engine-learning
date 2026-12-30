@@ -75,6 +75,7 @@ const OPTIONS: &[(&str, &str, Kind)] = &[
     ("MCTS_REPCOUNT", "1", Same),
     ("MCTS_REUSE", "0", Same),
     ("MCTS_ROOTPUCT", "0", Refused),
+    ("MCTS_SEEPEN", "1.0", Same),
     ("MCTS_SIMD", "scalar", NoEffect),
     ("MCTS_SOLVER", "0", Same),
     ("MCTS_STOPSHARE", "0.3", Same),
