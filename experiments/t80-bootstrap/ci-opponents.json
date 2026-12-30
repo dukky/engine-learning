@@ -1,14 +1,26 @@
 {
- "max_parallel": 6,
+ "max_parallel": 13,
  "jobs": [
   {
-   "name": "q56-threads",
-   "get": "",
-   "a": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 MCTS_THREADS=4 ../../../mcts",
-   "b": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 MCTS_THREADS=4 MCTS_FAST=0 ../../../mcts",
+   "name": "q57-jackal-1t",
+   "get": "jackal",
+   "b": "OPP/jackal",
+   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=1",
    "pairs": 25,
-   "skip": 7300,
+   "skip": 5360,
    "shards": 8,
+   "conc": 2,
+   "pin": "0;2"
+  },
+  {
+   "name": "q57-jackal-4t",
+   "get": "jackal",
+   "b": "OPP/jackal",
+   "a_env": "RUST_BACKTRACE=1 MCTS_THREADS=4",
+   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=4",
+   "pairs": 20,
+   "skip": 5660,
+   "shards": 5,
    "conc": 1,
    "pin": "0,1,2,3"
   }

@@ -510,3 +510,67 @@ own net: info depth 1 nodes 3644 score cp 240
 own net: bestmove f6e4
 own net: info depth 1 nodes 2341 score cp 251
 own net: bestmove e4d2
+quick: info depth 1 nodes 4561 score cp 439
+quick: bestmove e5d6
+quick: info depth 1 nodes 4694 score cp 476
+quick: bestmove e5d6
+quick: info depth 1 nodes 4452 score cp -409
+quick: bestmove c4c6
+quick: info depth 1 nodes 4704 score cp -388
+quick: bestmove c6c3
+quick: info depth 1 nodes 907 score cp -14
+quick: bestmove g6h7
+quick: info depth 1 nodes 2476 score cp 272
+quick: bestmove g6f5
+quick: info depth 1 nodes 4353 score cp -5
+quick: bestmove d8c7
+quick: info depth 1 nodes 3200 score cp 7
+quick: bestmove b6b5
+quick: info depth 1 nodes 4596 score cp -541
+quick: bestmove h7g7
+quick: info depth 1 nodes 4730 score cp -576
+quick: bestmove g8f7
+quick: info depth 1 nodes 3127 score cp 54
+quick: bestmove g1h1
+quick: info depth 1 nodes 2619 score cp 91
+quick: bestmove b3b4
+quick: info depth 1 nodes 4416 score cp 19
+quick: bestmove c8f5
+quick: info depth 1 nodes 3200 score cp 27
+quick: bestmove c8f5
+quick: info depth 1 nodes 3328 score cp -26
+quick: bestmove d1d3
+quick: info depth 1 nodes 3901 score cp -31
+quick: bestmove e1g1
+quick: info depth 1 nodes 3265 score cp -12
+quick: bestmove d2c4
+quick: info depth 1 nodes 1408 score cp -7
+quick: bestmove c1c3
+quick: info depth 1 nodes 4537 score cp 0
+quick: bestmove c3b2
+quick: info depth 1 nodes 4633 score cp 0
+quick: bestmove d2e2
+quick: info depth 1 nodes 3068 score cp -51
+quick: bestmove f3f4
+quick: info depth 1 nodes 3961 score cp -52
+quick: bestmove d1d3
+quick: info depth 1 nodes 3266 score cp 279
+quick: bestmove e4f5
+quick: info depth 1 nodes 3046 score cp 466
+quick: bestmove f5g5
+quick: info depth 1 nodes 4289 score cp -13
+quick: bestmove e8g8
+quick: info depth 1 nodes 2880 score cp -15
+quick: bestmove g4d7
+quick: info depth 1 nodes 4772 score cp 0
+quick: bestmove g7f6
+quick: info depth 1 nodes 4673 score cp 0
+quick: bestmove a7a5
+quick: info depth 1 nodes 4830 score cp -431
+quick: bestmove c3h8
+quick: info depth 1 nodes 4951 score cp -400
+quick: bestmove c6d7
+quick: info depth 1 nodes 3775 score cp 249
+quick: bestmove f6e4
+quick: info depth 1 nodes 2656 score cp 252
+quick: bestmove e4d2
