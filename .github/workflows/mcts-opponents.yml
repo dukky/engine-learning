@@ -54,7 +54,7 @@ jobs:
           import json, os, shlex, subprocess, sys
           j, w = json.loads(os.environ["J"]), os.environ["GITHUB_WORKSPACE"]
           T = w + "/experiments/t80-bootstrap"
-          env = f"MCTS_NET={w}/policy.mcn MCTS_VNET={T}/nets/own-B.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 "
+          env = f"MCTS_NET={w}/policy.mcn MCTS_VNET={w}/own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 "
           a = "env " + env + "{} " + w + "/mcts"
           if j.get("script"):
               sys.exit(subprocess.run(["bash", "-e", "-c", j["script"]], env={**os.environ, "OPP": w + "/opp", "OURS": a.format(""), "OURS4": a.format("MCTS_THREADS=4"), "OLDTREE": a.format("MCTS_FAST=0"), "OPENINGS": T + "/openings-f.txt"}).returncode)

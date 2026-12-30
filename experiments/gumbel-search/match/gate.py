@@ -26,6 +26,8 @@ SETTINGS = {
     "clip 3": {"MCTS_XCLIP": "3"},
     # our own value net as it is played (its kernels are not those of the .mcn nets)
     "own net": {"MCTS_VNET": "NETS/own-B.bin", "MCTS_NRESOLVE": "1", "MCTS_VSPREAD": "1.0", "MCTS_VREF": "0.25"},
+    # the second visit to a winning capture without the policy (the default of the one-thread compact tree)
+    "quick": {"MCTS_NRESOLVE": "1", "MCTS_QUICK": "100"},
 }
 def searches(uci, nets, extra):
     lines, want = ["uci", "isready"], 0
@@ -35,7 +37,7 @@ def searches(uci, nets, extra):
             want += 1
         elif not l.startswith("#"):
             lines.append(l.strip())
-    env = {**os.environ, "MCTS_NET": nets + "/p1b.mcn", "MCTS_VNET": nets + "/v1.mcn", "MCTS_QMODE": "1", "MCTS_ROOTPUCT": "1", "MCTS_CONVERT": "0", **({"MCTS_NNUE_SCALE": SCALE} if SCALE else {})}
+    env = {**os.environ, "MCTS_NET": nets + "/p1b.mcn", "MCTS_VNET": nets + "/v1.mcn", "MCTS_QMODE": "1", "MCTS_ROOTPUCT": "1", "MCTS_CONVERT": "0", "MCTS_QUICK": "0", **({"MCTS_NNUE_SCALE": SCALE} if SCALE else {})}
     out = []
     for name, s in SETTINGS.items():
         s = {k: v.replace("NETS", nets) for k, v in s.items()}

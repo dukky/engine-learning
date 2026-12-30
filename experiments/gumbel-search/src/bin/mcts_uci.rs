@@ -251,6 +251,8 @@ impl Engine {
         let plain = envf("MCTS_FAST", 1.0) != 0.0 && self.hash_mb.is_none() && envf("MCTS_BATCH", 0.0) == 0.0 && matches!(refused, None | Some("twin" | "quick")) && vnet.is_some() && !pos.has_net();
         let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
         if plain && gumbel_search::mcts::fast::unsupported(&cfg).is_none() {
+            // On by default here only (question 55, +6 [+2, +9]): the other trees do not know it.
+            let cfg = Config { quick: envf("MCTS_QUICK", 100.0) as i32, ..cfg };
             let tree = self.fast.get_or_insert_with(Default::default);
             let rep = tree.search(cfg, pos, hist, &eval, envf("MCTS_REUSE", 1.0) != 0.0);
             let ms = t.elapsed().as_secs_f64() * 1000.0;
