@@ -252,7 +252,7 @@ impl Engine {
             return (rep.best_move, info);
         }
         let eval = mk();
-        let plain = envf("MCTS_FAST", 1.0) != 0.0 && self.hash_mb.is_none() && envf("MCTS_BATCH", 0.0) == 0.0 && matches!(refused, None | Some("twin" | "quick" | "sub")) && vnet.is_some() && !pos.has_net();
+        let plain = envf("MCTS_FAST", 1.0) != 0.0 && envf("MCTS_LATE", 0.0) == 0.0 && self.hash_mb.is_none() && envf("MCTS_BATCH", 0.0) == 0.0 && matches!(refused, None | Some("twin" | "quick" | "sub")) && vnet.is_some() && !pos.has_net();
         let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
         if plain && gumbel_search::mcts::fast::unsupported(&cfg).is_none() {
             // On by default here only (question 55, +6 [+2, +9]): the other trees do not know it.
@@ -438,6 +438,25 @@ impl Engine {
 
 /// The leaf evaluator with the options from the environment. No `..` here: a new
 /// setting that is not filled in does not compile.
+/// `MCTS_LATENET`, loaded once; `MCTS_LATE_XCLIP` is its `MCTS_XCLIP` (the clip of the main net does not suit it).
+fn late_net() -> Option<&'static McNet> {
+    static NET: std::sync::OnceLock<Option<McNet>> = std::sync::OnceLock::new();
+    NET.get_or_init(|| {
+        let path = std::env::var("MCTS_LATENET").ok()?;
+        let old = std::env::var("MCTS_XCLIP").ok();
+        match std::env::var("MCTS_LATE_XCLIP") {
+            Ok(x) => std::env::set_var("MCTS_XCLIP", x),
+            Err(_) => std::env::remove_var("MCTS_XCLIP"),
+        }
+        let net = McNet::load(path).expect("MCTS_LATENET");
+        if let Some(x) = old {
+            std::env::set_var("MCTS_XCLIP", x);
+        }
+        Some(net)
+    })
+    .as_ref()
+}
+
 fn evaluator<'a>(net: &'a McNet, vnet: Option<&'a ValueNet>, shadow: Option<&'a ValueNet>, value_mode: u32, qdepth: u32) -> McNetEvaluator<'a> {
     let nresolve = envf("MCTS_NRESOLVE", 0.0) != 0.0;
     let mut qmode = envf("MCTS_QMODE", 0.0) as u32;
@@ -448,6 +467,7 @@ fn evaluator<'a>(net: &'a McNet, vnet: Option<&'a ValueNet>, shadow: Option<&'a 
         qmode = 1;
     }
     McNetEvaluator {
+        late: late_net(),
         net,
         vnet,
         shadow,

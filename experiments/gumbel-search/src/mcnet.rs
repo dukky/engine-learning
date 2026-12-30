@@ -924,6 +924,8 @@ impl ValueNet {
 /// Evaluator for the search: priors from the net; value from the net, or
 /// (ablation) from the NNUE with an optional capture-only search, or a mix.
 pub struct McNetEvaluator<'a> {
+    /// `MCTS_LATENET`: the small policy net of `MCTS_LATE`.
+    pub late: Option<&'a McNet>,
     pub net: &'a McNet,
     /// Separate value net: `net` is then the policy net and runs only when a
     /// node is visited again (lazy expansion); this one runs at every leaf.
@@ -960,7 +962,7 @@ pub fn no_ends() -> Ends {
 
 impl<'a> McNetEvaluator<'a> {
     pub fn new(net: &'a McNet) -> Self {
-        McNetEvaluator { net, vnet: None, shadow: None, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, vresolve: false, nresolve: false, scratch: Default::default(), ends: no_ends(), capture: Default::default() }
+        McNetEvaluator { late: None, net, vnet: None, shadow: None, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, vresolve: false, nresolve: false, scratch: Default::default(), ends: no_ends(), capture: Default::default() }
     }
 }
 
@@ -1139,6 +1141,12 @@ impl Evaluator for McNetEvaluator<'_> {
         self.capture.get()
     }
 
+    fn early_policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
+        let mut l = self.late.unwrap_or(self.net).policy(board, moves);
+        add_check_bonus(&mut l, board, moves);
+        l
+    }
+
     fn policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
         let t0 = prof_now();
         let mut l = self.net.policy(board, moves);
@@ -1275,6 +1283,11 @@ impl Evaluator for CachedEval<'_> {
 
     fn lazy(&self) -> bool {
         self.inner.lazy()
+    }
+
+    /// Not kept: the entry's policy is the main net's.
+    fn early_policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
+        self.inner.early_policy(board, moves)
     }
 
     /// The policy joins the position's cache entry (which holds its value).
