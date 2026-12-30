@@ -29,13 +29,13 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
     // No `..` here: a new setting does not compile until it is refused below or followed.
     #[rustfmt::skip]
     let Config {
-        root_puct, full_gumbel_interior, graph, best_mix, lcb, proven_mean, rep_count, max_nodes, clock_from, fpu_mean, cgrow, mate1, solver,
+        root_puct, full_gumbel_interior, graph, best_mix, lcb, proven_mean, rep_count, max_nodes, clock_from, fpu_mean, mate1, solver,
         // followed
-        simulations: _, cpuct: _, fpu: _, ptemp: _, twin: _, quick: _, sub: _, sub_at: _, sub_w: _, sub_scale: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
+        simulations: _, cpuct: _, cgrow: _, cbase: _, fpu: _, ptemp: _, root_ptemp: _, twin: _, quick: _, sub: _, sub_at: _, sub_w: _, sub_scale: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
         // the summary of the root (`Tree::finish`)
         maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, seed: _, gumbel_scale,
         // details of refused settings
-        max_considered: _, best_k: _, graph_eps: _, prune_by: _, cbase: _,
+        max_considered: _, best_k: _, graph_eps: _, prune_by: _,
     } = *cfg;
     [
         (!root_puct || full_gumbel_interior || gumbel_scale != 0.0, "Gumbel selection"),
@@ -47,7 +47,6 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
         (max_nodes != 0, "a memory limit"),
         (clock_from < 100.0, "clock_from"),
         (fpu_mean, "fpu_mean"),
-        (cgrow != 0.0, "cgrow"),
         (mate1, "mate1"),
         (!solver, "no solver"),
     ]
@@ -389,7 +388,11 @@ struct At {
 #[inline(always)]
 fn pick(cfg: &Config, node: &At, cols: Cols) -> usize {
     let n = node.seen;
-    let c = cfg.cpuct * node.spread * (node.edge_visits.max(1) as f32).sqrt();
+    let mut c = cfg.cpuct;
+    if cfg.cgrow != 0.0 {
+        c += cfg.cgrow * (1.0 + node.edge_visits as f32 / cfg.cbase).ln();
+    }
+    let c = c * node.spread * (node.edge_visits.max(1) as f32).sqrt();
     let fpu = node.value - cfg.fpu * node.seen_prior.sqrt();
     // SAFETY: `n` visited moves have their columns filled.
     let score = |k: usize| unsafe { f32::from_bits(read(cols.mean(k).cast())) + c * f32::from_bits(read(cols.share(k).cast())) };
@@ -880,6 +883,42 @@ impl FastTree {
         self.choose(i);
     }
 
+    /// `Config::root_ptemp`: the root's priors at that temperature, softmax(l / t) being softmax(l / T) to the power
+    /// T / t. In a block of its own: other nodes with this position keep theirs. (Once for each root: `find` never
+    /// gives the root itself, and the next search does not see its block.)
+    #[cold]
+    fn temper_root(&mut self, eval: &dyn Evaluator) {
+        if self.s.nodes.at(0).moves == 0 {
+            self.expand(0, eval);
+            if self.s.nodes.at(0).seen == 1 {
+                self.settle(0); // it was visited once, by its capture
+            }
+        }
+        let (from, n, seen) = (self.s.nodes.at(0).moves as usize, self.s.nodes.at(0).n as usize, self.s.nodes.at(0).seen as usize);
+        let to = self.s.priors.take(Space::words(n));
+        self.s.priors.buf.copy_within(from..from + Space::words(n), to);
+        let power = self.cfg.ptemp / self.cfg.root_ptemp;
+        let priors = &mut self.s.priors.buf[to + HEAD..to + HEAD + n];
+        let sum: f32 = priors.iter().map(|&p| f32::from_bits(p).powf(power)).sum();
+        priors.iter_mut().for_each(|p| *p = (f32::from_bits(*p).powf(power) / sum).to_bits());
+        self.s.nodes.at_mut(0).moves = to as u32;
+        let c = self.s.cols(0);
+        let mut mass = 0.0;
+        for k in 0..seen {
+            // (a visited move has the same number in the block and in the columns)
+            let p = self.s.prior_of(to as u32, k);
+            mass += p;
+            // SAFETY: visited moves.
+            unsafe {
+                *c.prior(k) = p;
+                *c.share(k) = p / (1.0 + self.s.nodes.at((*c.child(k) & INDEX) as usize).visits as f32);
+            }
+        }
+        self.s.nodes.at_mut(0).seen_prior = mass;
+        self.s.set_next(0);
+        self.choose(0);
+    }
+
     #[inline(always)]
     fn pick(&mut self, i: usize) -> usize {
         let cols = self.s.cols(i);
@@ -1144,6 +1183,9 @@ impl FastTree {
         if self.s.nodes.at(0).terminal {
             return self.report();
         }
+        if self.cfg.root_ptemp != 0.0 && self.cfg.root_ptemp != self.cfg.ptemp {
+            self.temper_root(eval);
+        }
         let (early, deadline) = (self.cfg.early_stop, self.cfg.deadline);
         let mut evals = 0u32;
         while self.next_sim < self.cfg.simulations as usize {
@@ -1169,7 +1211,7 @@ impl FastTree {
     fn prepare(&mut self, cfg: Config, root: &Board, history: &[u64], eval: &dyn Evaluator, reuse: bool) -> bool {
         assert!(eval.lazy());
         self.start = Instant::now();
-        let rules = |c: &Config| [c.cpuct, c.fpu, c.vspread, c.vref].map(f32::to_bits);
+        let rules = |c: &Config| [c.cpuct, c.cgrow, c.cbase, c.fpu, c.vspread, c.vref].map(f32::to_bits);
         let same = rules(&self.cfg) == rules(&cfg);
         self.cfg = cfg;
         self.history.clear();
@@ -1256,7 +1298,7 @@ mod tests {
                 let mut board = Board::from_fen_plain(fen).unwrap();
                 let (mut old, mut fast, mut hist): (Option<Tree>, _, Vec<u64>) = (None, FastTree::new(), Vec::new());
                 for ply in 0..if sims > 1000 { 24 } else { 80 } {
-                    let c = Config { vspread: 1.0, vref: 0.25, ptemp: 1.2, fpu: 0.3, cpuct: 1.8, solver: true, gumbel_scale: 0.0, early_stop: ply % 3 != 0, ..cfg(sims) };
+                    let c = Config { cgrow: [0.0, 0.4, -0.3][g % 3], cbase: 1000.0, vspread: 1.0, vref: 0.25, ptemp: 1.2, fpu: 0.3, cpuct: 1.8, solver: true, gumbel_scale: 0.0, early_stop: ply % 3 != 0, ..cfg(sims) };
                     assert_eq!(unsupported(&c), None);
                     let prior = old.take().and_then(|t| Tree::reuse(t, c.clone(), &board));
                     let (want, tree) = super::super::search_reuse(c.clone(), &board, hist.clone(), &eval, prior);
@@ -1278,5 +1320,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The root of every search of a game has its priors at `root_ptemp`, once, also where the
+    /// tree is kept; no other node has them.
+    #[test]
+    fn root_at_its_own_temperature() {
+        let (eval, mut fast, mut hist) = (noise(true), FastTree::new(), Vec::new());
+        let mut board = Board::from_fen_plain("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1").unwrap();
+        let c = Config { vspread: 1.0, vref: 0.25, ptemp: 1.2, root_ptemp: 1.8, fpu: 0.3, cpuct: 1.8, solver: true, gumbel_scale: 0.0, quick: 100, ..cfg(3000) };
+        let mut kept = 0;
+        for ply in 0..16 {
+            let r = fast.search(c.clone(), &board, &hist, &eval, true);
+            kept += (r.nodes > 3001) as u32;
+            let mut want = [0f32; 256];
+            let priors = |t: f32, out: &mut [f32; 256]| priors_of(&Config { ptemp: t, ..c.clone() }, board.core(), &eval, out);
+            let legal = priors(1.8, &mut want);
+            for e in &r.edges {
+                let k = legal.iter().position(|&m| m == e.mv).unwrap();
+                assert!((e.prior - want[k]).abs() < 1e-5, "ply {ply}, {}: {} for {}", Board::uci(e.mv), e.prior, want[k]);
+            }
+            // the columns, and the sums that `pick` reads
+            let root = *fast.s.nodes.at(0);
+            let cols = fast.s.cols(0);
+            let mut mass = 0.0;
+            for k in 0..root.seen as usize {
+                // SAFETY: visited moves.
+                let (p, share, child) = unsafe { (*cols.prior(k), *cols.share(k), *cols.child(k) & INDEX) };
+                assert_eq!(p, fast.s.prior_of(root.moves, k), "ply {ply}, move {k}");
+                assert_eq!(share, p / (1.0 + fast.s.nodes.at(child as usize).visits as f32), "ply {ply}, move {k}");
+                mass += p;
+            }
+            assert!((mass - root.seen_prior).abs() < 1e-5);
+            // a child of the root with moves: at the temperature of the tree
+            for k in 0..root.seen as usize {
+                // SAFETY: a visited move.
+                let i = (unsafe { *cols.child(k) } & INDEX) as usize;
+                let child = *fast.s.nodes.at(i);
+                if child.moves != 0 && child.n > 1 {
+                    let legal = priors_of(&c, fast.s.boards.at(i), &eval, &mut want);
+                    let m = fast.s.move_of(child.moves, 0);
+                    let at = legal.iter().position(|&x| x == m).unwrap();
+                    assert!((fast.s.prior_of(child.moves, 0) - want[at]).abs() < 1e-5);
+                }
+            }
+            let Some(mv) = r.best_move else { break };
+            hist.push(board.hash());
+            board = board.play(mv);
+        }
+        assert!(kept > 8, "the tree was kept in {kept} searches");
     }
 }

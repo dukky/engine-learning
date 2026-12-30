@@ -174,6 +174,7 @@ impl Engine {
             sub_w: envf("MCTS_SUBW", 1.0),
             sub_scale: envf("MCTS_NNUE_SCALE", 300.0),
             ptemp: envf("MCTS_PTEMP", 1.0),
+            root_ptemp: envf("MCTS_RPTEMP", 0.0),
             fpu: envf("MCTS_FPU", 0.3),
             fpu_mean: envf("MCTS_FPUMEAN", 0.0) != 0.0,
             cgrow: envf("MCTS_CGROW", 0.0),
@@ -253,7 +254,7 @@ impl Engine {
             return (rep.best_move, info);
         }
         let eval = mk();
-        let plain = envf("MCTS_FAST", 1.0) != 0.0 && envf("MCTS_LATE", 0.0) == 0.0 && self.hash_mb.is_none() && envf("MCTS_BATCH", 0.0) == 0.0 && matches!(refused, None | Some("twin" | "quick" | "sub")) && vnet.is_some() && !pos.has_net();
+        let plain = envf("MCTS_FAST", 1.0) != 0.0 && envf("MCTS_LATE", 0.0) == 0.0 && self.hash_mb.is_none() && envf("MCTS_BATCH", 0.0) == 0.0 && matches!(refused, None | Some("twin" | "quick" | "sub" | "root_ptemp")) && vnet.is_some() && !pos.has_net();
         let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
         if plain && gumbel_search::mcts::fast::unsupported(&cfg).is_none() {
             // On by default here only (question 55, +6 [+2, +9]): the other trees do not know it.
@@ -275,6 +276,7 @@ impl Engine {
         }
         assert!(cfg.quick == 0, "MCTS_QUICK needs the compact tree, which does not follow another setting here");
         assert!(cfg.sub == 0, "MCTS_SUB needs the compact tree with one thread");
+        assert!(cfg.root_ptemp == 0.0, "MCTS_RPTEMP needs the compact tree with one thread");
         assert!(cfg.twin == 0, "MCTS_TWIN needs the compact tree, which does not follow another setting here");
         let (nodes, cap) = self.limits(false);
         let reuse = cfg.root_puct && envf("MCTS_REUSE", 1.0) != 0.0;
