@@ -358,8 +358,8 @@ Net inference cost (netbench, laptop): trunk 8.4 us, full eval 9.7 us per positi
 and the desktop, runtime dispatch, scalar fallback, parity test vs float). Owner, 21 Dec: CPU
 inference/training rather than Metal unless Metal already works and is clearly faster.
 
-Equal-time matches now run on engine-learning CI (`.github/workflows/mcts-match.yml`, triggered
-by a push changing `ci-match.json` on an `mcts-*` branch; 4 shards per config, summary with a 95%
+Equal-time matches ran on engine-learning CI (`mcts-match.yml`, removed on 30 December: it knew only the older
+nets; matches now go through `.github/workflows/mcts-opponents.yml` and `ci-opponents.json`; summary with a 95%
 interval) or on the laptop (2 games at a time). The desktop is closed to this work (overloaded).
 The r1 net is committed (`nets/r1.mcn`, 6.4 MB) so CI can use it; the NNUE value net comes from
 Rustduck commit c4d48286, md5-checked.

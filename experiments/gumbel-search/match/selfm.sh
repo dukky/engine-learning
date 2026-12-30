@@ -1,7 +1,8 @@
 #!/bin/bash
 # usage: selfm.sh NAME NODES PAIRS CONC "ENV_A" "ENV_B" [BIN_A BIN_B]  -- self match at equal simulations (laptop, nice'd)
-S=/private/tmp/claude-501/s/808620566713/scratchpad/mcts
-cd $S/el/experiments/gumbel-search
-n=$1; nodes=$2; pairs=$3; c=$4; a=$5; b=$6; ba=${7:-$S/mcts_uci.pf}; bb=${8:-$S/mcts_uci.pf}
-base="MCTS_NET=$S/el/experiments/t80-bootstrap/nets/${NET:-r3.mcn} MCTS_QMODE=1 MCTS_ROOTPUCT=1"
-exec nice -n 15 /Users/andreasholley/dev/engine-learning/experiments/policy-net/.venv/bin/python match/tc_match.py --a "env $base $a $ba" --b "env $base $b $bb" --nodes $nodes --openings ../t80-bootstrap/openings-t80.txt --pairs $pairs --skip ${SKIP:-0} --concurrency $c --jsonl $S/runs/$n.jsonl > $S/runs/$n.log 2>&1
+# OUT: directory of the games and logs (default: runs, here). PYTHON: one with python-chess. NET: a file of t80-bootstrap/nets.
+cd "$(dirname "$0")/.." || exit 1
+OUT=${OUT:-$PWD/match/runs}; mkdir -p "$OUT"
+n=$1; nodes=$2; pairs=$3; c=$4; a=$5; b=$6; ba=${7:-$PWD/target/release/mcts_uci}; bb=${8:-$ba}
+base="MCTS_NET=$PWD/../t80-bootstrap/nets/${NET:-r3.mcn} MCTS_QMODE=1 MCTS_ROOTPUCT=1"
+exec nice -n 15 "${PYTHON:-python3}" match/tc_match.py --a "env $base $a $ba" --b "env $base $b $bb" --nodes "$nodes" --openings ../t80-bootstrap/openings-t80.txt --pairs "$pairs" --skip "${SKIP:-0}" --concurrency "$c" --jsonl "$OUT/$n.jsonl" > "$OUT/$n.log" 2>&1

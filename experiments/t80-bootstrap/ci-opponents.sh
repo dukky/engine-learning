@@ -34,7 +34,7 @@ lc0-openblas|lc0-dnnl)
   (cd lc0-src && meson setup ../b-$w --buildtype release -Dgtest=false $o > ../$w.log 2>&1 && ninja -C ../b-$w lc0 >> ../$w.log 2>&1) || { tail -40 $w.log; exit 1; }
   grep -iE "blas|dnnl|ispc|eigen" $w.log | head -12 || true
   cp b-$w/lc0 $w ;;
-anchor:*)  # a rated engine, as mcts-match.yml builds it -> opp/anchor
+anchor:*)  # a rated engine of anchors-tc.json -> opp/anchor
   python3 - "${w#anchor:}" <<'PY' > anchor.env
 import json, sys
 a = next(x for x in json.load(open("../experiments/t80-bootstrap/anchors-tc.json"))["anchors"] if x["name"] == sys.argv[1])
