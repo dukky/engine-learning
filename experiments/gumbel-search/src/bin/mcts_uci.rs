@@ -212,7 +212,7 @@ impl Engine {
             println!("info string {x} works with one thread only: searching with one thread");
         }
         // several threads on the compact tree, if it knows all that is asked for
-        let crew = setup.threads > 1 && setup.inflight <= 1 && setup.vloss == 0.0 && refused.is_none() && envf("MCTS_FAST", 1.0) != 0.0 && self.hash_mb.is_none() && vnet.is_some();
+        let crew = (setup.threads > 1 || envf("MCTS_CREW", 0.0) != 0.0) && setup.inflight <= 1 && setup.vloss == 0.0 && refused.is_none() && envf("MCTS_FAST", 1.0) != 0.0 && self.hash_mb.is_none() && vnet.is_some();
         if crew && gumbel_search::mcts::fast::unsupported(&cfg).or(gumbel_search::mcts::fast::refuses(&cfg)).is_none() {
             let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
             let tree = self.fast.get_or_insert_with(Default::default);
@@ -223,7 +223,7 @@ impl Engine {
                 self.rate = if self.rate <= 0.0 { r } else { 0.7 * self.rate + 0.3 * r };
             }
             if std::env::var("MCTS_PROF").is_ok() || std::env::var("MCTS_PARSTAT").is_ok() {
-                eprintln!("crew: {st:?} ms {ms:.1} waiting {:.2}% of thread time, mean depth {:.1}, nodes {}", st.wait_ns as f64 / 1e4 / ms / setup.threads as f64, st.depth as f64 / st.sims.max(1) as f64, tree.len());
+                eprintln!("crew: {st:?} ms {ms:.1}, {:.2} of them before the threads, waiting {:.2}% of thread time, mean depth {:.1}, nodes {}", ms - rep.elapsed_ms, st.wait_ns as f64 / 1e4 / ms / setup.threads as f64, st.depth as f64 / st.sims.max(1) as f64, tree.len());
             }
             return (rep.best_move, info_line(&rep, ms));
         }
@@ -557,6 +557,10 @@ fn relabel(args: &[String], eng: &Engine) {
 fn info_line(rep: &gumbel_search::mcts::SearchReport, ms: f64) -> String {
     let q = rep.edges.iter().max_by_key(|e| e.visits).map(|e| e.q_value).unwrap_or(rep.root_value);
     let cp = (q.clamp(-0.999, 0.999) as f64).atanh() * 250.0;
+    if envf("MCTS_EDGES", 0.0) != 0.0 {
+        let l: Vec<String> = rep.edges.iter().filter(|e| e.visits > 0).map(|e| format!("{}:{}:{:.4}", Position::uci(e.mv), e.visits, e.q_value)).collect();
+        println!("info string edges {}", l.join(" "));
+    }
     format!("info depth 1 nodes {} time {} score cp {} nps {}", rep.leaf_evals, ms as u64, cp as i32, (rep.leaf_evals as f64 / ms.max(1.0) * 1000.0) as u64)
 }
 

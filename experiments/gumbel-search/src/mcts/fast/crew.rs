@@ -57,6 +57,9 @@ pub struct Counts {
     pub wait_ns: u64,
     /// A child was made by another thread meanwhile: chosen again.
     pub again: u64,
+    /// Values and policies that had to be computed.
+    pub values: u64,
+    pub policies: u64,
 }
 
 struct Shared<'a> {
@@ -397,6 +400,7 @@ impl<'a> Worker<'a> {
             let (block, count) = if t.is_block_of(known, key) {
                 (known, (word(t.priors.add(known as usize + 2)).load(Relaxed) & 0xffff) as usize)
             } else {
+                self.count.policies += 1;
                 let mut priors = [0f32; 256];
                 let legal = priors_of(t.cfg, &*t.boards.add(i), self.eval, &mut priors);
                 let count = legal.len();
@@ -587,6 +591,7 @@ impl<'a> Worker<'a> {
         } else if let Some((v, _)) = known {
             v.clamp(-1.0, 1.0)
         } else {
+            self.count.values += 1;
             let v = self.eval.evaluate(&Board::from_core_plain(board), &[]).value;
             t.remember(key, v, 0);
             v.clamp(-1.0, 1.0)
@@ -790,6 +795,8 @@ impl FastTree {
             c.waits += w.count.waits;
             c.wait_ns += w.count.wait_ns;
             c.again += w.count.again;
+            c.values += w.count.values;
+            c.policies += w.count.policies;
         };
         let mine = std::mem::take(&mut *blocks.lock().unwrap());
         std::thread::scope(|sc| {
