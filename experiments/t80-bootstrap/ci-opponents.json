@@ -1,106 +1,17 @@
 {
- "max_parallel": 16,
+ "max_parallel": 5,
  "jobs": [
   {
-   "name": "q61-jackal-x100",
-   "get": "jackal",
-   "b": "OPP/jackal",
-   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=1 --a-time 1.0",
-   "pairs": 25,
-   "skip": 5360,
-   "shards": 8,
-   "conc": 2,
-   "pin": "0;2"
+   "name": "q65-threadspeed",
+   "script": "set -o pipefail\ne=${OURS##* }; export $(echo \"$OURS\" | grep -o \"MCTS_[A-Z_]*=[^ ]*\"); lscpu | grep -E \"Model name|L[23]\"\nPOS=threads/open-positions.txt NPOS=30 python3 threads/scale.py 2 1000 one=$e:1:1@cores two-on-a-core=$e:1:2@pair two-cores=$e:1:2@cores four-engines=$e:1:4 threads2-on-a-core=$e:2:1@pair threads2-two-cores=$e:2:1@cores threads4=$e:4:1 | tee -a \"$GITHUB_STEP_SUMMARY\"",
+   "shards": 3
   },
   {
-   "name": "q61-jackal-x125",
-   "get": "jackal",
-   "b": "OPP/jackal",
-   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=1 --a-time 1.25",
-   "pairs": 25,
-   "skip": 5360,
-   "shards": 8,
-   "conc": 2,
-   "pin": "0;2"
-  },
-  {
-   "name": "q61-jackal-x150",
-   "get": "jackal",
-   "b": "OPP/jackal",
-   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=1 --a-time 1.5",
-   "pairs": 25,
-   "skip": 5360,
-   "shards": 8,
-   "conc": 2,
-   "pin": "0;2"
-  },
-  {
-   "name": "q61-jackal-x200",
-   "get": "jackal",
-   "b": "OPP/jackal",
-   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=1 --a-time 2.0",
-   "pairs": 25,
-   "skip": 5360,
-   "shards": 8,
-   "conc": 2,
-   "pin": "0;2"
-  },
-  {
-   "name": "q62-monty-1t-x1",
-   "get": "monty",
-   "b": "OPP/monty",
-   "args": "--b-option Hash=1024 --b-option Threads=1 --b-option MoveOverhead=30 --a-time 1",
-   "pairs": 25,
-   "skip": 5360,
-   "shards": 8,
-   "conc": 2,
-   "pin": "0;2"
-  },
-  {
-   "name": "q62-monty-1t-x2",
-   "get": "monty",
-   "b": "OPP/monty",
-   "args": "--b-option Hash=1024 --b-option Threads=1 --b-option MoveOverhead=30 --a-time 2",
-   "pairs": 25,
-   "skip": 5360,
-   "shards": 8,
-   "conc": 2,
-   "pin": "0;2"
-  },
-  {
-   "name": "q62-monty-1t-x4",
-   "get": "monty",
-   "b": "OPP/monty",
-   "args": "--b-option Hash=1024 --b-option Threads=1 --b-option MoveOverhead=30 --a-time 4",
-   "pairs": 25,
-   "skip": 5360,
-   "shards": 8,
-   "conc": 2,
-   "pin": "0;2"
-  },
-  {
-   "name": "q62-monty-4t-x1",
-   "get": "monty",
-   "b": "OPP/monty",
-   "a_env": "RUST_BACKTRACE=1 MCTS_THREADS=4",
-   "args": "--b-option Hash=1024 --b-option Threads=4 --b-option MoveOverhead=30 --a-time 1",
+   "name": "q66-4t-against-1t",
+   "script": "read skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['skip'], j['shard'])\")\npython3 tc_match.py --a \"$OURS4\" --b \"$OURS\" --tc 10+0.1 --openings ../../t80-bootstrap/openings-i.txt --pairs 20 --skip $skip --concurrency 1 --pin 0,1,2,3 --jsonl games-q66-4t-against-1t-$shard.jsonl",
    "pairs": 20,
-   "skip": 5660,
-   "shards": 5,
-   "conc": 1,
-   "pin": "0,1,2,3"
-  },
-  {
-   "name": "q62-monty-4t-x4",
-   "get": "monty",
-   "b": "OPP/monty",
-   "a_env": "RUST_BACKTRACE=1 MCTS_THREADS=4",
-   "args": "--b-option Hash=1024 --b-option Threads=4 --b-option MoveOverhead=30 --a-time 4",
-   "pairs": 20,
-   "skip": 5660,
-   "shards": 5,
-   "conc": 1,
-   "pin": "0,1,2,3"
+   "skip": 0,
+   "shards": 15
   }
  ]
 }
