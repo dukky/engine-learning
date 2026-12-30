@@ -618,7 +618,9 @@ impl<'a> Worker<'a> {
                 let (i, e, c) = (i as usize, e as usize, c as usize);
                 let (mut visits, mut sum) = t.visit(c, v);
                 t.fly(c).fetch_sub(1, SeqCst);
-                // (visits and flights together are as many as before, and so is `share`)
+                // Visits and flights together are as many as before, but a thread that
+                // counted them between our two steps has left a `share` with one too many.
+                t.share(i, e, c);
                 let cols = t.cols(i);
                 loop {
                     put(cols.mean(e), (0.0 - sum) / visits as f32);
@@ -973,6 +975,28 @@ mod tests {
         }
         eprintln!("{old} of {last} lost; old columns of any kind: {} of {}", all[0], all[1]);
         assert!(last > 5_000 && old as f32 <= 2e-4 * last as f32, "{old} of {last}");
+    }
+
+    /// A visit replaces a flight in two steps. A thread that counts the two in
+    /// between must not leave its `share` behind (one in a thousand was old).
+    #[test]
+    fn shares_follow_the_visits() {
+        let (mut old, mut all) = (0u32, 0u32);
+        for fen in STARTS[..3].iter().cycle().take(20) {
+            let mut t = FastTree::new();
+            t.search_crew(config(20_000, false), &Board::from_fen_plain(fen).unwrap(), &[], &|| noise(true), 4, true);
+            for i in 0..t.s.nodes.len {
+                let c = t.s.cols(i);
+                for e in 0..t.s.nodes.at(i).seen as usize {
+                    // SAFETY: a visited move.
+                    let (share, prior, child) = unsafe { (*c.share(e), *c.prior(e), (*c.child(e) & INDEX) as usize) };
+                    old += (share != prior / (1.0 + t.s.nodes.at(child).visits as f32)) as u32;
+                    all += 1;
+                }
+            }
+        }
+        eprintln!("{old} of {all} shares are old");
+        assert!(all > 300_000 && old <= 20, "{old} of {all}");
     }
 
     /// A panic in one evaluator ends all threads.
