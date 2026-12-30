@@ -14,7 +14,12 @@
 //! * A node's `lock` guards what a new child changes (`seen`, `slot`, `next*`,
 //!   `seen_prior`) and the marks of proven moves. `seen` is stored last, so
 //!   whoever counts a child finds its columns. Columns that moved to a larger
-//!   block leave the old one untouched until the threads have ended.
+//!   block leave the old one in place until the threads have ended.
+//! * A thread may write a mean or share into the old block while another copies
+//!   it. So whoever moves the columns works them out again after `slot` names
+//!   the new block (`renew`), and whoever changes the numbers of a child looks
+//!   up `slot` after that. Of these four steps, all `SeqCst`, either the mover
+//!   sees the new numbers or the other sees the new block.
 //! * `state`: a new node is `PENDING` while the thread that made it works out
 //!   its position and value; one thread at a time is `EXPANDING` it. What they
 //!   write (`key`, `value`, `terminal`, the board; `n`, `moves`, the block) is
@@ -30,7 +35,7 @@
 //! out again after a search of this kind (`FastTree::stale`).
 
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
+use std::sync::atomic::{fence, AtomicBool, AtomicI8, AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
 use std::time::Instant;
 
 use super::*;
@@ -204,7 +209,7 @@ impl<'a> Shared<'a> {
             loop {
                 let (a, b) = halves(old);
                 let new = (a + 1, b + v);
-                match s.compare_exchange_weak(old, new.0 as u64 | (new.1.to_bits() as u64) << 32, Relaxed, Relaxed) {
+                match s.compare_exchange_weak(old, new.0 as u64 | (new.1.to_bits() as u64) << 32, SeqCst, Relaxed) {
                     Ok(_) => return new,
                     Err(x) => old = x,
                 }
@@ -224,15 +229,17 @@ impl<'a> Shared<'a> {
         let n = self.node(i);
         // SAFETY: the columns of a node are in it or in a block of `more`.
         unsafe {
-            let slot = word(&raw mut (*n).slot).load(Acquire);
+            let slot = word(&raw mut (*n).slot).load(SeqCst);
             let cap = 1usize << (slot & 31);
             Cols { p: if cap == INLINE { (&raw mut (*n).cols).cast() } else { self.more.add((slot & !31) as usize) }, cap }
         }
     }
 
-    /// `share` of the move at `e` to child `c`, after its visits or flights changed.
+    /// `share` of the move at `e` of node `i` to child `c`, after its visits or flights changed.
     #[inline(always)]
-    fn share(&self, cols: Cols, e: usize, c: usize) {
+    fn share(&self, i: usize, e: usize, c: usize) {
+        // (looked up now, not before the change: see `renew`)
+        let cols = self.cols(i);
         // SAFETY: a visited move; the column is written as atomics while threads run.
         unsafe {
             let all = || self.sums(c).0 + self.fly(c).load(Relaxed) as u32;
@@ -245,6 +252,40 @@ impl<'a> Shared<'a> {
                     return;
                 }
                 n = now;
+            }
+        }
+    }
+
+    /// Means and shares of the first `seen` moves of a node whose columns have
+    /// just moved to `cols`: what other threads wrote during the copy went to the
+    /// old block. The caller holds the node's lock and has stored `slot`.
+    fn renew(&self, cols: Cols, seen: usize) {
+        // SAFETY: visited moves and their children; counts and columns are atomics while threads run.
+        unsafe {
+            let child = |k: usize| (word(cols.child(k)).load(Relaxed) & INDEX) as usize;
+            let count = |c: usize| (halves(stat(self.node(c)).load(SeqCst)), self.fly(c).load(SeqCst) as u32);
+            let mut done = [(0u32, 0u32); 256];
+            let mut first = true;
+            loop {
+                let mut changed = false;
+                for (k, done) in done[..seen].iter_mut().enumerate() {
+                    let ((visits, sum), fly) = count(child(k));
+                    if first || *done != (visits, fly) {
+                        // (without a visit the mean stays what a new child is given)
+                        if visits > 0 {
+                            put(cols.mean(k), (0.0 - sum) / visits as f32);
+                        }
+                        put(cols.share(k), f32::from_bits(word(cols.prior(k).cast()).load(Relaxed)) / (1.0 + (visits + fly) as f32));
+                        *done = (visits, fly);
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    return;
+                }
+                // Our numbers must be out before we look whether they are still right.
+                fence(SeqCst);
+                first = false;
             }
         }
     }
@@ -451,19 +492,19 @@ impl<'a> Worker<'a> {
                         let c = (word(cols.child(e)).load(Relaxed) & INDEX) as usize;
                         prefetch(t.node(c), 1);
                         let share = float(cols.share(e));
-                        let flying = t.fly(c).fetch_add(1, Relaxed);
+                        let flying = t.fly(c).fetch_add(1, SeqCst);
                         // Did another thread take this child, one with few visits,
                         // between our reading and now? Then choose again with it in
                         // the count: two that leave side by side would go on
                         // together and soon wait for each other.
                         if tries < 1 && flying > 0 && t.sums(c).0 <= 64 && share > float(cols.prior(e)) / (1.0 + (t.sums(c).0 + flying as u32) as f32) {
                             tries += 1;
-                            t.fly(c).fetch_sub(1, Relaxed);
-                            t.share(cols, e, c);
+                            t.fly(c).fetch_sub(1, SeqCst);
+                            t.share(i, e, c);
                             self.count.again += 1;
                             continue;
                         }
-                        t.share(cols, e, c);
+                        t.share(i, e, c);
                         edge_visits.fetch_add(1, Relaxed);
                         self.path.push((i as u32, e as u32, c as u32));
                         break (c, seen, None);
@@ -499,7 +540,8 @@ impl<'a> Worker<'a> {
                     if cols.cap > INLINE {
                         self.left[cols.cap.trailing_zeros() as usize].push((*n).more());
                     }
-                    word(&raw mut (*n).slot).store(room | to.cap.trailing_zeros(), Release);
+                    word(&raw mut (*n).slot).store(room | to.cap.trailing_zeros(), SeqCst);
+                    t.renew(to, seen);
                     cols = to;
                 }
                 // (under the lock these are the node's own)
@@ -570,7 +612,7 @@ impl<'a> Worker<'a> {
             for &(i, e, c) in self.path.iter().rev() {
                 let (i, e, c) = (i as usize, e as usize, c as usize);
                 let (mut visits, mut sum) = t.visit(c, v);
-                t.fly(c).fetch_sub(1, Relaxed);
+                t.fly(c).fetch_sub(1, SeqCst);
                 // (visits and flights together are as many as before, and so is `share`)
                 let cols = t.cols(i);
                 loop {
@@ -615,9 +657,9 @@ impl<'a> Worker<'a> {
         // SAFETY: as in `backup`.
         unsafe {
             for &(i, e, c) in self.path.iter().rev() {
-                t.fly(c as usize).fetch_sub(1, Relaxed);
+                t.fly(c as usize).fetch_sub(1, SeqCst);
                 word(&raw mut (*t.node(i as usize)).edge_visits).fetch_sub(1, Relaxed);
-                t.share(t.cols(i as usize), e as usize, c as usize);
+                t.share(i as usize, e as usize, c as usize);
             }
         }
     }
@@ -890,6 +932,40 @@ mod tests {
                 });
             }
         }
+    }
+
+    /// What a thread finds out about a move while another moves the node's columns
+    /// to a larger block must not be lost: the parent would go on with the value
+    /// given to moves not visited yet. (Without `renew` one move in fifty that
+    /// was the last of a full block had it.)
+    #[test]
+    fn moved_columns_keep_the_values() {
+        let (mut last, mut old, mut all) = (0u32, 0u32, [0u32; 2]);
+        for (k, fen) in STARTS[..3].iter().cycle().take(12).enumerate() {
+            let mut t = FastTree::new();
+            t.search_crew(config(30_000, false), &Board::from_fen_plain(fen).unwrap(), &[], &|| noise(true), [2, 4][k % 2], true);
+            for i in 0..t.s.nodes.len {
+                let n = *t.s.nodes.at(i);
+                if n.moves == 0 {
+                    continue;
+                }
+                let c = t.s.cols(i);
+                for e in 0..n.seen as usize {
+                    // SAFETY: a visited move.
+                    let (mean, share, prior, child) = unsafe { (*c.mean(e), *c.share(e), *c.prior(e), (*c.child(e) & INDEX) as usize) };
+                    let d = t.s.nodes.at(child);
+                    let wrong = mean != (0.0 - d.vsum) / d.visits as f32;
+                    all[0] += (wrong || share != prior / (1.0 + d.visits as f32)) as u32;
+                    all[1] += 1;
+                    if e + 1 < n.seen as usize && e + 1 >= INLINE && (e + 1).is_power_of_two() && d.visits == 1 {
+                        last += 1;
+                        old += wrong as u32;
+                    }
+                }
+            }
+        }
+        eprintln!("{old} of {last} lost; old columns of any kind: {} of {}", all[0], all[1]);
+        assert!(last > 5_000 && old as f32 <= 2e-4 * last as f32, "{old} of {last}");
     }
 
     /// A panic in one evaluator ends all threads.
