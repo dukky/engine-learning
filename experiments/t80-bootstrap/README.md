@@ -240,7 +240,7 @@ Toward v1 (CI, 200 games each at 10+0.1, openings 0-99 both colours):
 | vmix | r3, net weight 0.3 (same run) | 0.300 [0.251, 0.349] | -147: worse; 0.5 stays |
 | long | r5: r3 shape, 120k steps instead of 60k (Metal, ~2 h with other load). Held-out: top-1 37.1% (r3 36.2%), plies 20-79 34.9% (34.2%), logloss 0.743 (0.747); same speed as r3; int8 parity 95.6% | r5 rows below | |
 | data | r3: same 512/256 net on 54M positions (r1: 24M; more July 2024 hours), externally shuffled, 60k steps x 4096 on Metal (~35 min). Held-out hour: top-1 36.2% (r1 34.7%), plies 20-79 34.2% (32.5%), value logloss 0.747 (0.754), AUC 0.856 (0.851). int8 parity 95.7% top-1 (run 50913487559) | 0.343 [0.292, 0.393] | -113 [-154, -76] |
-| cb2 | r3, check bonus 2 at CPUCT 1.5, 400 games (run 50937637544) | 0.329 [0.294, 0.364] | -124: same as bonus 1 (0.320); stays 1 |
+| cb2 | r3, check bonus 2 at CPUCT 1.5, 400 games (run 50937637544) | 0.329 [0.294, 0.364] | -124: not told apart from bonus 1 (0.320) here; later, one against the other, 2 scored -39 +-34 (below); stays 1 |
 | r5 | r5 at CPUCT 1.5, 400 games (run 50943636307; old selection) | 0.336 [0.301, 0.372] | -118: r3 had 0.320, a difference within noise |
 
 ## Selection fixes (22 Dec, night): self-play at equal simulations

@@ -4,7 +4,7 @@ import io, json, math, os, random, sys, tempfile, contextlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.dirname(HERE)]
 import tune
-from model import SLOPE, Fit, box, env, features, load_settings, point, value, values
+from model import NO_PRIOR, SLOPE, Fit, box, env, features, load_settings, point, value, values
 
 S = load_settings()
 D = len(S)
@@ -77,12 +77,12 @@ def test_plan():
         assert "no pairs" in stops(tune.plan, req, 2, d)
         r = random.Random(1)
 
-        def write(name, part, keep=1.0, bad=False, tag="t"):
+        def write(name, part, keep=1.0, bad=False, tag="t", build="b"):
             with open(os.path.join(d, name), "w") as f:
                 for lo, hi in part["todo"]:
                     for i in range(lo, lo + int((hi - lo) * keep)):
                         x, z = tune.draw_pair(r, point(S, part["centre"]), box(S))
-                        f.write(json.dumps({"tag": tag, "i": i, "batch": part["batch"], "centre": part["centre"], "x": values(S, x), "z": values(S, z),
+                        f.write(json.dumps({"tag": tag, "commit": "c", "build": build, "i": i, "batch": part["batch"], "centre": part["centre"], "x": values(S, x), "z": values(S, z),
                                             "score": [0.5, 1.0 if x[2] > z[2] else 0.0], "why": [], "bad": ["time"] * bad, "evals": [1, 1], "s": [1, 1], "plies": [1, 1]}) + "\n")
                 f.write('{"tag": "t", "i": 1')  # cut off
 
@@ -98,8 +98,39 @@ def test_plan():
         assert "MCTS_FPU" in quiet(tune.report, req, d)
         rest = tune.plan(req, 9, d)  # after the last batch: all that is missing
         assert [i for p in rest for lo, hi in p["todo"] for i in range(lo, hi)] == list(range(400, 600))
+        assert "No candidate yet" in quiet(tune.report, req, d)
+        for p in rest:
+            write(f"three-{p['shard']}.jsonl", p)
+        assert "This is the candidate" in quiet(tune.report, req, d) and tune.plan(req, 9, d) == []
+        write("three-0.jsonl", rest[0], build="other")
+        assert "different builds" in stops(tune.plan, req, 9, d)
+        for p in rest:
+            os.remove(os.path.join(d, f"three-{p['shard']}.jsonl"))
         write("bad.jsonl", {"batch": 3, "centre": two[0]["centre"], "todo": [[400, 420]]}, bad=True)
         assert "look into it" in stops(tune.plan, req, 3, d)
+
+
+def test_steps():
+    """The rule for the steps on made-up games of the size of the steps run: a step that costs 45 is cut, one that costs 6 is left."""
+    r, cut = random.Random(9), {45.0: 0, 6.0: 0}
+    runs, told = 12, []
+    for _ in range(runs):
+        true = [45.0] + [6.0] * (D - 1)
+        f = Fit(D, NO_PRIOR)
+        for _ in range(3200):
+            x, z = tune.draw_pair(r, [0.0] * D, box(S))
+            elo = sum(k * (b * b - a * a) for k, a, b in zip(true, x, z))
+            f.add(x, z, 1 / (1 + 10 ** (-elo / 400)) + r.gauss(0, 0.2))
+        f.done()
+        k = D
+        for i in range(D):
+            cut[true[i]] += tune.new_step(S[i], -f.c[k]) != S[i]["step"]
+            told += [(true[i], -f.c[k], f.error(k))]
+            k += D - i
+    print("  a true loss of", "; ".join(f"{t:.0f}: told {sum(b for a, b, _ in told if a == t) / n:.1f} on average, error {sum(c for a, _, c in told if a == t) / n:.1f}, step cut in {cut[t]} of {n}"
+                                        for t, n in ((45.0, runs), (6.0, runs * (D - 1)))))
+    assert cut[45.0] == runs and cut[6.0] <= 1
+    assert tune.new_step(S[0], 45) == round(1.25 ** 0.7, 3) and tune.new_step(S[1], 45) == 0.21 and tune.new_step(S[1], 6) == 0.3
 
 
 TOY = '''import os, random, sys

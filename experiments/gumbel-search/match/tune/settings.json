@@ -2,7 +2,7 @@
  "note": "x = (value - start) / step, or log(value / start) / log(step) where scale is log; lo and hi are values",
  "settings": [
   {"name": "cpuct",      "env": "MCTS_CPUCT",      "scale": "log",    "start": 1.8,  "step": 1.25, "lo": 1.0,  "hi": 3.6},
-  {"name": "cgrow",      "env": "MCTS_CGROW",      "scale": "linear", "start": 0.0,  "step": 0.3,  "lo": -0.5, "hi": 1.2},
+  {"name": "cgrow",      "env": "MCTS_CGROW",      "scale": "linear", "start": 0.0,  "step": 0.3,  "lo": -0.3, "hi": 1.2},
   {"name": "fpu",        "env": "MCTS_FPU",        "scale": "linear", "start": 0.3,  "step": 0.1,  "lo": 0.0,  "hi": 0.7},
   {"name": "vspread",    "env": "MCTS_VSPREAD",    "scale": "linear", "start": 1.0,  "step": 0.3,  "lo": 0.1,  "hi": 1.7},
   {"name": "ptemp",      "env": "MCTS_PTEMP",      "scale": "log",    "start": 1.2,  "step": 1.17, "lo": 0.8,  "hi": 2.0},

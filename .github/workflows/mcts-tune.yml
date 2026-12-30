@@ -5,7 +5,7 @@ name: mcts-tune
 # may fail. To go on after a stopped run: push the request again with "resume": [ids of the earlier runs].
 on:
   push:
-    branches: ["mcts-*"]
+    branches: ["mcts-tune-*"] # not mcts-*: a merge that brings the request along would play everything again
     paths: ["experiments/gumbel-search/match/tune/tune-request.json"]
 permissions:
   contents: read
@@ -37,8 +37,13 @@ jobs:
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/mcts-tune-batch.yml
     with: {batch: 5}
-  b6: # makes up for what the last batch lost, if anything; otherwise only the table
+  b6: # makes up for what the last batch lost, if anything
     needs: b5
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/mcts-tune-batch.yml
     with: {batch: 6}
+  candidate: # plays nothing: the fit to all games; its table holds the candidate, or says that there is none yet
+    needs: b6
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/mcts-tune-batch.yml
+    with: {batch: 0}

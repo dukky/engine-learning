@@ -9,15 +9,19 @@ usage: tune.py plan REQUEST BATCH DIR            what batch 1, 2, .. has to play
        tune.py fit REQUEST DIR                   the table, the best point and the request for the acceptance match
 REQUEST (requests/*.json): {"tag", "batches", "pairs" a batch, "shards", "at_once" games a job, "pin", "tc" or "nodes", "minutes" a job}
 """
-import glob, json, math, os, random, subprocess, sys, time
+import glob, hashlib, json, math, os, random, subprocess, sys, time
 from multiprocessing import Pool, Queue
 
-from model import PRIOR, Fit, box, env, load_settings, point, value, values
+from model import NO_PRIOR, PRIOR, Fit, box, env, load_settings, point, value, values
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OPENINGS = os.path.join(HERE, "../../../t80-bootstrap/openings-{}.txt")
 WIDTH = 1.0  # steps from the centre
 BAD = ("time", "illegal", "hung", "crashed")
+TOO_LARGE, SMALLER = 25.0, 0.7  # a step that costs more Elo than this in the steps run is cut to this part, in steps' own scale
+# what the games depend on, beside the settings of the engine's command and the time a move gets
+PLAYED = ("gumbel-search/src gumbel-search/orders gumbel-search/Cargo.toml gumbel-search/Cargo.lock gumbel-search/pgo.sh gumbel-search/match/match.py "
+          "gumbel-search/match/tc_match.py chesscore chesscore-nnue own-net own-net-512 t80-bootstrap/ci-build.sh").split()
 
 
 def draw_pair(r, centre, limits, width=WIDTH):
@@ -35,8 +39,16 @@ def next_centre(fit, centre, limits):
     return fit.best([(max(lo, c - 1), min(hi, c + 1)) for (lo, hi), c in zip(limits, centre)])
 
 
+def build(req, engine):
+    """The commit, and a sum over what the games depend on: that must be one for all pairs of a tune. (Not the commit itself:
+    the request that goes on after a stop, or with other steps, is a commit too.)"""
+    git = lambda *a: subprocess.run(["git", *a], cwd=os.path.join(HERE, "../../.."), capture_output=True, text=True, check=True).stdout
+    mode = [w for w in sorted(engine.split()) if w.startswith("MCTS_") and "/" not in w] + [str(req.get("nodes", 0)), req.get("tc", "10+0.1")]
+    return git("rev-parse", "HEAD").strip()[:10], hashlib.sha1((git("ls-tree", "HEAD", *PLAYED) + " ".join(mode)).encode()).hexdigest()[:10]
+
+
 def read(where, tag):
-    """The pairs in the files below a directory, each number once."""
+    """The pairs in the files below a directory, each number once. Stops if they were not all played by the same build in the same way."""
     got = {}
     for f in sorted(glob.glob(os.path.join(where, "**", "*.jsonl"), recursive=True)):
         for line in open(f):
@@ -46,12 +58,15 @@ def read(where, tag):
                 continue
             if r["tag"] == tag:
                 got.setdefault(r["i"], r)
+    kinds = {r["build"]: r["commit"] for r in got.values()}
+    if len(kinds) > 1:
+        sys.exit(f"games of different builds, first commits {', '.join(sorted(kinds.values()))}: take a new tag, or leave those runs out of `resume`")
     return got
 
 
-def fitted(settings, pairs):
+def fitted(settings, pairs, prior=PRIOR):
     """The fit to all pairs without a fault. The records hold values, so the steps in settings.json may change in between."""
-    fit = Fit(len(settings))
+    fit = Fit(len(settings), prior)
     for r in pairs:
         if not r["bad"]:
             fit.add(point(settings, r["x"]), point(settings, r["z"]), sum(r["score"]) / 2)
@@ -65,6 +80,12 @@ def centre_after(settings, pairs):
     last = max(r["batch"] for r in pairs)
     centre = next(r["centre"] for r in pairs if r["batch"] == last)
     return next_centre(fitted(settings, pairs), point(settings, centre), box(settings))
+
+
+def missing(req, got, batch):
+    """Numbers up to the end of a batch that have no games; none if they are too few to matter."""
+    todo = [i for i in range(min(batch, req["batches"]) * req["pairs"]) if i not in got]
+    return todo if len(todo) >= 0.02 * req["pairs"] else []
 
 
 def faults(pairs):
@@ -89,8 +110,8 @@ def plan(req, batch, where):
         sys.exit("no pairs from the earlier batches: something is broken")
     if faults(got.values()) > 5 + 0.01 * len(got):
         sys.exit(f"{faults(got.values())} of {len(got)} pairs with a time loss, crash or illegal move: look into it first")
-    todo = [i for i in range(min(batch, req["batches"]) * req["pairs"]) if i not in got]
-    if len(todo) < 0.02 * req["pairs"]:
+    todo = missing(req, got, batch)
+    if not todo:
         return []
     centre = values(settings, centre_after(settings, list(got.values())))
     n = min(req["shards"], math.ceil(len(todo) / 20))
@@ -125,7 +146,7 @@ def play_pair(job):
 def play_part(req, part, out, engine):
     from tc_match import pin
     settings, limits, ops = load_settings(), box(load_settings()), openings()
-    centre = point(settings, part["centre"])
+    centre, (commit, made) = point(settings, part["centre"]), build(req, engine)
     end = time.time() + 60 * req.get("minutes", 300)
 
     def jobs():
@@ -156,7 +177,7 @@ def play_part(req, part, out, engine):
             for r in done:
                 i, rec = r.get()
                 x, z = drawn.pop(i)
-                rec = {"tag": req["tag"], "i": i, "batch": part["batch"], "centre": part["centre"], "x": values(settings, x), "z": values(settings, z), **rec}
+                rec = {"tag": req["tag"], "commit": commit, "build": made, "i": i, "batch": part["batch"], "centre": part["centre"], "x": values(settings, x), "z": values(settings, z), **rec}
                 f.write(json.dumps(rec) + "\n")
                 f.flush()
                 print(f"pair {i}: {rec['score']} {rec['why']} {rec['evals']} positions a move, {rec['s']} s", flush=True)
@@ -186,26 +207,39 @@ def check(engine):
 
 
 def report(req, where):
-    settings, pairs = load_settings(), list(read(where, req["tag"]).values())
+    settings, got = load_settings(), read(where, req["tag"])
+    pairs = list(got.values())
     if not pairs:
         sys.exit("no pairs")
-    fit, d = fitted(settings, pairs), len(settings)
+    fit, alone, d = fitted(settings, pairs), fitted(settings, pairs, NO_PRIOR), len(settings)
     x = centre_after(settings, pairs)
+    steps_run = "nodes" in req  # which sets the steps and nothing else
     n, mean = len(pairs), lambda k: sum(r["evals"][k] for r in pairs) / len(pairs)
     print(f"### {req['tag']}: {n} pairs ({2 * n} games) of {req['batches'] * req['pairs']}, {faults(pairs)} left out for a fault; {sum(sum(r['s']) for r in pairs) / n / 2:.1f} s a game, "
           f"{(mean(0) + mean(1)) / 2:.0f} positions a move; noise of a pair {fit.noise:.3f}\n")
-    print("| setting | default | step | slope at the default, Elo a step | loss a step away | best alone | best together |\n|---|---|---|---|---|---|---|")
+    print("| setting | default | step | slope at the default, Elo a step | loss a step away, by the data alone | best together |" + " step for the tune |" * steps_run + "\n|---|---|---|---|---|---|" + "---|" * steps_run)
     k = d
     for i, s in enumerate(settings):
-        b, q = fit.c[i], fit.c[k]
-        alone = value(s, -b / (2 * q)) if q < 0 else float("nan")
         step = f"x{s['step']}" if s["scale"] == "log" else f"{s['step']}"
-        print(f"| {s['name']} | {s['start']} | {step} | {b:+.1f} +- {1.96 * fit.error(i):.1f} | {-q:.1f} +- {1.96 * fit.error(k):.1f} | {alone:.3g} | {value(s, x[i]):.3g} |")
+        print(f"| {s['name']} | {s['start']} | {step} | {fit.c[i]:+.1f} +- {1.96 * fit.error(i):.1f} | {-alone.c[k]:.1f} +- {1.96 * alone.error(k):.1f} | {value(s, x[i]):.3g} |" + f" {new_step(s, -alone.c[k])} |" * steps_run)
         k += d - i
     g, sd = fit.gain(x)
-    print(f"\nBest point: {g:+.1f} Elo over the defaults by the fit itself, 95% [{g - 1.96 * sd:+.1f}, {g + 1.96 * sd:+.1f}]. That is not a result: the acceptance match decides. (+- are 95%; the fit starts from a slope of 0 +- {1.96 * PRIOR['b'][1]:.0f} and a loss of {-PRIOR['square'][0]:.0f} +- {1.96 * PRIOR['square'][1]:.0f}.)\n\n    {env(settings, x)}")
-    if "nodes" not in req:
-        print(f"\nThe acceptance match (into ci-opponents.json, once the rule in MATCHES.md is written):\n\n    {json.dumps(accept(env(settings, x)))}")
+    print(f"\nBest point: {g:+.1f} Elo over the defaults by the fit itself, very roughly [{g - 1.96 * sd:+.1f}, {g + 1.96 * sd:+.1f}] (called 95%, it held the truth in 58% of ordinary simulated cases). "
+          f"Slopes start from 0 +- {1.96 * PRIOR['b'][1]:.0f} in the fit; all +- are 95%.\n\n    {env(settings, x)}\n")
+    lost = len(missing(req, got, req["batches"]))
+    if steps_run:
+        print("No candidate: this run only sets the steps.")
+    elif lost:
+        print(f"No candidate yet: {lost} pairs are missing.")
+    else:
+        print(f"**This is the candidate**, if no job is still playing. The acceptance match decides (into ci-opponents.json):\n\n    {json.dumps(accept(env(settings, x)))}")
+
+
+def new_step(s, loss):
+    """The step for the tune: SMALLER times the old one if that costs too much. On a log scale that is the factor to that power."""
+    if loss <= TOO_LARGE:
+        return s["step"]
+    return round(s["step"] ** SMALLER if s["scale"] == "log" else s["step"] * SMALLER, 3)
 
 
 def accept(tuned):

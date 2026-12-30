@@ -10,6 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SLOPE = math.log(10) / 1600  # of the score at 0 Elo
 # mean and standard deviation in Elo: of b_i a step; of the square of a step (a loss); of the product of two steps
 PRIOR = {"b": (0.0, 4.0), "square": (-6.0, 3.0), "cross": (0.0, 1.5)}
+NO_PRIOR = {"b": (0.0, 1000.0), "square": (0.0, 1000.0), "cross": (0.0, 1000.0)}  # the data alone
 
 
 def load_settings(path=os.path.join(HERE, "settings.json")):

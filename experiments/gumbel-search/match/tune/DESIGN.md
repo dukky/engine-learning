@@ -6,7 +6,7 @@ One thread, today's nets, from today's defaults. Tool: `tune.py`; model: `model.
 1. **Steps**, `requests/steps.json`: 6,400 games at 16,000 simulations. About 8 job-hours, 40 minutes with 16 jobs.
    It proves the workflow and checks the step sizes. It chooses no value.
 2. **Tune**, `requests/tune.json`: 20,000 games at 10+0.1 in five batches. About 110 job-hours, 7 to 8 hours with 16 jobs.
-3. **Acceptance**: tuned against defaults, 1,636 games at 10+0.1. About 10 job-hours, under an hour.
+3. **Acceptance**: tuned against defaults, 3,636 games at 10+0.1. About 20 job-hours, an hour and a quarter with 16 jobs.
 
 To start 1 or 2: copy the request to `tune-request.json` in this folder and push it over SSH on an `mcts-*` branch. `shards` is the number of jobs at once.
 
@@ -52,20 +52,22 @@ GitHub time is free, so the tune runs **at 10+0.1**, two games on two cores, as 
 | setting | default | step | limits | why this step |
 |---|---|---|---|---|
 | `MCTS_CPUCT` | 1.8 | x1.25 | 1.0 to 3.6 | 2.2 scored +3 and +5; 1.2 lost 38 with older nets |
-| `MCTS_CGROW` | 0 | 0.3 | -0.5 to 1.2 | 0.4 scored +11 on top of the spread |
+| `MCTS_CGROW` | 0 | 0.3 | -0.3 to 1.2 | 0.4 scored +11 on top of the spread; lower, the exploration term could turn negative in large trees |
 | `MCTS_FPU` | 0.3 | 0.1 | 0 to 0.7 | 0.2: -10, 0.6: -29, older nets |
 | `MCTS_VSPREAD` | 1.0 | 0.3 | 0.1 to 1.7 | 0.5 more lost 54, 0.5 less about 12 |
 | `MCTS_PTEMP` | 1.2 | x1.17 | 0.8 to 2.0 | 0.2 either way lost 17 and 10 |
 | `MCTS_RPTEMP`, new: root temperature as a multiple of the tree's | 1 | x1.3 | 0.5 to 2.5 | never tried |
 | `MCTS_VMIX` | 0.35 | 0.14 | 0.05 to 0.8 | 0.2: +6, 0.5: -20 |
-| `MCTS_CHECKBONUS` | 1.0 | 0.7 | -0.5 to 3.5 | 2 was no better than 1 with an old net |
+| `MCTS_CHECKBONUS` | 1.0 | 0.7 | -0.5 to 3.5 | 2 against 1 scored -39 +- 34 with an old net |
 
 Left out: `MCTS_VREF` (at spread 1 it does the same as the exploration constant); `MCTS_CBASE` (hardly told apart from the growth); `MCTS_QUICK` (on against off is +6, a change of
 its threshold too small to see); the final-move rule (`MCTS_LCB` lost 7, question 40, and the compact tree does not have it); `MCTS_TMDIV` (question 7: flat, and it belongs to one time control);
 `MCTS_NNUE_SCALE`, `MCTS_XCLIP` (they belong to the nets).
 
-**Rule for the steps**, after the first run, column "loss a step away" (16,000 simulations): above 25, the step times 0.7; below 3, times 1.4, once; else as it is. Records hold values,
-not steps, so changed steps do not spoil old games. The first run's best point is printed; the tune still starts from the defaults.
+**Rule for the steps**, after the first run: a setting whose loss a step away is above 25 Elo (16,000 simulations), **by the data alone**, gets 0.7 of its step, once; on a log scale the factor to the power
+0.7 (x1.25 becomes x1.169). The table prints that loss with its error, and the step for the tune; put it into `settings.json`. The fit with the prior cannot be used for this: it pulls 45 down to 17.5
+(review). The data alone, 3,200 pairs, 12 made-up runs (`test_steps`): a true 45 is told as 44 +- 10 and was cut in 12 of 12; a true 6 as 7 +- 10, cut in 0 of 84. There is no rule for steps that are too
+small: with +-10 a loss of 3 cannot be told from 6. Records hold values, not steps, so changed steps do not spoil old games. The first run gives no candidate; the tune starts from the defaults.
 
 ## Engine changes (default play identical)
 - The compact tree follows `MCTS_CGROW` and `MCTS_CBASE` (one thread and several), with the plain tree's formula.
@@ -76,16 +78,19 @@ not steps, so changed steps do not spoil old games. The first run's best point i
 
 ## State, failures, restart
 The games are the only state. Each pair has a number and one line in a file that the job uploads even when it fails. Every batch reads all files of the run, fits, and plays the numbers that are
-missing up to its end, so it also makes up for lost jobs; a sixth step does so for the last batch. After a stopped run: push the request with `"resume": [run ids]`; nothing is played twice.
+missing up to its end, so it also makes up for lost jobs; a sixth step does so for the last batch, and a last job only fits: **its table names the one candidate**, or says that pairs are missing.
+The workflow listens to `mcts-tune-*` branches only, so a merge does not start it. Each record holds the commit and a sum over the engine, nets, build, runner, played settings and time control;
+games with different sums are refused (not different commits: a request that goes on is a commit of its own). After a stopped run: push the request with `"resume": [run ids]`; nothing is played twice. A run without games in `resume` stops the job with its number.
 Jobs stop starting games after `minutes`. Pairs with a time loss, crash or illegal move are left out and counted; above 1% (and 5) the run stops. Each job first runs the gate and checks that
 all settings reach the engine and that the starting values are its defaults. Files stay 90 days.
 
 ## Acceptance (question 64), fixed before any game
-- The best point after the last batch, against the defaults, same build, one thread, 10+0.1, two games at a time: `tune.py fit` prints the request.
-- Openings: `accept-openings.txt`, 818, both colours, **1,636 games**. The register's list of free ones was too long: 290 of the 332 in `openings-f.txt` 5768-6099 and all of
+- The candidate, the best point that the last job of the tune prints, against the defaults, same build, one thread, 10+0.1, two games at a time: `tune.py fit` prints the request.
+- Openings: `accept-openings.txt`, 1,818, both colours, **3,636 games**: 818 of our own sets and the 1,000 of `openings-h.txt`, new, drawn from the public
+  UHO_Lichess_4852_v1 book (less balanced; stored matches on that book have the same noise a pair, 0.149). The register's list of free ones was too long: 290 of the 332 in `openings-f.txt` 5768-6099 and all of
   7500-7699 are in stored games. Taken: b 1850-1999, 2200-2249; c 5850-5899, 5932-5999; d 5800-5999; f 8700-8999. The tune never draws them, nor those of the ratings and of Jackal and Monty.
 - **Adopted only if the lower end of the 95% interval (by pairs) is above 0.500.** One match, one candidate, no second try on these openings. A time loss rate above 1% is looked into first.
-- It needs about +7 to pass. Chance to pass if the truth is +5 / +8 / +10 / +12: 28 / 60 / 79 / 91%. About 1,000 more fresh openings would make that 53 / 90 / 98 / 100%; worth having before the match.
+- It needs about +4.8 to pass. Chance to pass if the truth is +3 / +5 / +8 / +10: 23 / 53 / 90 / 98%.
 
 ## Dry run (laptop, four games at once)
 80 games at 16,000 simulations in 124 s (2,300 an hour); 24 games at 10+0.1 in 209 s (410 an hour); then four lines deleted and one cut off, and the next batch played
@@ -94,4 +99,4 @@ exactly those and its own (32 games, 275 s). No time loss, no fault.
 ## Doubts
 - The workflow has not run on GitHub; the first run is its test.
 - The surfaces, their size and the shift between simulations and clock are assumptions. A gain against ourselves is usually smaller against other engines: rate the result.
-- The fit's own figure for its best point is optimistic when little is to be won (+4.5 told, +3.0 true).
+- The fit's own interval for its best point is rough: it held the truth in 58% of ordinary simulated cases (review), not 95%. The figure is optimistic when little is to be won (+4.5 told, +3.0 true).
