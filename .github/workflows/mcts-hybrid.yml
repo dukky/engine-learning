@@ -1,0 +1,87 @@
+name: mcts-hybrid
+
+# The hybrid switches of the Monte Carlo engine, with Rustduck as a child process (gumbel-search/match/veto-RULES.md).
+# Runs on a push of experiments/t80-bootstrap/ci-hybrid.json, in a queue of its own.
+on:
+  push:
+    branches: ["mcts-*"]
+    paths: ["experiments/t80-bootstrap/ci-hybrid.json"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: mcts-hybrid
+  cancel-in-progress: false
+jobs:
+  setup:
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      par: ${{ steps.m.outputs.par }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: m
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          r = json.load(open("experiments/t80-bootstrap/ci-hybrid.json"))
+          inc = [dict(j, shard=s, skip=j.get("skip", 0) + s * j.get("pairs", 0)) for j in r["jobs"] for s in range(j.get("shards", 1))]
+          print("matrix=" + json.dumps({"include": inc})); print(f"par={r.get('max_parallel', 6)}")
+          PY
+  games:
+    needs: setup
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJson(needs.setup.outputs.par) }}
+      matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
+    env:
+      J: ${{ toJson(matrix) }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: grep -m1 'model name' /proc/cpuinfo; lscpu -e; free -g | sed -n 2p
+      - run: experiments/t80-bootstrap/ci-build.sh
+      - name: Build Rustduck
+        run: |
+          git init -q rustduck-src && cd rustduck-src && git fetch -q --depth 1 https://github.com/${{ github.repository_owner }}/rustduck.git 86b59b1bc8e2d59b6c7c3e0988df1b10ea3bf6a5
+          git checkout -q FETCH_HEAD && RUSTFLAGS="-C target-cpu=native" cargo build -q --release
+          printf 'uci\nposition startpos\ngo nodes 1000\nquit\n' | ./target/release/rustduck | grep bestmove
+      - name: Games
+        working-directory: experiments/gumbel-search/match
+        run: |
+          pip install --quiet --break-system-packages chess; python3 test_rules.py
+          python3 - <<'PY'
+          import json, os, shlex, subprocess, sys
+          j, w = json.loads(os.environ["J"]), os.environ["GITHUB_WORKSPACE"]
+          T = w + "/experiments/t80-bootstrap"
+          env = f"MCTS_NET={w}/policy.mcn MCTS_VNET={w}/own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 "
+          a = "env " + env + "{} " + w + "/mcts"
+          if j.get("script"):
+              sys.exit(subprocess.run(["bash", "-e", "-c", j["script"]], env={**os.environ, "OPP": w + "/opp", "OURS": a.format(""), "OURS4": a.format("MCTS_THREADS=4"), "OLDTREE": a.format("MCTS_FAST=0"), "OPENINGS": T + "/openings-f.txt"}).returncode)
+          cmd = ["python3", "tc_match.py", "--a", j["a"].replace("OPP", w + "/opp") if j.get("a") else a.format(j.get("a_env", "").replace("OWN", w)), "--b", j["b"].replace("OPP", w + "/opp"), "--tc", "10+0.1", "--openings", T + "/" + j.get("openings", "openings-f.txt"),
+                 "--pairs", str(j["pairs"]), "--skip", str(j["skip"]), "--concurrency", str(j["conc"]), *(["--pin", j["pin"]] if j.get("pin") else []), "--jsonl", f"games-{j['name']}-{j['shard']}.jsonl", *shlex.split(j.get("args", ""))]
+          print(cmd, flush=True); sys.exit(subprocess.run(cmd).returncode)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: games-${{ matrix.name }}-${{ matrix.shard }}
+          path: experiments/gumbel-search/match/games-*.jsonl
+          if-no-files-found: ignore
+  summary:
+    needs: games
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: results
+      - run: python3 experiments/gumbel-search/match/pairs.py $(find results -name '*.jsonl' -size +0) | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: |
+          if ls results/games-t1-mcts-* > /dev/null 2>&1; then
+            python3 experiments/gumbel-search/match/fit_anchors.py experiments/t80-bootstrap/anchors-tc.json t1-mcts results/games-t1-mcts-*/*.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
+          fi

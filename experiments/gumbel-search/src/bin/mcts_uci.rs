@@ -34,6 +34,10 @@ const HASH_DEFAULT: usize = 5500;
 const HASH_MAX: usize = 65536;
 
 struct Engine {
+    /// Rustduck for `MCTS_VETO`; the root's moves of the last search; the last `position` command.
+    veto: Option<gumbel_search::rd::Rd>,
+    root: Vec<gumbel_search::mcts::RootEdgeInfo>,
+    line: String,
     net: Option<McNet>,
     /// MCTS_VNET: a value net for every leaf; `net` then only gives policies.
     vnet: Option<ValueNet>,
@@ -81,6 +85,9 @@ impl Engine {
             fast: None,
             last: None,
             threads: envf("MCTS_THREADS", 1.0).max(1.0) as usize,
+            veto: std::env::var("MCTS_VETO").ok().map(|p| gumbel_search::rd::Rd::new(&p, 32).expect("MCTS_VETO")),
+            root: Vec::new(),
+            line: String::new(),
             due: None,
             hash_mb: None,
             warm: false,
@@ -173,6 +180,9 @@ impl Engine {
             sub_at: envf("MCTS_SUBAT", 32.0) as u32,
             sub_w: envf("MCTS_SUBW", 1.0),
             sub_scale: envf("MCTS_NNUE_SCALE", 300.0),
+            sub_delta: envf("MCTS_SUBDELTA", 0.0) != 0.0,
+            sub_thr: envf("MCTS_SUBTHR", 0.0),
+            sub_bias: envf("MCTS_SUBBIAS", 0.0),
             ptemp: envf("MCTS_PTEMP", 1.0),
             fpu: envf("MCTS_FPU", 0.3),
             fpu_mean: envf("MCTS_FPUMEAN", 0.0) != 0.0,
@@ -216,6 +226,7 @@ impl Engine {
             let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
             let tree = self.fast.get_or_insert_with(Default::default);
             let (rep, st) = tree.search_crew(cfg, pos, hist, &mk, setup.threads, envf("MCTS_REUSE", 1.0) != 0.0);
+            self.root = rep.edges.clone();
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             if rep.leaf_evals >= 64 && ms > 1.0 {
                 let r = rep.leaf_evals as f64 / ms;
@@ -239,6 +250,7 @@ impl Engine {
             if envf("MCTS_REUSE", 1.0) != 0.0 { tree.advance_to(pos); } else { tree.reset(pos); }
             let reuse_ms = t.elapsed().as_secs_f64() * 1000.0;
             let rep = par::search(tree, &cfg, setup, hist, &|| par::Cached { inner: mk(), cache });
+            self.root = rep.edges.clone();
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             let st = tree.stats;
             if st.evals >= 64 && ms > 1.0 {
@@ -258,7 +270,11 @@ impl Engine {
             // On by default here only (question 55, +6 [+2, +9]): the other trees do not know it.
             let cfg = Config { quick: envf("MCTS_QUICK", 100.0) as i32, ..cfg };
             let tree = self.fast.get_or_insert_with(Default::default);
+            if cfg.sub > 0 && tree.judge.is_none() {
+                tree.judge = std::env::var("MCTS_SUBRD").ok().map(|p| gumbel_search::rd::Rd::new(&p, 32).expect("MCTS_SUBRD"));
+            }
             let rep = tree.search(cfg, pos, hist, &eval, envf("MCTS_REUSE", 1.0) != 0.0);
+            self.root = rep.edges.clone();
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             if rep.leaf_evals >= 64 && ms > 1.0 {
                 let r = rep.leaf_evals as f64 / ms;
@@ -320,6 +336,7 @@ impl Engine {
             eprintln!("prof: evaluated {ev}, expanded again {ex} ({:.3})", ex as f64 / ev.max(1) as f64);
         }
         let sims_run = tree.sims_done();
+        self.root = rep.edges.clone();
         if reuse {
             self.last = Some(tree);
         }
@@ -411,9 +428,53 @@ impl Engine {
         } else {
             self.sims
         };
+        self.root.clear();
         let (best, info) = self.search(pos, hist, sims, limit);
-        let best = best.or_else(|| pos.legal_moves().first().copied());
+        let mut best = best.or_else(|| pos.legal_moves().first().copied());
+        if std::env::var_os("MCTS_ROOTLOG").is_some() {
+            let m: Vec<String> = self.root.iter().filter(|e| e.visits > 0).map(|e| format!("{}:{}:{:.4}", Position::uci(e.mv), e.visits, e.q_value)).collect();
+            println!("info string root {}", m.join(" "));
+        }
+        // on a short clock the check is left out
+        if budget_ms.map_or(true, |ms| ms >= envf("MCTS_VETOMIN", 40.0) as f64) {
+            best = best.map(|mv| self.check_choice(mv));
+        }
         format!("{info}\nbestmove {}", best.map_or("0000".into(), Position::uci))
+    }
+
+    /// `MCTS_VETO`: a last look by Rustduck (`MCTS_VETON` nodes a move) at the
+    /// tree's own candidates: its choice and the other most visited moves
+    /// (`MCTS_VETOK` in all, each with `MCTS_VETOFRAC` of the choice's visits).
+    /// The choice stands unless one of them scores `MCTS_VETOT` centipawns
+    /// better; then the move is the most visited candidate within that margin
+    /// of the best. Rustduck never adds a move.
+    fn check_choice(&mut self, choice: chesscore::Move) -> chesscore::Move {
+        let Some(rd) = &mut self.veto else { return choice };
+        let visits = self.root.iter().find(|e| e.mv == choice).map_or(0, |e| e.visits);
+        let least = (envf("MCTS_VETOFRAC", 0.02) * visits as f32).max(1.0) as u32;
+        let mut others: Vec<_> = self.root.iter().filter(|e| e.mv != choice && e.visits >= least).collect();
+        others.sort_by_key(|e| std::cmp::Reverse(e.visits));
+        others.truncate((envf("MCTS_VETOK", 4.0) as usize).saturating_sub(1));
+        if others.is_empty() {
+            return choice;
+        }
+        let (nodes, margin) = (envf("MCTS_VETON", 5000.0) as u64, (envf("MCTS_VETOT", 200.0) as i32).max(0));
+        let line = &self.line;
+        let glue = if line.split_whitespace().any(|t| t == "moves") { " " } else { " moves " };
+        let mut score = |mv| rd.score(&format!("{line}{glue}{}", Position::uci(mv)), nodes).map(|s| -s);
+        let moves: Vec<chesscore::Move> = std::iter::once(choice).chain(others.iter().map(|e| e.mv)).collect();
+        // no score (the game is over after the move, or the child failed): leave the choice alone
+        let Some(scores) = moves.iter().map(|&mv| score(mv)).collect::<Option<Vec<_>>>() else { return choice };
+        let top = *scores.iter().max().expect("a move");
+        if scores[0] >= top - margin {
+            return choice;
+        }
+        // (with a margin of 0 or more the best is one of the others)
+        let k = (1..moves.len()).find(|&k| scores[k] >= top - margin).unwrap_or(0);
+        if std::env::var_os("MCTS_VETOLOG").is_some() {
+            eprintln!("veto: {} ({}) for {} ({}), {line}", Position::uci(choice), scores[0], Position::uci(moves[k]), scores[k]);
+        }
+        moves[k]
     }
 
     fn setup(&self) -> par::Setup {
@@ -785,6 +846,9 @@ fn main() {
             }
             "ucinewgame" => {
                 eng.forget();
+                if let Some(rd) = &mut eng.veto {
+                    rd.new_game();
+                }
                 pos = mkpos(START).unwrap();
                 hist.clear();
             }
@@ -816,6 +880,7 @@ fn main() {
                 }
             }
             "position" => {
+                eng.line = tokens.join(" ");
                 let (p, h) = parse_position(&tokens[1..]);
                 pos = p;
                 hist = h;

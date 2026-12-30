@@ -1,0 +1,65 @@
+{
+ "max_parallel": 10,
+ "jobs": [
+  {
+   "name": "h1-veto20k2-nodes",
+   "pairs": 50,
+   "shards": 10,
+   "skip": 0,
+   "conc": 2,
+   "pin": "0;2",
+   "args": "--nodes 16000",
+   "openings": "openings-g.txt",
+   "a_env": "MCTS_VETO=OWN/rustduck-src/target/release/rustduck MCTS_VETON=20000 MCTS_VETOK=2 MCTS_VETOT=100",
+   "b": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 ../../../mcts"
+  },
+  {
+   "name": "h4a-rdsub-delta",
+   "pairs": 50,
+   "shards": 6,
+   "skip": 2100,
+   "conc": 2,
+   "pin": "0;2",
+   "args": "--nodes 16000",
+   "openings": "openings-g.txt",
+   "a_env": "MCTS_SUB=2000 MCTS_SUBRD=OWN/rustduck-src/target/release/rustduck MCTS_SUBDELTA=1 MCTS_SUBTHR=0.2 MCTS_SUBBIAS=0.06",
+   "b": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 ../../../mcts"
+  },
+  {
+   "name": "h4b-probe-debiased",
+   "pairs": 50,
+   "shards": 6,
+   "skip": 2400,
+   "conc": 2,
+   "pin": "0;2",
+   "args": "--nodes 16000",
+   "openings": "openings-g.txt",
+   "a_env": "MCTS_SUB=300 MCTS_SUBBIAS=0.05",
+   "b": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 ../../../mcts"
+  },
+  {
+   "name": "h2-veto20k2",
+   "pairs": 50,
+   "shards": 16,
+   "skip": 500,
+   "conc": 2,
+   "pin": "0;2",
+   "args": "",
+   "openings": "openings-g.txt",
+   "a_env": "MCTS_VETO=OWN/rustduck-src/target/release/rustduck MCTS_VETON=20000 MCTS_VETOK=2 MCTS_VETOT=100",
+   "b": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 ../../../mcts"
+  },
+  {
+   "name": "h3-veto5k4",
+   "pairs": 50,
+   "shards": 16,
+   "skip": 1300,
+   "conc": 2,
+   "pin": "0;2",
+   "args": "",
+   "openings": "openings-g.txt",
+   "a_env": "MCTS_VETO=OWN/rustduck-src/target/release/rustduck MCTS_VETON=5000 MCTS_VETOK=4 MCTS_VETOT=100",
+   "b": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 ../../../mcts"
+  }
+ ]
+}

@@ -97,6 +97,14 @@ pub struct Config {
     pub sub_at: u32,
     pub sub_w: f32,
     pub sub_scale: f32,
+    /// For `sub` with an outside engine: add only the difference between its
+    /// search and our static value of the node (instead of replacing the
+    /// mean), and only when that difference is at least `sub_thr`.
+    pub sub_delta: bool,
+    pub sub_thr: f32,
+    /// Taken off the small search's value: a search that takes the best move
+    /// sits above an average of visits (about 0.05 at 32 visits).
+    pub sub_bias: f32,
     /// Policy temperature: priors are softmax(logits / temp).
     pub ptemp: f32,
     /// Exploration grows with the visits of a node: cpuct + cgrow * ln(1 + visits / cbase).
@@ -158,6 +166,9 @@ impl Default for Config {
             sub_at: 32,
             sub_w: 1.0,
             sub_scale: 300.0,
+            sub_delta: false,
+            sub_thr: 0.0,
+            sub_bias: 0.0,
             ptemp: 1.0,
             cgrow: 0.0,
             cbase: 4000.0,

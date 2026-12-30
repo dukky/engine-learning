@@ -31,7 +31,7 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
     let Config {
         root_puct, full_gumbel_interior, graph, best_mix, lcb, proven_mean, rep_count, max_nodes, clock_from, fpu_mean, cgrow, mate1, solver,
         // followed
-        simulations: _, cpuct: _, fpu: _, ptemp: _, twin: _, quick: _, sub: _, sub_at: _, sub_w: _, sub_scale: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
+        simulations: _, cpuct: _, fpu: _, ptemp: _, twin: _, quick: _, sub: _, sub_at: _, sub_w: _, sub_scale: _, sub_delta: _, sub_thr: _, sub_bias: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
         // the summary of the root (`Tree::finish`)
         maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, seed: _, gumbel_scale,
         // details of refused settings
@@ -587,6 +587,8 @@ pub struct FastTree {
     pub computed: (u64, u64),
     /// For `Config::sub`, made when first used.
     probe: Option<Box<crate::probe::Probe>>,
+    /// Rustduck for `Config::sub` in place of `probe` (`MCTS_SUBRD`).
+    pub judge: Option<crate::rd::Rd>,
     /// Small searches done, their nodes and their time in ns (profiling).
     pub subs: (u64, u64, u64),
 }
@@ -617,6 +619,7 @@ impl FastTree {
             start: Instant::now(),
             computed: (0, 0),
             probe: None,
+            judge: None,
             subs: (0, 0, 0),
         }
     }
@@ -971,12 +974,40 @@ impl FastTree {
         // the positions before this one: the game's, and the path's
         let mut before = self.history.clone();
         before.extend_from_slice(&self.keys[..k]);
-        let probe = self.probe.get_or_insert_with(Default::default);
-        let Some(r) = probe.run(&board, &before, self.cfg.sub, None) else { return false };
-        self.subs = (self.subs.0 + 1, self.subs.1 + r.nodes, self.subs.2 + t.elapsed().as_nanos() as u64);
-        let v = if r.score.abs() > 20_000 { r.score.signum() as f32 } else { (r.score as f32 / self.cfg.sub_scale).tanh() };
+        let (score, nodes) = match &mut self.judge {
+            // (the judge does not see the positions before this one)
+            Some(rd) => {
+                let Some(s) = rd.score(&format!("position fen {}", board.to_fen()), self.cfg.sub) else { return false };
+                (s, self.cfg.sub)
+            }
+            None => {
+                let probe = self.probe.get_or_insert_with(Default::default);
+                let Some(r) = probe.run(&board, &before, self.cfg.sub, None) else { return false };
+                (r.score, r.nodes)
+            }
+        };
+        self.subs = (self.subs.0 + 1, self.subs.1 + nodes, self.subs.2 + t.elapsed().as_nanos() as u64);
+        let value = |cp: i32| if cp.abs() > 9_000 { cp.signum() as f32 } else { (cp as f32 / self.cfg.sub_scale).tanh() };
+        let v = value(score);
+        // (a mate stands as it is)
+        let bias = if v.abs() < 1.0 { self.cfg.sub_bias } else { 0.0 };
+        let log = std::env::var_os("MCTS_SUBLOG").is_some();
+        let fixed = if self.cfg.sub_delta || log { value(Board::from_core(board.core().clone()).evaluate()) } else { 0.0 };
         let n = self.s.nodes.at(i);
-        let mut delta = self.cfg.sub_w * (v * n.visits as f32 - n.vsum);
+        if log {
+            eprintln!("sub: mean {:.4} static {:.4} search {:.4}", n.vsum / n.visits as f32, fixed, v);
+        }
+        let mut delta = if self.cfg.sub_delta {
+            let d = v - fixed - bias;
+            if d.abs() < self.cfg.sub_thr {
+                return false;
+            }
+            // the mean stays within the values' range
+            let mean = n.vsum / n.visits as f32;
+            self.cfg.sub_w * ((mean + d).clamp(-1.0, 1.0) - mean) * n.visits as f32
+        } else {
+            self.cfg.sub_w * ((v - bias) * n.visits as f32 - n.vsum)
+        };
         self.shift(i, delta);
         for j in (0..k).rev() {
             let (p, e) = (self.path[j].0 as usize, self.path[j].1 as usize);
