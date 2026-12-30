@@ -31,7 +31,7 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
     let Config {
         root_puct, full_gumbel_interior, graph, best_mix, lcb, proven_mean, rep_count, max_nodes, clock_from, fpu_mean, cgrow, mate1, solver,
         // followed
-        simulations: _, cpuct: _, fpu: _, ptemp: _, twin: _, quick: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
+        simulations: _, cpuct: _, fpu: _, ptemp: _, twin: _, quick: _, sub: _, sub_at: _, sub_w: _, sub_scale: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
         // the summary of the root (`Tree::finish`)
         maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, seed: _, gumbel_scale,
         // details of refused settings
@@ -585,6 +585,10 @@ pub struct FastTree {
     start: Instant,
     /// Positions whose value, and whose policy, had to be computed (profiling).
     pub computed: (u64, u64),
+    /// For `Config::sub`, made when first used.
+    probe: Option<Box<crate::probe::Probe>>,
+    /// Small searches done, their nodes and their time in ns (profiling).
+    pub subs: (u64, u64, u64),
 }
 
 impl Default for FastTree {
@@ -612,6 +616,8 @@ impl FastTree {
             next_sim: 0,
             start: Instant::now(),
             computed: (0, 0),
+            probe: None,
+            subs: (0, 0, 0),
         }
     }
 
@@ -939,6 +945,59 @@ impl FastTree {
         }
     }
 
+    /// `Config::sub`, after a backup: the nodes of the path that have just
+    /// reached `sub_at` visits, the lowest first. Not the root.
+    #[inline(never)]
+    fn small_searches(&mut self) {
+        let mut changed = false;
+        for k in (1..self.path.len()).rev() {
+            let n = self.s.nodes.at(self.path[k].0 as usize);
+            if n.visits == self.cfg.sub_at && n.proven == 0 {
+                changed |= self.small_search(k);
+            }
+        }
+        if changed {
+            for k in 0..self.path.len() {
+                self.choose(self.path[k].0 as usize);
+            }
+        }
+    }
+
+    /// A small search at node `k` of the path; false if it gave no score.
+    fn small_search(&mut self, k: usize) -> bool {
+        let t = Instant::now();
+        let i = self.path[k].0 as usize;
+        let board = Board::from_core_plain(*self.s.boards.at(i));
+        // the positions before this one: the game's, and the path's
+        let mut before = self.history.clone();
+        before.extend_from_slice(&self.keys[..k]);
+        let probe = self.probe.get_or_insert_with(Default::default);
+        let Some(r) = probe.run(&board, &before, self.cfg.sub, None) else { return false };
+        self.subs = (self.subs.0 + 1, self.subs.1 + r.nodes, self.subs.2 + t.elapsed().as_nanos() as u64);
+        let v = if r.score.abs() > 20_000 { r.score.signum() as f32 } else { (r.score as f32 / self.cfg.sub_scale).tanh() };
+        let n = self.s.nodes.at(i);
+        let mut delta = self.cfg.sub_w * (v * n.visits as f32 - n.vsum);
+        self.shift(i, delta);
+        for j in (0..k).rev() {
+            let (p, e) = (self.path[j].0 as usize, self.path[j].1 as usize);
+            let child = self.s.nodes.at(self.path[j + 1].0 as usize);
+            let mean = (0.0 - child.vsum) / child.visits as f32;
+            // SAFETY: a visited move of the node.
+            unsafe { *self.s.cols(p).mean(e) = mean };
+            delta = -delta;
+            self.shift(p, delta);
+        }
+        true
+    }
+
+    /// Add `delta` to the sum of values of node `i`, as if each of its values
+    /// had moved by the same amount (their spread stays).
+    fn shift(&mut self, i: usize, delta: f32) {
+        let n = self.s.nodes.at_mut(i);
+        n.vsq += delta * (2.0 * n.vsum + delta) / n.visits as f32;
+        n.vsum += delta;
+    }
+
     /// Where the next simulation goes from node `i`: after each change of it.
     #[inline(always)]
     fn choose(&mut self, i: usize) {
@@ -987,6 +1046,9 @@ impl FastTree {
                 prefetch(self.s.nodes.buf.as_ptr().wrapping_add(i), 1);
                 if self.s.nodes.at(i).terminal {
                     self.backup(i, self.s.nodes.at(i).value);
+                    if self.cfg.sub > 0 {
+                        self.small_searches();
+                    }
                     return false;
                 }
                 continue;
@@ -1001,6 +1063,9 @@ impl FastTree {
             self.s.append(i, prior, child as u32);
             let v = if open { self.evaluate(child, eval) } else { self.s.nodes.at(child).value };
             self.backup(child, v);
+            if self.cfg.sub > 0 {
+                self.small_searches();
+            }
             return open;
         }
     }

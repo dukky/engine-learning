@@ -89,6 +89,14 @@ pub struct Config {
     /// (centipawns) goes to its first capture on the second visit, without the
     /// policy; that runs on the third, if there is one (0 = off).
     pub quick: i32,
+    /// Nodes of a small alpha-beta search of our own (`probe`) at each node of
+    /// the tree when it reaches `sub_at` visits (0: none); the node's mean
+    /// moves by `sub_w` of the way to its score, and the means above with it.
+    /// `sub_scale`: centipawns to value, tanh(cp / sub_scale).
+    pub sub: u64,
+    pub sub_at: u32,
+    pub sub_w: f32,
+    pub sub_scale: f32,
     /// Policy temperature: priors are softmax(logits / temp).
     pub ptemp: f32,
     /// Exploration grows with the visits of a node: cpuct + cgrow * ln(1 + visits / cbase).
@@ -146,6 +154,10 @@ impl Default for Config {
             fpu_mean: false,
             twin: 0,
             quick: 0,
+            sub: 0,
+            sub_at: 32,
+            sub_w: 1.0,
+            sub_scale: 300.0,
             ptemp: 1.0,
             cgrow: 0.0,
             cbase: 4000.0,

@@ -169,6 +169,10 @@ impl Engine {
             root_puct: envf("MCTS_ROOTPUCT", 0.0) != 0.0,
             twin: envf("MCTS_TWIN", 0.0) as u32,
             quick: envf("MCTS_QUICK", 0.0) as i32,
+            sub: envf("MCTS_SUB", 0.0) as u64,
+            sub_at: envf("MCTS_SUBAT", 32.0) as u32,
+            sub_w: envf("MCTS_SUBW", 1.0),
+            sub_scale: envf("MCTS_NNUE_SCALE", 300.0),
             ptemp: envf("MCTS_PTEMP", 1.0),
             fpu: envf("MCTS_FPU", 0.3),
             fpu_mean: envf("MCTS_FPUMEAN", 0.0) != 0.0,
@@ -248,7 +252,7 @@ impl Engine {
             return (rep.best_move, info);
         }
         let eval = mk();
-        let plain = envf("MCTS_FAST", 1.0) != 0.0 && self.hash_mb.is_none() && envf("MCTS_BATCH", 0.0) == 0.0 && matches!(refused, None | Some("twin" | "quick")) && vnet.is_some() && !pos.has_net();
+        let plain = envf("MCTS_FAST", 1.0) != 0.0 && self.hash_mb.is_none() && envf("MCTS_BATCH", 0.0) == 0.0 && matches!(refused, None | Some("twin" | "quick" | "sub")) && vnet.is_some() && !pos.has_net();
         let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
         if plain && gumbel_search::mcts::fast::unsupported(&cfg).is_none() {
             // On by default here only (question 55, +6 [+2, +9]): the other trees do not know it.
@@ -263,11 +267,13 @@ impl Engine {
             if std::env::var("MCTS_PROF").is_ok() {
                 use std::sync::atomic::Ordering::Relaxed;
                 let [n, p, q] = [&gumbel_search::mcnet::PROF_NET_NS, &gumbel_search::mcnet::PROF_P_NS, &gumbel_search::mcnet::PROF_Q_NS].map(|x| x.swap(0, Relaxed) as f64 / 1e6);
+                eprintln!("prof: small searches so far (number, nodes, ns) {:?}", tree.subs);
                 eprintln!("prof: {} nodes, values and policies computed so far {:?}, total {ms:.0} ms, net {n:.0}, policy {p:.0}, nnue {q:.0}", tree.len(), tree.computed);
             }
             return (rep.best_move, info_line(&rep, ms));
         }
         assert!(cfg.quick == 0, "MCTS_QUICK needs the compact tree, which does not follow another setting here");
+        assert!(cfg.sub == 0, "MCTS_SUB needs the compact tree with one thread");
         assert!(cfg.twin == 0, "MCTS_TWIN needs the compact tree, which does not follow another setting here");
         let (nodes, cap) = self.limits(false);
         let reuse = cfg.root_puct && envf("MCTS_REUSE", 1.0) != 0.0;
