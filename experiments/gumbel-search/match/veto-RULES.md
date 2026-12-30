@@ -52,3 +52,21 @@ Rustduck 2,000 replace 63, 2; difference from static only, 0.2 and more: probe 3
 - **H4b** (does the explanation hold?): the old probe at 300 nodes, replacing as before but less 0.05; 16,000
   simulations, 600 games. Question 58 was -80 [-95, -66] without the correction; an interval wholly above -40 says the
   bias was the larger part.
+
+# Results (30 December, run 52808251831; 56 jobs, no time loss, hang or illegal move)
+
+Against the same build with the switches off:
+
+| match | games | score | Elo | positions a move, with / without |
+|---|---|---|---|---|
+| H1 veto 20,000 x 2, time free | 1,000 | 0.5490 [0.5356, 0.5624] | **+34 [+25, +44]** | 7,741 / 7,831 |
+| H2 veto 20,000 x 2, 10+0.1 | 1,600 | 0.4947 [0.4843, 0.5050] | **-4 [-11, +3]** | 58,820 / 65,860 |
+| H3 veto 5,000 x 4, 10+0.1 | 1,600 | 0.4700 [0.4597, 0.4803] | **-21 [-28, -14]** | 59,327 / 61,927 |
+| H4a Rustduck in the tree, corrected, time free | 600 | 0.4733 [0.4479, 0.4988] | **-19 [-36, -1]** | 7,998 / 8,302 |
+| H4b old probe, bias taken off, time free | 600 | 0.4350 [0.4098, 0.4602] | **-45 [-63, -28]** | 8,224 / 8,261 |
+
+- **The veto is real but not worth its time.** H1 passes its bar; neither timed arm does. Both switches stay off.
+- H3 lost more than its time can explain (4% fewer positions): a 5,000-node check vetoes good moves.
+- **H4a fails its bar:** closed, although its search is good and its time was free.
+- **H4b:** -45 against question 58's -80 (other openings). The bias was a real part of that loss; the bar for "the larger
+  part" (interval wholly above -40) is not met.
