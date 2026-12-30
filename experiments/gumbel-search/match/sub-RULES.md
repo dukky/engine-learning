@@ -13,3 +13,28 @@ more; else no games. The positions flatter the idea (they are where the engine f
 **Games** (question 58): 10+0.1, one thread, the chosen setting against the same build without it, 1,600 games on new
 openings, on the clock so the small searches pay for their time. **Adopted only if the lower end of the 95% interval is
 above 0.500**; else it stays off. No second setting is tried in games on the same block.
+
+## Result of the screen (30 December): no setting goes to the adoption match
+
+Against the engine without it (26 of 116 repaired, 4 of 163 controls wrong, 491 ms a search; five settings at a time on warsaw's 6 vCPU, so
+times are rough):
+
+| nodes, weight, at | repaired | controls wrong | gain | time |
+|---|---|---|---|---|
+| 100, 1, 32 | 31 | 7 | +2 | 1.32x |
+| 100, 0.5, 32 | 35 | 5 | +8 | 1.32x |
+| 300, 1, 32 | 44 | 6 | +16 | 1.82x |
+| 300, 0.5, 32 | 38 | 7 | +9 | 1.78x |
+| 1000, 1, 32 | 53 | 6 | +25 | 3.50x |
+| 1000, 0.5, 32 | 42 | 2 | +18 | 3.33x |
+| 300, 1, 16 | 42 | 6 | +14 | 2.63x |
+| 300, 1, 128 | 37 | 8 | +7 | 1.22x |
+
+Within 1.35x the largest gain is 8, under the 10 asked. **Question 58's timed match is not played; `MCTS_SUB` stays off.**
+
+## Ceiling test (written after the screen, before any game): does it help when its time is free?
+
+The work was asked to be tried in games, and the screen's time limit hides whether the idea itself wins. Question 58b: 300 nodes, weight 1, at
+32 visits, at 16,000 simulations (the small searches are free), 920 games against the head (all the fresh openings left in `openings-e.txt`). **It cannot adopt anything.** If the lower end is
++20 Elo or more, making the small search 2 to 3 times cheaper (it takes about 550 ns a node) is worth doing, with a new registered match
+afterwards; else the idea is closed.

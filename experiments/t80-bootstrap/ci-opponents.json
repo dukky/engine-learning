@@ -1,5 +1,5 @@
 {
- "max_parallel": 10,
+ "max_parallel": 15,
  "jobs": [
   {
    "get": "",
@@ -24,6 +24,19 @@
    "a_env": "MCTS_SEEPEN=1.0",
    "b": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 ../../../mcts",
    "skip": 8200
+  },
+  {
+   "get": "",
+   "pairs": 46,
+   "shards": 10,
+   "conc": 2,
+   "pin": "0;2",
+   "args": "--nodes 16000",
+   "name": "q58-sub300",
+   "a_env": "MCTS_SUB=300",
+   "b": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 ../../../mcts",
+   "skip": 1700,
+   "openings": "openings-e.txt"
   }
  ]
 }
