@@ -76,3 +76,5 @@ load; no single place stands out, and most of it is net weights from the third c
 - Not done: AVX2 products summed in i16 before widening. Two groups' pair sums can pass 32,767 unless the weights are bounded, so it would not
   keep the searches identical without a change to the nets' quantisation; at most 3%, AVX2 only.
 - `fast::crew::tests::numbers_add_up_with_threads` failed once in a whole test run on warsaw and passed 12 times alone (6 with this code, 6 without).
+- Question 60: -13 [-23, -3] at K=4 and -22 [-33, -11] at K=9 with p1b at equal simulations; both just short of the bar, closed. At the speeds
+  expected from a new small net (1.14 and 1.3 times) the gain would about cancel the loss at K=4 and barely beat it at K=9.
