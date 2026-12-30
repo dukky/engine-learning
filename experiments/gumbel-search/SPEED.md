@@ -61,3 +61,18 @@ load; no single place stands out, and most of it is net weights from the third c
   1.003), 1.015 [1.012, 1.018] on NEON (M3, control 0.999). Not used by `ci-build.sh`. AVX-512 not measured.
 - A profile of the steady search (AVX2): policy layer 2 20%, tree walk 11%, policy accumulator 10%, the two value nets' refresh 16%, relation inputs 10%.
   Kernel time is start-up only.
+
+## 30 December, second pass (branch `mcts-speed-1230`)
+
+- `ci-build.sh` builds with `pgo.sh`, under the played settings; the gate runs on that build. AVX-512 (Zen 5) 1.013 [1.003, 1.022] times as fast
+  (control copy 0.992), same searches. So: 1 to 2% on every kernel.
+- Visits of the nodes that get a policy (16,000 simulations, the 120 searches of `match/speed/positions.txt`): 43% reach 4, 25% reach 6,
+  15% reach 9, 7% reach 17. The policy net with its move list is about 39% of the time on AVX2. A free cheap policy below 4 visits would save
+  about 22% of the time (1.28 times as fast), below 9 about 33% (1.5 times); one costing a quarter of the big one about 1.14 and 1.3 times.
+- No existing small net is cheaper: with p1b or r5 as the small net the engine is slower than with the big net alone (their active groups are
+  denser than the 2048 net's). A speed gain needs a new, sparse, small net.
+- `MCTS_LATE=K` with `MCTS_LATENET` (off; plain tree, `MCTS_FAST=0`): priors from the small net until a node has K visits. With the played net as
+  the small one it gives the same moves and scores as without. Question 60 measures what the weaker priors cost.
+- Not done: AVX2 products summed in i16 before widening. Two groups' pair sums can pass 32,767 unless the weights are bounded, so it would not
+  keep the searches identical without a change to the nets' quantisation; at most 3%, AVX2 only.
+- `fast::crew::tests::numbers_add_up_with_threads` failed once in a whole test run on warsaw and passed 12 times alone (6 with this code, 6 without).
