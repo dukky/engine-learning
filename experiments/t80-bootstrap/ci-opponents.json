@@ -1,44 +1,49 @@
 {
- "max_parallel": 15,
+ "max_parallel": 16,
  "jobs": [
   {
-   "get": "",
-   "pairs": 50,
-   "shards": 10,
-   "conc": 2,
-   "pin": "0;2",
-   "args": "--nodes 16000",
-   "name": "q60-p1b-k4",
-   "a_env": "MCTS_FAST=0 MCTS_LATE=4 MCTS_LATENET=OWN/experiments/t80-bootstrap/nets/p1b.mcn",
-   "b": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 MCTS_FAST=0 ../../../mcts",
+   "name": "q61-jackal-x100",
+   "get": "jackal",
+   "b": "OPP/jackal",
+   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=1 --a-time 1.0",
+   "pairs": 25,
    "skip": 5360,
-   "openings": "openings-f.txt"
+   "shards": 8,
+   "conc": 2,
+   "pin": "0;2"
   },
   {
-   "get": "",
-   "pairs": 50,
-   "shards": 10,
-   "conc": 2,
-   "pin": "0;2",
-   "args": "--nodes 16000",
-   "name": "q60-p1b-k9",
-   "a_env": "MCTS_FAST=0 MCTS_LATE=9 MCTS_LATENET=OWN/experiments/t80-bootstrap/nets/p1b.mcn",
-   "b": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 MCTS_FAST=0 ../../../mcts",
+   "name": "q61-jackal-x125",
+   "get": "jackal",
+   "b": "OPP/jackal",
+   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=1 --a-time 1.25",
+   "pairs": 25,
    "skip": 5360,
-   "openings": "openings-f.txt"
+   "shards": 8,
+   "conc": 2,
+   "pin": "0;2"
   },
   {
-   "get": "",
-   "pairs": 50,
-   "shards": 6,
-   "conc": 2,
-   "pin": "0;2",
-   "args": "--nodes 16000",
-   "name": "q60-r5-k4",
-   "a_env": "MCTS_FAST=0 MCTS_LATE=4 MCTS_LATENET=OWN/experiments/t80-bootstrap/nets/r5.mcn",
-   "b": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 MCTS_FAST=0 ../../../mcts",
+   "name": "q61-jackal-x150",
+   "get": "jackal",
+   "b": "OPP/jackal",
+   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=1 --a-time 1.5",
+   "pairs": 25,
    "skip": 5360,
-   "openings": "openings-f.txt"
+   "shards": 8,
+   "conc": 2,
+   "pin": "0;2"
+  },
+  {
+   "name": "q61-jackal-x200",
+   "get": "jackal",
+   "b": "OPP/jackal",
+   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=1 --a-time 2.0",
+   "pairs": 25,
+   "skip": 5360,
+   "shards": 8,
+   "conc": 2,
+   "pin": "0;2"
   }
  ]
 }

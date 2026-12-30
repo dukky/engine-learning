@@ -82,7 +82,7 @@ def pin(q):
 
 
 def play(job):
-    a_cmd, b_cmd, op, a_white, base, inc, plies, grace, nodes, nodes_b, opt_a, opt_b = job
+    a_cmd, b_cmd, op, a_white, base, inc, plies, grace, nodes, nodes_b, opt_a, opt_b, odds = job
     ea, eb = Uci(a_cmd, opt_a), Uci(b_cmd, opt_b)
     start, op_moves = op
     board = chess.Board() if start == "startpos" else chess.Board(start[4:])
@@ -90,7 +90,10 @@ def play(job):
     for m in op_moves:
         board.push_uci(m)
     start_turn = board.turn
-    clock = {chess.WHITE: base, chess.BLACK: base}
+    # time odds: A's clock and increment are `odds` times B's
+    times = {a_white: odds, not a_white: 1.0}
+    clock = {c: base * times[c] for c in (chess.WHITE, chess.BLACK)}
+    incs = {c: inc * times[c] for c in (chess.WHITE, chess.BLACK)}
     eng = {chess.WHITE: ea if a_white else eb, chess.BLACK: eb if a_white else ea}
     for e in (ea, eb):
         e.send("ucinewgame")
@@ -111,7 +114,7 @@ def play(job):
         if nodes:
             e.send(f"go nodes {nodes if e is ea else nodes_b}")
         else:
-            e.send(f"go wtime {int(clock[chess.WHITE]*1000)} btime {int(clock[chess.BLACK]*1000)} winc {int(inc*1000)} binc {int(inc*1000)}")
+            e.send(f"go wtime {int(clock[chess.WHITE]*1000)} btime {int(clock[chess.BLACK]*1000)} winc {int(incs[chess.WHITE]*1000)} binc {int(incs[chess.BLACK]*1000)}")
         # a hung engine loses the game: with a clock 30 s after its flag, with fixed nodes after 10 minutes
         line = e.wait("bestmove", 600 if nodes else clock[board.turn] + grace + 30)
         if line is None:
@@ -129,7 +132,7 @@ def play(job):
         clock[board.turn] -= 0 if nodes else used
         if clock[board.turn] < -grace:
             res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), "time"; break
-        clock[board.turn] = max(clock[board.turn], 0.0) + inc
+        clock[board.turn] = max(clock[board.turn], 0.0) + incs[board.turn]
         bm = line.split()[1]
         try:
             mv = chess.Move.from_uci(bm)
@@ -151,6 +154,7 @@ def main():
     ap.add_argument("--tc", default="10+0.1"); ap.add_argument("--openings", required=True)
     ap.add_argument("--pairs", type=int, default=100); ap.add_argument("--concurrency", type=int, default=2)
     ap.add_argument("--plies", type=int, default=400); ap.add_argument("--grace", type=float, default=0.2)
+    ap.add_argument("--a-time", type=float, default=1.0, help="time odds: A gets this many times B's clock and increment")
     ap.add_argument("--seed", type=int, default=1); ap.add_argument("--jsonl", default=None)
     ap.add_argument("--skip", type=int, default=0, help="skip this many openings (for sharding)")
     ap.add_argument("--nodes", type=int, default=0, help="go nodes N for both engines instead of a clock")
@@ -161,7 +165,7 @@ def main():
     base, inc = (float(x) for x in args.tc.split("+"))
     ops = load_openings(args.openings)
     random.Random(args.seed).shuffle(ops)
-    jobs = [(args.a, args.b, op, w, base, inc, args.plies, args.grace, args.nodes, args.nodes_b or args.nodes, args.a_option, args.b_option) for op in ops[args.skip: args.skip + args.pairs] for w in (True, False)]
+    jobs = [(args.a, args.b, op, w, base, inc, args.plies, args.grace, args.nodes, args.nodes_b or args.nodes, args.a_option, args.b_option, args.a_time) for op in ops[args.skip: args.skip + args.pairs] for w in (True, False)]
     log = open(args.jsonl, "w") if args.jsonl else None
     w = d = l = 0
     cpus = None
