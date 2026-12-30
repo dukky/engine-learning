@@ -53,6 +53,9 @@ const OPTIONS: &[(&str, &str, Kind)] = &[
     ("MCTS_INFLIGHT", "2", Outside("shared tree only")),
     ("MCTS_L1ONLY", "1", Outside("netbench")),
     ("MCTS_L2PLAIN", "1", NoEffect),
+    ("MCTS_LATE", "4", Refused),
+    ("MCTS_LATENET", "", Outside("detail of MCTS_LATE: its net")),
+    ("MCTS_LATE_XCLIP", "3", Outside("detail of MCTS_LATE")),
     ("MCTS_LCB", "1", Refused),
     ("MCTS_MATE1", "1", Same),
     ("MCTS_MAXNODES", "100000", Outside("shared tree only: its memory")),
@@ -101,12 +104,15 @@ const OPTIONS: &[(&str, &str, Kind)] = &[
 ];
 
 /// Two moves of a game (the second reuses the tree), an obvious move, a mating position and an
-/// attack with mates near, a running fifty-move clock and a repetition two plies away.
+/// attack with mates near, a running fifty-move clock and a repetition two plies away; a position full of
+/// captures (for MCTS_QPRUNE and MCTS_PROVENMEAN) and one with mates near (for MCTS_PROVENMEAN).
 const GO: &str = "uci\nisready\nposition fen r2q1rk1/pp2bppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R2Q1RK1 w - - 0 10\ngo nodes 3000\n\
 position fen r2q1rk1/pp2bppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R2Q1RK1 w - - 0 10 moves a2a3 a7a6\ngo nodes 3000\n\
 position fen 6k1/5ppp/8/3q4/4P3/8/5PPP/6K1 w - - 0 1\ngo nodes 3000\n\
 position fen 7k/8/8/8/8/8/R7/1R4K1 w - - 0 1\ngo nodes 400\n\
-position fen r1b2rk1/pp3ppp/2n1p3/3pP3/1b1P2Q1/2NB4/PP3PPP/R1B1K2R w KQ - 43 40 moves g4g3 g8h8\ngo nodes 3000\nquit\n";
+position fen r1b2rk1/pp3ppp/2n1p3/3pP3/1b1P2Q1/2NB4/PP3PPP/R1B1K2R w KQ - 43 40 moves g4g3 g8h8\ngo nodes 3000\n\
+position fen r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1\ngo nodes 3000\n\
+position fen 6k1/5ppp/8/3Q4/8/8/q4PPP/6K1 w - - 0 1\ngo nodes 3000\nquit\n";
 
 /// (results without times, was a setting refused)
 fn play(extra: &[(&str, &str)]) -> (Vec<String>, bool) {
@@ -120,7 +126,8 @@ fn play_lines(go: &str, extra: &[(&str, &str)]) -> (Vec<String>, bool) {
         c.env_remove(k);
     }
     c.env("MCTS_NET", format!("{nets}p1b.mcn")).env("MCTS_VNET", format!("{nets}v1.mcn"));
-    c.env("MCTS_QMODE", "1").env("MCTS_ROOTPUCT", "1").env("MCTS_CONVERT", "0").envs(extra.iter().copied());
+    // (MCTS_QUICK is on by default with one thread and unknown to the shared tree)
+    c.env("MCTS_QMODE", "1").env("MCTS_ROOTPUCT", "1").env("MCTS_CONVERT", "0").env("MCTS_QUICK", "0").envs(extra.iter().copied());
     let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     p.stdin.take().unwrap().write_all(go.as_bytes()).unwrap();
     let file = format!("{DUMP}.{}", p.id());

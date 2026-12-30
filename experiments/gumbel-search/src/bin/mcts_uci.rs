@@ -205,6 +205,7 @@ impl Engine {
         // what the shared tree cannot do falls back to one thread, and says so
         let refused = par::unsupported(&cfg)
             .or((envf("MCTS_TMEXT", 0.0) > 0.0).then_some("MCTS_TMEXT"))
+            .or((envf("MCTS_LATE", 0.0) > 0.0).then_some("MCTS_LATE"))
             .or(std::env::var("MCTS_DUMP").is_ok().then_some("MCTS_DUMP"))
             .or(pos.has_net().then_some("MCTS_NNUE_TREE"));
         if let (true, Some(x)) = (shared, refused) {
@@ -573,7 +574,13 @@ fn envf(k: &str, d: f32) -> f32 {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut eng = Engine::new(
-        std::env::var("MCTS_NET").ok().and_then(|p| McNet::load(p).map_err(|e| eprintln!("{e}")).ok()),
+        // (without a net it would play the first legal move)
+        std::env::var("MCTS_NET").ok().map(|p| {
+            McNet::load(p).unwrap_or_else(|e| {
+                eprintln!("MCTS_NET: {e}");
+                std::process::exit(2)
+            })
+        }),
         std::env::var("MCTS_VNET").ok().map(|p| ValueNet::load(&p).expect("MCTS_VNET")),
     );
     // parity, netbench and the like take any net; playing does not
