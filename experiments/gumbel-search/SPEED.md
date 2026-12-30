@@ -53,3 +53,11 @@ load; no single place stands out, and most of it is net weights from the third c
 - Question 55 (`MCTS_QUICK=100`, 2,400 games, run 52587937644). Rule in `t80-bootstrap/MATCHES.md`.
 - Question 56 (four threads, new tree against old, 400 games).
 - Thread timing on x86, `match/speed/threads.sh`.
+
+## 30 December (branch `mcts-1230`)
+
+- Question 55 passed (+6 [+2, +9]): `MCTS_QUICK=100` is the default on the one-thread compact tree. Question 56 passed: the compact tree stays for threads.
+- `pgo.sh OUT` builds with a profile of the engine's own searches, same searches: 1.021 [1.008, 1.033] times as fast on AVX2 (warsaw, the control copy
+  1.003), 1.015 [1.012, 1.018] on NEON (M3, control 0.999). Not used by `ci-build.sh`. AVX-512 not measured.
+- A profile of the steady search (AVX2): policy layer 2 20%, tree walk 11%, policy accumulator 10%, the two value nets' refresh 16%, relation inputs 10%.
+  Kernel time is start-up only.
