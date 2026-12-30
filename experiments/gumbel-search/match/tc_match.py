@@ -3,7 +3,8 @@
 Each opening is played twice with colours swapped. Rules from python-chess
 (mate, stalemate, insufficient material, 50-move, threefold, ply cap); a
 flag (time used > clock + grace) or an illegal move loses. Engine options go
-in the command's environment (e.g. MCTS_NET=..), so no setoption is sent.
+in the command's environment (e.g. MCTS_NET=..) or in --a-option and --b-option
+(a name that the engine does not list stops the match). A crash is a loss.
 
 usage: tc_match.py --a CMD --b CMD --tc 10+0.1 --openings FILE --pairs 100 --concurrency 2 --jsonl out
 """
@@ -22,14 +23,38 @@ class Uci:
                                   stderr=self.err, text=True, bufsize=1)
         self.hung, self.nodes = False, 0  # nodes: of the last search, as the engine reports them
         self.nps, self.cpu, self.rss = 0, 0.0, 0
+        self.names = set()  # of the options the engine says it has
         self.send("uci"); self.wait("uciok")
         for o in options:
             name, value = o.split("=", 1)
+            # an engine passes over a name it does not know, and the match would be played without the option
+            if name.lower() not in self.names:
+                self.p.kill()
+                raise RuntimeError(f"{cmd}: no option {name!r}; it has {', '.join(sorted(self.names)) or 'none'}")
             self.send(f"setoption name {name} value {value}")
         self.send("isready"); self.wait("readyok")
 
     def send(self, line):
         self.p.stdin.write(line + "\n"); self.p.stdin.flush()
+
+    def tell(self, line):
+        """`send` during a game: an engine that is gone stops nothing here, `wait` finds its answer missing."""
+        try:
+            self.send(line)
+        except (BrokenPipeError, ValueError):  # (ValueError: closed below, an earlier time)
+            try:
+                self.p.stdin.close()
+            except BrokenPipeError:
+                pass
+
+    def gone(self):
+        """The exit code of an engine that gave no answer (killed if it still runs)."""
+        self.hung, hung = True, self.hung
+        try:
+            return self.p.wait(None if hung else 5)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            return self.p.wait()
 
     def wait(self, prefix, limit=120):
         """The line that starts with `prefix`, or None if the engine is silent for `limit` seconds (it is killed then)."""
@@ -37,6 +62,8 @@ class Uci:
         timer.start()
         try:
             for line in self.p.stdout:
+                if line.startswith("option name "):
+                    self.names.add(line[len("option name "):].split(" type ")[0].strip().lower())
                 if "works with one thread only" in line:
                     raise RuntimeError(f"not the threads asked for: {line.strip()}")
                 if line.startswith("info ") and " nodes " in line:
@@ -82,7 +109,7 @@ def pin(q):
 
 
 def play(job):
-    a_cmd, b_cmd, op, a_white, base, inc, plies, grace, nodes, nodes_b, opt_a, opt_b = job
+    a_cmd, b_cmd, op, a_white, base, inc, plies, grace, nodes, nodes_b, opt_a, opt_b, odds = job
     ea, eb = Uci(a_cmd, opt_a), Uci(b_cmd, opt_b)
     start, op_moves = op
     board = chess.Board() if start == "startpos" else chess.Board(start[4:])
@@ -90,10 +117,13 @@ def play(job):
     for m in op_moves:
         board.push_uci(m)
     start_turn = board.turn
-    clock = {chess.WHITE: base, chess.BLACK: base}
+    # time odds: A's clock and increment are `odds` times B's
+    times = {a_white: odds, not a_white: 1.0}
+    clock = {c: base * times[c] for c in (chess.WHITE, chess.BLACK)}
+    incs = {c: inc * times[c] for c in (chess.WHITE, chess.BLACK)}
     eng = {chess.WHITE: ea if a_white else eb, chess.BLACK: eb if a_white else ea}
     for e in (ea, eb):
-        e.send("ucinewgame")
+        e.tell("ucinewgame")
     cpu0, took, nps = {e: e.usage() for e in (ea, eb)}, {ea: 0.0, eb: 0.0}, {ea: [], eb: []}
     nodes_of = {ea: [], eb: []}  # reported nodes per search (our engine: positions evaluated)
     ms = []  # wall time of every move in ms, from the first engine move
@@ -106,19 +136,18 @@ def play(job):
         if len(moves) >= plies:
             res_w, reason = 0.5, "ply cap"; break
         e = eng[board.turn]
-        e.send("position " + start + (" moves " + " ".join(moves) if moves else ""))
+        e.tell("position " + start + (" moves " + " ".join(moves) if moves else ""))
         t0 = time.perf_counter()
         if nodes:
-            e.send(f"go nodes {nodes if e is ea else nodes_b}")
+            e.tell(f"go nodes {nodes if e is ea else nodes_b}")
         else:
-            e.send(f"go wtime {int(clock[chess.WHITE]*1000)} btime {int(clock[chess.BLACK]*1000)} winc {int(inc*1000)} binc {int(inc*1000)}")
+            e.tell(f"go wtime {int(clock[chess.WHITE]*1000)} btime {int(clock[chess.BLACK]*1000)} winc {int(incs[chess.WHITE]*1000)} binc {int(incs[chess.BLACK]*1000)}")
         # a hung engine loses the game: with a clock 30 s after its flag, with fixed nodes after 10 minutes
         line = e.wait("bestmove", 600 if nodes else clock[board.turn] + grace + 30)
         if line is None:
             what = "hung" if e.hung else "crashed"
             e.err.seek(0)
-            print(f"{what.upper()}: {'A' if e is ea else 'B'} after {len(moves)} plies, exit {e.p.wait()}: position {start} moves {' '.join(moves)}\n{e.err.read()[-1500:].decode(errors='replace')}", flush=True)
-            e.hung = True
+            print(f"{what.upper()}: {'A' if e is ea else 'B'} after {len(moves)} plies, exit {e.gone()}: position {start} moves {' '.join(moves)}\n{e.err.read()[-1500:].decode(errors='replace')}", flush=True)
             res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), what; break
         used = time.perf_counter() - t0
         ms.append(round(used * 1000))
@@ -129,7 +158,7 @@ def play(job):
         clock[board.turn] -= 0 if nodes else used
         if clock[board.turn] < -grace:
             res_w, reason = (0.0 if board.turn == chess.WHITE else 1.0), "time"; break
-        clock[board.turn] = max(clock[board.turn], 0.0) + inc
+        clock[board.turn] = max(clock[board.turn], 0.0) + incs[board.turn]
         bm = line.split()[1]
         try:
             mv = chess.Move.from_uci(bm)
@@ -151,6 +180,7 @@ def main():
     ap.add_argument("--tc", default="10+0.1"); ap.add_argument("--openings", required=True)
     ap.add_argument("--pairs", type=int, default=100); ap.add_argument("--concurrency", type=int, default=2)
     ap.add_argument("--plies", type=int, default=400); ap.add_argument("--grace", type=float, default=0.2)
+    ap.add_argument("--a-time", type=float, default=1.0, help="time odds: A gets this many times B's clock and increment")
     ap.add_argument("--seed", type=int, default=1); ap.add_argument("--jsonl", default=None)
     ap.add_argument("--skip", type=int, default=0, help="skip this many openings (for sharding)")
     ap.add_argument("--nodes", type=int, default=0, help="go nodes N for both engines instead of a clock")
@@ -161,7 +191,7 @@ def main():
     base, inc = (float(x) for x in args.tc.split("+"))
     ops = load_openings(args.openings)
     random.Random(args.seed).shuffle(ops)
-    jobs = [(args.a, args.b, op, w, base, inc, args.plies, args.grace, args.nodes, args.nodes_b or args.nodes, args.a_option, args.b_option) for op in ops[args.skip: args.skip + args.pairs] for w in (True, False)]
+    jobs = [(args.a, args.b, op, w, base, inc, args.plies, args.grace, args.nodes, args.nodes_b or args.nodes, args.a_option, args.b_option, args.a_time) for op in ops[args.skip: args.skip + args.pairs] for w in (True, False)]
     log = open(args.jsonl, "w") if args.jsonl else None
     w = d = l = 0
     cpus = None

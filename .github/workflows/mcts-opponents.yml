@@ -2,7 +2,7 @@ name: mcts-opponents
 
 # Our Monte Carlo engine against other Monte Carlo engines on a CPU (MATCHES.md, question 50 on). They come from their official
 # GitHub releases and are used as black boxes (ci-opponents.sh). Runs on a push of experiments/t80-bootstrap/ci-opponents.json:
-# {"max_parallel": 6, "jobs": [{"name", "opp", "get", "script" (a smoke test, run in match/) or "pairs", "skip", "shards", "conc", "pin", "a_env", "b", "args"}]}
+# {"max_parallel": 6, "jobs": [{"name", "opp", "get", "script" (a smoke test, run in match/) or "pairs", "skip", "shards", "conc", "pin", "a_env", "b", "args", "token": true if the script uses `gh`}]}
 on:
   push:
     branches: ["mcts-*"]
@@ -39,15 +39,18 @@ jobs:
       matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
     env:
       J: ${{ toJson(matrix) }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - run: grep -m1 'model name' /proc/cpuinfo; lscpu -e; free -g | sed -n 2p
       - run: experiments/t80-bootstrap/ci-build.sh
       - run: experiments/t80-bootstrap/ci-opponents.sh ${{ matrix.get }}
       - name: Games
         working-directory: experiments/gumbel-search/match
+        env: # other engines run in this step: they get no token (it can only read) unless a script of ours asks for it
+          GH_TOKEN: ${{ matrix.token && matrix.script && github.token || '' }}
         run: |
           pip install --quiet --break-system-packages chess; python3 test_rules.py
           python3 - <<'PY'

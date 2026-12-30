@@ -11,6 +11,12 @@ jackal)
   if grep -q avx512vl /proc/cpuinfo; then v=v4 h=9870e83ac911fa7673d9f0b87170ce2ce7fab4a002599aea64e7f4ed45916261; else v=v3 h=2b706718b0f5be7f815182b9bcb73cc6b0295d5e01aaeca7a84d84901cfec106; fi
   curl -sSfL -o jackal $G/TomaszJaworski777/Jackal/releases/download/2.0.0/jackal-2.0.0-x86-64-$v
   echo "$h  jackal" | sha256sum -c; chmod +x jackal; echo "Jackal build: $v" ;;
+monty)
+  # Monty (AGPL-3.0), the newest public release (a "prerelease-latest" tag that moves, so the sums pin it): dev-20260512-0950aff1,
+  # the published binary for this CPU with its own nets inside. A benchmark opponent only: nothing of it is read or used.
+  if grep -q avx512vl /proc/cpuinfo; then v=v4 h=ed731aa9fbe854f256e37b7e16a2c452319568748cbf5dbcbb96650fbcd4b655; else v=v3 h=8a02f22dd6132c2fc15406ea031dcb2642de500821b6590a4ca4cf90543ec2fb; fi
+  curl -sSfL -o monty $G/official-monty/Monty/releases/download/prerelease-latest/Monty-ubuntu-x86-64-$v-dev-20260512-0950aff1
+  echo "$h  monty" | sha256sum -c; chmod +x monty; echo "Monty build: $v"; printf 'uci\nquit\n' | ./monty ;;
 lc0-openblas|lc0-dnnl)
   if [ ! -f 791556.pb.gz ]; then
     curl -sSfL -o rel.zip $G/LeelaChessZero/lc0/releases/download/v0.32.1/lc0-v0.32.1-windows-cpu-dnnl.zip
@@ -28,7 +34,7 @@ lc0-openblas|lc0-dnnl)
   (cd lc0-src && meson setup ../b-$w --buildtype release -Dgtest=false $o > ../$w.log 2>&1 && ninja -C ../b-$w lc0 >> ../$w.log 2>&1) || { tail -40 $w.log; exit 1; }
   grep -iE "blas|dnnl|ispc|eigen" $w.log | head -12 || true
   cp b-$w/lc0 $w ;;
-anchor:*)  # a rated engine, as mcts-match.yml builds it -> opp/anchor
+anchor:*)  # a rated engine of anchors-tc.json -> opp/anchor
   python3 - "${w#anchor:}" <<'PY' > anchor.env
 import json, sys
 a = next(x for x in json.load(open("../experiments/t80-bootstrap/anchors-tc.json"))["anchors"] if x["name"] == sys.argv[1])

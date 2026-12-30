@@ -209,6 +209,11 @@ pub trait Evaluator {
         None
     }
 
+    /// `MCTS_LATE`: the policy of a node that has not had `MCTS_LATE` visits yet, from a smaller net.
+    fn early_policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
+        self.policy(board, moves)
+    }
+
     /// Lazy evaluators return no logits from `evaluate`; the search asks for
     /// them with `policy` when it first selects a move at the node.
     fn lazy(&self) -> bool {
@@ -327,6 +332,8 @@ struct Node {
     repeated: bool,
     /// The first unvisited edge has the highest prior of the unvisited ones.
     next_ready: bool,
+    /// The priors are those of `early_policy` (`MCTS_LATE`).
+    early: bool,
     /// Over the edges: how many are visited (always the first ones under
     /// PUCT), their prior mass and their visits.
     seen: u16,
@@ -348,7 +355,7 @@ struct Node {
 
 impl Node {
     fn empty() -> Node {
-        Node { key: 0, edges: Vec::new(), value: 0.0, visits: 0, terminal: false, repeated: false, next_ready: false, seen: 0, seen_prior: 0.0, edge_visits: 0, vsum: 0.0, vsq: 0.0, best: 0, proven: 0, vl: 0 }
+        Node { key: 0, edges: Vec::new(), value: 0.0, visits: 0, terminal: false, repeated: false, next_ready: false, early: false, seen: 0, seen_prior: 0.0, edge_visits: 0, vsum: 0.0, vsq: 0.0, best: 0, proven: 0, vl: 0 }
     }
 }
 
@@ -503,6 +510,8 @@ pub struct Tree {
     pending: Option<Pending>,
     /// A simulation to continue from a node that has just got its policy.
     resume: Option<(Vec<(usize, usize)>, usize)>,
+    /// `MCTS_LATE`: a node gets the policy of `policy` in place of `early_policy` at this many visits; 0: off.
+    pub late_at: u32,
     root_idx: usize,
     finished: bool,
     /// Zobrist keys of earlier game positions (since the last irreversible
@@ -548,6 +557,7 @@ impl Tree {
             next_sim: 0,
             pending: None,
             resume: None,
+            late_at: std::env::var("MCTS_LATE").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             root_idx: 0,
             finished: false,
             history: Vec::new(),
@@ -647,6 +657,7 @@ impl Tree {
             next_sim: 0,
             pending: None,
             resume: None,
+            late_at: std::env::var("MCTS_LATE").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
             root_idx: 0,
             finished: false,
             history: Vec::new(),
@@ -873,10 +884,39 @@ impl Tree {
         matches!(self.pending, Some(Pending::Policy { .. }))
     }
 
+    fn wants_early_at(&self, node: usize) -> bool {
+        self.late_at > 0 && node != self.root_idx && self.nodes[node].visits < self.late_at
+    }
+
+    /// Is the outstanding policy request one for `early_policy`?
+    pub fn wants_early(&self) -> bool {
+        matches!(self.pending, Some(Pending::Policy { node, .. }) if self.nodes[node].edges.is_empty() && self.wants_early_at(node))
+    }
+
+    /// New priors for a node that has its moves (`MCTS_LATE`); `self.legal` holds them in the order of the logits.
+    fn refresh(&mut self, idx: usize, logits: &[f32]) {
+        let temp = self.cfg.ptemp;
+        let priors = softmax_shifted(&logits.iter().map(|l| l / temp).collect::<Vec<_>>());
+        let node = &mut self.nodes[idx];
+        for e in &mut node.edges {
+            e.prior = priors[self.legal.iter().position(|&m| m == e.mv).expect("the same moves")];
+            e.pu = e.prior / (1.0 + e.visits as f32);
+        }
+        node.seen_prior = node.edges[..node.seen as usize].iter().map(|e| e.prior).sum();
+        (node.next_ready, node.early) = (false, false);
+        self.legal.clear();
+    }
+
     /// Give a node its policy; the simulation goes on from it.
     pub fn supply_policy(&mut self, logits: &[f32]) {
         let Some(Pending::Policy { path, node }) = self.pending.take() else { panic!("no policy request") };
-        self.expand(node, logits);
+        if self.nodes[node].edges.is_empty() {
+            let early = self.wants_early_at(node);
+            self.expand(node, logits);
+            self.nodes[node].early = early;
+        } else {
+            self.refresh(node, logits);
+        }
         self.resume = Some((path, node));
     }
 
@@ -1091,6 +1131,7 @@ impl Tree {
             terminal,
             repeated: draw_by_rule && repeated && board.halfmove_clock() < 100 && !board.insufficient_material(),
             next_ready: false,
+            early: false,
             seen: 0,
             seen_prior: 0.0,
             edge_visits: 0,
@@ -1244,6 +1285,12 @@ impl Tree {
     fn run_simulation(&mut self, considered_visit: u32) -> bool {
         let (mut path, mut node_idx) = self.resume.take().unwrap_or_default();
         loop {
+            let n = &self.nodes[node_idx];
+            if n.early && n.visits >= self.late_at {
+                self.load_legal(node_idx);
+                self.pending = Some(Pending::Policy { path, node: node_idx });
+                return true;
+            }
             if self.nodes[node_idx].edges.is_empty() {
                 // a lazily evaluated node, visited again: it needs its policy now
                 self.load_legal(node_idx);
@@ -1605,9 +1652,10 @@ pub fn search_reuse(cfg: Config, root: &Board, history: Vec<u64>, eval: &dyn Eva
     let mut evals = 0u32;
     while tree.advance() {
         if tree.wants_policy() {
+            let early = tree.wants_early();
             let logits = {
                 let (b, m) = tree.request();
-                eval.policy(b, m)
+                if early { eval.early_policy(b, m) } else { eval.policy(b, m) }
             };
             tree.supply_policy(&logits);
             continue;

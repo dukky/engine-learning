@@ -24,6 +24,7 @@ Branch `mcts-speed-1229`, from 5c3533a (question 54, rating 3384 with one thread
   --target x86_64-unknown-linux-gnu --lib --no-run`, then the test binary under `setarch -R` with `fast::crew --test-threads 1`.
 - Waiting for memory by function (Zen 5): `perf record -e ex_no_retire.load_not_complete:u`.
 - Known failing test, also at 5c3533a: `every_option_is_followed_or_refused` (`MCTS_PROVENMEAN`, `MCTS_QPRUNE`: no effect at the test's value).
+  Mended on 30 December.
 
 ## Where the time goes now (AVX-512, one thread, same-search build)
 Policy net with move list 35%, tree walk 17%, Rustduck's net 18%, correction net 9%, capture search 8%. 36% of the cycles wait for a
@@ -57,7 +58,33 @@ load; no single place stands out, and most of it is net weights from the third c
 ## 30 December (branch `mcts-1230`)
 
 - Question 55 passed (+6 [+2, +9]): `MCTS_QUICK=100` is the default on the one-thread compact tree. Question 56 passed: the compact tree stays for threads.
-- `pgo.sh OUT` builds with a profile of the engine's own searches, same searches: 1.021 [1.008, 1.033] times as fast on AVX2 (warsaw, the control copy
+- `pgo.sh OUT` builds with a profile of the engine's own searches, same searches: 1.021 [1.008, 1.033] times as fast on AVX2 (a rented server, the control copy
   1.003), 1.015 [1.012, 1.018] on NEON (M3, control 0.999). Not used by `ci-build.sh`. AVX-512 not measured.
 - A profile of the steady search (AVX2): policy layer 2 20%, tree walk 11%, policy accumulator 10%, the two value nets' refresh 16%, relation inputs 10%.
   Kernel time is start-up only.
+
+## 30 December, second pass (branch `mcts-speed-1230`)
+
+- `ci-build.sh` builds with `pgo.sh`, under the played settings; the gate runs on that build. AVX-512 (Zen 5) 1.013 [1.003, 1.022] times as fast
+  (control copy 0.992), same searches. So: 1 to 2% on every kernel.
+- Visits of the nodes that get a policy (16,000 simulations, the 120 searches of `match/speed/positions.txt`): 43% reach 4, 25% reach 6,
+  15% reach 9, 7% reach 17. The policy net with its move list is about 39% of the time on AVX2. A free cheap policy below 4 visits would save
+  about 22% of the time (1.28 times as fast), below 9 about 33% (1.5 times); one costing a quarter of the big one about 1.14 and 1.3 times.
+- No existing small net is cheaper: with p1b or r5 as the small net the engine is slower than with the big net alone (their active groups are
+  denser than the 2048 net's). A speed gain needs a new, sparse, small net.
+- `MCTS_LATE=K` with `MCTS_LATENET` (off; plain tree, `MCTS_FAST=0`): priors from the small net until a node has K visits. With the played net as
+  the small one it gives the same moves and scores as without. Question 60 measures what the weaker priors cost.
+- Not done: AVX2 products summed in i16 before widening. Two groups' pair sums can pass 32,767 unless the weights are bounded, so it would not
+  keep the searches identical without a change to the nets' quantisation; at most 3%, AVX2 only.
+- `fast::crew::tests::numbers_add_up_with_threads` failed once in a whole test run on a rented server and passed 12 times alone (6 with this code, 6 without).
+- Question 60: -13 [-23, -3] at K=4 and -22 [-33, -11] at K=9 with p1b at equal simulations; both just short of the bar, closed. At the speeds
+  expected from a new small net (1.14 and 1.3 times) the gain would about cancel the loss at K=4 and barely beat it at K=9.
+
+## 30 December, after the review (branch `mcts-fixes-1230`)
+
+- Threaded tree: what a thread wrote about a move while another moved the node's columns to a larger block was lost; the move kept the value given to
+  moves not visited yet until its next visit. `renew` in `fast/crew.rs` works the columns out again after the move. Of the moves that were
+  last in a full block and have one visit, 182 to 281 of 11,400 had it before and none after (six runs of the test, 2 and 4 threads, M3);
+  old columns of any kind 299 to 365 of 360,000 before, 34 to 118 after. Speed with 4 threads: 0.995 +- 0.011 of before (control 0.999 +- 0.009).
+  One thread uses other code: the same searches.
+- The old columns that are left come from two threads that write one column in the wrong order, as before; the next visit puts them right.

@@ -1,42 +1,106 @@
 {
- "max_parallel": 15,
+ "max_parallel": 16,
  "jobs": [
   {
-   "get": "",
-   "pairs": 50,
-   "shards": 10,
+   "name": "q61-jackal-x100",
+   "get": "jackal",
+   "b": "OPP/jackal",
+   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=1 --a-time 1.0",
+   "pairs": 25,
+   "skip": 5360,
+   "shards": 8,
    "conc": 2,
-   "pin": "0;2",
-   "args": "--nodes 16000",
-   "name": "q59-see05",
-   "a_env": "MCTS_SEEPEN=0.5",
-   "b": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 ../../../mcts",
-   "skip": 7700
+   "pin": "0;2"
   },
   {
-   "get": "",
-   "pairs": 50,
-   "shards": 10,
+   "name": "q61-jackal-x125",
+   "get": "jackal",
+   "b": "OPP/jackal",
+   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=1 --a-time 1.25",
+   "pairs": 25,
+   "skip": 5360,
+   "shards": 8,
    "conc": 2,
-   "pin": "0;2",
-   "args": "--nodes 16000",
-   "name": "q59-see10",
-   "a_env": "MCTS_SEEPEN=1.0",
-   "b": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 ../../../mcts",
-   "skip": 8200
+   "pin": "0;2"
   },
   {
-   "get": "",
-   "pairs": 46,
-   "shards": 10,
+   "name": "q61-jackal-x150",
+   "get": "jackal",
+   "b": "OPP/jackal",
+   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=1 --a-time 1.5",
+   "pairs": 25,
+   "skip": 5360,
+   "shards": 8,
    "conc": 2,
-   "pin": "0;2",
-   "args": "--nodes 16000",
-   "name": "q58-sub300",
-   "a_env": "MCTS_SUB=300",
-   "b": "env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 ../../../mcts",
-   "skip": 1700,
-   "openings": "openings-e.txt"
+   "pin": "0;2"
+  },
+  {
+   "name": "q61-jackal-x200",
+   "get": "jackal",
+   "b": "OPP/jackal",
+   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=1 --a-time 2.0",
+   "pairs": 25,
+   "skip": 5360,
+   "shards": 8,
+   "conc": 2,
+   "pin": "0;2"
+  },
+  {
+   "name": "q62-monty-1t-x1",
+   "get": "monty",
+   "b": "OPP/monty",
+   "args": "--b-option Hash=1024 --b-option Threads=1 --b-option MoveOverhead=30 --a-time 1",
+   "pairs": 25,
+   "skip": 5360,
+   "shards": 8,
+   "conc": 2,
+   "pin": "0;2"
+  },
+  {
+   "name": "q62-monty-1t-x2",
+   "get": "monty",
+   "b": "OPP/monty",
+   "args": "--b-option Hash=1024 --b-option Threads=1 --b-option MoveOverhead=30 --a-time 2",
+   "pairs": 25,
+   "skip": 5360,
+   "shards": 8,
+   "conc": 2,
+   "pin": "0;2"
+  },
+  {
+   "name": "q62-monty-1t-x4",
+   "get": "monty",
+   "b": "OPP/monty",
+   "args": "--b-option Hash=1024 --b-option Threads=1 --b-option MoveOverhead=30 --a-time 4",
+   "pairs": 25,
+   "skip": 5360,
+   "shards": 8,
+   "conc": 2,
+   "pin": "0;2"
+  },
+  {
+   "name": "q62-monty-4t-x1",
+   "get": "monty",
+   "b": "OPP/monty",
+   "a_env": "RUST_BACKTRACE=1 MCTS_THREADS=4",
+   "args": "--b-option Hash=1024 --b-option Threads=4 --b-option MoveOverhead=30 --a-time 1",
+   "pairs": 20,
+   "skip": 5660,
+   "shards": 5,
+   "conc": 1,
+   "pin": "0,1,2,3"
+  },
+  {
+   "name": "q62-monty-4t-x4",
+   "get": "monty",
+   "b": "OPP/monty",
+   "a_env": "RUST_BACKTRACE=1 MCTS_THREADS=4",
+   "args": "--b-option Hash=1024 --b-option Threads=4 --b-option MoveOverhead=30 --a-time 4",
+   "pairs": 20,
+   "skip": 5660,
+   "shards": 5,
+   "conc": 1,
+   "pin": "0,1,2,3"
   }
  ]
 }

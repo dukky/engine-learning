@@ -16,7 +16,7 @@ above 0.500**; else it stays off. No second setting is tried in games on the sam
 
 ## Result of the screen (30 December): no setting goes to the adoption match
 
-Against the engine without it (26 of 116 repaired, 4 of 163 controls wrong, 491 ms a search; five settings at a time on warsaw's 6 vCPU, so
+Against the engine without it (26 of 116 repaired, 4 of 163 controls wrong, 491 ms a search; five settings at a time on a rented server with 6 vCPU, so
 times are rough):
 
 | nodes, weight, at | repaired | controls wrong | gain | time |
