@@ -24,10 +24,27 @@ def marks():
     return np.array(sorted(v))
 
 
+def whole(d):
+    """The trees that a worker finished (it writes their numbers to its log)."""
+    f = d + ".log"
+    return np.array([int(x) for x in open(f) if x.strip().isdigit()]) if os.path.exists(f) else None
+
+
 def load(base, name, dtype):
-    parts = [np.fromfile(f"{d}/{name}.bin", dtype) for d in sorted(glob.glob(f"{base}/w*"))]
-    return np.concatenate(parts)
+    parts = []
+    for d in sorted(x for x in glob.glob(f"{base}/w*") if os.path.isdir(x)):
+        a, w = np.fromfile(f"{d}/{name}.bin", dtype), whole(d)
+        parts.append(a if w is None else a[np.isin(a["tree"], w)])
+    a = np.concatenate(parts)
+    if os.environ.get("TL_DEBUG"):       # a trial log of a few trees: numbered from 0
+        a["tree"] = a["tree"] // int(os.environ["TL_DEBUG"])
+    return a
 
 
 def fens(base):
-    return [l.rstrip("\n") for d in sorted(glob.glob(f"{base}/w*")) for l in open(f"{d}/fen.txt")]
+    """In the order of `load(base, "rec", REC)`."""
+    out = []
+    for d in sorted(x for x in glob.glob(f"{base}/w*") if os.path.isdir(x)):
+        a, w, f = np.fromfile(f"{d}/rec.bin", REC), whole(d), [l.rstrip("\n") for l in open(f"{d}/fen.txt")]
+        out += f[:len(a)] if w is None else [f[i] for i in np.flatnonzero(np.isin(a["tree"], w))]
+    return out
