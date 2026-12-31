@@ -2,10 +2,10 @@
  "max_parallel": 6,
  "jobs": [
   {
-   "name": "q70-monty-1t-x1",
-   "get": "monty",
-   "b": "OPP/monty",
-   "args": "--b-option Hash=1024 --b-option Threads=1 --b-option MoveOverhead=30 --a-time 1",
+   "name": "q72-jackal-1t",
+   "get": "jackal",
+   "b": "OPP/jackal",
+   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=1",
    "pairs": 25,
    "skip": 5360,
    "shards": 8,
@@ -13,23 +13,11 @@
    "pin": "0;2"
   },
   {
-   "name": "q70-monty-4t-x1",
-   "get": "monty",
-   "b": "OPP/monty",
+   "name": "q72-jackal-4t",
+   "get": "jackal",
+   "b": "OPP/jackal",
    "a_env": "RUST_BACKTRACE=1 MCTS_THREADS=4",
-   "args": "--b-option Hash=1024 --b-option Threads=4 --b-option MoveOverhead=30 --a-time 1",
-   "pairs": 20,
-   "skip": 5660,
-   "shards": 5,
-   "conc": 1,
-   "pin": "0,1,2,3"
-  },
-  {
-   "name": "q70-monty-4t-x4",
-   "get": "monty",
-   "b": "OPP/monty",
-   "a_env": "RUST_BACKTRACE=1 MCTS_THREADS=4",
-   "args": "--b-option Hash=1024 --b-option Threads=4 --b-option MoveOverhead=30 --a-time 4",
+   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=4",
    "pairs": 20,
    "skip": 5660,
    "shards": 5,
