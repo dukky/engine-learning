@@ -92,7 +92,31 @@ fn extra(p: &Position, mode: Extra) -> Vec<u8> {
         Extra::None => Vec::new(),
         Extra::Wide => threat_nibbles(p).to_vec(),
         Extra::Fine | Extra::FineMirror => chesscore::threat_states_fine(p.board()).to_vec(),
+        Extra::FineRel => {
+            let mut v = chesscore::threat_states_fine(p.board()).to_vec();
+            v.extend_from_slice(&relation_words(p));
+            v
+        }
     }
+}
+
+/// Relations in a "finerel" record: their number, how many of them have an attacker of the side to move, then the rows
+/// (`chesscore::relation`), the other side's less `SIDE` so that all fit in 16 bits, 0xFFFF after the last; 128 words.
+/// A position with more than 126 of them loses the last ones, here and in the engine.
+pub const REL_WORDS: usize = 128;
+fn relation_words(p: &Position) -> [u8; 2 * REL_WORDS] {
+    use chesscore::relation::{relations, MOST, SIDE};
+    let mut rows = [0u32; MOST];
+    let (n, own) = relations(p.board(), false, &mut rows);
+    let (n, own) = (n.min(REL_WORDS - 2), own.min(REL_WORDS - 2));
+    let mut o = [0xFFu8; 2 * REL_WORDS];
+    let mut put = |k: usize, x: usize| o[2 * k..2 * k + 2].copy_from_slice(&(x as u16).to_le_bytes());
+    put(0, n);
+    put(1, own);
+    for (k, &r) in rows[..n].iter().enumerate() {
+        put(2 + k, r as usize - if k < own { 0 } else { SIDE });
+    }
+    o
 }
 
 /// What is appended to the 320-byte record: nothing, threat states as nibbles
@@ -104,6 +128,8 @@ pub enum Extra {
     Fine,
     /// "Fine", files reversed when the own king stands on files a to d (`mirror`).
     FineMirror,
+    /// "Fine", then the relations between pieces (`relation_words`): 640 bytes.
+    FineRel,
 }
 
 /// A record as a mirrored net sees it: if the king of the side to move stands on files a to d, every file is reversed, in the board,
@@ -140,12 +166,25 @@ pub fn mirror_file() {
     }
 }
 
+/// The relations added to each 384-byte record of stdin.
+pub fn rel_file() {
+    let mut f = std::io::BufReader::with_capacity(1 << 22, std::io::stdin().lock());
+    let mut out = BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
+    let mut rec = [0u8; 384];
+    while f.read_exact(&mut rec).is_ok() {
+        let p = position(&board_of(&rec), rec[32], rec[33]).expect("position");
+        out.write_all(&rec).unwrap();
+        out.write_all(&relation_words(&p)).unwrap();
+    }
+}
+
 impl Extra {
     pub fn parse(s: Option<&String>) -> Extra {
         match s.map(|s| s.as_str()) {
             Some("wide") => Extra::Wide,
             Some("fine") => Extra::Fine,
             Some("finemirror") => Extra::FineMirror,
+            Some("finerel") => Extra::FineRel,
             None => Extra::None,
             Some(x) => panic!("unknown record type {x}"),
         }
@@ -155,6 +194,7 @@ impl Extra {
             Extra::None => 320,
             Extra::Wide => 352,
             Extra::Fine | Extra::FineMirror => 384,
+            Extra::FineRel => 384 + 2 * REL_WORDS,
         }
     }
 }

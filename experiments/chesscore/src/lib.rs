@@ -9,6 +9,7 @@ pub mod bitboard;
 pub(crate) mod fill;
 pub mod hugemem;
 pub mod movegen;
+pub mod relation;
 pub use movegen::{captured_kind, checking_flags, piece_codes, piece_codes_fine, see, see_ge, threat_states, threat_states_fine, MoveList};
 pub mod tt;
 

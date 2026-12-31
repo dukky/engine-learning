@@ -33,6 +33,8 @@ pub struct McNet {
     pub sides: usize,
     pub has_policy: bool,
     pub has_value: bool,
+    /// MCNET4 (policy nets; `t80-bootstrap/train3.py`): what comes on top of the plain net.
+    pub more: More,
     /// Most active inputs the i16 layer 1 is scaled for.
     max_active: usize,
     pub h1: usize,
@@ -71,6 +73,85 @@ pub struct McNet {
     w2q: Buf<i8>,
     w2s: Vec<f32>, // per output: 1 / (weight scale * x_scale)
     b2p: Vec<f32>,
+}
+
+/// The parts a MCNET4 file may have.
+pub struct More {
+    /// Second layers, one for each class of `men_class` (1 or `MEN_CLASSES`).
+    pub l2: usize,
+    /// Heads: 1, or `MEN_CLASSES` (by men, as `l2`), or 6 (by kind of the piece that moves).
+    pub heads: usize,
+    /// Rows of `chesscore::relation` that go to the second layer's outputs before their activation (empty: none).
+    rel: Vec<f32>, // [ROWS][h2]
+    relq: Buf<i16>, // [ROWS][h2p]
+    /// `relq` to f32.
+    rels: f32,
+    /// A third layer h2 -> h2 (empty: none).
+    w3: Vec<f32>, // [h2][h2], input-major
+    b3: Vec<f32>,
+}
+
+pub const MEN_CLASSES: usize = 4;
+/// Class of a position by its number of men (kings included): up to 12, 18, 25, or more.
+#[inline(always)]
+pub fn men_class(men: u32) -> usize {
+    (men > 12) as usize + (men > 18) as usize + (men > 25) as usize
+}
+
+impl More {
+    fn plain(&self) -> bool {
+        self.l2 <= 1 && self.heads <= 1 && self.rel.is_empty() && self.w3.is_empty()
+    }
+
+    /// The bias of the second layer with this position's relations.
+    #[inline]
+    fn related(&self, board: &Board, bias: &[f32], out: &mut [f32]) {
+        use chesscore::relation::{relations, MOST};
+        let n = bias.len();
+        let mut rows = [0u32; MOST];
+        let (count, _) = relations(board.core().board(), false, &mut rows);
+        let rows = &rows[..count.min(126)]; // as many as the trainer's records hold
+        for &r in rows {
+            simd::prefetch(self.relq.as_ptr().wrapping_add(r as usize * n), n);
+        }
+        let mut sum = [0i16; 512];
+        let sum = &mut sum[..n];
+        for &r in rows {
+            for (s, w) in sum.iter_mut().zip(&self.relq[r as usize * n..][..n]) {
+                *s = s.wrapping_add(*w);
+            }
+        }
+        for ((o, b), s) in out.iter_mut().zip(bias).zip(sum.iter()) {
+            *o = b + *s as f32 * self.rels;
+        }
+    }
+
+    /// The third layer, in place.
+    #[inline]
+    fn third(&self, h: &mut [f32]) {
+        let n = self.b3.len();
+        let mut o = [0f32; 512];
+        let o = &mut o[..n];
+        o.copy_from_slice(&self.b3);
+        // four active inputs at a time
+        let mut on = [0u16; 512];
+        let mut k = 0;
+        for (i, &x) in h[..n].iter().enumerate() {
+            on[k] = i as u16;
+            k += (x > 0.0) as usize;
+        }
+        for four in on[..k].chunks(4) {
+            let i: [usize; 4] = std::array::from_fn(|j| four[j.min(four.len() - 1)] as usize);
+            let x: [f32; 4] = std::array::from_fn(|j| if j < four.len() { h[i[j]] } else { 0.0 });
+            let w: [&[f32]; 4] = std::array::from_fn(|j| &self.w3[i[j] * n..][..n]);
+            for (c, o) in o.iter_mut().enumerate() {
+                *o += x[0] * w[0][c] + x[1] * w[1][c] + x[2] * w[2][c] + x[3] * w[3][c];
+            }
+        }
+        for (h, o) in h.iter_mut().zip(o.iter()) {
+            *h = o.max(0.0);
+        }
+    }
 }
 
 /// Recently evaluated positions kept with their layer-1 sums (per net and
@@ -337,6 +418,7 @@ impl McNet {
 
     /// The float weights in file order (policy rows transposed), for the GPU: trunk, then the heads present.
     pub fn float_weights(&self) -> Vec<*const f32> {
+        assert!(self.more.plain(), "MCNET4 nets are for the CPU");
         let mut v = vec![self.w1.as_ptr(), self.b1.as_ptr(), self.w2.as_ptr(), self.b2.as_ptr()];
         if self.has_policy {
             v.extend([self.wp.as_ptr(), self.bp.as_ptr()]);
@@ -370,12 +452,16 @@ impl McNet {
 
     /// Run `f` on the trunk output of `board`.
     fn with_trunk<T>(&self, board: &Board, f: impl FnOnce(&[f32]) -> T) -> T {
+        if !self.quant && !self.more.plain() {
+            return f(&self.trunk_more(board));
+        }
         if !self.quant {
             return f(&self.trunk_float(&self.inputs(board)));
         }
         let (codes, castling) = self.codes(board);
         let occ = side_occupied(board);
         if (occ.count_ones() + castling.count_ones()) as usize > self.max_active {
+            assert!(self.more.plain(), "more men than the net is made for");
             // the i16 layer-1 sums could overflow
             return f(&self.trunk_float1(&self.inputs(board)));
         }
@@ -396,9 +482,51 @@ impl McNet {
             }
             let all = c.next_multiple_of(16);
             simd::activate(self.kernel, &s.sums[..all], self.k1, &mut s.x[..all]);
-            simd::layer2(self.kernel, &s.x[..c], &s.nnz[..c], &self.w2q, &self.w2s, &self.b2p, &mut s.h);
+            if self.more.plain() {
+                simd::layer2(self.kernel, &s.x[..c], &s.nnz[..c], &self.w2q, &self.w2s, &self.b2p, &mut s.h);
+                return f(&s.h[..self.h2]);
+            }
+            let (m, class) = (self.h2p, if self.more.l2 > 1 { men_class(occ.count_ones()) } else { 0 });
+            let size = self.h1p * m;
+            let (w, scale, bias) = (&self.w2q[class * size..][..size], &self.w2s[class * m..][..m], &self.b2p[class * m..][..m]);
+            if self.more.rel.is_empty() {
+                simd::layer2(self.kernel, &s.x[..c], &s.nnz[..c], w, scale, bias, &mut s.h);
+            } else {
+                let mut b = [0f32; 512];
+                self.more.related(board, bias, &mut b[..m]);
+                simd::layer2(self.kernel, &s.x[..c], &s.nnz[..c], w, scale, &b[..m], &mut s.h);
+            }
+            if !self.more.w3.is_empty() {
+                self.more.third(&mut s.h[..self.h2]);
+            }
             f(&s.h[..self.h2])
         })
+    }
+
+    /// The trunk of a MCNET4 net in f32, in plain code: what the trainer computes.
+    pub fn trunk_more(&self, board: &Board) -> Vec<f32> {
+        let class = if self.more.l2 > 1 { men_class(board.core().board().occ_all().count_ones()) } else { 0 };
+        let (h1, h2) = (self.h1, self.h2);
+        let mut h = self.b2[class * h2..][..h2].to_vec();
+        for (x, row) in self.layer1(&self.inputs(board)).iter().zip(self.w2[class * h1 * h2..].chunks_exact(h2)) {
+            h.iter_mut().zip(row).for_each(|(h, w)| *h += x * w);
+        }
+        if !self.more.rel.is_empty() {
+            let mut rows = [0u32; chesscore::relation::MOST];
+            let (n, _) = chesscore::relation::relations(board.core().board(), false, &mut rows);
+            for &r in &rows[..n.min(126)] {
+                h.iter_mut().zip(&self.more.rel[r as usize * h2..][..h2]).for_each(|(h, w)| *h += w);
+            }
+        }
+        h.iter_mut().for_each(|x| *x = x.max(0.0));
+        if !self.more.w3.is_empty() {
+            let mut o = self.more.b3.clone();
+            for (x, row) in h.iter().zip(self.more.w3.chunks_exact(h2)) {
+                o.iter_mut().zip(row).for_each(|(o, w)| *o += x * w);
+            }
+            h = o.iter().map(|x| x.max(0.0)).collect();
+        }
+        h
     }
 
     /// Trunk with layer 1 in f32 and the quantised layer 2: for more active
@@ -494,6 +622,7 @@ impl McNet {
 
     fn policy_head(&self, h: &[f32], board: &Board, moves: &[Move]) -> Vec<f32> {
         let mut o = vec![0.0; moves.len()];
+        assert!(self.more.heads <= 1 || self.h2 % 8 == 0 && moves.len() <= 256);
         if self.h2 % 8 == 0 && moves.len() <= 256 {
             simd::head(self.kernel, h, &self.wp, &self.bp, &self.move_rows(board, moves)[..moves.len()], &mut o);
         } else {
@@ -523,6 +652,15 @@ impl McNet {
                 *r = move_index(mv, black) as u16;
             }
         }
+        if self.more.heads == MEN_CLASSES {
+            let first = (men_class(board.core().board().occ_all().count_ones()) * N_POL) as u16;
+            rows[..moves.len()].iter_mut().for_each(|r| *r += first);
+        } else if self.more.heads == 6 {
+            let b = board.core().board();
+            for (r, &mv) in rows.iter_mut().zip(moves) {
+                *r += (b.piece_on(mv.from()).map_or(0, |p| chesscore::position::kind_index(p.kind)) * N_POL) as u16;
+            }
+        }
         rows
     }
 
@@ -538,16 +676,25 @@ impl McNet {
                 let states = *[1, 6, 18].get(word(0)).ok_or(format!("input kind {} is not supported by this engine", word(0)))?;
                 (states, word(1), word(2), word(3), 24)
             }
+            // MCNET4: four more words, `More`
+            Some(b"MCNET4\0\0") if data.len() > 40 => {
+                let states = *[1, 6, 18].get(word(0)).ok_or(format!("input kind {} is not supported by this engine", word(0)))?;
+                (states, word(1), word(2), word(3), 40)
+            }
             _ => return Err("not an MCNET file".into()),
         };
         let sides = if data[5] == b'3' { 2 } else { 1 };
         if sides == 2 && heads != 2 {
             return Err("a two-sided net must have a value head and no policy head".into());
         }
+        let (l2s, heads_n, has_rel, has_third) = if data[5] == b'4' { (word(4), word(5), word(6), word(7)) } else { (1, 1, 0, 0) };
+        if data[5] == b'4' && (heads != 1 || ![1, MEN_CLASSES].contains(&l2s) || ![1, MEN_CLASSES, 6].contains(&heads_n) || has_rel > 1 || has_third > 1 || h2 % 16 != 0 || h2 > 512) {
+            return Err("an MCNET4 file this engine does not know".into());
+        }
         let n_in = 768 * states + 4;
         let max_active = if off == 16 { 32 } else { 36 };
         let (has_policy, has_value) = (heads & 1 != 0, heads & 2 != 0);
-        let npol = if has_policy { N_POL } else { 0 };
+        let npol = if has_policy { N_POL * heads_n } else { 0 };
         let nv = has_value as usize;
         let mut take = |n: usize| -> Result<Vec<f32>, String> {
             let end = off + 4 * n;
@@ -560,8 +707,11 @@ impl McNet {
         };
         let w1 = take(n_in * h1)?;
         let b1 = take(h1)?;
-        let w2 = take(sides * h1 * h2)?;
-        let b2 = take(h2)?;
+        let w2 = take(l2s * sides * h1 * h2)?;
+        let b2 = take(l2s * h2)?;
+        let rel = take(has_rel * chesscore::relation::ROWS * h2)?;
+        let w3 = take(has_third * h2 * h2)?;
+        let b3 = take(has_third * h2)?;
         let wp_in = take(h2 * npol)?; // [h2][N_POL]
         let bp = take(npol)?;
         let wv1 = take(nv * h2 * 32)?;
@@ -583,7 +733,7 @@ impl McNet {
         let clip = if states == 18 { 4.0 } else { 2.0 };
         let x_clip = std::env::var("MCTS_XCLIP").ok().and_then(|v| v.parse().ok()).unwrap_or(clip);
         let mut net = McNet {
-            states, sides, has_policy, has_value, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
+            states, sides, has_policy, has_value, more: More { l2: l2s, heads: heads_n, rel, relq: Buf::zeroed(0), rels: 0.0, w3, b3 }, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
             quant: std::env::var("MCTS_QUANT").map(|v| v != "0").unwrap_or(true),
             kernel: simd::detect(),
             id: 0,
@@ -644,19 +794,30 @@ impl McNet {
                 row[to] = (src[u] * s1).round() as i16;
             }
         }
-        self.w2q = Buf::zeroed(self.sides * n * m);
-        self.w2s = vec![0.0; m];
-        self.b2p = self.b2.clone();
-        self.b2p.resize(m, 0.0);
-        for j in 0..h2 {
-            let top = (0..self.sides * h1).map(|i| self.w2[i * h2 + j].abs()).fold(1e-12f32, f32::max);
-            for side in 0..self.sides {
-                for (to, &u) in order.iter().enumerate() {
-                    let to = side * n + to;
-                    self.w2q[(to / 4 * m + j) * 4 + to % 4] = (self.w2[(side * h1 + u) * h2 + j] / top * 127.0).round().clamp(-127.0, 127.0) as i8;
+        let classes = self.more.l2.max(1); // (more than one: one side only)
+        self.w2q = Buf::zeroed(classes * self.sides * n * m);
+        self.w2s = vec![0.0; classes * m];
+        self.b2p = vec![0.0; classes * m];
+        for c in 0..classes {
+            let w2 = &self.w2[c * self.sides * h1 * h2..];
+            self.b2p[c * m..][..h2].copy_from_slice(&self.b2[c * h2..][..h2]);
+            for j in 0..h2 {
+                let top = (0..self.sides * h1).map(|i| w2[i * h2 + j].abs()).fold(1e-12f32, f32::max);
+                for side in 0..self.sides {
+                    for (to, &u) in order.iter().enumerate() {
+                        let to = side * n + to;
+                        self.w2q[c * n * m + (to / 4 * m + j) * 4 + to % 4] = (w2[(side * h1 + u) * h2 + j] / top * 127.0).round().clamp(-127.0, 127.0) as i8;
+                    }
                 }
+                self.w2s[c * m + j] = top / 127.0 / x_scale;
             }
-            self.w2s[j] = top / 127.0 / x_scale;
+        }
+        if !self.more.rel.is_empty() {
+            // 126 rows of the largest weight must fit; a finer step than 1/4096 has no use
+            let step = (32000.0 / 126.0 / top(&self.more.rel).max(1e-6)).min(4096.0);
+            self.more.rels = 1.0 / step;
+            self.more.relq = Buf::zeroed(self.more.rel.len());
+            self.more.relq.iter_mut().zip(&self.more.rel).for_each(|(q, w)| *q = (w * step).round() as i16);
         }
         self.order = order;
         self.x_scale = x_scale;

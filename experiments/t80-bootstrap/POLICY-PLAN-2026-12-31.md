@@ -4,7 +4,7 @@
 
 ## Rules, written before any game
 
-**Question 73: what is a better or worse policy worth at today's settings, its time free?** `played-settings.txt` on both sides, the same build, 16,000 simulations a move, against policy-2048-xl; openings of `openings-f.txt`
+**Question 78: what is a better or worse policy worth at today's settings, its time free?** `played-settings.txt` on both sides, the same build, 16,000 simulations a move, against policy-2048-xl; openings of `openings-f.txt`
 6100 on (used by question 55; this is a measurement and adopts nothing). Loss is the held-out loss on `val200k.f` in float at temperature 1.
 
 | arm | policy | held-out loss, change | games |
@@ -26,4 +26,4 @@
 **Teaching by the mean of several nets** goes on only if the mean of two nets that did not start from each other has 0.03 less loss (`outside-training-2026-12-31.md`).
 
 **Size.** Cost at play is measured in the search on an unchanged tree (`MCTS_PSHADOW`, `MCTS_VSHADOW`: the net runs beside today's and its answer is thrown away; less the same for a copy of today's net), with stand-ins made of units of trained nets
-(random weights would all be active, and the cost of the second layer hangs on the active ones). Speed becomes Elo at 1.6 Elo a percent (questions 2 and 66), loss by the slope of question 73.
+(random weights would all be active, and the cost of the second layer hangs on the active ones). Speed becomes Elo at 1.6 Elo a percent (questions 2 and 66), loss by the slope of question 78.
