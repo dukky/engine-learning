@@ -781,6 +781,46 @@ fn main() {
         }
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("heldout") {
+        // heldout FILE SIZE [N]: policy loss and best-move rate of MCTS_NET on held-out records of SIZE bytes (t80-bootstrap/src/pack.rs), worked
+        // out by the engine: with MCTS_QUANT=0 it must be the trainer's figure, without it says what the 8-bit form costs
+        let net = eng.net.as_ref().expect("MCTS_NET");
+        let data = std::fs::read(&args[2]).expect("records");
+        let size: usize = args[3].parse().expect("record size");
+        let most = args.get(4).map_or(usize::MAX, |n| n.parse().expect("N"));
+        let (mut n, mut loss, mut top) = (0usize, 0f64, 0usize);
+        for r in data.chunks_exact(size).take(most) {
+            let man = |s: usize| (r[s / 2] >> (4 * (s % 2)) & 15) as usize;
+            // the side to move is always White here
+            let ranks: Vec<String> = (0..8).rev().map(|y| (0..8).map(|x| b"1PNBRQKpnbrqk"[man(y * 8 + x)] as char).collect()).collect();
+            let rights: String = "KQkq".chars().enumerate().filter(|(i, _)| r[32] >> i & 1 != 0).map(|(_, c)| c).collect();
+            let fen = format!("{} w {} - {} 1", ranks.join("/"), if rights.is_empty() { "-" } else { &rights }, r[33]);
+            let p = Position::from_fen_plain(&fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
+            let moves = p.legal_moves();
+            let logits = net.policy(&p, &moves);
+            let word = |at: usize| u16::from_le_bytes([r[at], r[at + 1]]);
+            let slots: Vec<(u16, f64)> = (0..64).map(|k| (word(64 + 2 * k), word(192 + 2 * k) as f64)).take_while(|x| x.0 != 0xFFFF).collect();
+            assert_eq!(slots.len(), moves.len().min(64), "{fen}"); // (a record holds 64 moves; the trainer knows no others)
+            let code = |m: &chesscore::Move| {
+                use chesscore::PieceType::*;
+                m.from() as u16 | (m.to() as u16) << 6 | match m.promotion() { Some(Knight) => 1, Some(Rook) => 2, Some(Bishop) => 3, _ => 0 } << 12
+            };
+            let (moves, logits): (Vec<_>, Vec<_>) = moves.iter().zip(logits).filter(|(m, _)| slots.iter().any(|x| x.0 == code(m))).unzip();
+            assert_eq!(slots.len(), moves.len(), "{fen}");
+            let max = logits.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+            let all: f64 = logits.iter().map(|l| ((l - max) as f64).exp()).sum();
+            let sum: f64 = slots.iter().map(|x| x.1).sum();
+            let mut this = 0.0;
+            for (m, l) in moves.iter().zip(&logits) {
+                let (_, t) = slots.iter().find(|x| x.0 == code(m)).expect("the move is in the record");
+                this -= t / sum * ((l - max) as f64 - all.ln());
+                top += (*l == max && slots[0].0 == code(m)) as usize;
+            }
+            (n, loss) = (n + 1, loss + this);
+        }
+        println!("{n} positions: loss {:.4}, best move {:.4}", loss / n as f64, top as f64 / n as f64);
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("policybench") {
         // policybench < positions (`position ..` lines): microseconds of a policy call of MCTS_NET over the positions of the lines' games, in
         // order as a search meets them (each position and its children), and of the rows of its moves and relations alone
