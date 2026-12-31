@@ -14,10 +14,13 @@
 | C | p1b (1024 wide, coarse threat states) | 2.2752, +0.1053 | 600 |
 | D | policy-2048-xl moved a quarter of the way to the visit shares of our own search of 64,000 simulations, at its nodes with 256 visits or more (`MCTS_ORACLE=64000`, `MCTS_ORACLEMIX=0.25`) | no such loss | 300 |
 | E | as C, at 48,000 simulations | +0.1053 | 300 |
+| F | p1b only at nodes with 9 visits or more, policy-2048-xl before that (`MCTS_LATE=9`; both sides on the plain tree, `MCTS_FAST=0`) | | 600 |
 
 - The slope: Elo a hundredth of loss, least squares through 0 over A, B and C, weighted by their errors, with a 95% interval. A by itself against B and C says whether the line is straight.
 - **The slope decides what may be trained.** The training I recommend must promise, by its odds, at least +10 Elo on the clock: slope times expected fall in loss, less the cost of its time. If the slope is under 3, no policy net of ours can pay, and I say so.
 - D is a ceiling, and a generous one: a real net cannot know what 64,000 simulations found. If its upper end is under +20 Elo, better priors near the root are worth little and the policy is the wrong place to work.
+- F asks where the quality of the policy counts. Only 15% of the nodes that get a policy reach 9 visits. If F loses at least half of what C loses, a bigger net run only at busy nodes is a design to cost; if under a quarter, it is closed.
+  (Question 60 had the weak net at the *early* visits: -22 at 9, with the settings of that time.)
 - E against C: if the loss at 48,000 is under half of that at 16,000, gains at fixed simulations must be marked down for the clock.
 
 **Teaching by the mean of several nets** goes on only if the mean of two nets that did not start from each other has 0.03 less loss (`outside-training-2026-12-31.md`).
