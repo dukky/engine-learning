@@ -1,0 +1,12 @@
+{
+ "max_parallel": 15,
+ "jobs": [
+  {
+   "name": "q67-threads-new-old",
+   "script": "read skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['skip'], j['shard'])\")\nb=\"${OURS4/MCTS_THREADS=4/MCTS_THREADS=4 MCTS_TBATCH=1 MCTS_QUICK=0}\"; [ \"$b\" != \"$OURS4\" ]\npython3 tc_match.py --a \"$OURS4\" --b \"$b\" --tc 10+0.1 --openings ../../t80-bootstrap/openings-j.txt --pairs 20 --skip $skip --concurrency 1 --pin 0,1,2,3 --jsonl games-q67-threads-new-old-$shard.jsonl",
+   "pairs": 20,
+   "skip": 0,
+   "shards": 15
+  }
+ ]
+}

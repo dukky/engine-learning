@@ -47,7 +47,7 @@ load; no single place stands out, and most of it is net weights from the third c
    not reach the 1.7 times that was hoped for.
 3. AVX2 only: add the products of several unit groups in i16 before widening, as Rustduck's `Merged` does: up to 3%.
 4. Policy layer 1 with i8 rows: up to 4%, changes results.
-5. Threads: keep the crew and its evaluators for a whole game (about 2 ms a search with four threads); `MCTS_QUICK` and `MCTS_TWIN` are not
+5. Threads (see the end): keep the crew and its evaluators for a whole game (about 2 ms a search with four threads); `MCTS_QUICK` and `MCTS_TWIN` are not
    supported there; the kept tree is copied by one thread between moves (not measured).
 
 ## Results still to come when this was written
@@ -88,3 +88,21 @@ load; no single place stands out, and most of it is net weights from the third c
   old columns of any kind 299 to 365 of 360,000 before, 34 to 118 after. Speed with 4 threads: 0.995 +- 0.011 of before (control 0.999 +- 0.009).
   One thread uses other code: the same searches.
 - The old columns that are left come from two threads that write one column in the wrong order, as before; the next visit puts them right.
+
+## 31 December: several threads (branch `mcts-threads-1230`)
+
+- Tools: `match/threads/scale.py` (threads against as many one-thread engines on the same CPUs at the same time; `TABLE=1` lists the positions),
+  `match/threads/regret.py` (how good the chosen moves are at equal simulations, judged by long one-thread searches). `MCTS_CREW=1`: the threads' search with one thread.
+- Where the time went (server with four real cores, AVX2, 200,000 simulations): 5.14 us of thread time a simulation with one thread, 7.05 with four.
+  Of the 1.91 more, tree walk and backup 1.27, waiting for a node another thread works on 0.34, the nets 0.2. No evaluation is done twice.
+  Worst (1.9 to 2.4 times with four threads) where a search does many simulations a second, that is where the table knows most of its positions.
+- **`MCTS_TBATCH=16`, `MCTS_TBATCHAT=128`** (on with several threads): one way down from the root serves 16 simulations where the nodes have 128 visits or
+  more. Four threads against one: policies a second 2.78 to 3.68 times, positions evaluated 2.97 to 4.82 (four engines 3.78 and 3.75); two threads 1.70
+  to 2.00. Positions evaluated flatter it: fewer of them need a policy. Move quality at 60,000 simulations, loss against one thread in thousandths
+  of a point a move: -0.09 [-0.56, +0.30] and -0.10 [-0.59, +0.34] from an empty tree (before: -0.15, -0.25, +0.28), +0.39 [+0.01, +0.87] and +0.29
+  [-0.16, +0.75] with the tree kept (before: +0.06, +0.41); half the simulations cost 1.5 and 2.2. At 16,000: +0.73 [-0.13, +1.72] (before +0.42, +0.27).
+- **`MCTS_QUICK` with several threads** (on): 1.03 times the positions a second; quality +0.42 [-0.08, +1.03] and +0.42 [-0.30, +1.22] from an empty tree, +0.13
+  [-0.42, +0.74] with the tree kept; the same switch costs one thread +0.63 [-0.04, +1.43].
+- A `share` could stay one visit too low after a backup (2 to 9 of 400,000 on a busy server, 800 on a quiet one before, none after); mended.
+- Before the threads start, mostly the copy of the kept tree: 3.1% of a move's time with four threads, 1.1% with one. Not done: copying with all threads.
+- No gain on that server: reading the table without a lock, counters with their own cache lines (1.01; branch `mcts-threads-alone-1231`, question 68).
