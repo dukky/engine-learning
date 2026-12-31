@@ -3,7 +3,7 @@
  "jobs": [
   {
    "name": "q68-speed",
-   "script": "set -o pipefail\nw=$GITHUB_WORKSPACE; n=$RUNNER_TEMP/other; e=${OURS##* }; export $(echo \"$OURS\" | grep -o \"MCTS_[A-Z_]*=[^ ]*\"); lscpu | grep -E \"Model name|L[23]\"\ngit -C $w fetch -q --depth 1 origin 68d59b556a3d9e3bcb421918996364f1e5727a55 && git -C $w worktree add -q $n FETCH_HEAD\ncp $w/experiments/chesscore-nnue/net/*.bin $n/experiments/chesscore-nnue/net/\nRUSTFLAGS=\"-C target-cpu=native\" $n/experiments/gumbel-search/pgo.sh $w/alone; a=$w/alone; q=MCTS_QUICK=100\nTABLE=1 POS=threads/open-positions.txt NPOS=30 python3 threads/scale.py 2 1000 one=$e:1:1@cores four-engines=$e:1:4 before2=$e:2:1:MCTS_TBATCH=1@cores new2=$e:2:1:$q@cores alone2=$a:2:1:$q@cores before4=$e:4:1:MCTS_TBATCH=1 batch4=$e:4:1 new4=$e:4:1:$q alone4=$a:4:1:$q | tee out.txt; grep -v \"| position\" out.txt >> \"$GITHUB_STEP_SUMMARY\"",
+   "script": "set -o pipefail\nw=$GITHUB_WORKSPACE; n=$RUNNER_TEMP/other; e=${OURS##* }; export $(echo \"$OURS\" | grep -o \"MCTS_[A-Z_]*=[^ ]*\"); lscpu | grep -E \"Model name|L[23]\"\ngit -C $w fetch -q --depth 1 origin 68d59b556a3d9e3bcb421918996364f1e5727a55 && git -C $w worktree add -q $n FETCH_HEAD\ncp $w/experiments/chesscore-nnue/net/*.bin $n/experiments/chesscore-nnue/net/\nRUSTFLAGS=\"-C target-cpu=native\" $n/experiments/gumbel-search/pgo.sh $w/alone 2> /dev/null; a=$w/alone; q=MCTS_QUICK=100\nTABLE=1 POS=threads/open-positions.txt NPOS=30 python3 threads/scale.py 2 1000 one=$e:1:1@cores four-engines=$e:1:4 before2=$e:2:1:MCTS_TBATCH=1@cores new2=$e:2:1:$q@cores alone2=$a:2:1:$q@cores before4=$e:4:1:MCTS_TBATCH=1 batch4=$e:4:1 new4=$e:4:1:$q alone4=$a:4:1:$q | tee out.txt; grep -v \"| position\" out.txt >> \"$GITHUB_STEP_SUMMARY\"",
    "shards": 6
   }
  ]

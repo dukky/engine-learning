@@ -41,16 +41,17 @@ for a in sys.argv[3:]:
     t, n = int(f[1]), int(f[2])
     if len(cpus) < t * n:
         print(f"{name}: needs {t * n} CPUs, there are {len(cpus)}: left out"); continue
-    C[name] = [E(f[0], cpus[t * k:t * k + t], {**env, "MCTS_THREADS": str(t)}) for k in range(n)]
+    C[name] = [(f[0], cpus[t * k:t * k + t], {**env, "MCTS_THREADS": str(t)}) for k in range(n)]
 R = {n: [[0.0, 0.0] for _ in P] for n in C}  # by position
 S = {n: [[0.0] * 5 for _ in P] for n in C}  # waiting (% of thread time), chosen again (% of simulations), ms before the threads start, depth, simulations a second
 for r in range(rounds):
     for i in range(len(P)):
         for n in random.sample(list(C), len(C)):
             at = [(i + 5 * k) % len(P) for k in range(len(C[n]))]  # copies play shifted positions: over the whole set each is searched equally often
-            for j, e in zip(at, C[n]): e.put(f"ucinewgame\n{P[j]}\nisready\n"); e.until("readyok")
-            for e in C[n]: e.put(f"go movetime {ms}\n")
-            for j, e in zip(at, C[n]):
+            now = [E(*x) for x in C[n]]  # started for each search: engines that wait keep their memory, up to 1 GB each
+            for j, e in zip(at, now): e.put(f"ucinewgame\n{P[j]}\nisready\n"); e.until("readyok")
+            for e in now: e.put(f"go movetime {ms}\n")
+            for j, e in zip(at, now):
                 o = e.until("bestmove"); m = re.findall(r"^info depth.* nodes (\d+) time (\d+)", o, re.M); w = re.findall(r"^crew: .*policies: (\d+).* ms ([\d.]+)", o, re.M)
                 if m: R[n][j][0] += int(m[-1][0]) * 1000 / max(int(m[-1][1]), 1) / rounds
                 x = re.findall(r"^crew: .*sims: (\d+).* again: (\d+).* ms ([\d.]+), ([\d.]+) of them.*waiting ([\d.]+)%.*mean depth ([\d.]+)", o, re.M)
@@ -58,6 +59,7 @@ for r in range(rounds):
                     sims, again, took, early, wait, depth = map(float, x[-1])
                     for q, y in enumerate((wait, 100 * again / max(sims, 1), early, depth, sims * 1000 / took)): S[n][j][q] += y / rounds
                 if w: R[n][j][1] += int(w[-1][0]) * 1000 / float(w[-1][1]) / rounds
+            for e in now: e.p.kill(); e.p.wait()
 first = R[next(iter(C))]; picks = [random.choices(range(len(P)), k=len(P)) for _ in range(1000)]
 for n, v in R.items():
     line = f"{n:14s}"
@@ -73,5 +75,3 @@ if os.environ.get("TABLE"):
     last = S[list(R)[-1]]
     for i in sorted(range(len(P)), key=lambda i: R[list(R)[-1]][i][0] / first[i][0]):
         print(" ".join(f"{v[i][0] / first[i][0]:5.2f}" for v in R.values()), "| %.1f %.1f %.1f %.0f |" % (last[i][0], last[i][1], last[i][3], last[i][4]), P[i][:150], flush=True)
-for c in C.values():
-    for e in c: e.p.kill()
