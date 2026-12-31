@@ -51,6 +51,8 @@ struct Engine {
     cache: std::cell::RefCell<gumbel_search::mcnet::EvalCache>,
     /// The compact tree (`mcts::fast`), used where it follows all settings.
     fast: Option<Box<gumbel_search::mcts::fast::FastTree>>,
+    /// The longer search of `MCTS_ORACLE`.
+    ahead: Option<Box<gumbel_search::mcts::fast::FastTree>>,
     last: Option<gumbel_search::mcts::Tree>,
     /// Threads > 1 (or MCTS_INFLIGHT > 1, MCTS_PAR=1): the shared tree of `mcts::par`.
     threads: usize,
@@ -79,6 +81,7 @@ impl Engine {
             qdepth: envf("MCTS_QDEPTH", 8.0) as u32,
             cache: Default::default(),
             fast: None,
+            ahead: None,
             last: None,
             threads: envf("MCTS_THREADS", 1.0).max(1.0) as usize,
             due: None,
@@ -264,7 +267,19 @@ impl Engine {
             // On by default here only (question 55, +6 [+2, +9]): the other trees do not know it.
             let cfg = Config { quick: envf("MCTS_QUICK", 100.0) as i32, ..cfg };
             let tree = self.fast.get_or_insert_with(Default::default);
-            let rep = tree.search(cfg, pos, hist, &eval, envf("MCTS_REUSE", 1.0) != 0.0);
+            let ahead = envf("MCTS_ORACLE", 0.0) as u32;
+            let rep = if ahead > 0 {
+                let long = self.ahead.get_or_insert_with(Default::default);
+                long.search(Config { simulations: ahead, deadline: None, early_stop: false, ..cfg.clone() }, pos, hist, &eval, false);
+                let o = gumbel_search::mcnet::Oracle { inner: &eval, shares: long.shares(envf("MCTS_ORACLEMIN", 256.0) as u32), mix: envf("MCTS_ORACLEMIX", 0.25), sums: Default::default() };
+                let rep = tree.search(cfg, pos, hist, &o, envf("MCTS_REUSE", 1.0) != 0.0);
+                if std::env::var("MCTS_PROF").is_ok() {
+                    eprintln!("oracle: with shares, calls, entropy, net, mixed {:?}", o.sums.get());
+                }
+                rep
+            } else {
+                tree.search(cfg, pos, hist, &eval, envf("MCTS_REUSE", 1.0) != 0.0)
+            };
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             if rep.leaf_evals >= 64 && ms > 1.0 {
                 let r = rep.leaf_evals as f64 / ms;
@@ -464,6 +479,18 @@ fn late_net() -> Option<&'static McNet> {
     .as_ref()
 }
 
+/// `MCTS_PSHADOW`, loaded once.
+fn shadow_policy() -> Option<&'static McNet> {
+    static NET: std::sync::OnceLock<Option<McNet>> = std::sync::OnceLock::new();
+    NET.get_or_init(|| std::env::var("MCTS_PSHADOW").ok().map(|p| McNet::load(p).expect("MCTS_PSHADOW"))).as_ref()
+}
+
+/// `MCTS_NET2`, loaded once, with the `MCTS_XCLIP` of the main net.
+fn second_net() -> Option<&'static McNet> {
+    static NET: std::sync::OnceLock<Option<McNet>> = std::sync::OnceLock::new();
+    NET.get_or_init(|| std::env::var("MCTS_NET2").ok().map(|p| McNet::load(p).expect("MCTS_NET2"))).as_ref()
+}
+
 fn evaluator<'a>(net: &'a McNet, vnet: Option<&'a ValueNet>, shadow: Option<&'a ValueNet>, value_mode: u32, qdepth: u32) -> McNetEvaluator<'a> {
     let nresolve = envf("MCTS_NRESOLVE", 0.0) != 0.0;
     let mut qmode = envf("MCTS_QMODE", 0.0) as u32;
@@ -475,6 +502,8 @@ fn evaluator<'a>(net: &'a McNet, vnet: Option<&'a ValueNet>, shadow: Option<&'a 
     }
     McNetEvaluator {
         late: late_net(),
+        second: second_net(),
+        shadow_policy: shadow_policy(),
         net,
         vnet,
         shadow,

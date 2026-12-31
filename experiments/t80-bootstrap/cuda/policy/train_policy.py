@@ -141,6 +141,8 @@ class Fast:
         torch.mm(self.dz.T, self.a, out=self.gw2)
         torch.sum(self.dz, 0, out=self.gb2)
         torch.mm(self.dz, p["l2.weight"], out=self.da)
+        if self.l1:  # gradient of l1 * (sum of the active units, mean over positions); k_bias clears it where a unit is off
+            self.da += self.l1 / B
         mark("dense")
         call("k_bias", self.da, self.a, B, self.net.h1, self.gb1)
         call("k_rows", self.da, None, F["list"], F["item"], F["iend"], F["items"], MF, self.net.h1, F["P"], None)
@@ -176,7 +178,7 @@ class Fast:
             call("k_adam_flat", p[k], *m[k], g, g.numel(), a)
         self.mark("AdamW rest")
 
-    prof = None
+    prof, l1 = None, 0.0
 
     def mark(self, name):
         if self.prof is not None:
@@ -191,7 +193,7 @@ def main():
     ap.add_argument("--pack", required=True)
     ap.add_argument("--val", required=True, help="fine records (convert widen)")
     ap.add_argument("--out", required=True)
-    ap.add_argument("--inputs", choices=["fine", "finepin"], default="fine")
+    ap.add_argument("--inputs", choices=["fine", "finepin", "finemirror"], default="fine")
     # taken so that a train2.py command line works as it is; nothing else is possible here
     ap.add_argument("--heads", type=int, choices=[1], default=1)
     ap.add_argument("--device", choices=["cuda"], default="cuda")
@@ -201,6 +203,7 @@ def main():
     ap.add_argument("--batch", type=int, default=4096)
     ap.add_argument("--steps", type=int, required=True)
     ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--l1", type=float, default=0.0, help="weight of a penalty on the first layer's outputs: fewer active units, a cheaper second layer")
     ap.add_argument("--init", help="start from the weights in this .pt (as in train2.py: schedule and optimiser start again)")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--eval-every", type=int, default=10000)
@@ -222,7 +225,7 @@ def main():
             raise SystemExit(f"{spath} belongs to another run: {state['args']}")
         done = state["step"]
         os.environ["UNPACK_SKIP"] = str(done * args.batch)
-    tr = Stream(args.pack, args.seed, True)
+    tr = Stream(args.pack, args.seed, "finemirror" if args.inputs == "finemirror" else True)
     os.environ.pop("UNPACK_SKIP", None)
     net = Net(args.inputs, 1, args.h1, args.h2).to("cuda")
     if state:
@@ -233,6 +236,7 @@ def main():
     print(vars(args), "params", sum(p.numel() for p in net.parameters()), flush=True)
     with torch.no_grad():
         f, feed = Fast(net, args.batch, exact_order=args.exact_order), Feed(tr, args.batch)
+        f.l1, act = args.l1, torch.zeros(2, device="cuda")
         if state:
             f.t = done
             for k, m in state["mom"].items():
@@ -258,12 +262,17 @@ def main():
             f.forward_backward()
             f.step(args.lr * min(1.0, step / 500) * 0.5 * (1 + math.cos(math.pi * min(1.0, (step - 1) / args.steps))))
             tot += f.loss.mean()
+            if args.l1 and step % 50 == 0:
+                act += torch.stack([(f.a > 0).float().sum(1).mean(), f.a.clamp(min=0).sum(1).mean()])
             if step % 500 == 0:
                 x = tot.item() / 500
                 dt = time.time() - t0
                 if not math.isfinite(x):
                     raise SystemExit(f"step {step}: loss {x}")
                 print(f"step {step} ploss {x:.4f} {500 * args.batch / dt:.0f} pos/s wait {feed.waited / dt:.0%}", flush=True)
+                if args.l1:
+                    print(f"active units {act[0].item() / 10:.1f}, their sum {act[1].item() / 10:.2f}", flush=True)
+                    act.zero_()
                 if f.prof is not None:
                     print("ms/step", {k: round(v * 2, 3) for k, v in f.prof.items()}, flush=True)
                     f.prof = {}

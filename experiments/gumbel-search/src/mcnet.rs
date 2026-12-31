@@ -926,6 +926,10 @@ impl ValueNet {
 pub struct McNetEvaluator<'a> {
     /// `MCTS_LATENET`: the small policy net of `MCTS_LATE`.
     pub late: Option<&'a McNet>,
+    /// `MCTS_NET2` (measurement only): the policy is the mean of the logits of `net` and of this one.
+    pub second: Option<&'a McNet>,
+    /// `MCTS_PSHADOW` (timing only): evaluated wherever the policy net is and thrown away, as `shadow` is for values.
+    pub shadow_policy: Option<&'a McNet>,
     pub net: &'a McNet,
     /// Separate value net: `net` is then the policy net and runs only when a
     /// node is visited again (lazy expansion); this one runs at every leaf.
@@ -962,7 +966,7 @@ pub fn no_ends() -> Ends {
 
 impl<'a> McNetEvaluator<'a> {
     pub fn new(net: &'a McNet) -> Self {
-        McNetEvaluator { late: None, net, vnet: None, shadow: None, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, vresolve: false, nresolve: false, scratch: Default::default(), ends: no_ends(), capture: Default::default() }
+        McNetEvaluator { late: None, second: None, shadow_policy: None, net, vnet: None, shadow: None, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, vresolve: false, nresolve: false, scratch: Default::default(), ends: no_ends(), capture: Default::default() }
     }
 }
 
@@ -1020,6 +1024,19 @@ impl LineEnd {
 }
 
 impl McNetEvaluator<'_> {
+    /// The policy's logits before the check bonus.
+    #[inline]
+    pub fn raw_policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
+        if let Some(n) = self.shadow_policy {
+            std::hint::black_box(n.policy(board, moves));
+        }
+        let mut l = self.net.policy(board, moves);
+        if let Some(n) = self.second {
+            l.iter_mut().zip(n.policy(board, moves)).for_each(|(a, b)| *a = 0.5 * (*a + b));
+        }
+        l
+    }
+
     /// W/D/L of the value net, or of the one net there is.
     #[inline]
     fn leaf_wdl(&self, board: &Board) -> [f32; 3] {
@@ -1149,11 +1166,59 @@ impl Evaluator for McNetEvaluator<'_> {
 
     fn policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
         let t0 = prof_now();
-        let mut l = self.net.policy(board, moves);
+        let mut l = self.raw_policy(board, moves);
         add_check_bonus(&mut l, board, moves);
         if let Some(t) = t0 {
             PROF_P_NS.fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
         }
+        l
+    }
+}
+
+/// `MCTS_ORACLE` (measurement only, one thread): what a much better policy would be worth, its time not counted. Before each
+/// search one of `MCTS_ORACLE` simulations runs from an empty tree; at its nodes with `MCTS_ORACLEMIN` visits or more the
+/// policy is moved by `mix` from the net's towards that search's shares of visits.
+pub struct Oracle<'a, 'b> {
+    pub inner: &'b McNetEvaluator<'a>,
+    pub shares: std::collections::HashMap<u64, Vec<(Move, u32)>>,
+    pub mix: f32,
+    /// Calls answered with shares, all calls; sums of the entropy of the shares and of the cross-entropy of the
+    /// net's policy and of the mixed one.
+    pub sums: std::cell::Cell<[f64; 5]>,
+}
+
+impl Evaluator for Oracle<'_, '_> {
+    fn evaluate(&self, board: &Board, moves: &[Move]) -> EvalOut {
+        self.inner.evaluate(board, moves)
+    }
+    fn lazy(&self) -> bool {
+        self.inner.lazy()
+    }
+    fn first_capture(&self) -> Option<(Move, i32)> {
+        self.inner.first_capture()
+    }
+    fn policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
+        let mut l = self.inner.raw_policy(board, moves);
+        let mut st = self.sums.get();
+        st[1] += 1.0;
+        if let Some(v) = self.shares.get(&board.core().hash()) {
+            let top = l.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+            let sum: f32 = l.iter().map(|x| (x - top).exp()).sum();
+            let all: u32 = v.iter().map(|x| x.1).sum();
+            st[0] += 1.0;
+            for (l, mv) in l.iter_mut().zip(moves) {
+                let p = (*l - top).exp() / sum;
+                let s = v.iter().find(|x| x.0 == *mv).map_or(0.0, |x| x.1 as f32 / all as f32);
+                *l = ((1.0 - self.mix) * p + self.mix * s).max(1e-9).ln();
+                if s > 0.0 {
+                    st[2] -= (s * s.ln()) as f64;
+                    st[3] -= (s * p.max(1e-9).ln()) as f64;
+                    st[4] -= (s * *l) as f64;
+                }
+            }
+        }
+        self.sums.set(st);
+        add_check_bonus(&mut l, board, moves);
         l
     }
 }

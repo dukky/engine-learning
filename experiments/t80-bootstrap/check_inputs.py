@@ -38,10 +38,11 @@ def main():
     net = load(pt, "cpu")
     fine = net.nthr > 4608
     net.sum_rows = True
+    mirror = open(pt[:-3], "rb").read(12)[8] == 4  # input kind of the export
     tmp = f"check_inputs.{os.getpid()}"
     with open(tmp, "wb") as f:
         f.write(b"".join(map(record, fens)))
-    raw = subprocess.run([conv, "widen", tmp, str(len(fens))] + ["fine"] * fine, capture_output=True, check=True).stdout
+    raw = subprocess.run([conv, "widen", tmp, str(len(fens))] + (["finemirror"] if mirror else ["fine"] * fine), capture_output=True, check=True).stdout
     os.unlink(tmp)
     raw = np.frombuffer(raw, np.uint8).reshape(len(fens), -1)
     states = max(net.nthr // 768, 1)

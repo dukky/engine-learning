@@ -91,7 +91,7 @@ fn extra(p: &Position, mode: Extra) -> Vec<u8> {
     match mode {
         Extra::None => Vec::new(),
         Extra::Wide => threat_nibbles(p).to_vec(),
-        Extra::Fine => chesscore::threat_states_fine(p.board()).to_vec(),
+        Extra::Fine | Extra::FineMirror => chesscore::threat_states_fine(p.board()).to_vec(),
     }
 }
 
@@ -102,6 +102,42 @@ pub enum Extra {
     None,
     Wide,
     Fine,
+    /// "Fine", files reversed when the own king stands on files a to d (`mirror`).
+    FineMirror,
+}
+
+/// A record as a mirrored net sees it: if the king of the side to move stands on files a to d, every file is reversed, in the board,
+/// the moves, the threat states and the castling rights (of the other side: with a right of its own the king stands on e1).
+/// Such a right then belongs to a king on d8. Nothing else about the position changes, so the record is not one to generate moves from.
+pub fn mirror(rec: &mut [u8]) {
+    let b = board_of(rec);
+    if b.iter().position(|&p| p == 6).expect("a king") % 8 >= 4 {
+        return;
+    }
+    for s in 0..32 {
+        rec[s] = b[(2 * s) ^ 7] | b[(2 * s + 1) ^ 7] << 4;
+    }
+    rec[32] = (rec[32] & 0b0101) << 1 | (rec[32] & 0b1010) >> 1;
+    for at in std::iter::once(62).chain((64..192).step_by(2)) {
+        let c = u16_at(rec, at);
+        if c != 0xFFFF {
+            rec[at..at + 2].copy_from_slice(&(c ^ 7 ^ 7 << 6).to_le_bytes());
+        }
+    }
+    if rec.len() == 384 {
+        rec[320..].chunks_exact_mut(8).for_each(|r| r.reverse());
+    }
+}
+
+/// `mirror` for each 384-byte record of stdin (the held-out file of a mirrored net).
+pub fn mirror_file() {
+    let mut f = std::io::BufReader::with_capacity(1 << 22, std::io::stdin().lock());
+    let mut out = BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
+    let mut rec = [0u8; 384];
+    while f.read_exact(&mut rec).is_ok() {
+        mirror(&mut rec);
+        out.write_all(&rec).unwrap();
+    }
 }
 
 impl Extra {
@@ -109,6 +145,7 @@ impl Extra {
         match s.map(|s| s.as_str()) {
             Some("wide") => Extra::Wide,
             Some("fine") => Extra::Fine,
+            Some("finemirror") => Extra::FineMirror,
             None => Extra::None,
             Some(x) => panic!("unknown record type {x}"),
         }
@@ -117,7 +154,7 @@ impl Extra {
         match self {
             Extra::None => 320,
             Extra::Wide => 352,
-            Extra::Fine => 384,
+            Extra::Fine | Extra::FineMirror => 384,
         }
     }
 }
@@ -419,8 +456,12 @@ pub fn widen(inp: &str, n: usize, mode: Extra) {
             break;
         }
         let p = position(&board_of(&rec), rec[32], rec[33]).expect("position");
-        out.write_all(&rec).unwrap();
-        out.write_all(&extra(&p, mode)).unwrap();
+        let mut r = rec.to_vec();
+        r.extend_from_slice(&extra(&p, mode));
+        if mode == Extra::FineMirror {
+            mirror(&mut r);
+        }
+        out.write_all(&r).unwrap();
     }
 }
 
@@ -504,6 +545,10 @@ pub fn unpack(dir: &str, seed: u64, epochs: u64, mode: Extra, quiet_only: bool) 
                                 }
                                 v.extend_from_slice(&rec);
                                 v.extend_from_slice(&extra(&p, mode));
+                                if mode == Extra::FineMirror {
+                                    let at = v.len() - size;
+                                    mirror(&mut v[at..]);
+                                }
                             }
                             v
                         })
@@ -700,6 +745,47 @@ pub fn val32(inp: &str, size: usize, out: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A position and its mirror image give the same record after `mirror`, but for the order of moves with equal visits,
+    /// and mirroring what has the king on files e to h changes nothing. The threat states come from chesscore on both sides.
+    #[test]
+    fn mirror_images_agree() {
+        for (left, right) in [
+            ("2kr3r/pp1n1p2/2p1b1pp/8/3P4/2N1BP2/PPP3PP/1K1R3R w - - 3 1", "r3rk2/2p1n1pp/pp1b1p2/8/4P3/2PB1N2/PP3PPP/R3R1K1 w - - 3 1"),
+            ("8/P5k1/8/8/3pP3/8/6p1/K7 w - - 0 1", "8/1k5P/8/8/3Pp3/8/1p6/7K w - - 0 1"),
+            ("1n6/P5k1/8/8/8/8/6p1/2K5 w - - 0 1", "6n1/1k5P/8/8/8/8/1p6/5K2 w - - 0 1"),
+        ] {
+            let make = |fen: &str| {
+                let p = Position::from_fen(fen).unwrap();
+                let mut r = t80p(fen, 1.0, 0.5, 0.25).to_vec();
+                for k in 0..64 {
+                    r[64 + 2 * k..66 + 2 * k].copy_from_slice(&0xFFFFu16.to_le_bytes());
+                }
+                for (k, c) in codes_of(&p).into_iter().enumerate() {
+                    r[64 + 2 * k..66 + 2 * k].copy_from_slice(&c.to_le_bytes());
+                }
+                r.extend_from_slice(&extra(&p, Extra::Fine));
+                r
+            };
+            let sorted = |r: &[u8]| {
+                let mut m: Vec<u16> = (0..64).map(|k| u16_at(r, 64 + 2 * k)).collect();
+                m.sort_unstable();
+                (r[..62].to_vec(), m, r[192..].to_vec())
+            };
+            let (mut a, b) = (make(left), make(right));
+            assert_ne!(sorted(&a), sorted(&b));
+            mirror(&mut a);
+            let mut again = b.clone();
+            mirror(&mut again);
+            assert_eq!(again, b);
+            assert_eq!(sorted(&a), sorted(&b), "{left}");
+        }
+        // the other side's right to castle on the king's side becomes one on the queen's side
+        let mut r = t80p("4k2r/8/8/8/8/8/8/2K5 w k - 0 1", 0.0, 0.0, 0.0);
+        r[32] = 4;
+        mirror(&mut r);
+        assert_eq!(r[32], 8);
+    }
 
     /// A T80P record without moves.
     fn t80p(fen: &str, result: f32, q: f32, d: f32) -> [u8; 320] {
