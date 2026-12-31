@@ -9,6 +9,9 @@
 //!   deep   a third layer 256 -> 256                                        wide   2,048 more units (LAB_WIDE=NET.mcn, frozen)
 //!   first  the first layer is trained too (else frozen: then the result is a floor)
 //! Optimiser: AdamW, cosine to 0; what is there already has peak rate LR, new parts LAB_NEW (1e-3). Rows without a gradient are left alone.
+//! LAB_SCRATCH=H1: every arm starts from nothing at that width, with train2.py's start and its three levels of input rows (base, coarse state, fine
+//! state), and learns everything; LR is then the rate of all. This ranks ideas better: from the finished net with a frozen first layer 2,048 more units found
+//! 0.004 where they are known to be worth 0.020 (31 Dec). `first` is implied. Two arms at a time keep the memory down.
 //! LAB_OUT=PREFIX writes each arm as an MCNET4 file (not `rel1`, `wide`).
 use std::io::Read;
 
@@ -119,6 +122,7 @@ struct Net {
     b2: Vec<f32>,
     wp: Vec<f32>, // a row per move
     bp: Vec<f32>,
+    levels: bool,
 }
 fn load(path: &str) -> Net {
     let d = std::fs::read(path).unwrap();
@@ -134,11 +138,36 @@ fn load(path: &str) -> Net {
     };
     let (w1, b1, w2, b2, p, bp) = (take(13828 * h1), take(h1), take(h1 * H2), take(H2), take(H2 * NPOL), take(NPOL));
     let wp = (0..NPOL * H2).map(|i| p[i % H2 * NPOL + i / H2]).collect();
-    Net { h1, w1, b1, w2, b2, wp, bp }
+    Net { h1, w1, b1, w2, b2, wp, bp, levels: false }
+}
+
+/// Rows of the three levels in one table: 772 of base, 4,608 of the coarse states, 13,824 of the fine ones.
+const LEVELS: usize = 772 + 4608 + 13824;
+fn three(r: usize) -> [usize; 3] {
+    let (st, ps) = (r / 768, r % 768);
+    let kind = ps / 64 % 6;
+    let (att, dfd) = (st % 6, st / 6);
+    let coarse = (att > 0) as usize + (att > 0 && att <= [0, 1, 1, 2, 3, 0][kind]) as usize + 3 * (dfd > 0) as usize;
+    [ps, 772 + coarse * 768 + ps, 772 + 4608 + r]
+}
+/// train2.py's start, with our own random numbers.
+fn scratch(h1: usize) -> Net {
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    let mut u = |n: usize, s: f64| -> Vec<f32> {
+        (0..n).map(|_| {
+            (x ^= x << 13, x ^= x >> 7, x ^= x << 17);
+            (((x >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0) * s) as f32
+        }).collect()
+    };
+    let (a, b, c) = (772f64.powf(-0.5), (h1 as f64).powf(-0.5), (H2 as f64).powf(-0.5));
+    let mut w1 = u(772 * h1, a);
+    w1.resize(LEVELS * h1, 0.0);
+    Net { h1, w1, b1: u(h1, a), w2: u(h1 * H2, b), b2: u(H2, b), wp: u(NPOL * H2, c), bp: u(NPOL, c), levels: true }
 }
 
 #[derive(Default, Clone)]
 struct Pos {
+    all: Vec<u32>, // `three` of every row
     rows: Vec<u16>,
     rel: Vec<u32>,
     head: Vec<(u16, u8, f32)>, // move row, kind, target
@@ -170,6 +199,7 @@ fn decode(r: &[u8]) -> Pos {
     let men = p.rows.len();
     p.class = (men > 12) as usize + (men > 18) as usize + (men > 25) as usize;
     (0..4).filter(|i| r[32] >> i & 1 != 0).for_each(|i| p.rows.push(13824 + i as u16));
+    p.all = p.rows.iter().flat_map(|&r| if r < 13824 { three(r as usize).map(|x| x as u32).to_vec() } else { vec![r as u32 - 13824 + 768] }).collect();
     let mut sum = 0.0;
     for k in 0..64 {
         let c = u(64 + 2 * k);
@@ -207,7 +237,7 @@ struct Room {
 
 impl Arm {
     fn new(name: &str, net: &Net, wide: usize, threads: usize) -> Arm {
-        let has = |x: &str| name.split('+').any(|y| y == x);
+        let has = |x: &str| name.split('+').any(|y| y == x) || x == "first" && net.levels;
         let classes = if has("l4") || has("b4") { 4 } else { 1 };
         let mut w2 = net.w2.clone();
         if has("wide") {
@@ -238,7 +268,11 @@ impl Arm {
         if live {
             if self.first {
                 room.pre.copy_from_slice(&t[9].w);
-                p.rows.iter().for_each(|&r| axpy(&mut room.pre, 1.0, t[8].row(r as usize)));
+                if net.levels {
+                    p.all.iter().for_each(|&r| axpy(&mut room.pre, 1.0, t[8].row(r as usize)));
+                } else {
+                    p.rows.iter().for_each(|&r| axpy(&mut room.pre, 1.0, t[8].row(r as usize)));
+                }
             } else {
                 room.pre.copy_from_slice(pre);
             }
@@ -324,7 +358,11 @@ impl Arm {
             }
             if self.first {
                 axpy(g[9].row(0, h1), 1.0, &room.da);
-                p.rows.iter().for_each(|&r| axpy(g[8].row(r as usize, h1), 1.0, &room.da));
+                if net.levels {
+                    p.all.iter().for_each(|&r| axpy(g[8].row(r as usize, h1), 1.0, &room.da));
+                } else {
+                    p.rows.iter().for_each(|&r| axpy(g[8].row(r as usize, h1), 1.0, &room.da));
+                }
             }
             if !t[5].w.is_empty() {
                 p.rel.iter().for_each(|&r| axpy(g[5].row(r as usize, R1), 1.0, &room.da[..R1]));
@@ -335,7 +373,7 @@ impl Arm {
 
     fn write(&self, path: &str, net: &Net) {
         let has = |x: &str| self.name.split('+').any(|y| y == x);
-        if has("rel1") || has("wide") {
+        if has("rel1") || has("wide") || net.levels {
             return;
         }
         let t = &self.t;
@@ -406,7 +444,7 @@ fn pass(arms: &mut [Arm], net: &Net, wide: Option<&Net>, recs: &[u8], threads: u
         let work: Vec<_> = recs.chunks(part * REC).zip(grads.iter_mut()).map(|(r, g)| {
             s.spawn(move || {
                 no_denormals();
-                let any_live = shared.iter().any(|a| !a.t[5].w.is_empty());
+                let any_live = !net.levels && shared.iter().any(|a| !a.t[5].w.is_empty());
                 let mut buf = vec![0f32; net.h1];
                 let mut room = Room { pre: vec![0.0; net.h1], a: Vec::new(), on: Vec::new(), da: vec![0.0; net.h1] };
                 let mut out = vec![Vec::with_capacity(part); shared.len()];
@@ -426,7 +464,7 @@ fn pass(arms: &mut [Arm], net: &Net, wide: Option<&Net>, recs: &[u8], threads: u
                             x
                         }).collect()
                     };
-                    let act = units(net, any_live);
+                    let act = if net.levels { vec![(Vec::new(), Vec::new()); ps.len()] } else { units(net, any_live) };
                     let none = vec![(Vec::new(), Vec::new()); ps.len()];
                     let aw = wide.map_or(none, |w| units(w, false));
                     for ((a, g), o) in shared.iter().zip(g.iter_mut()).zip(&mut out) {
@@ -470,7 +508,7 @@ fn check(at: usize, arms: &mut [Arm], net: &Net, wide: Option<&Net>, val: &[u8],
 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let net = load(&a[0]);
+    let net = std::env::var("LAB_SCRATCH").map_or_else(|_| load(&a[0]), |h| scratch(h.parse().unwrap()));
     let val = std::fs::read(&a[1]).unwrap();
     let (steps, threads, lr): (usize, usize, f32) = (a[2].parse().unwrap(), a[3].parse().unwrap(), a[4].parse().unwrap());
     let new_lr: f32 = std::env::var("LAB_NEW").map_or(1e-3, |v| v.parse().unwrap());
@@ -485,12 +523,12 @@ fn main() {
         stdin.read_exact(&mut buf).expect("the data ended");
         let l = pass(&mut arms, &net, wide.as_ref(), &buf, threads, true);
         tot.iter_mut().zip(&l).for_each(|(t, l)| *t += l.iter().map(|&x| x as f64).sum::<f64>() / l.len() as f64);
-        let f = (at as f32 / 100.0).min(1.0) * 0.5 * (1.0 + (std::f32::consts::PI * (at - 1) as f32 / steps as f32).cos());
+        let f = (at as f32 / if net.levels { 500.0 } else { 100.0 }).min(1.0) * 0.5 * (1.0 + (std::f32::consts::PI * (at - 1) as f32 / steps as f32).cos());
         for arm in &mut arms {
             for i in 0..arm.t.len() {
                 let mut gs: Vec<&mut Grad> = arm.g.iter_mut().map(|g| &mut g[i]).collect();
                 if gs.iter().any(|g| !g.rows.is_empty()) {
-                    let rate = f * if arm.t[i].new { new_lr } else { lr };
+                    let rate = f * if arm.t[i].new && !net.levels { new_lr } else { lr };
                     step(&mut arm.t[i], &mut gs, rate, at as i32, threads);
                 }
             }
