@@ -1,6 +1,117 @@
 # The next policy net, and the best size of net for the CPU (31 December 2026)
 
-(Work in progress: the answer goes here.)
+## The answer
+
+**Recommended: today's net (2048 units, 256 hidden) with a richer description of each move in its last layer, trained in full on the GTX 1080 Ti.** Today a move's score comes from one row of numbers chosen by its from- and to-square. The new net adds: which
+piece moves, what it takes, whether its target square is attacked and covered, what it attacks from there, and the state of the square it leaves.
+Screen of about 1.5 hours first, then about 3 hours. Expected on the clock +10 to +15 Elo; one chance in two of an adopted gain. The weak spot is speed: the new rows cost 12% of it as built.
+
+- **A better policy is worth 6 Elo a hundredth of held-out loss** at today's settings, the same as before the tune, and as much at 48,000 simulations as at 16,000.
+- **This kind of information is where the loss falls.** Trained from nothing for 10,000 steps, 1024 wide: 2.360 without, **2.234 with** the rows. From today's finished net: 2.173 without, **2.149 with**, after 8,000 steps and still falling.
+- **It turns into Elo:** two such nets, equal but for the rows: **+95 [+62, +130]** at equal simulations (187 of 400 games; the time ran out).
+- **Today's size is about right**, for the policy (2048) and the value net (512). The top is flat: half or twice the policy's width costs about 15 to 25 Elo.
+- Closed: teaching by the mean of several nets, relations between pieces, second layers by number of men, a third layer (too dear), a bigger net for busy nodes only.
+
+**A correction to an earlier conclusion.** The move-class net was closed on 30 December because three offsets lowered the loss by 0.0037 where 0.010 was asked. That test measured next to nothing of the idea: an offset cannot depend on the position, a row can.
+The same facts as rows are worth 0.06 to 0.12 in short runs.
+
+## 1. What a policy is worth (question 78)
+
+16,000 simulations unless said, tuned settings on both sides, 95% intervals by pairs, no faults.
+
+| arm | change of loss | games | Elo | Elo a hundredth |
+|---|---|---|---|---|
+| A: mean of two 2048 nets | -0.020 | 1,000 | +3 [-8, +15] | 2 |
+| B: policy-18-more | +0.044 | 800 | -23 [-37, -10] | 5 |
+| C: p1b | +0.105 | 600 | -69 [-87, -52] | 7 |
+| E: as C, 48,000 simulations | +0.105 | 300 | -67 [-89, -45] | 6 |
+| F: p1b only at nodes with 9 visits or more | | 600 | -33 [-47, -19] | |
+| G: move rows against none, short trained nets | -0.126 | 187 of 400 | +95 [+62, +130] | 8 |
+| D: oracle priors | | not played | | |
+
+- Slope by the rule (A, B and C): **6.0 [4.6, 7.4] Elo a hundredth.** A lies below the line but within its error, so whether gains shrink for a net that is already good is open: that is the main doubt about the recommendation.
+- F: 15% of the policy calls carry about half (48%) of the damage, by the point values; the intervals overlap widely. The rule asked for half; no separate net for busy nodes.
+- D was dropped for G before any game of G. G was stopped by its time limit, not by its score.
+
+## 2. Where the policy fails
+
+On 200,000 held-out positions; "misfit" is the loss less the target's own spread (1.516 of 2.170 is spread that no net can remove).
+
+- **Ordinary quiet, safe moves: 75% of the misfit.** Captures 15%, checks 7%, sacrifices 4%.
+- **Positions with 13 to 24 men: 53%** (37% of the positions). Rook and queen moves are worst, king and pawn moves best.
+- A tenth of the positions holds a third of the misfit. In 14% the most visited move has a prior under 5%.
+- In our own trees (tree log): surprise is largest with more than 24 men, where 60% of our nodes are. Of 1,207 roots searched with 480,000 simulations the long search chose the prior's first move in 37%; where it chose a move with a prior under 5%, the usual 60,000 simulations found it in 60%, against 90% above 20%.
+- What costs Elo: C, E and F say heavily visited nodes. Not measured: Elo by phase or by kind of move.
+
+## 3. The candidates
+
+Loss from nothing, 1024 wide, 10,000 steps (41 M positions), same positions and start for all (`lab/`, on a processor). It gives the GPU trainer's known 2.357 as 2.360; errors +-0.001 to 0.003. Cost: microseconds a simulation in the search, AVX2, today 10.9.
+
+| change | loss | against none | cost |
+|---|---|---|---|
+| none | 2.3599 | | |
+| rows by moving piece | 2.3401 | -0.020 | +0.1 |
+| and by what is taken | 2.3193 | -0.041 | |
+| and by state of the target square | 2.2575 | -0.102 | |
+| and by what is attacked from there | 2.2388 | -0.121 | |
+| **and by the square left ("all move rows")** | **2.2336** | **-0.126** | **+1.4 (rows of 64), +2.3 (rows of 256)** |
+| relations between pieces | 2.3342 | -0.026 | +0.8 |
+| relations on top of piece, taken, target | 2.2405 | -0.017 more | +0.8 |
+| four second layers by number of men | 2.3563 | -0.004 | +0.6 |
+| third layer | not run from nothing | | +2.8 |
+
+1. **All move rows, 64 numbers each: recommended.** Expected full-length gain 0.035 to 0.06 over today's net, +20 to +40 Elo free of time, less 17 for 12% of the time. Chance of +10 or more on the clock: about one half.
+2. Relations: 0.017 on top, worth 10 Elo, for 7% of the time, worth 10. Closed.
+3. A wider net: section "Size". Closed.
+4. Teaching by the mean of nets: the mean of two that started apart (2048 and 1024) has 0.009 less loss, of the two 2048 nets 0.020; 0.03 was asked. Closed.
+
+Targets sharpened for the flatter temperature, and training weighted by surprise, were not tested. **1% of time is worth 1.5 Elo** (105 Elo a doubling, question 2).
+
+An independent check: the exported nets scored by a second implementation (PyTorch, the move facts from the engine's own library) give the same losses to four decimals. The rows use only board and move, not the order of the moves in the record.
+
+## 4. Size
+
+Elo at equal time against today's CPU engine, one thread, AVX2. Policy, one hidden layer of 256:
+
+| width | loss against 2048 | from loss | from speed | **sum at 10+0.1** | sum at four times the clock |
+|---|---|---|---|---|---|
+| 512 | +0.083 (guess) | -54 | +36 | **-18** | -28 |
+| 1024 | +0.038 (measured) | -25 | +11 | **-14** | -17 |
+| **2048** | 0 | 0 | 0 | **0** | 0 |
+| 4096 | -0.028 (guess; the mean of two 2048 nets has -0.020) | +18 | -42 | **-24** | -12 |
+| 8192 | -0.05 (guess) | +33 | -75 | **-43** | -21 |
+
+- **Best: 2048, range 1024 to 3000.** Costs are measured, with units of trained nets so that the share of active units is real; the losses of 512, 4096 and 8192 are not. Errors of the sums about +-15.
+- Two layers or 512 hidden units cost 60 to 80% more of the policy's time: no.
+- Threads: 4096 costs 1.72 times 2048 with four threads, 1.75 with one. No shift.
+- More time moves the best size up slowly: at four times the clock 2048 still leads. The published scaling laws say the same in kind (best size grows as a power of the compute, [Neumann and Gros](https://arxiv.org/abs/2210.00849)); I took no number from there.
+- If the 57% of policies left before 4 visits were free, 4096 would draw level with 2048, no more.
+- **Value net: 512, range 256 to 512.** Own-A (1024) had 1.5% less loss than own-B (512) and scored 10 Elo less [-26, +7] at equal simulations; it takes 8% more time, 11 Elo. 256 was never trained; it could save 7% at most.
+- Cheapest test for the policy: the screen below, which has the new net at 1024 and 2048. With the rows a narrow net may lose less, so the best size may move down. For the value net: a 256-wide correction net, about 12 minutes of the card.
+- Not measured: AVX-512 (the desktop was busy). The policy's share is 35% there against 39%, so little should change.
+
+## 5. The training
+
+Data: the 14 folders of policy-2048-xl (473 M positions, April to December 2024 without March and July); held-out `val200k.f` with the added facts, never trained on. Batch 4096, AdamW, rate 1e-3 to 0 by a cosine, seed 1.
+
+1. **Check on the card, 5 minutes:** the new kernels against the reference (`check4.py`). They are compiled but **have never run**: the card was not to be touched. A failure stops everything.
+2. **Screen, about 1.3 hours, 100,000 steps each:** 2048 with all rows, 1024 with all rows. Control: the plain run of 29 December, same data and steps, 2.2107. **Go on only at 2.181 or less for 2048** (0.030 better).
+3. **Full run, about 3 hours, 800,000 steps** at the width that is better by loss and speed. **Bar: 2.130 or less** (today 2.1699). Stopped early if at 200,000 steps the loss is not at least 0.03 below policy-2048-xl's at that step.
+4. **Games:** 1,000 at 16,000 simulations, +20 or more; then 1,200 at 10+0.1, adopted if the lower end is above 0. The hand-set check bonus was tuned for a net without the rows: one arm with it halved belongs in the first match.
+
+What kills it before the card: the speed cost not under 12% on a quiet machine, or rows of 64 keeping less than two thirds of the gain of rows of 256 (running tonight).
+
+**For the GPU agent:** the data records, the move facts (`chesscore::moverow`) and the trainer can be shared as they are. On a GPU the rows cost next to nothing, so they belong in its net too, whatever its size.
+
+## Doubts
+
+- Short runs flatter new inputs: a long-trained net finds part of it by itself. The gain fell from 0.13 to 0.02 between the start from nothing and the start from today's net after 8,000 steps; where a full run ends is my estimate.
+- The last timing (1.4 us for rows of 64, [0.8, 2.0] roughly) may have run beside another study on the same server. To be repeated.
+- One seed throughout.
+
+## Still running or missing (22:10 UTC)
+
+Rows of 64 and 128 against 256; the 512-wide pair; the 2048-wide pair; the remaining 213 games of arm G; the timing on a quiet machine. Of section 5 there are trainer, export, engine kernels and tests; the run scripts are not written.
 
 ## Rules, written before any game
 
