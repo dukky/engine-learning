@@ -155,7 +155,7 @@ __device__ __forceinline__ float wsum(float x) {
     for (int o = 16; o; o >>= 1) x += __shfl_xor_sync(0xffffffffu, x, o);
     return x;
 }
-template <int Q> __global__ void policy_k(const float *z, const float *Wp, const float *bp, const u16 *head, const float *Wm, const u16 *mrow, int parts, const float *tgt, const int *nmv, float inv, float *h, float *dz, float *g, float *loss) {
+template <int Q> __global__ void policy_k(const float *z, const float *Wp, const float *bp, const u16 *head, const float *Wm, const u16 *mrow, int parts, int mc4, const float *tgt, const int *nmv, float inv, float *h, float *dz, float *g, float *loss) {
     __shared__ float lg[MM], gs[MM];
     __shared__ float4 part[8][32 * Q];
     int b = blockIdx.x, w = threadIdx.x >> 5, l = threadIdx.x & 31, n = nmv[b], H4 = 32 * Q;
@@ -171,7 +171,7 @@ template <int Q> __global__ void policy_k(const float *z, const float *Wp, const
         float s = 0;
         for (int q = 0; q < Q; q++) {
             float4 v = W[(size_t)m * H4 + l * Q + q];
-            for (int i = 0; i < parts; i++) add(v, M[(size_t)mrow[(b * MM + k) * parts + i] * H4 + l * Q + q]);
+            if (l * Q + q < mc4) for (int i = 0; i < parts; i++) add(v, M[(size_t)mrow[(b * MM + k) * parts + i] * mc4 + l * Q + q]);
             s += v.x * x[q].x + v.y * x[q].y + v.z * x[q].z + v.w * x[q].w;
         }
         s = wsum(s);
@@ -194,7 +194,7 @@ template <int Q> __global__ void policy_k(const float *z, const float *Wp, const
         float gk = gs[k];
         for (int q = 0; q < Q; q++) {
             float4 v = W[(size_t)m * H4 + l * Q + q];
-            for (int i = 0; i < parts; i++) add(v, M[(size_t)mrow[(b * MM + k) * parts + i] * H4 + l * Q + q]);
+            if (l * Q + q < mc4) for (int i = 0; i < parts; i++) add(v, M[(size_t)mrow[(b * MM + k) * parts + i] * mc4 + l * Q + q]);
             fma4(d[q], gk, v);
         }
     }
@@ -211,7 +211,7 @@ template <int Q> __global__ void policy_k(const float *z, const float *Wp, const
 
 // ---- gradient rows: an item is up to L entries of one row's list; partial sums per item, a block per item.
 // item[i] = first entry, iend[i] = end. `wt` null: sum of x[b]; otherwise sum of wt[entry] * x[b]
-__global__ void rows_k(const float *x, const float *wt, const int *list, const int *item, const int *iend, int width, int H, float *P, float *Pb) {
+__global__ void rows_k(const float *x, const float *wt, const int *list, const int *item, const int *iend, int width, int H, int Hx, float *P, float *Pb) {  // Hx: length of a row of x, of which the first H count
     int it = blockIdx.x, c = threadIdx.x, H4 = H >> 2;
     float4 s = make_float4(0, 0, 0, 0);
     float sb = 0;
@@ -219,7 +219,7 @@ __global__ void rows_k(const float *x, const float *wt, const int *list, const i
     const float4 *X = (const float4 *)x + c;
     for (int i = item[it], e = iend[it]; i < e; i++) {
         int k = list[i];
-        float4 v = X[(size_t)(k / width) * H4];
+        float4 v = X[(size_t)(k / width) * (Hx >> 2)];
         if (wt) { float g = wt[k]; fma4(s, g, v); if (c == 0) sb += g; }
         else add(s, v);
     }
@@ -353,16 +353,16 @@ int k_forward(const float *M, const float *b1, const u16 *rows, const int *nrow,
     forward_k<<<B, H / 4>>>(M, b1, rows, nrow, H, a);
     CK(cudaGetLastError()); return 0;
 }
-int k_policy(const float *z, const float *Wp, const float *bp, const u16 *head, const float *Wm, const u16 *mrow, int parts, const float *tgt, const int *nmv, int H2, int B, float *h, float *dz, float *g, float *loss) {
+int k_policy(const float *z, const float *Wp, const float *bp, const u16 *head, const float *Wm, const u16 *mrow, int parts, int mcols, const float *tgt, const int *nmv, int H2, int B, float *h, float *dz, float *g, float *loss) {
     float inv = 1.0f / B;
-    if (H2 == 128) policy_k<1><<<B, 256>>>(z, Wp, bp, head, Wm, mrow, parts, tgt, nmv, inv, h, dz, g, loss);
-    else if (H2 == 256) policy_k<2><<<B, 256>>>(z, Wp, bp, head, Wm, mrow, parts, tgt, nmv, inv, h, dz, g, loss);
-    else if (H2 == 512) policy_k<4><<<B, 256>>>(z, Wp, bp, head, Wm, mrow, parts, tgt, nmv, inv, h, dz, g, loss);
+    if (H2 == 128) policy_k<1><<<B, 256>>>(z, Wp, bp, head, Wm, mrow, parts, mcols / 4, tgt, nmv, inv, h, dz, g, loss);
+    else if (H2 == 256) policy_k<2><<<B, 256>>>(z, Wp, bp, head, Wm, mrow, parts, mcols / 4, tgt, nmv, inv, h, dz, g, loss);
+    else if (H2 == 512) policy_k<4><<<B, 256>>>(z, Wp, bp, head, Wm, mrow, parts, mcols / 4, tgt, nmv, inv, h, dz, g, loss);
     else return 1;
     CK(cudaGetLastError()); return 0;
 }
-int k_rows(const float *x, const float *wt, const int *list, const int *item, const int *iend, int items, int width, int H, float *P, float *Pb) {
-    if (items) rows_k<<<items, H / 4>>>(x, wt, list, item, iend, width, H, P, Pb);
+int k_rows(const float *x, const float *wt, const int *list, const int *item, const int *iend, int items, int width, int H, int Hx, float *P, float *Pb) {
+    if (items) rows_k<<<items, H / 4>>>(x, wt, list, item, iend, width, H, Hx, P, Pb);
     CK(cudaGetLastError()); return 0;
 }
 int k_bias(float *x, const float *mask, int B, int H, float *g) {

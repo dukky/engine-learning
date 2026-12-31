@@ -13,6 +13,7 @@
 //!          minor, other) and whether another piece of ours covers it
 //!   ha     another one, by moving piece, the dearest enemy piece it attacks from its new square (none, pawn .. queen, king = check) and target square (2,688)
 //!   hf     another one, by moving piece, state of the square it leaves (as in hc) and that square (3,072)
+//!   m64, m128  the rows hv, hc, ha, hf see only the first 64 or 128 of the 256 hidden units
 //!   deep   a third layer 256 -> 256                                        wide   2,048 more units (LAB_WIDE=NET.mcn, frozen)
 //!   first  the first layer is trained too (else frozen: then the result is a floor)
 //! Optimiser: AdamW, cosine to 0; what is there already has peak rate LR, new parts LAB_NEW (1e-3). Rows without a gradient are left alone.
@@ -342,6 +343,7 @@ struct Arm {
     b4: bool,
     kind: bool,
     first: bool,
+    mc: usize, // hidden units that the further rows of a move see
     t: Vec<Table>,
     g: Vec<Vec<Grad>>, // [thread][table]
 }
@@ -374,7 +376,7 @@ impl Arm {
             new(has("ha"), HA * H2, H2), new(has("hf"), HC * H2, H2),
         ];
         let g = (0..threads).map(|_| t.iter().map(|t| t.grad()).collect()).collect();
-        Arm { name: name.into(), classes, b4: has("b4"), kind: has("kind"), first: has("first"), t, g }
+        Arm { name: name.into(), classes, b4: has("b4"), kind: has("kind"), first: has("first"), mc: if has("m64") { 64 } else if has("m128") { 128 } else { H2 }, t, g }
     }
 
     /// Loss of a position; with `g`, its gradient is added there, times `scale`.
@@ -446,7 +448,7 @@ impl Arm {
         }
         for j in (0..EXTRA).filter(|j| !t[12 + j].w.is_empty()) {
             for (l, m) in l.iter_mut().zip(&p.more) {
-                *l += dot(&y, t[12 + j].row(m[j] as usize));
+                *l += dot(&y[..self.mc], &t[12 + j].row(m[j] as usize)[..self.mc]);
             }
         }
         let top = l[..k].iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
@@ -463,8 +465,8 @@ impl Arm {
             g[3].row(r, 1)[0] += e;
             for j in (0..EXTRA).filter(|j| !t[12 + j].w.is_empty()) {
                 let r = p.more[at][j] as usize;
-                axpy(&mut dy, e, t[12 + j].row(r));
-                axpy(g[12 + j].row(r, H2), e, &y);
+                axpy(&mut dy[..self.mc], e, &t[12 + j].row(r)[..self.mc]);
+                axpy(&mut g[12 + j].row(r, H2)[..self.mc], e, &y[..self.mc]);
             }
         }
         let mut dz = dy;
@@ -520,7 +522,7 @@ impl Arm {
         let heads = t[3].w.len() / NPOL;
         let moves = ["hv", "hc", "ha", "hf"].iter().enumerate().map(|(i, x)| (has(x) as usize) << i).sum::<usize>();
         let mut o = b"MCNET4\0\0".to_vec();
-        for x in [2, 1, net.h1, H2, self.classes, heads, has("rel2") as usize, has("deep") as usize, moves] {
+        for x in [2, 1, net.h1, H2, self.classes, heads, has("rel2") as usize, has("deep") as usize, moves, if moves != 0 { self.mc } else { 0 }] {
             o.extend((x as u32).to_le_bytes());
         }
         let mut put = |v: &[f32]| v.iter().for_each(|x| o.extend(x.to_le_bytes()));
@@ -546,7 +548,7 @@ impl Arm {
         put(&t[3].w);
         if moves != 0 {
             for (i, n) in [HV, HC, HA, HC].into_iter().enumerate() {
-                put(&if t[12 + i].w.is_empty() { vec![0.0; n * H2] } else { t[12 + i].w.clone() });
+                put(&if t[12 + i].w.is_empty() { vec![0.0; n * self.mc] } else { t[12 + i].w.chunks(H2).flat_map(|r| r[..self.mc].to_vec()).collect() });
             }
         }
         std::fs::write(path, o).unwrap();

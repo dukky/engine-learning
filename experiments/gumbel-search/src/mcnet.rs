@@ -88,7 +88,9 @@ pub struct More {
     rels: f32,
     /// Which of the four rows of `chesscore::moverow` a move's logit has too (bits), their table, and the same in 8 bits with a step for each column.
     pub moves: usize,
-    wm: Vec<f32>, // [ROWS][h2]
+    /// Hidden units that these rows see: the first ones, at most h2.
+    pub move_cols: usize,
+    wm: Vec<f32>, // [ROWS][move_cols]
     wmq: Buf<i8>,
     wms: Vec<f32>,
     /// A third layer h2 -> h2 (empty: none).
@@ -156,6 +158,7 @@ impl More {
     /// Adds their part to the logits.
     #[inline]
     fn add_further(&self, k: Kernel, quant: bool, h: &[f32], rows: &[[u16; 4]], parts: usize, o: &mut [f32]) {
+        let h = &h[..self.move_cols];
         if !quant {
             for (o, r) in o.iter_mut().zip(rows) {
                 *o += r[..parts].iter().map(|&r| dot(h, &self.wm[r as usize * h.len()..][..h.len()])).sum::<f32>();
@@ -163,14 +166,18 @@ impl More {
             return;
         }
         let mut x = [0f32; 512];
-        let mut top = 1e-6f32;
-        for ((x, h), s) in x.iter_mut().zip(h).zip(&self.wms) {
-            *x = h * s;
-            top = top.max(*x); // (h is never negative)
+        let mut most = [1e-6f32; 16]; // (h is never negative)
+        for ((x, h), s) in x.chunks_exact_mut(16).zip(h.chunks_exact(16)).zip(self.wms.chunks_exact(16)) {
+            for i in 0..16 {
+                x[i] = h[i] * s[i];
+                most[i] = if x[i] > most[i] { x[i] } else { most[i] };
+            }
         }
+        let top = most.iter().fold(0f32, |a, &b| a.max(b));
         let to = simd::ROWS_H as f32 / top;
         let mut hq = [0i16; 512];
-        hq.iter_mut().zip(&x).for_each(|(q, x)| *q = (x * to + 0.5) as i16);
+        // SAFETY: 0 <= x * to <= ROWS_H. (The checked conversion is not turned into vector code.)
+        hq.iter_mut().zip(&x[..h.len()]).for_each(|(q, x)| *q = unsafe { (x * to + 0.5).to_int_unchecked::<i32>() } as i16);
         simd::rows8(k, &hq[..h.len()], &self.wmq, rows, parts, 1.0 / to, o);
     }
 
@@ -659,7 +666,7 @@ impl McNet {
             let rows = &mut rows[..moves.len()];
             let parts = self.more.further(board, moves, rows);
             for r in rows.iter().flat_map(|r| &r[..parts]) {
-                simd::prefetch(self.more.wmq.as_ptr().wrapping_add(*r as usize * self.h2), self.h2);
+                simd::prefetch(self.more.wmq.as_ptr().wrapping_add(*r as usize * self.more.move_cols), self.more.move_cols);
             }
             for &r in &self.move_rows(board, moves)[..moves.len()] {
                 simd::prefetch(self.wp.as_ptr().wrapping_add(r as usize * self.h2), self.h2);
@@ -743,10 +750,10 @@ impl McNet {
                 let states = *[1, 6, 18].get(word(0)).ok_or(format!("input kind {} is not supported by this engine", word(0)))?;
                 (states, word(1), word(2), word(3), 24)
             }
-            // MCNET4: five more words, `More`
-            Some(b"MCNET4\0\0") if data.len() > 44 => {
+            // MCNET4: six more words, `More`
+            Some(b"MCNET4\0\0") if data.len() > 48 => {
                 let states = *[1, 6, 18].get(word(0)).ok_or(format!("input kind {} is not supported by this engine", word(0)))?;
-                (states, word(1), word(2), word(3), 44)
+                (states, word(1), word(2), word(3), 48)
             }
             _ => return Err("not an MCNET file".into()),
         };
@@ -754,8 +761,8 @@ impl McNet {
         if sides == 2 && heads != 2 {
             return Err("a two-sided net must have a value head and no policy head".into());
         }
-        let (l2s, heads_n, has_rel, has_third, has_moves) = if data[5] == b'4' { (word(4), word(5), word(6), word(7), word(8)) } else { (1, 1, 0, 0, 0) };
-        if data[5] == b'4' && (heads != 1 || ![1, MEN_CLASSES].contains(&l2s) || ![1, MEN_CLASSES, 6].contains(&heads_n) || has_rel > 1 || has_third > 1 || has_moves > 15 || h2 % 16 != 0 || h2 > 512) {
+        let (l2s, heads_n, has_rel, has_third, has_moves, move_cols) = if data[5] == b'4' { (word(4), word(5), word(6), word(7), word(8), word(9)) } else { (1, 1, 0, 0, 0, 0) };
+        if data[5] == b'4' && (heads != 1 || ![1, MEN_CLASSES].contains(&l2s) || ![1, MEN_CLASSES, 6].contains(&heads_n) || has_rel > 1 || has_third > 1 || has_moves > 15 || move_cols > h2 || move_cols % 16 != 0 || (has_moves != 0) != (move_cols != 0) || h2 % 16 != 0 || h2 > 512) {
             return Err("an MCNET4 file this engine does not know".into());
         }
         let n_in = 768 * states + 4;
@@ -781,7 +788,7 @@ impl McNet {
         let b3 = take(has_third * h2)?;
         let wp_in = take(h2 * npol)?; // [h2][N_POL]
         let bp = take(npol)?;
-        let wm = take(if has_moves != 0 { chesscore::moverow::ROWS * h2 } else { 0 })?;
+        let wm = take(chesscore::moverow::ROWS * move_cols)?;
         let wv1 = take(nv * h2 * 32)?;
         let bv1 = take(nv * 32)?;
         let wv2 = take(nv * 32 * 3)?;
@@ -801,7 +808,7 @@ impl McNet {
         let clip = if states == 18 { 4.0 } else { 2.0 };
         let x_clip = std::env::var("MCTS_XCLIP").ok().and_then(|v| v.parse().ok()).unwrap_or(clip);
         let mut net = McNet {
-            states, sides, has_policy, has_value, more: More { l2: l2s, heads: heads_n, rel, relq: Buf::zeroed(0), rels: 0.0, w3, b3, moves: has_moves, wm, wmq: Buf::zeroed(0), wms: Vec::new() }, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
+            states, sides, has_policy, has_value, more: More { l2: l2s, heads: heads_n, rel, relq: Buf::zeroed(0), rels: 0.0, w3, b3, moves: has_moves, move_cols, wm, wmq: Buf::zeroed(0), wms: Vec::new() }, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
             quant: std::env::var("MCTS_QUANT").map(|v| v != "0").unwrap_or(true),
             kernel: simd::detect(),
             id: 0,
@@ -881,13 +888,14 @@ impl McNet {
             }
         }
         if self.more.moves != 0 {
-            let mut top = vec![1e-6f32; h2];
-            for row in self.more.wm.chunks_exact(h2) {
+            let n = self.more.move_cols;
+            let mut top = vec![1e-6f32; n];
+            for row in self.more.wm.chunks_exact(n) {
                 top.iter_mut().zip(row).for_each(|(t, w)| *t = t.max(w.abs()));
             }
             self.more.wms = top.iter().map(|t| t / 127.0).collect();
             self.more.wmq = Buf::zeroed(self.more.wm.len());
-            for (q, row) in self.more.wmq.chunks_exact_mut(h2).zip(self.more.wm.chunks_exact(h2)) {
+            for (q, row) in self.more.wmq.chunks_exact_mut(n).zip(self.more.wm.chunks_exact(n)) {
                 for ((q, w), s) in q.iter_mut().zip(row).zip(&self.more.wms) {
                     *q = (w / s).round() as i8;
                 }
@@ -1820,11 +1828,12 @@ mod tests {
     #[test]
     fn nets_with_more_parts() {
         let (h1, h2) = (192usize, 32usize);
+        let cols = |moves: usize| [0, 32, 16][(moves != 0) as usize + (moves == 15) as usize];
         let write = |l2: usize, heads: usize, rel: usize, third: usize, moves: usize| {
             let mut s = 0x2545F4914F6CDD1Du64;
             let mut d = b"MCNET4\0\0".to_vec();
-            [2, 1, h1, h2, l2, heads, rel, third, moves].iter().for_each(|&v| d.extend((v as u32).to_le_bytes()));
-            for (n, scale) in [(13828 * h1, 0.2), (h1, 0.3), (l2 * h1 * h2, 0.1), (l2 * h2, 0.2), (rel * chesscore::relation::ROWS * h2, 0.1), (third * h2 * h2, 0.1), (third * h2, 0.1), (heads * h2 * N_POL, 0.1), (heads * N_POL, 0.1), (moves.min(1) * chesscore::moverow::ROWS * h2, 0.1)] {
+            [2, 1, h1, h2, l2, heads, rel, third, moves, cols(moves)].iter().for_each(|&v| d.extend((v as u32).to_le_bytes()));
+            for (n, scale) in [(13828 * h1, 0.2), (h1, 0.3), (l2 * h1 * h2, 0.1), (l2 * h2, 0.2), (rel * chesscore::relation::ROWS * h2, 0.1), (third * h2 * h2, 0.1), (third * h2, 0.1), (heads * h2 * N_POL, 0.1), (heads * N_POL, 0.1), (chesscore::moverow::ROWS * cols(moves), 0.1)] {
                 for _ in 0..n {
                     s ^= s << 13;
                     s ^= s >> 7;
@@ -1836,7 +1845,7 @@ mod tests {
             std::fs::write(&p, &d).unwrap();
             d[..8].copy_from_slice(b"MCNET2\0\0");
             let plain = (l2 * heads == 1 && rel + third + moves == 0).then(|| {
-                d.drain(24..44);
+                d.drain(24..48);
                 let q = p.with_extension("plain");
                 std::fs::write(&q, &d).unwrap();
                 let n = McNet::load(&q).unwrap();
@@ -1870,7 +1879,7 @@ mod tests {
                     let kind = chesscore::position::kind_index(p.core().board().piece_on(mv.from()).unwrap().kind);
                     let j = move_index(mv, p.side_to_move() == Color::Black) + N_POL * [0, 0, 0, 0, men_class(men), 0, kind][heads];
                     let dot = |w: &[f32]| got.iter().zip(w).map(|(a, b)| a * b).sum::<f32>();
-                    let more: f32 = (0..4).filter(|k| parts >> k & 1 != 0).map(|k| dot(&net.more.wm[r[k] as usize * h2..])).sum();
+                    let more: f32 = (0..4).filter(|k| parts >> k & 1 != 0).map(|k| dot(&net.more.wm[r[k] as usize * cols(parts)..][..cols(parts)])).sum();
                     let want = net.bp[j] + dot(&net.wp[j * h2..]) + more;
                     // (the further rows are in 8 bits: a 254th of 0.1 for each of 4 times 32 products at the worst)
                     assert!((want - l).abs() < 1e-3 * (1.0 + want.abs()) + if parts != 0 { 0.05 * got.iter().fold(1.0, |a: f32, b| a.max(*b)) } else { 0.0 }, "{want} {l}");

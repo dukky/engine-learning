@@ -3,7 +3,7 @@
 Limits, fixed before the first run (31 Dec), those of check.py: gradients within 1e-5 (relative L2) of autograd in double precision, or no further from it than 1.2
 times autograd in single precision; loss within 1e-6; the changes of 20 whole steps no further from double precision than 1.5 times single precision's (the largest
 of three runs with the batch in other orders).
-usage: check4.py RECORDS(full, 768 B each, a training stream) L2C HEADS REL THIRD MOVES [WEIGHTS.pt of the plain net, H1 2048]
+usage: check4.py RECORDS(full, 768 B each, a training stream) L2C HEADS REL THIRD MOVES MCOLS [WEIGHTS.pt of the plain net, H1 2048]
 """
 import sys
 import numpy as np
@@ -13,15 +13,15 @@ from train3 import Net4
 
 B, REC = 4096, 768
 raw = np.fromfile(sys.argv[1], dtype=np.uint8, count=20 * B * REC).reshape(20, B, REC)
-l2c, heads, rel, third, moves = map(int, sys.argv[2:7])
+l2c, heads, rel, third, moves, mcols = map(int, sys.argv[2:8])
 bad = 0
 
 
 def make(dbl=False):
     torch.manual_seed(1)
-    n = Net4(2048 if len(sys.argv) > 7 else 1024, 256, l2c, heads, bool(rel), bool(third), moves)
-    if len(sys.argv) > 7:
-        sd = torch.load(sys.argv[7], map_location="cpu", weights_only=True)
+    n = Net4(2048 if len(sys.argv) > 8 else 1024, 256, l2c, heads, bool(rel), bool(third), moves, mcols)
+    if len(sys.argv) > 8:
+        sd = torch.load(sys.argv[8], map_location="cpu", weights_only=True)
         for k, m in (("l2.weight", l2c), ("l2.bias", l2c), ("pol.weight", heads), ("pol.bias", heads)):
             sd[k] = sd[k].repeat(*([m] + [1] * (sd[k].dim() - 1)))
         n.load_state_dict(sd, strict=False)
