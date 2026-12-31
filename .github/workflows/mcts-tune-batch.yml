@@ -1,0 +1,72 @@
+name: mcts-tune-batch
+
+# One batch of mcts-tune.yml: read all games so far, play what is missing up to the end of this batch. Batch 0: only the fit.
+on:
+  workflow_call:
+    inputs:
+      batch: {type: number, required: true}
+env:
+  TUNE: experiments/gumbel-search/match/tune
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      parts: ${{ steps.p.outputs.parts }}
+      n: ${{ steps.p.outputs.n }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - run: mkdir -p results
+      - uses: actions/download-artifact@v4
+        with: {path: results/this, pattern: tune-*}
+      - name: Games of earlier runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for id in $(jq -r '.resume // [] | .[]' $TUNE/tune-request.json); do
+            n=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts?per_page=100" --jq '.artifacts[] | select((.name | startswith("tune-")) and (.expired | not)) | .name' | wc -l)
+            if [ "$n" = 0 ]; then echo "::error::run $id in \"resume\" has no games (none played, or older than 90 days): take it out"; exit 1; fi
+            gh run download "$id" -R "$GITHUB_REPOSITORY" -p 'tune-*' -D "results/$id"
+          done
+      - name: Table
+        continue-on-error: ${{ inputs.batch != 0 }} # there are no games before the first batch
+        run: |
+          set -o pipefail
+          python3 $TUNE/tune.py fit $TUNE/tune-request.json results | tee -a "$GITHUB_STEP_SUMMARY"
+      - id: p
+        if: inputs.batch != 0
+        run: python3 $TUNE/tune.py plan $TUNE/tune-request.json ${{ inputs.batch }} results
+  games:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && inputs.batch != 0 && needs.plan.outputs.n != '0' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        part: ${{ fromJson(needs.plan.outputs.parts) }}
+    name: games ${{ inputs.batch }}-${{ matrix.part.shard }}
+    env:
+      PART: ${{ toJson(matrix.part) }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: dtolnay/rust-toolchain@stable
+      - run: grep -m1 'model name' /proc/cpuinfo; lscpu -e; free -g | sed -n 2p
+      - run: experiments/t80-bootstrap/ci-build.sh
+      - name: Games
+        working-directory: experiments/gumbel-search/match/tune
+        run: |
+          pip install --quiet --break-system-packages chess
+          E="env MCTS_NET=$GITHUB_WORKSPACE/policy.mcn MCTS_VNET=$GITHUB_WORKSPACE/own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 {} $GITHUB_WORKSPACE/mcts"
+          python3 tune.py check "$E"
+          python3 tune.py play tune-request.json "$PART" pairs-${{ inputs.batch }}-${{ matrix.part.shard }}.jsonl "$E"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tune-${{ inputs.batch }}-${{ matrix.part.shard }}-${{ github.run_attempt }}
+          path: experiments/gumbel-search/match/tune/pairs-*.jsonl
+          if-no-files-found: ignore
+          retention-days: 90

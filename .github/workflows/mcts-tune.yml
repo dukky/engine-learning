@@ -1,0 +1,49 @@
+name: mcts-tune
+
+# The joint tune of the search settings (experiments/gumbel-search/match/tune/DESIGN.md). Starts on a push of tune-request.json,
+# a copy of one of tune/requests/. Batches follow each other in this one run; each first reads the games of all jobs before it, so a job
+# may fail. To go on after a stopped run: push the request again with "resume": [ids of the earlier runs].
+on:
+  push:
+    branches: ["mcts-tune-*"] # not mcts-*: a merge that brings the request along would play everything again
+    paths: ["experiments/gumbel-search/match/tune/tune-request.json"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: mcts-tune
+  cancel-in-progress: false
+jobs:
+  b1:
+    uses: ./.github/workflows/mcts-tune-batch.yml
+    with: {batch: 1}
+  b2:
+    needs: b1
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/mcts-tune-batch.yml
+    with: {batch: 2}
+  b3:
+    needs: b2
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/mcts-tune-batch.yml
+    with: {batch: 3}
+  b4:
+    needs: b3
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/mcts-tune-batch.yml
+    with: {batch: 4}
+  b5:
+    needs: b4
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/mcts-tune-batch.yml
+    with: {batch: 5}
+  b6: # makes up for what the last batch lost, if anything
+    needs: b5
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/mcts-tune-batch.yml
+    with: {batch: 6}
+  candidate: # plays nothing: the fit to all games; its table holds the candidate, or says that there is none yet
+    needs: b6
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/mcts-tune-batch.yml
+    with: {batch: 0}

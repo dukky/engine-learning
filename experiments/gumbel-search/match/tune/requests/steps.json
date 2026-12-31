@@ -1,0 +1,1 @@
+{"tag": "q63-steps", "batches": 1, "pairs": 3200, "shards": 16, "at_once": 2, "pin": "0;2", "nodes": 16000, "minutes": 100}

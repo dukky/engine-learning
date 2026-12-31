@@ -1,0 +1,1 @@
+{"tag": "q63", "batches": 5, "pairs": 2000, "shards": 16, "at_once": 2, "pin": "0;2", "tc": "10+0.1", "minutes": 120}

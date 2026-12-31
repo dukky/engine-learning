@@ -1117,7 +1117,7 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
     // below or listed as one this file follows (or that only matters with a refused one).
     #[rustfmt::skip]
     let Config {
-        root_puct, full_gumbel_interior, graph, best_mix, lcb, twin, quick, sub,
+        root_puct, full_gumbel_interior, graph, best_mix, lcb, twin, quick, sub, root_ptemp,
         // followed
         simulations: _, sub_at: _, sub_w: _, sub_scale: _, batch: _, batch_at: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, proven_mean: _, clock_from: _, rep_count: _, max_nodes: _, prune_by: _, mate1: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
         // Gumbel selection, and the summary of the root (`Tree::finish`)
@@ -1133,6 +1133,7 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
         (twin != 0, "twin"),
         (quick != 0, "quick"),
         (sub != 0, "sub"),
+        (root_ptemp != 0.0, "root_ptemp"),
     ]
     .iter()
     .find(|x| x.0)

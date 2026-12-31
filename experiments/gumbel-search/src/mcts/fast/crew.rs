@@ -953,7 +953,7 @@ impl<'a> Worker<'a> {
 
 /// What the threads' search does not know, beside `unsupported`.
 pub fn refuses(cfg: &Config) -> Option<&'static str> {
-    [(cfg.twin != 0, "twin"), (cfg.sub != 0, "sub")].iter().find(|x| x.0).map(|x| x.1)
+    [(cfg.twin != 0, "twin"), (cfg.sub != 0, "sub"), (cfg.root_ptemp != 0.0, "root_ptemp")].iter().find(|x| x.0).map(|x| x.1)
 }
 
 impl FastTree {

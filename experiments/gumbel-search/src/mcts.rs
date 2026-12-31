@@ -104,6 +104,9 @@ pub struct Config {
     pub batch_at: u32,
     /// Policy temperature: priors are softmax(logits / temp).
     pub ptemp: f32,
+    /// Compact tree with one thread only: another temperature for the moves of the
+    /// root (0 = `ptemp`).
+    pub root_ptemp: f32,
     /// Exploration grows with the visits of a node: cpuct + cgrow * ln(1 + visits / cbase).
     pub cgrow: f32,
     pub cbase: f32,
@@ -166,6 +169,7 @@ impl Default for Config {
             batch: 0,
             batch_at: 256,
             ptemp: 1.0,
+            root_ptemp: 0.0,
             cgrow: 0.0,
             cbase: 4000.0,
             vspread: 0.0,
