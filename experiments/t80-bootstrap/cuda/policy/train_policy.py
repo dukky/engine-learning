@@ -298,7 +298,7 @@ def main():
             raise SystemExit(f"{spath} belongs to another run: {state['args']}")
         done = state["step"]
         os.environ["UNPACK_SKIP"] = str(done * args.batch)
-    tr = Stream(args.pack, args.seed, "full" if args.rel or args.moves else "finemirror" if args.inputs == "finemirror" else True)
+    tr = Stream(args.pack, args.seed, "full" if args.rel else "moves" if args.moves else "finemirror" if args.inputs == "finemirror" else True)
     os.environ.pop("UNPACK_SKIP", None)
     net = (Net4(args.h1, args.h2, args.l2c, args.heads_n, args.rel, args.third, args.moves, args.mcols) if more else Net(args.inputs, 1, args.h1, args.h2)).to("cuda")
     if state:
@@ -353,6 +353,7 @@ def main():
                 t0 = f.t0 = time.time()
             if step % args.eval_every == 0 or step == last:
                 print("eval", step, (evaluate4 if more else evaluate)(net, val, "cuda"), flush=True)
+                print(f"card memory: {torch.cuda.max_memory_allocated() / 1e9:.2f} GB at most in tensors, {torch.cuda.max_memory_reserved() / 1e9:.2f} GB held", flush=True)
                 torch.save(net.state_dict(), args.out + ".pt")
                 (export4 if more else export)(net, args.out)
                 t0 = f.t0 = time.time()

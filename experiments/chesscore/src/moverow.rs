@@ -42,23 +42,23 @@ pub fn move_rows(board: &Board, moves: &[Move], out: &mut [[u16; 4]]) {
             once |= a;
         }
     }
-    let state = |s: u8, ours: bool| {
-        let on = |m: u64| (m >> s & 1) as usize;
-        // the maps are nested
-        ((on(t.all) + 2 * on(t.all & !t.pawn) - on(t.minor & !t.pawn)) * 2) + ours as usize
-    };
+    // none 0, pawn 1, minor 2, other 3 (the maps are nested)
+    let (high, low) = (t.all & !t.pawn, t.pawn | t.all & !t.minor);
+    let state = |s: u8, ours: bool| ((high >> s & 1) << 2 | (low >> s & 1) << 1) as usize + ours as usize;
     for (&mv, out) in moves.iter().zip(out) {
         let (f, to) = (mv.from(), mv.to());
         let k = board.kind_on(f);
         let at = (to ^ flip) as usize;
         let taken = if enemy >> to & 1 != 0 { board.kind_on(to) + 1 } else { mv.is_en_passant() as usize };
         // covered by another piece than the one that moves
-        let covered = if by[f as usize] >> to & 1 != 0 { twice } else { once } >> to & 1 != 0;
+        let covered = if by[(f & 63) as usize] >> to & 1 != 0 { twice } else { once } >> to & 1 != 0;
         let hit = match mv.promotion() {
             Some(PieceType::Queen) => 0,
             p => piece_attacks(to, Piece { color: us, kind: p.unwrap_or(KINDS[k]) }, occ & !(1 << f)) & enemy,
         };
-        let dearest = (0..6).rev().find(|&j| board.kinds[j] & hit != 0).map_or(0, |j| j + 1);
+        // without branches: the place of the highest kind that is hit
+        let on = |j: usize| ((board.kinds[j] & hit != 0) as u32) << j;
+        let dearest = (32 - (on(0) | on(1) | on(2) | on(3) | on(4) | on(5)).leading_zeros()) as usize;
         *out = [
             (TAKES + (k * 6 + taken) * 64 + at) as u16,
             (LANDS + (k * 8 + state(to, covered)) * 64 + at) as u16,

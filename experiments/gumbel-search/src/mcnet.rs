@@ -672,8 +672,12 @@ impl McNet {
                 simd::prefetch(self.more.wpq.as_ptr().wrapping_add(r as usize * self.h2), self.h2);
             }
             let parts = self.more.further(board, moves, rows);
-            for r in rows.iter().flat_map(|r| &r[..parts]) {
-                simd::prefetch(self.more.wmq.as_ptr().wrapping_add(*r as usize * self.more.move_cols), self.more.move_cols);
+            let n = self.more.move_cols;
+            for r in rows.iter() {
+                for r in &r[..parts] {
+                    let p = self.more.wmq.as_ptr().wrapping_add(*r as usize * n);
+                    if n == 64 { simd::prefetch(p, 64) } else { simd::prefetch(p, n) }
+                }
             }
             return self.with_trunk(board, |h| {
                 let mut o = vec![0.0; moves.len()];

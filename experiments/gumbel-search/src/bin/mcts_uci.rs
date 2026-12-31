@@ -794,7 +794,7 @@ fn main() {
         ps.retain(|p| p.legal_moves().len() > 1);
         let mv: Vec<Vec<chesscore::Move>> = ps.iter().map(|p| p.legal_moves()).collect();
         let time = |f: &mut dyn FnMut(usize)| {
-            (0..7).map(|_| {
+            (0..envf("BENCH_ROUNDS", 7.0) as usize).map(|_| {
                 let t = Instant::now();
                 (0..ps.len()).for_each(&mut *f);
                 t.elapsed().as_secs_f64() * 1e6 / ps.len() as f64

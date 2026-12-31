@@ -92,7 +92,7 @@ fn extra(p: &Position, mode: Extra) -> Vec<u8> {
         Extra::None => Vec::new(),
         Extra::Wide => threat_nibbles(p).to_vec(),
         Extra::Fine | Extra::FineMirror => chesscore::threat_states_fine(p.board()).to_vec(),
-        Extra::Full => panic!("the facts of a record's moves need the record: `full`"),
+        Extra::Full | Extra::Moves => panic!("the facts of a record's moves need the record: `full`"),
         Extra::FineRel => {
             let mut v = chesscore::threat_states_fine(p.board()).to_vec();
             v.extend_from_slice(&relation_words(p));
@@ -122,8 +122,12 @@ fn move_facts(p: &Position, rec: &[u8]) -> [u8; 128] {
 }
 
 /// The part after the 320 bytes of a "full" record: fine states, relations, `move_facts`.
-fn full(p: &Position, rec: &[u8]) -> Vec<u8> {
-    let mut v = extra(p, Extra::FineRel);
+fn full(p: &Position, rec: &[u8], relations: bool) -> Vec<u8> {
+    let mut v = extra(p, if relations { Extra::FineRel } else { Extra::Fine });
+    if !relations {
+        v.extend_from_slice(&[0, 0, 0, 0]);
+        v.resize(64 + 2 * REL_WORDS, 0xFF);
+    }
     v.extend_from_slice(&move_facts(p, rec));
     v
 }
@@ -160,6 +164,8 @@ pub enum Extra {
     FineRel,
     /// "Finerel", then what each move does (`move_facts`): 768 bytes.
     Full,
+    /// "Full" without the relations (their number is 0), for nets that do not read them.
+    Moves,
 }
 
 /// A record as a mirrored net sees it: if the king of the side to move stands on files a to d, every file is reversed, in the board,
@@ -217,6 +223,7 @@ impl Extra {
             Some("finemirror") => Extra::FineMirror,
             Some("finerel") => Extra::FineRel,
             Some("full") => Extra::Full,
+            Some("moves") => Extra::Moves,
             None => Extra::None,
             Some(x) => panic!("unknown record type {x}"),
         }
@@ -227,7 +234,7 @@ impl Extra {
             Extra::Wide => 352,
             Extra::Fine | Extra::FineMirror => 384,
             Extra::FineRel => 384 + 2 * REL_WORDS,
-            Extra::Full => 384 + 2 * REL_WORDS + 128,
+            Extra::Full | Extra::Moves => 384 + 2 * REL_WORDS + 128,
         }
     }
 }
@@ -530,7 +537,7 @@ pub fn widen(inp: &str, n: usize, mode: Extra) {
         }
         let p = position(&board_of(&rec), rec[32], rec[33]).expect("position");
         let mut r = rec.to_vec();
-        r.extend_from_slice(&if mode == Extra::Full { full(&p, &rec) } else { extra(&p, mode) });
+        r.extend_from_slice(&if matches!(mode, Extra::Full | Extra::Moves) { full(&p, &rec, mode == Extra::Full) } else { extra(&p, mode) });
         if mode == Extra::FineMirror {
             mirror(&mut r);
         }
@@ -617,7 +624,7 @@ pub fn unpack(dir: &str, seed: u64, epochs: u64, mode: Extra, quiet_only: bool) 
                                     continue;
                                 }
                                 v.extend_from_slice(&rec);
-                                v.extend_from_slice(&if mode == Extra::Full { full(&p, &rec) } else { extra(&p, mode) });
+                                v.extend_from_slice(&if matches!(mode, Extra::Full | Extra::Moves) { full(&p, &rec, mode == Extra::Full) } else { extra(&p, mode) });
                                 if mode == Extra::FineMirror {
                                     let at = v.len() - size;
                                     mirror(&mut v[at..]);
