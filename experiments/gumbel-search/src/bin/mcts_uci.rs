@@ -205,7 +205,9 @@ impl Engine {
         let setup = self.setup();
         let shared = setup.threads > 1 || setup.inflight > 1 || envf("MCTS_PAR", 0.0) != 0.0;
         // what the shared tree cannot do falls back to one thread, and says so
-        let refused = par::unsupported(&cfg)
+        // (the compact tree's threads know MCTS_QUICK, the shared tree does not)
+        let crew = (setup.threads > 1 || envf("MCTS_CREW", 0.0) != 0.0) && envf("MCTS_FAST", 1.0) != 0.0 && self.hash_mb.is_none() && vnet.is_some() && setup.inflight <= 1 && setup.vloss == 0.0 && gumbel_search::mcts::fast::unsupported(&cfg).or(gumbel_search::mcts::fast::refuses(&cfg)).is_none();
+        let refused = par::unsupported(&Config { quick: if crew { 0 } else { cfg.quick }, ..cfg.clone() })
             .or((envf("MCTS_TMEXT", 0.0) > 0.0).then_some("MCTS_TMEXT"))
             .or((envf("MCTS_LATE", 0.0) > 0.0).then_some("MCTS_LATE"))
             .or(std::env::var("MCTS_DUMP").is_ok().then_some("MCTS_DUMP"))
@@ -214,9 +216,9 @@ impl Engine {
             println!("info string {x} works with one thread only: searching with one thread");
         }
         // several threads on the compact tree, if it knows all that is asked for
-        let crew = (setup.threads > 1 || envf("MCTS_CREW", 0.0) != 0.0) && setup.inflight <= 1 && setup.vloss == 0.0 && refused.is_none() && envf("MCTS_FAST", 1.0) != 0.0 && self.hash_mb.is_none() && vnet.is_some();
-        if crew && gumbel_search::mcts::fast::unsupported(&cfg).or(gumbel_search::mcts::fast::refuses(&cfg)).is_none() {
+        if crew && refused.is_none() {
             let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
+            let cfg = Config { quick: envf("MCTS_QUICK", 100.0) as i32, ..cfg };
             let tree = self.fast.get_or_insert_with(Default::default);
             let (rep, st) = tree.search_crew(cfg, pos, hist, &mk, setup.threads, envf("MCTS_REUSE", 1.0) != 0.0);
             let ms = t.elapsed().as_secs_f64() * 1000.0;

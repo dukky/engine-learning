@@ -75,7 +75,7 @@ const OPTIONS: &[(&str, &str, Kind)] = &[
     ("MCTS_QDEPTH", "0", Same),
     ("MCTS_QMODE", "0", Same),
     ("MCTS_QPRUNE", "0", With("MCTS_QMODE")),
-    ("MCTS_QUICK", "100", Outside("compact tree with one thread; stops the engine where another tree is asked for")),
+    ("MCTS_QUICK", "100", Outside("compact tree; stops the engine where another tree is asked for")),
     ("MCTS_QUANT", "0", Same),
     ("MCTS_REPCOUNT", "1", Same),
     ("MCTS_REUSE", "0", Same),
@@ -130,7 +130,7 @@ fn play_lines(go: &str, extra: &[(&str, &str)]) -> (Vec<String>, bool) {
         c.env_remove(k);
     }
     c.env("MCTS_NET", format!("{nets}p1b.mcn")).env("MCTS_VNET", format!("{nets}v1.mcn"));
-    // (MCTS_QUICK is on by default with one thread and unknown to the shared tree)
+    // (MCTS_QUICK is on by default on the compact tree and unknown to the others)
     c.env("MCTS_QMODE", "1").env("MCTS_ROOTPUCT", "1").env("MCTS_CONVERT", "0").env("MCTS_QUICK", "0").envs(extra.iter().copied());
     let mut p = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     p.stdin.take().unwrap().write_all(go.as_bytes()).unwrap();
