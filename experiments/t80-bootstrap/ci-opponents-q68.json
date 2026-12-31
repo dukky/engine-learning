@@ -1,5 +1,5 @@
 {
- "max_parallel": 6,
+ "max_parallel": 4,
  "jobs": [
   {
    "name": "q68-speed",
