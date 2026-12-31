@@ -94,3 +94,8 @@ Loss is not Elo: question 59 plays an offset for losing moves.
   question 58) is the other way at the same weakness.
 - **A wider policy.** 2048 already costs more than a third of the search's time.
 - **Fewer active units** (Net 2): measured, pays nothing.
+
+## Correction, 31 December 2026
+
+The mirrored net's screen had been run on 29 December and its result never written down: 2.2040 against 2.2107 for the plain net, 0.0067 less where 0.020 was asked, so closed by its rule.
+Step 0 above closed the rows by class too early: as rows, trained, the facts about a move are worth far more than as offsets (`POLICY-PLAN-2026-12-31.md`).
