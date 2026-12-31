@@ -267,6 +267,24 @@ pub fn head(k: Kernel, h: &[f32], w: &[f32], bias: &[f32], rows: &[u16], out: &m
     }
 }
 
+/// `head` in integers: `out[i] = bias[rows[i]] + scale * (h . w[rows[i]])`, |h| at most `ROWS_H`, |w| at most `HEAD_W` (so that 256 products
+/// fit in 32 bits). `h.len()` is a multiple of 16, at most 256.
+pub const HEAD_W: i32 = 1023;
+pub fn head16(k: Kernel, h: &[i16], w: &[i16], bias: &[f32], rows: &[u16], scale: f32, out: &mut [f32]) {
+    let n = h.len();
+    assert!(n % 16 == 0 && n <= 256 && out.len() == rows.len() && w.len() == bias.len() * n && rows.iter().all(|&r| (r as usize) < bias.len()));
+    for (&r, o) in rows.iter().zip(out) {
+        let row = &w[r as usize * n..][..n];
+        let s: i32 = match k {
+            // SAFETY: the feature as in `nearest`; both are `n` long.
+            #[cfg(target_arch = "x86_64")]
+            Kernel::Avx2 | Kernel::Avx512 => unsafe { avx2::dot16(h, row) },
+            _ => h.iter().zip(row).map(|(h, w)| *h as i32 * *w as i32).sum(),
+        };
+        *o = bias[r as usize] + s as f32 * scale;
+    }
+}
+
 /// `out[i] += scale * (h . (sum of the rows rows[i][k] of w for k < parts))`, all in integers but the last step: every kernel gives the
 /// same. `h.len()` is a multiple of 16, |h| at most `ROWS_H`, so that 512 products of a sum of four rows fit in 32 bits.
 pub const ROWS_H: i32 = 8191;
@@ -569,6 +587,25 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2")]
+    unsafe fn sum32(all: __m256i) -> i32 {
+        let x = _mm_add_epi32(_mm256_castsi256_si128(all), _mm256_extracti128_si256(all, 1));
+        let x = _mm_add_epi32(x, _mm_shuffle_epi32(x, 0b01_00_11_10));
+        _mm_cvtsi128_si32(_mm_add_epi32(x, _mm_shuffle_epi32(x, 0b10_11_00_01)))
+    }
+
+    #[target_feature(enable = "avx2")]
+    pub unsafe fn dot16(h: &[i16], w: &[i16]) -> i32 {
+        // SAFETY: both have `h.len()` values, a multiple of 16.
+        unsafe {
+            let mut all = _mm256_setzero_si256();
+            for i in (0..h.len()).step_by(16) {
+                all = _mm256_add_epi32(all, _mm256_madd_epi16(_mm256_loadu_si256(w.as_ptr().add(i) as *const _), _mm256_loadu_si256(h.as_ptr().add(i) as *const _)));
+            }
+            sum32(all)
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
     pub unsafe fn rows8(h: &[i16], w: &[i8], rows: &[u16]) -> i32 {
         // SAFETY: the caller's rows of `h.len()` bytes lie in `w`; `h.len()` is a multiple of 16.
         unsafe {
@@ -580,9 +617,7 @@ mod avx2 {
                 }
                 all = _mm256_add_epi32(all, _mm256_madd_epi16(s, _mm256_loadu_si256(h.as_ptr().add(i) as *const _)));
             }
-            let x = _mm_add_epi32(_mm256_castsi256_si128(all), _mm256_extracti128_si256(all, 1));
-            let x = _mm_add_epi32(x, _mm_shuffle_epi32(x, 0b01_00_11_10));
-            _mm_cvtsi128_si32(_mm_add_epi32(x, _mm_shuffle_epi32(x, 0b10_11_00_01)))
+            sum32(all)
         }
     }
 
@@ -850,6 +885,27 @@ mod tests {
                         break;
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn head16_matches_scalar() {
+        let mut rnd = rng();
+        for n in [16usize, 64, 256] {
+            let h: Vec<i16> = (0..n).map(|i| if i % 3 == 0 { ROWS_H as i16 } else { (rnd() % ROWS_H as u64) as i16 }).collect();
+            let w: Vec<i16> = (0..n * 50).map(|i| if i < n { HEAD_W as i16 } else { (rnd() % (2 * HEAD_W as u64 + 1)) as i16 - HEAD_W as i16 }).collect();
+            let b: Vec<f32> = (0..50).map(|i| i as f32 * 0.1).collect();
+            let rows: Vec<u16> = (0..37).map(|i| if i == 0 { 0 } else { (rnd() % 50) as u16 }).collect();
+            let run = |k| {
+                let mut o = vec![0f32; 37];
+                head16(k, &h, &w, &b, &rows, 1e-6, &mut o);
+                o.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+            };
+            let most: i64 = n as i64 * ROWS_H as i64 * HEAD_W as i64;
+            assert!(most < i32::MAX as i64);
+            for k in available() {
+                assert_eq!(run(k), run(Kernel::Scalar), "{k:?}");
             }
         }
     }

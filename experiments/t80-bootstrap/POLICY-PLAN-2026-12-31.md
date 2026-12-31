@@ -147,3 +147,12 @@ Rows of 64 and 128 against 256; the 512-wide pair; the 2048-wide pair; the remai
 
 It asks whether loss that is won by telling the net more about the move turns into Elo at the same rate as loss won by size and training. Expected from the slope: 6 Elo a hundredth. **If it reaches less than half of that (the point value), the recommended training is not
 worth its card time and I say so.** The check bonus stays as played on both sides; it was tuned for a net without these rows, which speaks against the new net, not for it.
+
+**Added at 22:20 UTC, before the games named here.** Arm G goes on to its 400 games on another server (same engine, nets and openings from where it stopped). Two more at 16,000 simulations, on openings 6100 on:
+
+| arm | nets | games |
+|---|---|---|
+| H | policy-2048-xl trained on for 8,000 steps on a processor with all move rows (256 wide; loss 2.1492) against policy-2048-xl (2.1699) | 600 |
+| I | as H, with `MCTS_CHECKBONUS=0.7` instead of 1.4013 on the side with the rows | 400 |
+
+H asks whether the slope holds where today's net is, the doubt that arm A left. Expected +12 from the slope. A measurement: it adopts nothing and stops nothing unless its upper end is below +5; then the full run is put to the coordinator again. I only says whether the bonus must be tuned again with the new net.

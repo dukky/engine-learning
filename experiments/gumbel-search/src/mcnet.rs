@@ -93,6 +93,10 @@ pub struct More {
     wm: Vec<f32>, // [ROWS][move_cols]
     wmq: Buf<i8>,
     wms: Vec<f32>,
+    /// The moves' own rows in 16 bits, with a step for each column, for nets with `moves`: both parts together are fewer bytes than the
+    /// float rows alone, and waiting for them is most of the head's time.
+    wpq: Buf<i16>,
+    wps: Vec<f32>,
     /// A third layer h2 -> h2 (empty: none).
     w3: Vec<f32>, // [h2][h2], input-major
     b3: Vec<f32>,
@@ -105,6 +109,32 @@ pub const MEN_CLASSES: usize = 4;
 #[inline(always)]
 pub fn men_class(men: u32) -> usize {
     (men > 12) as usize + (men > 18) as usize + (men > 25) as usize
+}
+
+/// The hidden layer times each column's step, as integers up to `simd::ROWS_H` in `q`; returns what one of them is worth.
+#[inline]
+fn steps(h: &[f32], step: &[f32], q: &mut [i16; 512]) -> f32 {
+    let mut x = [0f32; 512];
+    let mut most = [1e-6f32; 16]; // (h is never negative)
+    for ((x, h), s) in x.chunks_exact_mut(16).zip(h.chunks_exact(16)).zip(step.chunks_exact(16)) {
+        for i in 0..16 {
+            x[i] = h[i] * s[i];
+            most[i] = if x[i] > most[i] { x[i] } else { most[i] };
+        }
+    }
+    let to = simd::ROWS_H as f32 / most.iter().fold(0f32, |a, &b| a.max(b));
+    // SAFETY: 0 <= x * to <= ROWS_H. (The checked conversion is not turned into vector code.)
+    q.iter_mut().zip(&x[..h.len()]).for_each(|(q, x)| *q = unsafe { (x * to + 0.5).to_int_unchecked::<i32>() }.min(simd::ROWS_H) as i16);
+    1.0 / to
+}
+
+/// Largest absolute value of each column over `top`: the columns' steps.
+fn column_steps(w: &[f32], n: usize, top: f32) -> Vec<f32> {
+    let mut most = vec![1e-6f32; n];
+    for row in w.chunks_exact(n) {
+        most.iter_mut().zip(row).for_each(|(t, w)| *t = t.max(w.abs()));
+    }
+    most.iter().map(|t| t / top).collect()
 }
 
 impl More {
@@ -153,32 +183,6 @@ impl More {
             }
         }
         self.moves.count_ones() as usize
-    }
-
-    /// Adds their part to the logits.
-    #[inline]
-    fn add_further(&self, k: Kernel, quant: bool, h: &[f32], rows: &[[u16; 4]], parts: usize, o: &mut [f32]) {
-        let h = &h[..self.move_cols];
-        if !quant {
-            for (o, r) in o.iter_mut().zip(rows) {
-                *o += r[..parts].iter().map(|&r| dot(h, &self.wm[r as usize * h.len()..][..h.len()])).sum::<f32>();
-            }
-            return;
-        }
-        let mut x = [0f32; 512];
-        let mut most = [1e-6f32; 16]; // (h is never negative)
-        for ((x, h), s) in x.chunks_exact_mut(16).zip(h.chunks_exact(16)).zip(self.wms.chunks_exact(16)) {
-            for i in 0..16 {
-                x[i] = h[i] * s[i];
-                most[i] = if x[i] > most[i] { x[i] } else { most[i] };
-            }
-        }
-        let top = most.iter().fold(0f32, |a, &b| a.max(b));
-        let to = simd::ROWS_H as f32 / top;
-        let mut hq = [0i16; 512];
-        // SAFETY: 0 <= x * to <= ROWS_H. (The checked conversion is not turned into vector code.)
-        hq.iter_mut().zip(&x[..h.len()]).for_each(|(q, x)| *q = unsafe { (x * to + 0.5).to_int_unchecked::<i32>() } as i16);
-        simd::rows8(k, &hq[..h.len()], &self.wmq, rows, parts, 1.0 / to, o);
     }
 
     /// The third layer, in place.
@@ -662,18 +666,31 @@ impl McNet {
         // the rows of the head are loading while the trunk is worked out
         if self.more.moves != 0 {
             assert!(moves.len() <= 256);
-            let mut rows = [[0u16; 4]; 256];
-            let rows = &mut rows[..moves.len()];
+            let (own, mut rows) = (self.move_rows(board, moves), [[0u16; 4]; 256]);
+            let (own, rows) = (&own[..moves.len()], &mut rows[..moves.len()]);
+            for &r in own {
+                simd::prefetch(self.more.wpq.as_ptr().wrapping_add(r as usize * self.h2), self.h2);
+            }
             let parts = self.more.further(board, moves, rows);
             for r in rows.iter().flat_map(|r| &r[..parts]) {
                 simd::prefetch(self.more.wmq.as_ptr().wrapping_add(*r as usize * self.more.move_cols), self.more.move_cols);
             }
-            for &r in &self.move_rows(board, moves)[..moves.len()] {
-                simd::prefetch(self.wp.as_ptr().wrapping_add(r as usize * self.h2), self.h2);
-            }
             return self.with_trunk(board, |h| {
-                let mut o = self.policy_head(h, board, moves);
-                self.more.add_further(self.kernel, self.quant, h, rows, parts, &mut o);
+                let mut o = vec![0.0; moves.len()];
+                if self.quant {
+                    let mut q = [0i16; 512];
+                    let scale = steps(h, &self.more.wps, &mut q);
+                    simd::head16(self.kernel, &q[..self.h2], &self.more.wpq, &self.bp, own, scale, &mut o);
+                    let n = self.more.move_cols;
+                    let scale = steps(&h[..n], &self.more.wms, &mut q);
+                    simd::rows8(self.kernel, &q[..n], &self.more.wmq, rows, parts, scale, &mut o);
+                } else {
+                    for ((o, &r), more) in o.iter_mut().zip(own).zip(rows.iter()) {
+                        let n = self.more.move_cols;
+                        *o = self.bp[r as usize] + dot(h, &self.wp[r as usize * self.h2..][..self.h2]);
+                        *o += more[..parts].iter().map(|&r| dot(&h[..n], &self.more.wm[r as usize * n..][..n])).sum::<f32>();
+                    }
+                }
                 o
             });
         }
@@ -762,7 +779,7 @@ impl McNet {
             return Err("a two-sided net must have a value head and no policy head".into());
         }
         let (l2s, heads_n, has_rel, has_third, has_moves, move_cols) = if data[5] == b'4' { (word(4), word(5), word(6), word(7), word(8), word(9)) } else { (1, 1, 0, 0, 0, 0) };
-        if data[5] == b'4' && (heads != 1 || ![1, MEN_CLASSES].contains(&l2s) || ![1, MEN_CLASSES, 6].contains(&heads_n) || has_rel > 1 || has_third > 1 || has_moves > 15 || move_cols > h2 || move_cols % 16 != 0 || (has_moves != 0) != (move_cols != 0) || h2 % 16 != 0 || h2 > 512) {
+        if data[5] == b'4' && (heads != 1 || ![1, MEN_CLASSES].contains(&l2s) || ![1, MEN_CLASSES, 6].contains(&heads_n) || has_rel > 1 || has_third > 1 || has_moves > 15 || move_cols > h2 || move_cols % 16 != 0 || (has_moves != 0) != (move_cols != 0) || h2 % 16 != 0 || h2 > if has_moves != 0 { 256 } else { 512 }) {
             return Err("an MCNET4 file this engine does not know".into());
         }
         let n_in = 768 * states + 4;
@@ -808,7 +825,7 @@ impl McNet {
         let clip = if states == 18 { 4.0 } else { 2.0 };
         let x_clip = std::env::var("MCTS_XCLIP").ok().and_then(|v| v.parse().ok()).unwrap_or(clip);
         let mut net = McNet {
-            states, sides, has_policy, has_value, more: More { l2: l2s, heads: heads_n, rel, relq: Buf::zeroed(0), rels: 0.0, w3, b3, moves: has_moves, move_cols, wm, wmq: Buf::zeroed(0), wms: Vec::new() }, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
+            states, sides, has_policy, has_value, more: More { l2: l2s, heads: heads_n, rel, relq: Buf::zeroed(0), rels: 0.0, w3, b3, moves: has_moves, move_cols, wm, wmq: Buf::zeroed(0), wms: Vec::new(), wpq: Buf::zeroed(0), wps: Vec::new() }, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
             quant: std::env::var("MCTS_QUANT").map(|v| v != "0").unwrap_or(true),
             kernel: simd::detect(),
             id: 0,
@@ -889,16 +906,15 @@ impl McNet {
         }
         if self.more.moves != 0 {
             let n = self.more.move_cols;
-            let mut top = vec![1e-6f32; n];
-            for row in self.more.wm.chunks_exact(n) {
-                top.iter_mut().zip(row).for_each(|(t, w)| *t = t.max(w.abs()));
-            }
-            self.more.wms = top.iter().map(|t| t / 127.0).collect();
+            self.more.wms = column_steps(&self.more.wm, n, 127.0);
             self.more.wmq = Buf::zeroed(self.more.wm.len());
             for (q, row) in self.more.wmq.chunks_exact_mut(n).zip(self.more.wm.chunks_exact(n)) {
-                for ((q, w), s) in q.iter_mut().zip(row).zip(&self.more.wms) {
-                    *q = (w / s).round() as i8;
-                }
+                q.iter_mut().zip(row).zip(&self.more.wms).for_each(|((q, w), s)| *q = (w / s).round() as i8);
+            }
+            self.more.wps = column_steps(&self.wp, h2, simd::HEAD_W as f32);
+            self.more.wpq = Buf::zeroed(self.wp.len());
+            for (q, row) in self.more.wpq.chunks_exact_mut(h2).zip(self.wp.chunks_exact(h2)) {
+                q.iter_mut().zip(row).zip(&self.more.wps).for_each(|((q, w), s)| *q = (w / s).round() as i16);
             }
         }
         if !self.more.rel.is_empty() {
