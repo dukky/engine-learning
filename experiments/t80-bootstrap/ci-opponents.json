@@ -2,11 +2,28 @@
  "max_parallel": 5,
  "jobs": [
   {
-   "name": "q67-threads-new-old",
-   "script": "read skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['skip'], j['shard'])\")\nb=\"${OURS4/MCTS_THREADS=4/MCTS_THREADS=4 MCTS_TBATCH=1 MCTS_QUICK=0}\"; [ \"$b\" != \"$OURS4\" ]\npython3 tc_match.py --a \"$OURS4\" --b \"$b\" --tc 10+0.1 --openings ../../t80-bootstrap/openings-j.txt --pairs 20 --skip $skip --concurrency 1 --pin 0,1,2,3 --jsonl games-q67-threads-new-old-$shard.jsonl",
+   "name": "q69-monty-4t-x1",
+   "get": "monty",
+   "b": "OPP/monty",
+   "a_env": "RUST_BACKTRACE=1 MCTS_THREADS=4",
+   "args": "--b-option Hash=1024 --b-option Threads=4 --b-option MoveOverhead=30 --a-time 1",
    "pairs": 20,
-   "skip": 0,
-   "shards": 15
+   "skip": 5660,
+   "shards": 5,
+   "conc": 1,
+   "pin": "0,1,2,3"
+  },
+  {
+   "name": "q69-monty-4t-x4",
+   "get": "monty",
+   "b": "OPP/monty",
+   "a_env": "RUST_BACKTRACE=1 MCTS_THREADS=4",
+   "args": "--b-option Hash=1024 --b-option Threads=4 --b-option MoveOverhead=30 --a-time 4",
+   "pairs": 20,
+   "skip": 5660,
+   "shards": 5,
+   "conc": 1,
+   "pin": "0,1,2,3"
   }
  ]
 }
