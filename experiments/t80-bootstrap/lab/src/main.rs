@@ -6,6 +6,8 @@
 //! An arm is a sum of parts, e.g. `l4+rel2`; `control` has none:
 //!   l4     four second layers, by number of men; b4 also four heads        kind   head rows by kind of the piece that moves
 //!   rel2   relation rows into the second layer                             rel1   ... into the first 512 units of the first layer
+//!   ctrl   who controls each empty square (cheapest attacker of either side), into the second layer: 2,304 rows
+//!   xray   attacks through one blocker, whoever's it is, into the second layer: 69,888 rows
 //!   deep   a third layer 256 -> 256                                        wide   2,048 more units (LAB_WIDE=NET.mcn, frozen)
 //!   first  the first layer is trained too (else frozen: then the result is a floor)
 //! Optimiser: AdamW, cosine to 0; what is there already has peak rate LR, new parts LAB_NEW (1e-3). Rows without a gradient are left alone.
@@ -165,8 +167,80 @@ fn scratch(h1: usize) -> Net {
     Net { h1, w1, b1: u(h1, a), w2: u(h1 * H2, b), b2: u(H2, b), wp: u(NPOL * H2, c), bp: u(NPOL, c), levels: true }
 }
 
+const CTRL: usize = 64 * 36;
+const XRAY: usize = 2 * 2912 * 12;
+const RAYS: [(i32, i32); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
+
+/// First of the reachable squares of each slider (bishop, rook, queen) and square.
+fn first_pair() -> &'static [[usize; 64]; 3] {
+    static T: std::sync::OnceLock<[[usize; 64]; 3]> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        let mut t = [[0; 64]; 3];
+        let mut n = 0;
+        for k in 0..3 {
+            for s in 0..64 {
+                t[k][s] = n;
+                n += (0..64).filter(|&v| reaches(k, s, v)).count();
+            }
+        }
+        assert_eq!(n, 2912);
+        t
+    })
+}
+fn reaches(k: usize, a: usize, b: usize) -> bool {
+    let (f, r) = ((a % 8).abs_diff(b % 8), (a / 8).abs_diff(b / 8));
+    a != b && (k != 1 && f == r || k != 0 && (f == 0 || r == 0))
+}
+
+/// Rows of `ctrl` and `xray` for a board of the record (1 to 6 ours, 7 to 12 theirs, our pawns move up).
+fn control(b: &[usize; 64], ctrl: &mut Vec<u32>, xray: &mut Vec<u32>) {
+    // cheapest attacker of each square: 0 none, 1 pawn, 2 minor, 3 rook, 4 queen, 5 king
+    let mut c = [[0u8; 64]; 2];
+    let class = [1u8, 2, 2, 3, 4, 5];
+    for a in 0..64 {
+        if b[a] == 0 {
+            continue;
+        }
+        let (side, k) = ((b[a] - 1) / 6, (b[a] - 1) % 6);
+        let (f, r) = ((a % 8) as i32, (a / 8) as i32);
+        let on = |f: i32, r: i32| ((0..8).contains(&f) && (0..8).contains(&r)).then(|| (r * 8 + f) as usize);
+        let mut hit = |s: usize| {
+            let x = &mut c[side][s];
+            *x = if *x == 0 { class[k] } else { (*x).min(class[k]) };
+        };
+        match k {
+            0 => [-1, 1].iter().filter_map(|d| on(f + d, r + if side == 0 { 1 } else { -1 })).for_each(&mut hit),
+            1 => [(1, 2), (2, 1), (-1, 2), (-2, 1), (1, -2), (2, -1), (-1, -2), (-2, -1)].iter().filter_map(|d| on(f + d.0, r + d.1)).for_each(&mut hit),
+            5 => RAYS.iter().filter_map(|d| on(f + d.0, r + d.1)).for_each(&mut hit),
+            _ => {
+                for d in &RAYS[if k == 2 { 4 } else { 0 }..if k == 3 { 4 } else { 8 }] {
+                    let mut through = false;
+                    for i in 1..8 {
+                        let Some(s) = on(f + d.0 * i, r + d.1 * i) else { break };
+                        if !through {
+                            hit(s);
+                        }
+                        if b[s] != 0 {
+                            if through {
+                                let q = k - 2;
+                                let pair = first_pair()[q][a] + (0..s).filter(|&v| reaches(q, a, v)).count();
+                                xray.push(((side * 2912 + pair) * 12 + b[s] - 1) as u32);
+                                break;
+                            }
+                            through = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ctrl.extend((0..64).filter(|&s| b[s] == 0 && c[0][s] + c[1][s] > 0).map(|s| (s * 36 + c[0][s] as usize * 6 + c[1][s] as usize) as u32));
+}
+
 #[derive(Default, Clone)]
 struct Pos {
+    ctrl: Vec<u32>,
+    xray: Vec<u32>,
     all: Vec<u32>, // `three` of every row
     rows: Vec<u16>,
     rel: Vec<u32>,
@@ -187,7 +261,7 @@ fn up_pair(ff: i32, tf: i32) -> usize {
     }
     0
 }
-fn decode(r: &[u8]) -> Pos {
+fn decode(r: &[u8], more: bool) -> Pos {
     let u = |o: usize| u16::from_le_bytes([r[o], r[o + 1]]) as usize;
     let man = |s: usize| (r[s / 2] >> (4 * (s % 2)) & 15) as usize;
     let mut p = Pos::default();
@@ -197,6 +271,9 @@ fn decode(r: &[u8]) -> Pos {
         }
     }
     let men = p.rows.len();
+    if more {
+        control(&std::array::from_fn(man), &mut p.ctrl, &mut p.xray);
+    }
     p.class = (men > 12) as usize + (men > 18) as usize + (men > 25) as usize;
     (0..4).filter(|i| r[32] >> i & 1 != 0).for_each(|i| p.rows.push(13824 + i as u16));
     p.all = p.rows.iter().flat_map(|&r| if r < 13824 { three(r as usize).map(|x| x as u32).to_vec() } else { vec![r as u32 - 13824 + 768] }).collect();
@@ -218,7 +295,7 @@ fn decode(r: &[u8]) -> Pos {
     p
 }
 
-/// Tables: 0 second layers, 1 their bias, 2 heads, 3 their bias, 4 rel2, 5 rel1, 6 third layer, 7 its bias, 8 first layer, 9 its bias.
+/// Tables: 0 second layers, 1 their bias, 2 heads, 3 their bias, 4 rel2, 5 rel1, 6 third layer, 7 its bias, 8 first layer, 9 its bias, 10 ctrl, 11 xray.
 struct Arm {
     name: String,
     classes: usize,
@@ -252,6 +329,7 @@ impl Arm {
             old(w2.repeat(classes), H2), old(net.b2.repeat(classes), H2), old(net.wp.repeat(heads), H2), old(net.bp.repeat(heads), 1),
             new(has("rel2"), RELS * H2, H2), new(has("rel1"), RELS * R1, R1), third, new(has("deep"), H2, H2),
             old(if has("first") { net.w1.clone() } else { Vec::new() }, net.h1), old(if has("first") { net.b1.clone() } else { Vec::new() }, net.h1),
+            new(has("ctrl"), CTRL * H2, H2), new(has("xray"), XRAY * H2, H2),
         ];
         let g = (0..threads).map(|_| t.iter().map(|t| t.grad()).collect()).collect();
         Arm { name: name.into(), classes, b4: has("b4"), kind: has("kind"), first: has("first"), t, g }
@@ -300,6 +378,11 @@ impl Arm {
         }
         if !t[4].w.is_empty() {
             p.rel.iter().for_each(|&r| axpy(&mut z, 1.0, t[4].row(r as usize)));
+        }
+        for (i, rows) in [(10, &p.ctrl), (11, &p.xray)] {
+            if !t[i].w.is_empty() {
+                rows.iter().for_each(|&r| axpy(&mut z, 1.0, t[i].row(r as usize)));
+            }
         }
         let h = z.map(|x| x.max(0.0));
         let deep = !t[6].w.is_empty();
@@ -351,6 +434,11 @@ impl Arm {
         if !t[4].w.is_empty() {
             p.rel.iter().for_each(|&r| axpy(g[4].row(r as usize, H2), 1.0, &dz));
         }
+        for (i, rows) in [(10, &p.ctrl), (11, &p.xray)] {
+            if !t[i].w.is_empty() {
+                rows.iter().for_each(|&r| axpy(g[i].row(r as usize, H2), 1.0, &dz));
+            }
+        }
         if live {
             room.da.fill(0.0);
             for &i in room.on.iter().filter(|i| (**i as usize) < if self.first { h1 } else { R1 }) {
@@ -373,7 +461,7 @@ impl Arm {
 
     fn write(&self, path: &str, net: &Net) {
         let has = |x: &str| self.name.split('+').any(|y| y == x);
-        if has("rel1") || has("wide") || net.levels {
+        if has("rel1") || has("wide") || has("ctrl") || has("xray") || net.levels {
             return;
         }
         let t = &self.t;
@@ -444,13 +532,14 @@ fn pass(arms: &mut [Arm], net: &Net, wide: Option<&Net>, recs: &[u8], threads: u
         let work: Vec<_> = recs.chunks(part * REC).zip(grads.iter_mut()).map(|(r, g)| {
             s.spawn(move || {
                 no_denormals();
+                let more = shared.iter().any(|a| !a.t[10].w.is_empty() || !a.t[11].w.is_empty());
                 let any_live = !net.levels && shared.iter().any(|a| !a.t[5].w.is_empty());
                 let mut buf = vec![0f32; net.h1];
                 let mut room = Room { pre: vec![0.0; net.h1], a: Vec::new(), on: Vec::new(), da: vec![0.0; net.h1] };
                 let mut out = vec![Vec::with_capacity(part); shared.len()];
                 // 1,024 positions at a time: the frozen layer for all of them, then one arm after the other, whose tables then stay in the cache
                 for r in r.chunks(1024 * REC) {
-                    let ps: Vec<Pos> = r.chunks_exact(REC).map(decode).collect();
+                    let ps: Vec<Pos> = r.chunks_exact(REC).map(|r| decode(r, more)).collect();
                     let mut dense = Vec::new();
                     let mut units = |n: &Net, keep: bool| -> Vec<(Vec<u16>, Vec<f32>)> {
                         ps.iter().map(|p| {

@@ -91,6 +91,8 @@ pub struct More {
     b3: Vec<f32>,
 }
 
+type Related = [u32; chesscore::relation::MOST];
+
 pub const MEN_CLASSES: usize = 4;
 /// Class of a position by its number of men (kings included): up to 12, 18, 25, or more.
 #[inline(always)]
@@ -103,17 +105,24 @@ impl More {
         self.l2 <= 1 && self.heads <= 1 && self.rel.is_empty() && self.w3.is_empty()
     }
 
-    /// The bias of the second layer with this position's relations.
+    /// The relations of a position, as many as the trainer's records hold; their rows are on their way from memory afterwards.
     #[inline]
-    fn related(&self, board: &Board, bias: &[f32], out: &mut [f32]) {
-        use chesscore::relation::{relations, MOST};
-        let n = bias.len();
-        let mut rows = [0u32; MOST];
-        let (count, _) = relations(board.core().board(), false, &mut rows);
-        let rows = &rows[..count.min(126)]; // as many as the trainer's records hold
-        for &r in rows {
+    fn relations(&self, board: &Board, n: usize, rows: &mut Related) -> usize {
+        if self.rel.is_empty() {
+            return 0;
+        }
+        let (count, _) = chesscore::relation::relations(board.core().board(), false, rows);
+        let count = count.min(126);
+        for &r in &rows[..count] {
             simd::prefetch(self.relq.as_ptr().wrapping_add(r as usize * n), n);
         }
+        count
+    }
+
+    /// The bias of the second layer with these relations.
+    #[inline]
+    fn related(&self, rows: &[u32], bias: &[f32], out: &mut [f32]) {
+        let n = bias.len();
         let mut sum = [0i16; 512];
         let sum = &mut sum[..n];
         for &r in rows {
@@ -465,6 +474,8 @@ impl McNet {
             // the i16 layer-1 sums could overflow
             return f(&self.trunk_float1(&self.inputs(board)));
         }
+        let mut rel: Related = [0; chesscore::relation::MOST];
+        let nrel = self.more.relations(board, self.h2p, &mut rel); // (before the trunk: the rows come in while it is worked out)
         SCRATCH.with_borrow_mut(|all| {
             let i = all.iter().position(|(id, _)| *id == self.id).unwrap_or_else(|| {
                 all.push((self.id, Box::new(Scratch::new(self))));
@@ -493,7 +504,7 @@ impl McNet {
                 simd::layer2(self.kernel, &s.x[..c], &s.nnz[..c], w, scale, bias, &mut s.h);
             } else {
                 let mut b = [0f32; 512];
-                self.more.related(board, bias, &mut b[..m]);
+                self.more.related(&rel[..nrel], bias, &mut b[..m]);
                 simd::layer2(self.kernel, &s.x[..c], &s.nnz[..c], w, scale, &b[..m], &mut s.h);
             }
             if !self.more.w3.is_empty() {
