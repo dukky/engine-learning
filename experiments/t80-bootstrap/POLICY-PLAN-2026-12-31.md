@@ -27,3 +27,12 @@
 
 **Size.** Cost at play is measured in the search on an unchanged tree (`MCTS_PSHADOW`, `MCTS_VSHADOW`: the net runs beside today's and its answer is thrown away; less the same for a copy of today's net), with stand-ins made of units of trained nets
 (random weights would all be active, and the cost of the second layer hangs on the active ones). Speed becomes Elo at 1.6 Elo a percent (questions 2 and 66), loss by the slope of question 78.
+
+**Added at 19:55 UTC, after arms A, B, C, E and F and before the games named here.** Arm D is not played: it cost five times its share and could only have closed the work, which B, C and E have shown to be worth doing. Its time goes to
+
+| arm | nets | games |
+|---|---|---|
+| G | two nets of 1024 units trained on a processor from nothing for 10,000 steps on the same positions: with the move rows (`kind+hv+hc+ha` and, if it is better by 0.005, `+hf`) against without | 400 at 16,000 simulations, `MCTS_XCLIP=8` for both |
+
+It asks whether loss that is won by telling the net more about the move turns into Elo at the same rate as loss won by size and training. Expected from the slope: 6 Elo a hundredth. **If it reaches less than half of that (the point value), the recommended training is not
+worth its card time and I say so.** The check bonus stays as played on both sides; it was tuned for a net without these rows, which speaks against the new net, not for it.
