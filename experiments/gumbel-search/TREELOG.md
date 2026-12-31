@@ -4,18 +4,19 @@
 
 ## Rules, written before any result
 
-**The data.** One position from one game of each of 1,813 openings of question 64 (our engine on both sides, 10+0.1), drawn evenly over the game without its last ten plies. Left out: forced moves and
+**The data.** Six positions from the two games of each of the 1,818 openings of question 64 (our engine on both sides, 10+0.1), three a game, drawn evenly over the game without its last ten plies.
+(The first version said one position; a time trial of 19 trees showed that six fit. Changed before any figure was computed.) "Game" below means the pair of games of one opening. Left out: forced moves and
 endgames that our conversion search plays. Each is searched from an empty tree with the played settings (`t80-bootstrap/played-settings.txt`), 60,000 simulations, about a move at 10+0.1.
-Games with an even number fit and choose, odd ones are read once. Every interval is 95% from 2,000 draws of whole games.
+Openings with an even number fit and choose, odd ones are read once. Every interval is 95% from 2,000 draws of whole games.
 
 **What is written down.** Nodes when they reach 64, 256 and 1,024 visits (6, 4 and 2 a tree, drawn evenly from all that do so in the first 40,000 simulations); 6 new leaves of the last 20,000;
-all nodes with 8 visits or more at simulation 40,000; for the policy, in the first 600 trees, every node that reaches 32, 128, 512 and 2,048 visits and 8 nodes that get their policy later than simulation 6,000.
+all nodes with 8 visits or more at simulation 40,000; for the policy, in the first 3,636 trees, every node that reaches 32, 128, 512 and 2,048 visits and 8 nodes that get their policy later than simulation 6,000.
 
 **Truth.** For each drawn node a search of its own from an empty tree with 64 times its visits (leaves 4,096 simulations, policy nodes 5,000), knowing the game and the path before it.
 Such a search begins with the very simulations the node had, so those are **taken out of its mean**. It shares no other visit with the tree judged. "Error" below is against this.
 What this cannot see: whatever both nets get wrong in the whole branch stays in the truth too, so a correction that only repeats the nets' common error looks useless, and one that undoes it cannot be recognised.
 Four more judges show how much hangs on that, in every fourth tree (not for 1,024 visits): other exploration (constant and growth times 0.7, policy temperature times 1.25), the value net alone, Rustduck's net alone;
-and Rustduck itself, an alpha-beta search with 100,000 nodes, on a part. All of these share nets or training data with the engine. They change the verdict of nothing; if one contradicts it, that is said.
+and Rustduck itself, an alpha-beta search with 100,000 nodes, on a part. All of these share nets or training data with the engine. A 480,000-simulation search of the root in every eighth tree says whether a changed root move is a better one. They change the verdict of nothing; if one contradicts it, that is said.
 
 **A pass** needs the figure at the bar or above it on the unseen games, and the lower end of its interval above half of the bar. Else the idea is closed. A pass is a reason for a prototype and games, not for a merge.
 

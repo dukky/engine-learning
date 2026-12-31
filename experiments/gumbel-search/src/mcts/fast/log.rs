@@ -314,7 +314,7 @@ impl Log<'_> {
             (*t.s.boards.at(i as usize), [history.to_vec(), h].concat())
         };
         // the searches that judge
-        let others = id % 4 == 0;
+        let others = id / 2 % 4 == 0;
         let mut samples: Vec<(Sample, u32, u32)> = Vec::new();
         for (l, (_, s)) in levels.into_iter().enumerate() {
             samples.extend(s.into_iter().map(|s| (s, LEVELS[l].2, LEVELS[l].0 - 1)));
@@ -345,7 +345,7 @@ impl Log<'_> {
             let e = &x[i as usize];
             self.write_event(&board, &moves, [id, 0, i, e.expanded, e.depth, r[3].to_bits(), j[0].s.nodes.at(0).visits], None, out);
         }
-        if self.root_sims > 0 && id % 2 == 0 {
+        if self.root_sims > 0 && id / 2 % 8 == 1 {
             let s = Sample { board: *root.core(), history: history.to_vec(), words: Vec::new() };
             self.judge(&mut j[0], &self.cfg, &self.eval.inner, &s, self.root_sims, 0);
             let b = *j[0].s.nodes.at(0);
