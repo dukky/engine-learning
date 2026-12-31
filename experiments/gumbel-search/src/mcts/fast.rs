@@ -17,6 +17,7 @@
 use std::time::Instant;
 
 mod crew;
+pub mod log;
 pub use crew::{refuses, Counts};
 
 use super::{spread_factor, terminal_value, Board, Config, Edge as OldEdge, Evaluator, Node as OldNode, SearchReport, Tree, NO_CHILD};

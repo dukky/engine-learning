@@ -491,6 +491,56 @@ fn evaluator<'a>(net: &'a McNet, vnet: Option<&'a ValueNet>, shadow: Option<&'a 
     }
 }
 
+/// treelog IN OUT WORKER WORKERS SIMS SNAP ROOTSIMS POLICYTREES: the trees of `mcts::fast::log`, one for each line
+/// `id position ...` of IN with id % WORKERS = WORKER (the part of the id after a dash is the number of the tree).
+/// With SNAP = 0 nothing is written: each tree is searched as `go nodes SIMS` does, then logged, and the two compared.
+fn treelog(args: &[String], eng: &mut Engine) {
+    use gumbel_search::mcts::fast::{log, FastTree};
+    let num = |i: usize| args[i].parse::<u32>().expect("a number");
+    let (me, workers, sims, snap, root_sims, policy) = (num(2), num(3), num(4), num(5), num(6), num(7));
+    let cfg = Config {
+        simulations: sims, gumbel_scale: 0.0, full_gumbel_interior: false, root_puct: true, solver: true, early_stop: false, quick: envf("MCTS_QUICK", 100.0) as i32,
+        cpuct: envf("MCTS_CPUCT", 1.8), cgrow: envf("MCTS_CGROW", 0.0), fpu: envf("MCTS_FPU", 0.3), ptemp: envf("MCTS_PTEMP", 1.0),
+        vspread: envf("MCTS_VSPREAD", 0.0), vref: envf("MCTS_VREF", 0.15), ..Config::default()
+    };
+    let w = envf("MCTS_VMIX", 0.35);
+    let (net, vnet, mode, qdepth) = (eng.net.take().expect("MCTS_NET"), eng.vnet.take().expect("MCTS_VNET"), eng.value_mode, eng.qdepth);
+    let parts = |x: f32| log::Parts { inner: evaluator(&net, Some(&vnet), None, mode, qdepth), played: w, w: x, seen: Default::default() };
+    // the played search; other exploration; each of the two value nets alone
+    let (played, own, nnue) = (parts(w), parts(1.0), parts(0.0));
+    let other = Config { cpuct: cfg.cpuct * 0.7, cgrow: cfg.cgrow * 0.7, ptemp: cfg.ptemp * 1.25, ..cfg.clone() };
+    let (mut tree, mut judges) = (FastTree::new(), (0..4).map(|_| FastTree::new()).collect::<Vec<_>>());
+    let check = snap == 0;
+    let mut l = log::Log { cfg: cfg.clone(), eval: &played, others: vec![(other, &played), (cfg.clone(), &own), (cfg.clone(), &nnue)], sims, snap: if check { sims / 2 } else { snap }, root_sims, policy: true };
+    let mut out = log::Out::new(&args[1]);
+    let (mut same, mut n) = (0, 0);
+    for line in std::fs::read_to_string(&args[0]).expect("IN").lines() {
+        let (id, rest) = line.split_once(' ').expect("id position");
+        let id: u32 = id.parse().expect("id");
+        if id % workers != me { continue; }
+        let (pos, hist) = parse_position(&rest.split(' ').skip(1).collect::<Vec<_>>());
+        // (no search of the tree in play: a forced move, or an endgame that `convert` plays)
+        if pos.legal_moves().len() < 2 || gumbel_search::endgame::should_convert(&pos) { continue; }
+        l.policy = id < policy;
+        l.tree(id, &pos, &hist, &mut tree, &mut judges, &mut out);
+        if check {
+            let logged = log::root_moves(&mut tree);
+            std::env::set_var("MCTS_EARLYSTOP", "0");
+            // the engine's own way from `go` to the move, on its own tree
+            (eng.net, eng.vnet) = (Some(McNet::load(std::env::var("MCTS_NET").unwrap()).unwrap()), Some(ValueNet::load(&std::env::var("MCTS_VNET").unwrap()).unwrap()));
+            eng.forget();
+            let (mv, info) = eng.search(&pos, &hist, sims, (None, false));
+            let played = log::root_moves(eng.fast.as_mut().unwrap());
+            let best = logged.iter().max_by_key(|m| m.1).map(|m| m.0);
+            n += 1;
+            same += (played == logged && mv.map(|m| m.bits()) == best) as u32;
+            println!("{id} {} {info}", if played == logged { "same" } else { "DIFFERENT" });
+        }
+        eprintln!("{id}");
+    }
+    if check { println!("{same} of {n} searches have the same move, visits and values with the log as without"); }
+}
+
 fn relabel(args: &[String], eng: &Engine) {
     use gumbel_search::mcts::Evaluator;
     use std::io::{Read, Seek};
@@ -709,6 +759,9 @@ fn main() {
         // score of the record's own score, n that of the NNUE as the search uses it. A value net trained on them learns to
         // make up for the NNUE's errors in the mix; K = 0.65 / 0.35 is the least squares target of the mix itself.
         return relabel(&args[2..], &eng);
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("treelog") {
+        return treelog(&args[2..], &mut eng);
     }
     if args.get(1).map(|s| s.as_str()) == Some("treescore") {
         // treescore SIMS NET...: searches each FEN of stdin with the NNUE alone, then scores the root moves that got

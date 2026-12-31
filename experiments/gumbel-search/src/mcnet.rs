@@ -481,6 +481,11 @@ impl McNet {
         self.with_trunk(board, |h| self.policy_head(h, board, moves))
     }
 
+    /// What the policy layer reads (`mcts::fast::log`).
+    pub fn hidden(&self, board: &Board) -> Vec<f32> {
+        self.with_trunk(board, |h| h.to_vec())
+    }
+
     /// Win, draw and loss probabilities.
     pub fn wdl(&self, board: &Board) -> [f32; 3] {
         self.with_trunk(board, |h| self.value_head(h))

@@ -484,7 +484,7 @@ impl Rng {
     }
 
     /// Uniform in the open interval (0, 1).
-    fn uniform(&mut self) -> f64 {
+    pub(crate) fn uniform(&mut self) -> f64 {
         let bits = self.next_u64() >> 11;
         (bits as f64 + 0.5) / (1u64 << 53) as f64
     }
@@ -1965,7 +1965,7 @@ mod tests {
     }
 
     #[test]
-    fn uniform_random_logits_deterministic() {
+    pub(crate) fn uniform_random_logits_deterministic() {
         let a = uniform_random_logits(20, 5);
         let b = uniform_random_logits(20, 5);
         assert_eq!(a, b);
