@@ -11,7 +11,7 @@
 #include <cstdio>
 
 #define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { fprintf(stderr, "%s:%d %s\n", __FILE__, __LINE__, cudaGetErrorString(e_)); return 1; } } while (0)
-#define REC 384
+#define RX 126  // relations of a record at most
 #define MF 36
 #define MM 64
 
@@ -23,10 +23,11 @@ __device__ __forceinline__ void add(float4 &a, float4 b) { a.x += b.x; a.y += b.
 __device__ __forceinline__ void fma4(float4 &a, float g, float4 b) { a.x += g * b.x; a.y += g * b.y; a.z += g * b.z; a.w += g * b.w; }
 
 // ---- records -> input rows, policy indices, target probabilities; a thread per position
-__global__ void decode_k(const u8 *raw, int B, int S, const u8 *uplut, u16 *rows, int *nrow, u16 *head, float *tgt, int *nmv, int *cntR, int *cntM) {
+// heads (train3.py): 4 = a head for each class of the number of men (`cls`), 6 = for each kind of the piece that moves
+__global__ void decode_k(const u8 *raw, int rec, int B, int S, int heads, const u8 *uplut, u16 *rows, int *nrow, u16 *head, float *tgt, int *nmv, int *cntR, int *cntM, int *cls) {
     int b = blockIdx.x * blockDim.x + threadIdx.x;
     if (b >= B) return;
-    const u8 *r = raw + (size_t)b * REC;
+    const u8 *r = raw + (size_t)b * rec;
     int n = 0;
     u16 *o = rows + b * MF;
     for (int s = 0; s < 64; s++) {
@@ -37,6 +38,10 @@ __global__ void decode_k(const u8 *raw, int B, int S, const u8 *uplut, u16 *rows
             atomicAdd(cntR + row, 1);
         }
     }
+    int men = 0;
+    for (int s = 0; s < 32; s++) men += ((r[s] & 15) > 0) + ((r[s] >> 4) > 0);
+    int cl = (men > 12) + (men > 18) + (men > 25);
+    cls[b] = cl;
     for (int i = 0; i < 4; i++)
         if (r[32] >> i & 1) { o[n++] = S * 768 + i; atomicAdd(cntR + S * 768 + i, 1); }
     nrow[b] = n;
@@ -48,6 +53,8 @@ __global__ void decode_k(const u8 *raw, int B, int S, const u8 *uplut, u16 *rows
         if (c == 0xFFFF) break;
         int fr = c & 63, to = c >> 6 & 63, q = c >> 12 & 3;
         int h = q ? 4096 + uplut[(fr & 7) * 8 + (to & 7)] * 3 + q - 1 : fr * 64 + to;
+        if (heads == 4) h += cl * 4162;
+        else if (heads == 6) h += ((r[fr >> 1] >> (4 * (fr & 1)) & 15) - 1) % 6 * 4162;
         head[b * MM + k] = h;
         atomicAdd(cntM + h, 1);
         float t = pr[k] / 65535.0f;
@@ -60,9 +67,31 @@ __global__ void decode_k(const u8 *raw, int B, int S, const u8 *uplut, u16 *rows
     nmv[b] = m;
 }
 
+// ---- relations of a "finerel" record (640 bytes): 16-bit words from byte 384 on: their number, how many have an attacker of the side to
+// move, then the rows, the other side's less 37,520
+__global__ void relations_k(const u8 *raw, int B, int *rel, int *nrel, int *cnt) {
+    int b = blockIdx.x * blockDim.x + threadIdx.x;
+    if (b >= B) return;
+    const u16 *w = (const u16 *)(raw + (size_t)b * 640 + 384);
+    int n = min((int)w[0], RX), own = w[1];
+    for (int k = 0; k < n; k++) {
+        int r = w[2 + k] + (k < own ? 0 : 37520);
+        rel[b * RX + k] = r;
+        atomicAdd(cnt + r, 1);
+    }
+    nrel[b] = n;
+}
+// z += sum of the rows of W; a block per position, a thread per 4 columns
+__global__ void add_rows_k(const float *W, const int *rel, const int *n, int H, float *z) {
+    int b = blockIdx.x, c = threadIdx.x, H4 = H >> 2;
+    float4 s = ((float4 *)z)[(size_t)b * H4 + c];
+    for (int i = 0; i < n[b]; i++) add(s, ((const float4 *)W)[(size_t)rel[b * RX + i] * H4 + c]);
+    ((float4 *)z)[(size_t)b * H4 + c] = s;
+}
+
 // ---- lists per row: `start` = exclusive prefix sum of the counts; fill places (b * width + slot) in row order.
 // The order inside a row depends on the atomics, so sums differ in the last bits between runs (--exact-order: a stable sort instead).
-__global__ void fill_k(const u16 *key, const int *n, int width, int B, const int *start, int *pos, int *list) {
+template <class K> __global__ void fill_k(const K *key, const int *n, int width, int B, const int *start, int *pos, int *list) {
     int b = blockIdx.x * blockDim.x + threadIdx.x;
     if (b >= B) return;
     for (int k = 0; k < n[b]; k++) {
@@ -254,12 +283,24 @@ __global__ void adam_ft_k(Tab base, Tab mid, Tab thr, const float *P, const int 
 }
 
 extern "C" {
-int k_decode(const u8 *raw, int B, int S, const u8 *uplut, u16 *rows, int *nrow, u16 *head, float *tgt, int *nmv, int *cntR, int *cntM) {
-    decode_k<<<(B + 127) / 128, 128>>>(raw, B, S, uplut, rows, nrow, head, tgt, nmv, cntR, cntM);
+int k_decode(const u8 *raw, int rec, int B, int S, int heads, const u8 *uplut, u16 *rows, int *nrow, u16 *head, float *tgt, int *nmv, int *cntR, int *cntM, int *cls) {
+    decode_k<<<(B + 127) / 128, 128>>>(raw, rec, B, S, heads, uplut, rows, nrow, head, tgt, nmv, cntR, cntM, cls);
     CK(cudaGetLastError()); return 0;
 }
 int k_fill(const u16 *key, const int *n, int width, int B, const int *start, int *pos, int *list) {
     fill_k<<<(B + 127) / 128, 128>>>(key, n, width, B, start, pos, list);
+    CK(cudaGetLastError()); return 0;
+}
+int k_fill_int(const int *key, const int *n, int width, int B, const int *start, int *pos, int *list) {
+    fill_k<<<(B + 127) / 128, 128>>>(key, n, width, B, start, pos, list);
+    CK(cudaGetLastError()); return 0;
+}
+int k_relations(const u8 *raw, int B, int *rel, int *nrel, int *cnt) {
+    relations_k<<<(B + 127) / 128, 128>>>(raw, B, rel, nrel, cnt);
+    CK(cudaGetLastError()); return 0;
+}
+int k_add_rows(const float *W, const int *rel, const int *n, int H, int B, float *z) {
+    add_rows_k<<<B, H / 4>>>(W, rel, n, H, z);
     CK(cudaGetLastError()); return 0;
 }
 int k_ceil(const int *cnt, int R, int L, int *out) {
