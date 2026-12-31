@@ -1,5 +1,5 @@
 {
- "max_parallel": 15,
+ "max_parallel": 5,
  "jobs": [
   {
    "name": "q67-threads-new-old",
