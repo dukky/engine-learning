@@ -299,6 +299,33 @@ pub fn unquiet(size: usize) {
     }
 }
 
+/// Class of every move slot of each record (stdin, `size` bytes each), for the ceiling test of
+/// NETS-DESIGN.md: 64 bytes, bit 0 the move gives check, bit 1 it loses material (`see_ge` 0 fails),
+/// 255 for an empty slot; then 64 i16 with the static exchange in centipawns.
+pub fn classes(size: usize) {
+    let mut f = std::io::BufReader::with_capacity(1 << 22, std::io::stdin().lock());
+    let mut out = BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
+    let mut rec = vec![0u8; size];
+    while f.read_exact(&mut rec).is_ok() {
+        let p = position(&board_of(&rec), rec[32], rec[33]).expect("position");
+        let b = p.board();
+        let moves = p.legal_moves();
+        let checks = chesscore::checking_flags(b, &moves);
+        let codes: Vec<u16> = moves.iter().map(|&m| crate::code_from_move(m)).collect();
+        let (mut class, mut exch) = ([255u8; 64], [0i16; 64]);
+        for k in 0..rec[34] as usize {
+            let i = codes.iter().position(|&c| c == u16_at(&rec, 64 + 2 * k)).expect("a stored move is not legal");
+            let ge = chesscore::see_ge(b, moves[i], 0);
+            class[k] = checks[i] as u8 | (!ge as u8) << 1;
+            exch[k] = chesscore::see(b, moves[i]).clamp(-30000, 30000) as i16;
+        }
+        out.write_all(&class).unwrap();
+        for e in exch {
+            out.write_all(&e.to_le_bytes()).unwrap();
+        }
+    }
+}
+
 /// Material capture search from `p` with stand-pat, `depth` plies: the gain for the side to
 /// move and the line that gets it (the same moves as `material_q` of gumbel-search, no window).
 fn capture_line(p: &mut Position, depth: u32) -> (i32, Vec<chesscore::Move>) {
