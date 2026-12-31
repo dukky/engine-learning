@@ -1731,6 +1731,74 @@ mod tests {
         }
     }
 
+    /// MCNET4: every part, alone and together. The int8 trunk stays near the float one, all kernels agree to the bit, the logits are those
+    /// of the rows worked out by hand; and a file without parts is the plain net.
+    #[test]
+    fn nets_with_more_parts() {
+        let (h1, h2) = (192usize, 32usize);
+        let write = |l2: usize, heads: usize, rel: usize, third: usize| {
+            let mut s = 0x2545F4914F6CDD1Du64;
+            let mut d = b"MCNET4\0\0".to_vec();
+            [2, 1, h1, h2, l2, heads, rel, third].iter().for_each(|&v| d.extend((v as u32).to_le_bytes()));
+            for (n, scale) in [(13828 * h1, 0.2), (h1, 0.3), (l2 * h1 * h2, 0.1), (l2 * h2, 0.2), (rel * chesscore::relation::ROWS * h2, 0.1), (third * h2 * h2, 0.1), (third * h2, 0.1), (heads * h2 * N_POL, 0.1), (heads * N_POL, 0.1)] {
+                for _ in 0..n {
+                    s ^= s << 13;
+                    s ^= s >> 7;
+                    s ^= s << 17;
+                    d.extend((((s % 20001) as f32 / 10000.0 - 1.0) * scale).to_le_bytes());
+                }
+            }
+            let p = std::env::temp_dir().join(format!("mcnet4-{}-{l2}{heads}{rel}{third}.mcn", std::process::id()));
+            std::fs::write(&p, &d).unwrap();
+            d[..8].copy_from_slice(b"MCNET2\0\0");
+            let plain = (l2 * heads == 1 && rel + third == 0).then(|| {
+                d.drain(24..40);
+                let q = p.with_extension("plain");
+                std::fs::write(&q, &d).unwrap();
+                let n = McNet::load(&q).unwrap();
+                std::fs::remove_file(&q).unwrap();
+                n
+            });
+            let n = McNet::load(&p).unwrap();
+            std::fs::remove_file(&p).unwrap();
+            (n, plain)
+        };
+        let ps = sample_positions(400);
+        let few = ["8/2p5/3p4/KP5r/1R3pk1/4P1p1/5P2/8 b - - 0 1", "r3r1k1/2p2ppp/p1p1bn2/8/1q2P3/2NPQN2/PPP3PP/R4RK1 b - - 2 15", "8/P4k2/8/8/8/8/5K2/8 w - - 0 1", "8/1p3pk1/2p3p1/3r4/1P1P4/2R2NP1/5PK1/8 w - - 0 1"].map(|f| Board::from_fen_plain(f).unwrap());
+        let mut classes = [0; MEN_CLASSES];
+        for (l2, heads, rel, third) in [(1, 1, 0, 0), (4, 1, 0, 0), (1, 4, 0, 0), (1, 6, 0, 0), (1, 1, 1, 0), (1, 1, 0, 1), (4, 6, 1, 1)] {
+            let (mut net, plain) = write(l2, heads, rel, third);
+            for p in ps.iter().chain(&few) {
+                let men = p.core().board().occ_all().count_ones();
+                classes[men_class(men)] += 1;
+                let moves = p.legal_moves();
+                let got = net.with_trunk(p, |h| h.to_vec());
+                for k in simd::available() {
+                    net.set_kernel(k);
+                    // (another position in between, so that this one is worked out again)
+                    net.with_trunk(&ps[7], |_| ());
+                    assert_eq!(net.with_trunk(p, |h| h.to_vec()), got, "{k:?}");
+                }
+                let logits = net.policy(p, &moves);
+                for (&mv, l) in moves.iter().zip(&logits) {
+                    let kind = chesscore::position::kind_index(p.core().board().piece_on(mv.from()).unwrap().kind);
+                    let j = move_index(mv, p.side_to_move() == Color::Black) + N_POL * [0, 0, 0, 0, men_class(men), 0, kind][heads];
+                    let want = net.bp[j] + got.iter().zip(&net.wp[j * h2..]).map(|(a, b)| a * b).sum::<f32>();
+                    assert!((want - l).abs() < 1e-3 * (1.0 + want.abs()));
+                }
+                let float = net.trunk_more(p);
+                let far = got.iter().zip(&float).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                assert!(far < 0.3, "{far} {l2} {heads} {rel} {third}");
+                if let Some(plain) = &plain {
+                    assert_eq!(plain.policy(p, &moves), logits);
+                    let f = plain.trunk_float(&plain.inputs(p));
+                    assert!(f.iter().zip(&float).all(|(a, b)| (a - b).abs() < 1e-3 * (1.0 + a.abs())));
+                }
+            }
+        }
+        assert!(classes.iter().all(|&c| c > 0));
+    }
+
     /// The same board with the other side to move, no en passant square.
     fn mirror_same_mover(fen: &str) -> String {
         let f: Vec<&str> = fen.split(' ').collect();
