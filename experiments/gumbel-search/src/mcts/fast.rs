@@ -590,8 +590,21 @@ pub struct FastTree {
     pub computed: (u64, u64),
     /// For `Config::sub`, made when first used.
     probe: Option<Box<crate::probe::Probe>>,
+    /// For `voracle`.
+    oracle: Option<Box<FastTree>>,
+    inner: bool,
     /// Small searches done, their nodes and their time in ns (profiling).
     pub subs: (u64, u64, u64),
+}
+
+/// `MCTS_VORACLE=256:3000,1024:6000` (a measurement, one thread): a node that reaches 256 visits gets the mean of a search of 3,000
+/// simulations of its own as its value, and so on. What a much better value that comes late would be worth, its time free.
+fn voracle() -> &'static [(u32, u32)] {
+    static V: std::sync::OnceLock<Vec<(u32, u32)>> = std::sync::OnceLock::new();
+    V.get_or_init(|| {
+        let s = std::env::var("MCTS_VORACLE").unwrap_or_default();
+        s.split(',').filter(|x| !x.is_empty()).map(|x| x.split_once(':').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))).expect("MCTS_VORACLE")).collect()
+    })
 }
 
 impl Default for FastTree {
@@ -620,6 +633,8 @@ impl FastTree {
             start: Instant::now(),
             computed: (0, 0),
             probe: None,
+            oracle: None,
+            inner: false,
             subs: (0, 0, 0),
         }
     }
@@ -987,12 +1002,18 @@ impl FastTree {
     /// `Config::sub`, after a backup: the nodes of the path that have just
     /// reached `sub_at` visits, the lowest first. Not the root.
     #[inline(never)]
-    fn small_searches(&mut self) {
+    fn small_searches(&mut self, eval: &dyn Evaluator) {
         let mut changed = false;
         for k in (1..self.path.len()).rev() {
             let n = self.s.nodes.at(self.path[k].0 as usize);
-            if n.visits == self.cfg.sub_at && n.proven == 0 {
+            if self.cfg.sub > 0 && n.visits == self.cfg.sub_at && n.proven == 0 {
                 changed |= self.small_search(k);
+            }
+            let n = self.s.nodes.at(self.path[k].0 as usize);
+            if let Some(&(_, sims)) = voracle().iter().find(|x| x.0 == n.visits && n.proven == 0) {
+                let v = self.ask_oracle(k, sims, eval);
+                self.correct(k, v, 1.0);
+                changed = true;
             }
         }
         if changed {
@@ -1014,8 +1035,30 @@ impl FastTree {
         let Some(r) = probe.run(&board, &before, self.cfg.sub, None) else { return false };
         self.subs = (self.subs.0 + 1, self.subs.1 + r.nodes, self.subs.2 + t.elapsed().as_nanos() as u64);
         let v = if r.score.abs() > 20_000 { r.score.signum() as f32 } else { (r.score as f32 / self.cfg.sub_scale).tanh() };
+        self.correct(k, v, self.cfg.sub_w);
+        true
+    }
+
+    /// The mean of a search of `sims` simulations of its own from node `k` of the path.
+    fn ask_oracle(&mut self, k: usize, sims: u32, eval: &dyn Evaluator) -> f32 {
+        let t = Instant::now();
+        let board = Board::from_core_plain(*self.s.boards.at(self.path[k].0 as usize));
+        let mut before = self.history.clone();
+        before.extend_from_slice(&self.keys[..k]);
+        let tree = self.oracle.get_or_insert_with(Default::default);
+        let cfg = Config { simulations: sims, sub: 0, early_stop: false, deadline: None, ..self.cfg.clone() };
+        tree.inner = true;
+        tree.search(cfg, &board, &before, eval, false);
+        let n = tree.s.nodes.at(0);
+        self.subs = (self.subs.0 + 1, self.subs.1 + n.visits as u64, self.subs.2 + t.elapsed().as_nanos() as u64);
+        n.vsum / n.visits as f32
+    }
+
+    /// The mean of node `k` of the path goes `w` of the way to `v`, and the means above it with it.
+    fn correct(&mut self, k: usize, v: f32, w: f32) {
+        let i = self.path[k].0 as usize;
         let n = self.s.nodes.at(i);
-        let mut delta = self.cfg.sub_w * (v * n.visits as f32 - n.vsum);
+        let mut delta = w * (v * n.visits as f32 - n.vsum);
         self.shift(i, delta);
         for j in (0..k).rev() {
             let (p, e) = (self.path[j].0 as usize, self.path[j].1 as usize);
@@ -1026,7 +1069,6 @@ impl FastTree {
             delta = -delta;
             self.shift(p, delta);
         }
-        true
     }
 
     /// Add `delta` to the sum of values of node `i`, as if each of its values
@@ -1085,8 +1127,8 @@ impl FastTree {
                 prefetch(self.s.nodes.buf.as_ptr().wrapping_add(i), 1);
                 if self.s.nodes.at(i).terminal {
                     self.backup(i, self.s.nodes.at(i).value);
-                    if self.cfg.sub > 0 {
-                        self.small_searches();
+                    if self.cfg.sub > 0 || !self.inner && !voracle().is_empty() {
+                        self.small_searches(eval);
                     }
                     return false;
                 }
@@ -1102,8 +1144,8 @@ impl FastTree {
             self.s.append(i, prior, child as u32);
             let v = if open { self.evaluate(child, eval) } else { self.s.nodes.at(child).value };
             self.backup(child, v);
-            if self.cfg.sub > 0 {
-                self.small_searches();
+            if self.cfg.sub > 0 || !self.inner && !voracle().is_empty() {
+                self.small_searches(eval);
             }
             return open;
         }
