@@ -3,7 +3,7 @@
 Limits, fixed before the first run (31 Dec), those of check.py: gradients within 1e-5 (relative L2) of autograd in double precision, or no further from it than 1.2
 times autograd in single precision; loss within 1e-6; the changes of 20 whole steps no further from double precision than 1.5 times single precision's (the largest
 of three runs with the batch in other orders).
-usage: check4.py RECORDS(finerel, 640 B each, a training stream) L2C HEADS REL THIRD [WEIGHTS.pt of the plain net, H1 2048]
+usage: check4.py RECORDS(full, 768 B each, a training stream) L2C HEADS REL THIRD MOVES [WEIGHTS.pt of the plain net, H1 2048]
 """
 import sys
 import numpy as np
@@ -11,24 +11,24 @@ import torch
 from train_policy import Fast
 from train3 import Net4
 
-B, REC = 4096, 640
+B, REC = 4096, 768
 raw = np.fromfile(sys.argv[1], dtype=np.uint8, count=20 * B * REC).reshape(20, B, REC)
-l2c, heads, rel, third = map(int, sys.argv[2:6])
+l2c, heads, rel, third, moves = map(int, sys.argv[2:7])
 bad = 0
 
 
 def make(dbl=False):
     torch.manual_seed(1)
-    n = Net4(2048 if len(sys.argv) > 6 else 1024, 256, l2c, heads, bool(rel), bool(third))
-    if len(sys.argv) > 6:
-        sd = torch.load(sys.argv[6], map_location="cpu", weights_only=True)
+    n = Net4(2048 if len(sys.argv) > 7 else 1024, 256, l2c, heads, bool(rel), bool(third), moves)
+    if len(sys.argv) > 7:
+        sd = torch.load(sys.argv[7], map_location="cpu", weights_only=True)
         for k, m in (("l2.weight", l2c), ("l2.bias", l2c), ("pol.weight", heads), ("pol.bias", heads)):
             sd[k] = sd[k].repeat(*([m] + [1] * (sd[k].dim() - 1)))
         n.load_state_dict(sd, strict=False)
     with torch.no_grad():  # parts that start at 0 or alike are moved apart, or a mistake in them would not show
         g = torch.Generator().manual_seed(2)
         for k, p in n.named_parameters():
-            if k in ("rel", "l3.weight", "l3.bias", "l2.weight", "pol.weight"):
+            if k in ("rel", "l3.weight", "l3.bias", "l2.weight", "pol.weight", "mv"):
                 p += torch.randn(p.shape, generator=g) * 0.01
     n = n.to("cuda")
     return n.double() if dbl else n
@@ -49,7 +49,7 @@ def auto(n, r):
 
 
 def feed(f, r):
-    f.raw.copy_(torch.from_numpy((r if rel else r[:, :384]).copy().reshape(-1)))
+    f.raw.copy_(torch.from_numpy((r if rel or moves else r[:, :384]).copy().reshape(-1)))
 
 
 ld, gd = auto(make(True), raw[0]); ls, gs = auto(make(), raw[0])

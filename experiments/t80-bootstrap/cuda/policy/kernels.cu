@@ -67,12 +67,12 @@ __global__ void decode_k(const u8 *raw, int rec, int B, int S, int heads, const 
     nmv[b] = m;
 }
 
-// ---- relations of a "finerel" record (640 bytes): 16-bit words from byte 384 on: their number, how many have an attacker of the side to
+// ---- relations of a "finerel" or "full" record: 16-bit words from byte 384 on: their number, how many have an attacker of the side to
 // move, then the rows, the other side's less 37,520
-__global__ void relations_k(const u8 *raw, int B, int *rel, int *nrel, int *cnt) {
+__global__ void relations_k(const u8 *raw, int rec, int B, int *rel, int *nrel, int *cnt) {
     int b = blockIdx.x * blockDim.x + threadIdx.x;
     if (b >= B) return;
-    const u16 *w = (const u16 *)(raw + (size_t)b * 640 + 384);
+    const u16 *w = (const u16 *)(raw + (size_t)b * rec + 384);
     int n = min((int)w[0], RX), own = w[1];
     for (int k = 0; k < n; k++) {
         int r = w[2 + k] + (k < own ? 0 : 37520);
@@ -87,6 +87,31 @@ __global__ void add_rows_k(const float *W, const int *rel, const int *n, int H, 
     float4 s = ((float4 *)z)[(size_t)b * H4 + c];
     for (int i = 0; i < n[b]; i++) add(s, ((const float4 *)W)[(size_t)rel[b * RX + i] * H4 + c]);
     ((float4 *)z)[(size_t)b * H4 + c] = s;
+}
+
+// ---- further rows of each move (train3.py, `moves`): `parts` rows a move, those whose bit is set in `mask`, from the facts at byte 640 of a "full" record
+__global__ void moves_k(const u8 *raw, int B, int mask, int parts, const int *nmv, u16 *rows, int *cnt) {
+    const int first[4] = {0, 2304, 5376, 8064}, states[4] = {6, 8, 7, 8};
+    int b = blockIdx.x * blockDim.x + threadIdx.x;
+    if (b >= B) return;
+    const u8 *r = raw + (size_t)b * 768;
+    const u16 *code = (const u16 *)(r + 64), *fact = (const u16 *)(r + 640);
+    for (int k = 0; k < nmv[b]; k++) {
+        int c = code[k], fr = c & 63, to = c >> 6 & 63, kind = (r[fr >> 1] >> (4 * (fr & 1)) & 15) - 1;
+        for (int i = 0, o = 0; i < 4; i++) {
+            if (!(mask >> i & 1)) continue;
+            int row = first[i] + (kind * states[i] + (fact[k] >> 3 * i & 7)) * 64 + (i == 3 ? fr : to);
+            rows[(b * MM + k) * parts + o++] = row;
+            atomicAdd(cnt + row, 1);
+        }
+    }
+}
+// the gradient of a move's logit, once for each of its further rows; and how many entries of the list a position has
+__global__ void spread_k(const float *g, const int *nmv, int B, int parts, float *out) {
+    int b = blockIdx.x * blockDim.x + threadIdx.x;
+    if (b >= B) return;
+    for (int k = 0; k < nmv[b]; k++)
+        for (int i = 0; i < parts; i++) out[(b * MM + k) * parts + i] = g[b * MM + k];
 }
 
 // ---- lists per row: `start` = exclusive prefix sum of the counts; fill places (b * width + slot) in row order.
@@ -130,11 +155,11 @@ __device__ __forceinline__ float wsum(float x) {
     for (int o = 16; o; o >>= 1) x += __shfl_xor_sync(0xffffffffu, x, o);
     return x;
 }
-template <int Q> __global__ void policy_k(const float *z, const float *Wp, const float *bp, const u16 *head, const float *tgt, const int *nmv, float inv, float *h, float *dz, float *g, float *loss) {
+template <int Q> __global__ void policy_k(const float *z, const float *Wp, const float *bp, const u16 *head, const float *Wm, const u16 *mrow, int parts, const float *tgt, const int *nmv, float inv, float *h, float *dz, float *g, float *loss) {
     __shared__ float lg[MM], gs[MM];
     __shared__ float4 part[8][32 * Q];
     int b = blockIdx.x, w = threadIdx.x >> 5, l = threadIdx.x & 31, n = nmv[b], H4 = 32 * Q;
-    const float4 *W = (const float4 *)Wp, *zz = (const float4 *)z + (size_t)b * H4;
+    const float4 *W = (const float4 *)Wp, *M = (const float4 *)Wm, *zz = (const float4 *)z + (size_t)b * H4;
     float4 x[Q], d[Q];
     for (int q = 0; q < Q; q++) {
         float4 t = zz[l * Q + q];
@@ -146,6 +171,7 @@ template <int Q> __global__ void policy_k(const float *z, const float *Wp, const
         float s = 0;
         for (int q = 0; q < Q; q++) {
             float4 v = W[(size_t)m * H4 + l * Q + q];
+            for (int i = 0; i < parts; i++) add(v, M[(size_t)mrow[(b * MM + k) * parts + i] * H4 + l * Q + q]);
             s += v.x * x[q].x + v.y * x[q].y + v.z * x[q].z + v.w * x[q].w;
         }
         s = wsum(s);
@@ -166,7 +192,11 @@ template <int Q> __global__ void policy_k(const float *z, const float *Wp, const
     for (int k = w; k < n; k += 8) {
         int m = head[b * MM + k];
         float gk = gs[k];
-        for (int q = 0; q < Q; q++) fma4(d[q], gk, W[(size_t)m * H4 + l * Q + q]);
+        for (int q = 0; q < Q; q++) {
+            float4 v = W[(size_t)m * H4 + l * Q + q];
+            for (int i = 0; i < parts; i++) add(v, M[(size_t)mrow[(b * MM + k) * parts + i] * H4 + l * Q + q]);
+            fma4(d[q], gk, v);
+        }
     }
     for (int q = 0; q < Q; q++) part[w][l * Q + q] = d[q];
     __syncthreads();
@@ -295,8 +325,16 @@ int k_fill_int(const int *key, const int *n, int width, int B, const int *start,
     fill_k<<<(B + 127) / 128, 128>>>(key, n, width, B, start, pos, list);
     CK(cudaGetLastError()); return 0;
 }
-int k_relations(const u8 *raw, int B, int *rel, int *nrel, int *cnt) {
-    relations_k<<<(B + 127) / 128, 128>>>(raw, B, rel, nrel, cnt);
+int k_relations(const u8 *raw, int rec, int B, int *rel, int *nrel, int *cnt) {
+    relations_k<<<(B + 127) / 128, 128>>>(raw, rec, B, rel, nrel, cnt);
+    CK(cudaGetLastError()); return 0;
+}
+int k_moves(const u8 *raw, int B, int mask, int parts, const int *nmv, u16 *rows, int *cnt) {
+    moves_k<<<(B + 127) / 128, 128>>>(raw, B, mask, parts, nmv, rows, cnt);
+    CK(cudaGetLastError()); return 0;
+}
+int k_spread(const float *g, const int *nmv, int B, int parts, float *out) {
+    spread_k<<<(B + 127) / 128, 128>>>(g, nmv, B, parts, out);
     CK(cudaGetLastError()); return 0;
 }
 int k_add_rows(const float *W, const int *rel, const int *n, int H, int B, float *z) {
@@ -315,11 +353,11 @@ int k_forward(const float *M, const float *b1, const u16 *rows, const int *nrow,
     forward_k<<<B, H / 4>>>(M, b1, rows, nrow, H, a);
     CK(cudaGetLastError()); return 0;
 }
-int k_policy(const float *z, const float *Wp, const float *bp, const u16 *head, const float *tgt, const int *nmv, int H2, int B, float *h, float *dz, float *g, float *loss) {
+int k_policy(const float *z, const float *Wp, const float *bp, const u16 *head, const float *Wm, const u16 *mrow, int parts, const float *tgt, const int *nmv, int H2, int B, float *h, float *dz, float *g, float *loss) {
     float inv = 1.0f / B;
-    if (H2 == 128) policy_k<1><<<B, 256>>>(z, Wp, bp, head, tgt, nmv, inv, h, dz, g, loss);
-    else if (H2 == 256) policy_k<2><<<B, 256>>>(z, Wp, bp, head, tgt, nmv, inv, h, dz, g, loss);
-    else if (H2 == 512) policy_k<4><<<B, 256>>>(z, Wp, bp, head, tgt, nmv, inv, h, dz, g, loss);
+    if (H2 == 128) policy_k<1><<<B, 256>>>(z, Wp, bp, head, Wm, mrow, parts, tgt, nmv, inv, h, dz, g, loss);
+    else if (H2 == 256) policy_k<2><<<B, 256>>>(z, Wp, bp, head, Wm, mrow, parts, tgt, nmv, inv, h, dz, g, loss);
+    else if (H2 == 512) policy_k<4><<<B, 256>>>(z, Wp, bp, head, Wm, mrow, parts, tgt, nmv, inv, h, dz, g, loss);
     else return 1;
     CK(cudaGetLastError()); return 0;
 }

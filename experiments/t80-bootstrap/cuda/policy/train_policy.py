@@ -14,9 +14,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.environ.get("TRAIN2_DIR", os.path.join(HERE, "../..")))
 from train import NPOL, _up_lut
 from train2 import STATES, Net, Stream, evaluate, export
-from train3 import RELS, REL_MAX, Net4, evaluate4, export4
+from train3 import MOVE_ROWS, RELS, REL_MAX, Net4, evaluate4, export4
 
-REC, MF, MM, L = 384, 36, 64, 64  # record bytes (640 with relations), input rows and moves per position, list entries per work item
+REC, MF, MM, L = 384, 36, 64, 64  # record bytes (768 with relations or move rows), input rows and moves per position, list entries per work item
 
 
 class AdamC(ctypes.Structure):
@@ -87,8 +87,9 @@ class Fast:
         B, H1, H2, R = batch, net.h1, net.h2, net.nthr + 4
         self.R = R
         # the parts of train3.py
-        self.l2c, self.heads, self.rel, self.third = (getattr(net, k, d) for k, d in (("l2c", 1), ("heads_n", 1), ("rel_on", False), ("third", False)))
-        self.rec = 640 if self.rel else REC
+        self.l2c, self.heads, self.rel, self.third, self.moves = (getattr(net, k, d) for k, d in (("l2c", 1), ("heads_n", 1), ("rel_on", False), ("third", False), ("moves", 0)))
+        self.parts = bin(self.moves).count("1")
+        self.rec = 768 if self.rel or self.moves else REC
         z = lambda *s, t=torch.float32: torch.zeros(*s, dtype=t, device="cuda")
         i32, u16 = torch.int32, torch.int16
         self.raw = z(B * self.rec, t=torch.uint8)
@@ -97,7 +98,7 @@ class Fast:
         self.rows, self.nrow, self.head, self.tgt, self.nmv = z(B, MF, t=u16), z(B, t=i32), z(B, MM, t=u16), z(B, MM), z(B, t=i32)
         self.a, self.z2, self.h, self.dz, self.g, self.loss, self.da = z(B, H1), z(B, H2), z(B, H2), z(B, H2), z(B, MM), z(B), z(B, H1)
         self.lists = []
-        for rows, width, h in ((R, MF, H1), (NPOL * self.heads, MM, H2)) + (((RELS, REL_MAX, H2),) if self.rel else ()):
+        for rows, width, h in ((R, MF, H1), (NPOL * self.heads, MM, H2)) + (((RELS, REL_MAX, H2),) if self.rel else ()) + (((MOVE_ROWS, MM * self.parts, H2),) if self.moves else ()):
             n = B * width
             items = min(n, rows) + n // L + 1
             self.lists.append(dict(R=rows, W=width, H=h, cnt=z(rows, t=i32), start=z(rows + 1, t=i32), ri=z(rows + 1, t=i32), pos=z(rows, t=i32), per=z(rows, t=i32),
@@ -108,6 +109,8 @@ class Fast:
         self.gw2, self.gb2, self.gb1 = z(self.l2c * H2, H1), z(self.l2c * H2), z(H1)
         if self.rel:
             self.rrows, self.nrel = z(B, REL_MAX, t=i32), z(B, t=i32)
+        if self.moves:
+            self.mrow, self.gm, self.nmrow = z(B, MM * self.parts, t=u16), z(B, MM * self.parts), z(B, t=i32)
         if self.third:
             self.gw3, self.gb3 = z(H2, H2), z(H2)
         self.M = z(R, H1)
@@ -142,8 +145,14 @@ class Fast:
         if self.rel:
             Q = self.lists[2]
             Q["cnt"].zero_()
-            call("k_relations", self.raw, B, self.rrows, self.nrel, Q["cnt"])
+            call("k_relations", self.raw, self.rec, B, self.rrows, self.nrel, Q["cnt"])
             self.plan(Q, self.rrows, self.nrel)
+        if self.moves:
+            V = self.lists[-1]
+            V["cnt"].zero_()
+            call("k_moves", self.raw, B, self.moves, self.parts, self.nmv, self.mrow, V["cnt"])
+            torch.mul(self.nmv, self.parts, out=self.nmrow)
+            self.plan(V, self.mrow, self.nmrow)
         mark("decode+lists")
         call("k_forward", self.M, p["b1"], self.rows, self.nrow, self.net.h1, B, self.a)
         mark("input forward")
@@ -163,8 +172,11 @@ class Fast:
             h = self.z2.clamp(min=0)
             zlast = torch.addmm(p["l3.bias"], h, p["l3.weight"].T)
         mark("dense")
-        call("k_policy", zlast, p["pol.weight"], p["pol.bias"], self.head, self.tgt, self.nmv, H2, B, self.h, self.dz, self.g, self.loss)
+        call("k_policy", zlast, p["pol.weight"], p["pol.bias"], self.head, p.get("mv"), self.mrow if self.moves else None, self.parts, self.tgt, self.nmv, H2, B, self.h, self.dz, self.g, self.loss)
         call("k_rows", self.h, self.g, P["list"], P["item"], P["iend"], P["items"], MM, H2, P["P"], P["Pb"])
+        if self.moves:
+            call("k_spread", self.g, self.nmv, B, self.parts, self.gm)
+            call("k_rows", self.h, self.gm, V["list"], V["item"], V["iend"], V["items"], MM * self.parts, H2, V["P"], V["Pb"])
         mark("policy")
         if self.third:
             torch.mm(self.dz.T, h, out=self.gw3)
@@ -198,6 +210,8 @@ class Fast:
         F, P = self.lists[:2]
         if self.rel:
             out["rel"] = full(self.lists[2], self.lists[2]["P"])
+        if self.moves:
+            out["mv"] = full(self.lists[-1], self.lists[-1]["P"])
         if self.third:
             out["l3.weight"], out["l3.bias"] = self.gw3.clone(), self.gb3.clone()
         G, n = full(F, F["P"]), self.net
@@ -221,6 +235,9 @@ class Fast:
         if self.rel:
             Q = self.lists[2]
             call("k_adam_rows", p["rel"], *m["rel"], Q["P"], Q["ri"], RELS, n.h2, a, None)
+        if self.moves:
+            V = self.lists[-1]
+            call("k_adam_rows", p["mv"], *m["mv"], V["P"], V["ri"], MOVE_ROWS, n.h2, a, None)
         for k, g in (("b1", self.gb1), ("l2.weight", self.gw2), ("l2.bias", self.gb2)) + ((("l3.weight", self.gw3), ("l3.bias", self.gb3)) if self.third else ()):
             call("k_adam_flat", p[k], *m[k], g, g.numel(), a)
         self.mark("AdamW rest")
@@ -249,7 +266,8 @@ def main():
     ap.add_argument("--h2", type=int, default=256)
     ap.add_argument("--l2c", type=int, choices=[1, 4], default=1, help="train3.py: second layers by number of men")
     ap.add_argument("--heads-n", type=int, choices=[1, 4, 6], default=1, help="train3.py: heads, 4 by number of men, 6 by kind of the moving piece")
-    ap.add_argument("--rel", action="store_true", help="train3.py: relation rows into the second layer (--val: a file of `convert relfile`)")
+    ap.add_argument("--rel", action="store_true", help="train3.py: relation rows into the second layer (--val: a file of `convert fullfile`)")
+    ap.add_argument("--moves", type=int, choices=range(16), default=0, metavar="BITS", help="train3.py: further rows for each move, 15 for all four (--val: a file of `convert fullfile`)")
     ap.add_argument("--third", action="store_true", help="train3.py: a third layer")
     ap.add_argument("--batch", type=int, default=4096)
     ap.add_argument("--steps", type=int, required=True)
@@ -266,8 +284,8 @@ def main():
     args = ap.parse_args()
     torch.set_num_threads(2)
     torch.manual_seed(args.seed)
-    val = np.memmap(args.val, dtype=np.uint8, mode="r").reshape(-1, 640 if args.rel else REC)
-    more = args.l2c > 1 or args.heads_n > 1 or args.rel or args.third
+    val = np.memmap(args.val, dtype=np.uint8, mode="r").reshape(-1, 768 if args.rel or args.moves else REC)
+    more = args.l2c > 1 or args.heads_n > 1 or args.rel or args.third or args.moves
     assert not more or args.inputs == "fine", "the parts of train3.py go with --inputs fine"
     born, spath = time.time(), args.out + ".state"
     same = {k: v for k, v in vars(args).items() if k not in ("minutes", "stop", "profile", "save_every", "out")}
@@ -278,9 +296,9 @@ def main():
             raise SystemExit(f"{spath} belongs to another run: {state['args']}")
         done = state["step"]
         os.environ["UNPACK_SKIP"] = str(done * args.batch)
-    tr = Stream(args.pack, args.seed, "finerel" if args.rel else "finemirror" if args.inputs == "finemirror" else True)
+    tr = Stream(args.pack, args.seed, "full" if args.rel or args.moves else "finemirror" if args.inputs == "finemirror" else True)
     os.environ.pop("UNPACK_SKIP", None)
-    net = (Net4(args.h1, args.h2, args.l2c, args.heads_n, args.rel, args.third) if more else Net(args.inputs, 1, args.h1, args.h2)).to("cuda")
+    net = (Net4(args.h1, args.h2, args.l2c, args.heads_n, args.rel, args.third, args.moves) if more else Net(args.inputs, 1, args.h1, args.h2)).to("cuda")
     if state:
         net.load_state_dict(state["net"])
     elif args.init:
@@ -288,7 +306,7 @@ def main():
     net.sum_rows = True
     print(vars(args), "params", sum(p.numel() for p in net.parameters()), flush=True)
     with torch.no_grad():
-        f, feed = Fast(net, args.batch, exact_order=args.exact_order), Feed(tr, args.batch, rec=640 if args.rel else REC)
+        f, feed = Fast(net, args.batch, exact_order=args.exact_order), Feed(tr, args.batch, rec=768 if args.rel or args.moves else REC)
         f.l1, act = args.l1, torch.zeros(2, device="cuda")
         if state:
             f.t = done

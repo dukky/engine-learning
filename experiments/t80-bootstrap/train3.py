@@ -4,9 +4,10 @@
   heads   policy heads: 1, 4 (by men as well) or 6 (by kind of the piece that moves)
   rel     relation rows (chesscore::relation, 75,040) added to the second layer's outputs before their activation
   third   a third layer h2 -> h2
+  moves   bits: which of the four rows of chesscore::moverow a move has besides its own (1 what it takes, 2 where it lands, 4 what it hits, 8 what it leaves)
 
 This file holds the reference in PyTorch: the net, its loss, evaluation and export. `cuda/policy/train_policy.py` trains it with its kernels
-and is checked against this one (`cuda/policy/check4.py`); it runs on a CPU too. Records: `convert unpack .. finerel` (640 bytes) with `rel`, else 384.
+and is checked against this one (`cuda/policy/check4.py`); it runs on a CPU too. Records: `convert unpack .. full` (768 bytes); 384 are enough without `rel` and `moves`.
 """
 import struct
 import numpy as np
@@ -17,6 +18,8 @@ from train import NPOL
 from train2 import Net, decode
 
 SIDE, RELS, REL_MAX = 37520, 75040, 126
+PARTS = ((0, 6), (2304, 8), (5376, 7), (8064, 8))  # first row and number of states of each part
+MOVE_ROWS = 11136
 
 
 def classes(raw):
@@ -41,11 +44,23 @@ def move_kinds(raw):
     return torch.where(code == 0xFFFF, 0, torch.gather(pc, 1, code & 63) - 1)
 
 
+def move_rows(raw, mask):
+    """[batch, 64, parts] rows; 0 for an empty slot."""
+    code = raw[:, 64:192].contiguous().view(torch.int16).long() & 0xFFFF
+    fact = raw[:, 640:768].contiguous().view(torch.int16).long() & 0xFFFF
+    kind, ok, out = move_kinds(raw), code != 0xFFFF, []
+    for i, (first, n) in enumerate(PARTS):
+        if mask >> i & 1:
+            sq = code & 63 if i == 3 else code >> 6 & 63
+            out.append(torch.where(ok, first + (kind * n + (fact >> 3 * i & 7)) * 64 + sq, 0))
+    return torch.stack(out, 2)
+
+
 class Net4(Net):
-    def __init__(self, h1, h2, l2c=1, heads_n=1, rel=False, third=False):
+    def __init__(self, h1, h2, l2c=1, heads_n=1, rel=False, third=False, moves=0):
         super().__init__("fine", 1, h1, h2)
         assert l2c in (1, 4) and heads_n in (1, 4, 6)
-        self.l2c, self.heads_n, self.rel_on, self.third = l2c, heads_n, rel, third
+        self.l2c, self.heads_n, self.rel_on, self.third, self.moves = l2c, heads_n, rel, third, moves
         # the classes and kinds start alike
         self.l2.weight = nn.Parameter(self.l2.weight.data.repeat(l2c, 1))      # [l2c * h2, h1]
         self.l2.bias = nn.Parameter(self.l2.bias.data.repeat(l2c))
@@ -53,6 +68,8 @@ class Net4(Net):
         self.pol.bias = nn.Parameter(self.pol.bias.data.repeat(heads_n))
         if rel:
             self.rel = nn.Parameter(torch.zeros(RELS, h2))
+        if moves:
+            self.mv = nn.Parameter(torch.zeros(MOVE_ROWS, h2))
         if third:
             self.l3 = nn.Linear(h2, h2)
             nn.init.eye_(self.l3.weight); nn.init.zeros_(self.l3.bias)
@@ -78,7 +95,10 @@ class Net4(Net):
         h, ok = self.hidden(raw, base, thr), head >= 0
         off = classes(raw)[:, None] if self.heads_n == 4 else move_kinds(raw) if self.heads_n == 6 else 0
         j = head.clamp(min=0) + off * NPOL
-        g = (torch.einsum("bmk,bk->bm", F.embedding(j, self.pol.weight), h) + self.pol.bias[j]).masked_fill(~ok, -1e9)
+        w = F.embedding(j, self.pol.weight)
+        if self.moves:
+            w = w + F.embedding(move_rows(raw, self.moves), self.mv).sum(2)
+        g = (torch.einsum("bmk,bk->bm", w, h) + self.pol.bias[j]).masked_fill(~ok, -1e9)
         t = probs * ok
         t = t / t.sum(1, keepdim=True).clamp(min=1e-9)
         return -(t * F.log_softmax(g, 1)).sum(1), g
@@ -99,7 +119,7 @@ def export4(net, path):
     import os
     n = lambda t: t.detach().cpu().float().numpy().astype("<f4").tobytes()
     with open(path + ".tmp", "wb") as f:
-        f.write(b"MCNET4\0\0" + struct.pack("<8I", 2, 1, net.h1, net.h2, net.l2c, net.heads_n, int(net.rel_on), int(net.third)))
+        f.write(b"MCNET4\0\0" + struct.pack("<9I", 2, 1, net.h1, net.h2, net.l2c, net.heads_n, int(net.rel_on), int(net.third), net.moves))
         w = net.base[:768].repeat(net.nthr // 768, 1) + net.thr + net.mid[net.mid_of[:-1]]
         f.write(n(torch.cat([w, net.base[768:]]))); f.write(n(net.b1))
         for c in range(net.l2c):
@@ -110,4 +130,6 @@ def export4(net, path):
         if net.third:
             f.write(n(net.l3.weight.T.contiguous())); f.write(n(net.l3.bias))
         f.write(n(net.pol.weight.T.contiguous())); f.write(n(net.pol.bias))
+        if net.moves:
+            f.write(n(net.mv))
     os.replace(path + ".tmp", path)

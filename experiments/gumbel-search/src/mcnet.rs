@@ -86,6 +86,10 @@ pub struct More {
     relq: Buf<i16>, // [ROWS][h2p]
     /// `relq` to f32.
     rels: f32,
+    /// Which of the four rows of `chesscore::moverow` a move's logit has too (bits), and their table with a bias of zeroes.
+    pub moves: usize,
+    wm: Buf<f32>, // [ROWS][h2]
+    zeroes: Vec<f32>,
     /// A third layer h2 -> h2 (empty: none).
     w3: Vec<f32>, // [h2][h2], input-major
     b3: Vec<f32>,
@@ -102,7 +106,7 @@ pub fn men_class(men: u32) -> usize {
 
 impl More {
     fn plain(&self) -> bool {
-        self.l2 <= 1 && self.heads <= 1 && self.rel.is_empty() && self.w3.is_empty()
+        self.l2 <= 1 && self.heads <= 1 && self.moves == 0 && self.rel.is_empty() && self.w3.is_empty()
     }
 
     /// The relations of a position, as many as the trainer's records hold; their rows are on their way from memory afterwards.
@@ -633,9 +637,20 @@ impl McNet {
 
     fn policy_head(&self, h: &[f32], board: &Board, moves: &[Move]) -> Vec<f32> {
         let mut o = vec![0.0; moves.len()];
-        assert!(self.more.heads <= 1 || self.h2 % 8 == 0 && moves.len() <= 256);
+        assert!(self.more.heads <= 1 && self.more.moves == 0 || self.h2 % 8 == 0 && moves.len() <= 256);
         if self.h2 % 8 == 0 && moves.len() <= 256 {
             simd::head(self.kernel, h, &self.wp, &self.bp, &self.move_rows(board, moves)[..moves.len()], &mut o);
+            if self.more.moves != 0 {
+                let n = moves.len();
+                let mut rows = [[0u16; 4]; 256];
+                chesscore::moverow::move_rows(board.core().board(), moves, &mut rows[..n]);
+                for part in (0..4).filter(|p| self.more.moves >> p & 1 != 0) {
+                    let r: [u16; 256] = std::array::from_fn(|i| rows[i][part]);
+                    let mut more = [0f32; 256];
+                    simd::head(self.kernel, h, &self.more.wm, &self.more.zeroes, &r[..n], &mut more[..n]);
+                    o.iter_mut().zip(&more).for_each(|(o, m)| *o += m);
+                }
+            }
         } else {
             let black = board.side_to_move() == Color::Black;
             for (o, &mv) in o.iter_mut().zip(moves) {
@@ -687,10 +702,10 @@ impl McNet {
                 let states = *[1, 6, 18].get(word(0)).ok_or(format!("input kind {} is not supported by this engine", word(0)))?;
                 (states, word(1), word(2), word(3), 24)
             }
-            // MCNET4: four more words, `More`
-            Some(b"MCNET4\0\0") if data.len() > 40 => {
+            // MCNET4: five more words, `More`
+            Some(b"MCNET4\0\0") if data.len() > 44 => {
                 let states = *[1, 6, 18].get(word(0)).ok_or(format!("input kind {} is not supported by this engine", word(0)))?;
-                (states, word(1), word(2), word(3), 40)
+                (states, word(1), word(2), word(3), 44)
             }
             _ => return Err("not an MCNET file".into()),
         };
@@ -698,8 +713,8 @@ impl McNet {
         if sides == 2 && heads != 2 {
             return Err("a two-sided net must have a value head and no policy head".into());
         }
-        let (l2s, heads_n, has_rel, has_third) = if data[5] == b'4' { (word(4), word(5), word(6), word(7)) } else { (1, 1, 0, 0) };
-        if data[5] == b'4' && (heads != 1 || ![1, MEN_CLASSES].contains(&l2s) || ![1, MEN_CLASSES, 6].contains(&heads_n) || has_rel > 1 || has_third > 1 || h2 % 16 != 0 || h2 > 512) {
+        let (l2s, heads_n, has_rel, has_third, has_moves) = if data[5] == b'4' { (word(4), word(5), word(6), word(7), word(8)) } else { (1, 1, 0, 0, 0) };
+        if data[5] == b'4' && (heads != 1 || ![1, MEN_CLASSES].contains(&l2s) || ![1, MEN_CLASSES, 6].contains(&heads_n) || has_rel > 1 || has_third > 1 || has_moves > 15 || h2 % 16 != 0 || h2 > 512) {
             return Err("an MCNET4 file this engine does not know".into());
         }
         let n_in = 768 * states + 4;
@@ -725,6 +740,9 @@ impl McNet {
         let b3 = take(has_third * h2)?;
         let wp_in = take(h2 * npol)?; // [h2][N_POL]
         let bp = take(npol)?;
+        let wm_in = take(if has_moves != 0 { chesscore::moverow::ROWS * h2 } else { 0 })?;
+        let mut wm = Buf::<f32>::zeroed(wm_in.len());
+        wm.copy_from_slice(&wm_in);
         let wv1 = take(nv * h2 * 32)?;
         let bv1 = take(nv * 32)?;
         let wv2 = take(nv * 32 * 3)?;
@@ -744,7 +762,7 @@ impl McNet {
         let clip = if states == 18 { 4.0 } else { 2.0 };
         let x_clip = std::env::var("MCTS_XCLIP").ok().and_then(|v| v.parse().ok()).unwrap_or(clip);
         let mut net = McNet {
-            states, sides, has_policy, has_value, more: More { l2: l2s, heads: heads_n, rel, relq: Buf::zeroed(0), rels: 0.0, w3, b3 }, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
+            states, sides, has_policy, has_value, more: More { l2: l2s, heads: heads_n, rel, relq: Buf::zeroed(0), rels: 0.0, w3, b3, moves: has_moves, wm, zeroes: vec![0.0; chesscore::moverow::ROWS] }, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
             quant: std::env::var("MCTS_QUANT").map(|v| v != "0").unwrap_or(true),
             kernel: simd::detect(),
             id: 0,
@@ -1747,11 +1765,11 @@ mod tests {
     #[test]
     fn nets_with_more_parts() {
         let (h1, h2) = (192usize, 32usize);
-        let write = |l2: usize, heads: usize, rel: usize, third: usize| {
+        let write = |l2: usize, heads: usize, rel: usize, third: usize, moves: usize| {
             let mut s = 0x2545F4914F6CDD1Du64;
             let mut d = b"MCNET4\0\0".to_vec();
-            [2, 1, h1, h2, l2, heads, rel, third].iter().for_each(|&v| d.extend((v as u32).to_le_bytes()));
-            for (n, scale) in [(13828 * h1, 0.2), (h1, 0.3), (l2 * h1 * h2, 0.1), (l2 * h2, 0.2), (rel * chesscore::relation::ROWS * h2, 0.1), (third * h2 * h2, 0.1), (third * h2, 0.1), (heads * h2 * N_POL, 0.1), (heads * N_POL, 0.1)] {
+            [2, 1, h1, h2, l2, heads, rel, third, moves].iter().for_each(|&v| d.extend((v as u32).to_le_bytes()));
+            for (n, scale) in [(13828 * h1, 0.2), (h1, 0.3), (l2 * h1 * h2, 0.1), (l2 * h2, 0.2), (rel * chesscore::relation::ROWS * h2, 0.1), (third * h2 * h2, 0.1), (third * h2, 0.1), (heads * h2 * N_POL, 0.1), (heads * N_POL, 0.1), (moves.min(1) * chesscore::moverow::ROWS * h2, 0.1)] {
                 for _ in 0..n {
                     s ^= s << 13;
                     s ^= s >> 7;
@@ -1759,11 +1777,11 @@ mod tests {
                     d.extend((((s % 20001) as f32 / 10000.0 - 1.0) * scale).to_le_bytes());
                 }
             }
-            let p = std::env::temp_dir().join(format!("mcnet4-{}-{l2}{heads}{rel}{third}.mcn", std::process::id()));
+            let p = std::env::temp_dir().join(format!("mcnet4-{}-{l2}{heads}{rel}{third}-{moves}.mcn", std::process::id()));
             std::fs::write(&p, &d).unwrap();
             d[..8].copy_from_slice(b"MCNET2\0\0");
-            let plain = (l2 * heads == 1 && rel + third == 0).then(|| {
-                d.drain(24..40);
+            let plain = (l2 * heads == 1 && rel + third + moves == 0).then(|| {
+                d.drain(24..44);
                 let q = p.with_extension("plain");
                 std::fs::write(&q, &d).unwrap();
                 let n = McNet::load(&q).unwrap();
@@ -1777,8 +1795,8 @@ mod tests {
         let ps = sample_positions(400);
         let few = ["8/2p5/3p4/KP5r/1R3pk1/4P1p1/5P2/8 b - - 0 1", "r3r1k1/2p2ppp/p1p1bn2/8/1q2P3/2NPQN2/PPP3PP/R4RK1 b - - 2 15", "8/P4k2/8/8/8/8/5K2/8 w - - 0 1", "8/1p3pk1/2p3p1/3r4/1P1P4/2R2NP1/5PK1/8 w - - 0 1"].map(|f| Board::from_fen_plain(f).unwrap());
         let mut classes = [0; MEN_CLASSES];
-        for (l2, heads, rel, third) in [(1, 1, 0, 0), (4, 1, 0, 0), (1, 4, 0, 0), (1, 6, 0, 0), (1, 1, 1, 0), (1, 1, 0, 1), (4, 6, 1, 1)] {
-            let (mut net, plain) = write(l2, heads, rel, third);
+        for (l2, heads, rel, third, parts) in [(1, 1, 0, 0, 0), (4, 1, 0, 0, 0), (1, 4, 0, 0, 0), (1, 6, 0, 0, 0), (1, 1, 1, 0, 0), (1, 1, 0, 1, 0), (1, 1, 0, 0, 2), (4, 6, 1, 1, 15)] {
+            let (mut net, plain) = write(l2, heads, rel, third, parts);
             for p in ps.iter().chain(&few) {
                 let men = p.core().board().occ_all().count_ones();
                 classes[men_class(men)] += 1;
@@ -1791,10 +1809,14 @@ mod tests {
                     assert_eq!(net.with_trunk(p, |h| h.to_vec()), got, "{k:?}");
                 }
                 let logits = net.policy(p, &moves);
-                for (&mv, l) in moves.iter().zip(&logits) {
+                let mut rows = vec![[0u16; 4]; moves.len()];
+                chesscore::moverow::move_rows(p.core().board(), &moves, &mut rows);
+                for ((&mv, l), r) in moves.iter().zip(&logits).zip(&rows) {
                     let kind = chesscore::position::kind_index(p.core().board().piece_on(mv.from()).unwrap().kind);
                     let j = move_index(mv, p.side_to_move() == Color::Black) + N_POL * [0, 0, 0, 0, men_class(men), 0, kind][heads];
-                    let want = net.bp[j] + got.iter().zip(&net.wp[j * h2..]).map(|(a, b)| a * b).sum::<f32>();
+                    let dot = |w: &[f32]| got.iter().zip(w).map(|(a, b)| a * b).sum::<f32>();
+                    let more: f32 = (0..4).filter(|k| parts >> k & 1 != 0).map(|k| dot(&net.more.wm[r[k] as usize * h2..])).sum();
+                    let want = net.bp[j] + dot(&net.wp[j * h2..]) + more;
                     assert!((want - l).abs() < 1e-3 * (1.0 + want.abs()));
                 }
                 let float = net.trunk_more(p);
