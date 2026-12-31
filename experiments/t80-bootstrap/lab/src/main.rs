@@ -8,6 +8,9 @@
 //!   rel2   relation rows into the second layer                             rel1   ... into the first 512 units of the first layer
 //!   ctrl   who controls each empty square (cheapest attacker of either side), into the second layer: 2,304 rows
 //!   xray   attacks through one blocker, whoever's it is, into the second layer: 69,888 rows
+//!   hv     a second row for each move, by moving piece, captured piece and target square (2,304 rows), added to its first
+//!   hc     another one, by moving piece, state of the target square and target square (3,072 rows). State: the cheapest enemy attacker (none, pawn,
+//!          minor, other) and whether another piece of ours covers it
 //!   deep   a third layer 256 -> 256                                        wide   2,048 more units (LAB_WIDE=NET.mcn, frozen)
 //!   first  the first layer is trained too (else frozen: then the result is a floor)
 //! Optimiser: AdamW, cosine to 0; what is there already has peak rate LR, new parts LAB_NEW (1e-3). Rows without a gradient are left alone.
@@ -168,6 +171,8 @@ fn scratch(h1: usize) -> Net {
 }
 
 const CTRL: usize = 64 * 36;
+const HV: usize = 6 * 6 * 64;
+const HC: usize = 6 * 8 * 64;
 const XRAY: usize = 2 * 2912 * 12;
 const RAYS: [(i32, i32); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
 
@@ -193,9 +198,10 @@ fn reaches(k: usize, a: usize, b: usize) -> bool {
 }
 
 /// Rows of `ctrl` and `xray` for a board of the record (1 to 6 ours, 7 to 12 theirs, our pawns move up).
-fn control(b: &[usize; 64], ctrl: &mut Vec<u32>, xray: &mut Vec<u32>) {
+fn control(b: &[usize; 64], ctrl: &mut Vec<u32>, xray: &mut Vec<u32>) -> ([[u8; 64]; 2], [u8; 64]) {
     // cheapest attacker of each square: 0 none, 1 pawn, 2 minor, 3 rook, 4 queen, 5 king
     let mut c = [[0u8; 64]; 2];
+    let mut ours = [0u8; 64];
     let class = [1u8, 2, 2, 3, 4, 5];
     for a in 0..64 {
         if b[a] == 0 {
@@ -205,6 +211,7 @@ fn control(b: &[usize; 64], ctrl: &mut Vec<u32>, xray: &mut Vec<u32>) {
         let (f, r) = ((a % 8) as i32, (a / 8) as i32);
         let on = |f: i32, r: i32| ((0..8).contains(&f) && (0..8).contains(&r)).then(|| (r * 8 + f) as usize);
         let mut hit = |s: usize| {
+            ours[s] += (side == 0) as u8;
             let x = &mut c[side][s];
             *x = if *x == 0 { class[k] } else { (*x).min(class[k]) };
         };
@@ -235,10 +242,12 @@ fn control(b: &[usize; 64], ctrl: &mut Vec<u32>, xray: &mut Vec<u32>) {
         }
     }
     ctrl.extend((0..64).filter(|&s| b[s] == 0 && c[0][s] + c[1][s] > 0).map(|s| (s * 36 + c[0][s] as usize * 6 + c[1][s] as usize) as u32));
+    (c, ours)
 }
 
 #[derive(Default, Clone)]
 struct Pos {
+    more: Vec<[u16; 2]>, // rows of `hv` and `hc` of each move
     ctrl: Vec<u32>,
     xray: Vec<u32>,
     all: Vec<u32>, // `three` of every row
@@ -271,9 +280,7 @@ fn decode(r: &[u8], more: bool) -> Pos {
         }
     }
     let men = p.rows.len();
-    if more {
-        control(&std::array::from_fn(man), &mut p.ctrl, &mut p.xray);
-    }
+    let maps = more.then(|| control(&std::array::from_fn(man), &mut p.ctrl, &mut p.xray));
     p.class = (men > 12) as usize + (men > 18) as usize + (men > 25) as usize;
     (0..4).filter(|i| r[32] >> i & 1 != 0).for_each(|i| p.rows.push(13824 + i as u16));
     p.all = p.rows.iter().flat_map(|&r| if r < 13824 { three(r as usize).map(|x| x as u32).to_vec() } else { vec![r as u32 - 13824 + 768] }).collect();
@@ -288,6 +295,15 @@ fn decode(r: &[u8], more: bool) -> Pos {
         let x = u(192 + 2 * k) as f32;
         sum += x;
         p.head.push((row as u16, (man(f) - 1) as u8, x));
+        if let Some((c, ours)) = &maps {
+            let kind = man(f) - 1;
+            let pawn_takes = kind == 0 && f % 8 != t % 8;
+            let victim = if man(t) > 6 { man(t) - 6 } else { pawn_takes as usize }.min(5); // 0 none, 1 pawn (en passant too) .. 5 queen
+            // the piece itself covers its target, but for a pawn that goes straight on, and castling
+            let own = ours[t] as usize - (ours[t] > 0 && (kind != 0 || pawn_takes) && !(kind == 5 && f.abs_diff(t) == 2)) as usize;
+            let state = [0, 1, 2, 3, 3, 3][c[1][t] as usize] * 2 + (own > 0) as usize;
+            p.more.push([((kind * 6 + victim) * 64 + t) as u16, ((kind * 8 + state) * 64 + t) as u16]);
+        }
     }
     p.head.iter_mut().for_each(|h| h.2 /= sum.max(1e-9));
     let (n, own) = (u(384), u(386));
@@ -295,7 +311,7 @@ fn decode(r: &[u8], more: bool) -> Pos {
     p
 }
 
-/// Tables: 0 second layers, 1 their bias, 2 heads, 3 their bias, 4 rel2, 5 rel1, 6 third layer, 7 its bias, 8 first layer, 9 its bias, 10 ctrl, 11 xray.
+/// Tables: 0 second layers, 1 their bias, 2 heads, 3 their bias, 4 rel2, 5 rel1, 6 third layer, 7 its bias, 8 first layer, 9 its bias, 10 ctrl, 11 xray, 12 hv, 13 hc.
 struct Arm {
     name: String,
     classes: usize,
@@ -330,6 +346,7 @@ impl Arm {
             new(has("rel2"), RELS * H2, H2), new(has("rel1"), RELS * R1, R1), third, new(has("deep"), H2, H2),
             old(if has("first") { net.w1.clone() } else { Vec::new() }, net.h1), old(if has("first") { net.b1.clone() } else { Vec::new() }, net.h1),
             new(has("ctrl"), CTRL * H2, H2), new(has("xray"), XRAY * H2, H2),
+            new(has("hv"), HV * H2, H2), new(has("hc"), HC * H2, H2),
         ];
         let g = (0..threads).map(|_| t.iter().map(|t| t.grad()).collect()).collect();
         Arm { name: name.into(), classes, b4: has("b4"), kind: has("kind"), first: has("first"), t, g }
@@ -402,18 +419,28 @@ impl Arm {
         for (l, m) in l.iter_mut().zip(&p.head) {
             *l = dot(&y, t[2].row(row(m))) + t[3].w[row(m)];
         }
+        for j in (0..2).filter(|j| !t[12 + j].w.is_empty()) {
+            for (l, m) in l.iter_mut().zip(&p.more) {
+                *l += dot(&y, t[12 + j].row(m[j] as usize));
+            }
+        }
         let top = l[..k].iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
         let sum: f32 = l[..k].iter().map(|x| (x - top).exp()).sum();
         let ls = sum.ln();
         let loss: f32 = -p.head.iter().zip(&l).map(|(m, x)| m.2 * (x - top - ls)).sum::<f32>();
         let Some(g) = g.as_mut() else { return loss };
         let mut dy = [0f32; H2];
-        for (m, x) in p.head.iter().zip(&l) {
+        for (at, (m, x)) in p.head.iter().zip(&l).enumerate() {
             let e = ((x - top).exp() / sum - m.2) * scale;
             let r = row(m);
             axpy(&mut dy, e, t[2].row(r));
             axpy(g[2].row(r, H2), e, &y);
             g[3].row(r, 1)[0] += e;
+            for j in (0..2).filter(|j| !t[12 + j].w.is_empty()) {
+                let r = p.more[at][j] as usize;
+                axpy(&mut dy, e, t[12 + j].row(r));
+                axpy(g[12 + j].row(r, H2), e, &y);
+            }
         }
         let mut dz = dy;
         if deep {
@@ -461,7 +488,7 @@ impl Arm {
 
     fn write(&self, path: &str, net: &Net) {
         let has = |x: &str| self.name.split('+').any(|y| y == x);
-        if has("rel1") || has("wide") || has("ctrl") || has("xray") || net.levels {
+        if has("rel1") || has("wide") || ["ctrl", "xray", "hv", "hc"].iter().any(|x| has(x)) || net.levels {
             return;
         }
         let t = &self.t;
@@ -532,7 +559,7 @@ fn pass(arms: &mut [Arm], net: &Net, wide: Option<&Net>, recs: &[u8], threads: u
         let work: Vec<_> = recs.chunks(part * REC).zip(grads.iter_mut()).map(|(r, g)| {
             s.spawn(move || {
                 no_denormals();
-                let more = shared.iter().any(|a| !a.t[10].w.is_empty() || !a.t[11].w.is_empty());
+                let more = shared.iter().any(|a| a.t[10..].iter().any(|t| !t.w.is_empty()));
                 let any_live = !net.levels && shared.iter().any(|a| !a.t[5].w.is_empty());
                 let mut buf = vec![0f32; net.h1];
                 let mut room = Room { pre: vec![0.0; net.h1], a: Vec::new(), on: Vec::new(), da: vec![0.0; net.h1] };
