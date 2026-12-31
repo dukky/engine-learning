@@ -173,6 +173,8 @@ impl Engine {
             sub_at: envf("MCTS_SUBAT", 32.0) as u32,
             sub_w: envf("MCTS_SUBW", 1.0),
             sub_scale: envf("MCTS_NNUE_SCALE", 300.0),
+            batch: envf("MCTS_TBATCH", 16.0) as u32,
+            batch_at: envf("MCTS_TBATCHAT", 128.0) as u32,
             ptemp: envf("MCTS_PTEMP", 1.0),
             fpu: envf("MCTS_FPU", 0.3),
             fpu_mean: envf("MCTS_FPUMEAN", 0.0) != 0.0,

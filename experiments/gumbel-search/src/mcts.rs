@@ -97,6 +97,11 @@ pub struct Config {
     pub sub_at: u32,
     pub sub_w: f32,
     pub sub_scale: f32,
+    /// With several threads on the compact tree: simulations below one much-visited
+    /// node before the nodes above it hear of them (0, 1: one at a time), and the
+    /// visits such a node must have.
+    pub batch: u32,
+    pub batch_at: u32,
     /// Policy temperature: priors are softmax(logits / temp).
     pub ptemp: f32,
     /// Exploration grows with the visits of a node: cpuct + cgrow * ln(1 + visits / cbase).
@@ -158,6 +163,8 @@ impl Default for Config {
             sub_at: 32,
             sub_w: 1.0,
             sub_scale: 300.0,
+            batch: 0,
+            batch_at: 256,
             ptemp: 1.0,
             cgrow: 0.0,
             cbase: 4000.0,

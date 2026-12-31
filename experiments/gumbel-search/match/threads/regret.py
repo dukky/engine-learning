@@ -3,7 +3,7 @@
 searches, are the moves it chooses than those of the other settings?
 
 usage: regret.py gen ENGINE OPENINGS SKIP COUNT > positions
-       regret.py run POSITIONS OUT.json NAME=ENGINE:THREADS:SIMS[:ENV=V,..] ...    (adds to OUT.json; one search at a time per 4 CPUs)
+       regret.py run POSITIONS OUT.json NAME=ENGINE:THREADS:SIMS[k][:ENV=V,..] ...    (adds to OUT.json; one search at a time per 4 CPUs)
        regret.py judge POSITIONS OUT.json ENGINE SIMS                              (long searches after each move that some setting chose)
        regret.py show POSITIONS OUT.json BASE                                      (mean loss against BASE, 95% interval)
 """
@@ -25,6 +25,13 @@ class E:
         cp = re.findall(r"score cp (-?\d+)", o)
         return o.split("bestmove")[1].split()[0], int(cp[-1]) if cp else None
 def load(f): return [(l if l.startswith("position") else "position " + l).strip() for l in open(f) if l.startswith(("position", "fen", "startpos"))]
+def move(e, p, sims):
+    """`60000k`: with the tree kept from a search of as many simulations two plies before."""
+    n = int(sims.rstrip("k")); t = p.split(" moves ")
+    if sims.endswith("k") and len(t) > 1 and len(t[1].split()) > 1:
+        before = " ".join(t[1].split()[:-2]); e.go(t[0] + (" moves " + before if before else ""), n)
+        return e.go(p, n, False)[0]
+    return e.go(p, n)[0]
 cmd = sys.argv[1]
 if cmd == "gen":
     import chess
@@ -52,10 +59,9 @@ if cmd == "run":
     for a in sys.argv[4:]:
         name, s = a.split("=", 1); f = s.split(":", 3); t = int(f[1]); env = dict(x.split("=") for x in f[3].split(",")) if len(f) > 3 else {}
         env = {"MCTS_EARLYSTOP": "0", "MCTS_QUICK": "0", **env, "MCTS_THREADS": str(t)}
-        if t > 1 and env.get("MCTS_QUICK") == "0": env.pop("MCTS_QUICK")
         lanes = CPUS // t
         def part(k):
-            e = E(f[0], ",".join(map(str, range(k * t, k * t + t))), env); r = [e.go(p, int(f[2]))[0] for p in P[k::lanes]]; e.p.kill(); e.p.wait(); return r
+            e = E(f[0], ",".join(map(str, range(k * t, k * t + t))), env); r = [move(e, p, f[2]) for p in P[k::lanes]]; e.p.kill(); e.p.wait(); return r
         with ThreadPoolExecutor(lanes) as x: r = list(x.map(part, range(lanes)))
         D["moves"][name] = [r[i % lanes][i // lanes] for i in range(len(P))]; save(); print(name, "done", flush=True)
 elif cmd == "judge":
