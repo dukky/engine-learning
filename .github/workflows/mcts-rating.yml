@@ -1,0 +1,107 @@
+name: mcts-rating
+
+# Our Monte Carlo engine near the CCRL Blitz scale, with 1 thread and with 4 (MATCHES.md, question 73): 120+1 scaled to the
+# runner, against engines with a CCRL rating. All of it but our engine is Rustduck's own ladder, checked out at the commit the
+# request pins (experiments/t80-bootstrap/rating/rating.py). Runs on a push of experiments/t80-bootstrap/ci-rating.json.
+on:
+  push:
+    branches: ["mcts-*"]
+    paths: ["experiments/t80-bootstrap/ci-rating.json"]
+permissions:
+  contents: read  # the jobs build and run programs of others: the token can only read, and is not left on disk
+concurrency:
+  group: mcts-rating
+  cancel-in-progress: false
+env:
+  T: experiments/t80-bootstrap
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      par: ${{ steps.m.outputs.par }}
+      main: ${{ steps.r.outputs.main }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: r
+        run: python3 -c 'import json, re; m = json.load(open("'$T'/ci-rating.json"))["main"]; assert re.fullmatch("[0-9a-f]{40}", m); print("main=" + m)' >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: dukky/rustduck
+          ref: ${{ steps.r.outputs.main }}
+          path: main
+          persist-credentials: false
+      - run: python3 $T/rating/test_rating.py main
+      - id: m
+        run: python3 $T/rating/rating.py plan $T/ci-rating.json main >> "$GITHUB_OUTPUT"
+  play:
+    needs: setup
+    name: ${{ matrix.arm }} / ${{ matrix.name }} / ${{ matrix.shard }}
+    runs-on: ubuntu-latest  # as Rustduck's ladder: the anchors are known to build there
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJson(needs.setup.outputs.par) }}
+      matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
+    env:
+      J: ${{ toJson(matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: dukky/rustduck
+          ref: ${{ needs.setup.outputs.main }}
+          path: main
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: grep -m1 'model name' /proc/cpuinfo; lscpu -e; free -g | sed -n 2p
+      - run: $T/ci-build.sh
+      - name: Our engine
+        run: mkdir -p ladder/engines && python3 $T/rating/rating.py engine ladder/engines/${{ matrix.arm }} ${{ matrix.threads }} "$PWD"
+      - name: The anchor, fastchess, openings, Stockfish 10
+        working-directory: ladder
+        run: python3 ../$T/rating/rating.py build ../main
+      - name: Games
+        working-directory: ladder
+        run: python3 ../$T/rating/rating.py play ../main
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: games-${{ matrix.arm }}-${{ matrix.name }}-${{ matrix.shard }}
+          path: |
+            ladder/games-*.pgn
+            ladder/runner-*.json
+            ladder/memory-*.json
+          if-no-files-found: warn
+  report:
+    needs: [setup, play]
+    if: always() && needs.setup.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: dukky/rustduck
+          ref: ${{ needs.setup.outputs.main }}
+          path: main
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: games-*
+          path: games
+      - run: |
+          set -o pipefail
+          python3 $T/rating/rating.py report $T/ci-rating.json main games | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mcts-rating-results
+          path: |
+            results-*.json
+            anchors-used.json
