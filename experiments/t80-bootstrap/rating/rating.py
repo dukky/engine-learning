@@ -69,7 +69,7 @@ def build(main, j):
     os.makedirs("engines", exist_ok=True)
     for name in STEPS:
         script, env = ladder_step(main, name)
-        env = {**os.environ, **env, "NAME": j["name"], **{k.upper(): j.get(k, "") for k in RECIPE}}
+        env = {**{k: v for k, v in os.environ.items() if k not in ("J", "T")}, **env, "NAME": j["name"], **{k.upper(): j.get(k, "") for k in RECIPE}}
         print(f"== {name}", flush=True)
         subprocess.run(["bash", "-e", "-c", script], env=env, check=True)
 
@@ -128,8 +128,9 @@ def watch(path, stop):
             except OSError:
                 pass
         free = min([free] + [int(l.split()[1]) // 1024 for l in open("/proc/meminfo") if l.startswith("MemAvailable")])
-        with open(path, "w") as f:
+        with open(path + ".tmp", "w") as f:
             json.dump({"peak_mb": peak, "least_free_mb": free}, f)
+        os.replace(path + ".tmp", path)  # never half written, whenever the job ends
 
 
 def play(main, j):

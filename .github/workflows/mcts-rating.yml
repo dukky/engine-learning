@@ -5,7 +5,7 @@ name: mcts-rating
 # request pins (experiments/t80-bootstrap/rating/rating.py). Runs on a push of experiments/t80-bootstrap/ci-rating.json.
 on:
   push:
-    branches: ["mcts-*"]
+    branches: ["mcts-rating-*"]
     paths: ["experiments/t80-bootstrap/ci-rating.json"]
 permissions:
   contents: read  # the jobs build and run programs of others: the token can only read, and is not left on disk
