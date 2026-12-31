@@ -64,6 +64,7 @@ pub struct Out {
     mv: BufWriter<File>,
     hid: BufWriter<File>,
     root: BufWriter<File>,
+    rec2: BufWriter<File>,
     n_mv: u32,
     n_hid: u32,
 }
@@ -72,10 +73,10 @@ impl Out {
     pub fn new(dir: &str) -> Out {
         std::fs::create_dir_all(dir).unwrap();
         let f = |n: &str| BufWriter::with_capacity(1 << 20, File::create(format!("{dir}/{n}")).unwrap());
-        Out { rec: f("rec.bin"), fen: f("fen.txt"), snap: f("snap.bin"), ev: f("ev.bin"), mv: f("mv.bin"), hid: f("hid.bin"), root: f("root.bin"), n_mv: 0, n_hid: 0 }
+        Out { rec: f("rec.bin"), fen: f("fen.txt"), snap: f("snap.bin"), ev: f("ev.bin"), mv: f("mv.bin"), hid: f("hid.bin"), root: f("root.bin"), rec2: f("rec2.bin"), n_mv: 0, n_hid: 0 }
     }
     pub fn flush(&mut self) {
-        for f in [&mut self.rec, &mut self.fen, &mut self.snap, &mut self.ev, &mut self.mv, &mut self.hid, &mut self.root] {
+        for f in [&mut self.rec, &mut self.fen, &mut self.snap, &mut self.ev, &mut self.mv, &mut self.hid, &mut self.root, &mut self.rec2] {
             f.flush().unwrap();
         }
     }
@@ -167,7 +168,13 @@ pub struct Log<'a> {
     pub snap: u32,
     pub root_sims: u32,
     pub policy: bool,
+    /// Second pass over the same trees: no judging, but what the error correction would do to each mean (`rec2.bin`).
+    pub second: bool,
 }
+
+/// The error correction as the first pass fitted it on new leaves: factor of each key, and the shrinkage.
+const BETA: [f32; 5] = [0.25, 0.31, 0.27, 0.12, 0.31];
+const KAPPA: f32 = 1.0;
 
 impl Log<'_> {
     /// A search of its own, from an empty tree: the root's mean without the `skip` first simulations, the same at half
@@ -218,6 +225,7 @@ impl Log<'_> {
         let mut leaves: (u32, Vec<u32>) = (0, Vec::new());
         let mut targets: (u32, Vec<u32>) = (0, Vec::new());
         let mut hidden: HashMap<u32, u32> = HashMap::new();
+        let mut kept: Vec<Option<[u32; 5]>> = Vec::new();
         // the place of the next candidate in a sample of `k` drawn evenly from all so far
         let mut place = |n: &mut u32, have: usize, k: usize| {
             *n += 1;
@@ -272,7 +280,10 @@ impl Log<'_> {
                         if let Some(k) = place(count, have, LEVELS[l].1) {
                             let mut h = history.to_vec();
                             h.extend(t.keys[..d].iter());
-                            let words = self.record(t, &x, i, LEVELS[l].0, sim);
+                            let mut words = self.record(t, &x, i, LEVELS[l].0, sim);
+                            if self.second {
+                                words.extend(self.corrected(t, &x, i, &mut kept).map(f32::to_bits));
+                            }
                             let s = Sample { board: *t.s.boards.at(i as usize), history: h, words };
                             if k == have { levels[l].1.push(s) } else { levels[l].1[k] = s }
                         }
@@ -288,6 +299,25 @@ impl Log<'_> {
             if sim == self.snap {
                 self.snapshot(t, &x, id, out);
             }
+        }
+        if self.second {
+            let mut rows: Vec<Vec<u32>> = levels.into_iter().flat_map(|l| l.1.into_iter().map(|s| s.words)).collect();
+            for k in 0..t.s.nodes.at(0).seen as usize {
+                // SAFETY: a visited move.
+                let c = unsafe { *t.s.cols(0).child(k) } & INDEX;
+                let n = *t.s.nodes.at(c as usize);
+                if n.visits >= 16 && n.proven == 0 && !n.terminal {
+                    let mut w = self.record(t, &x, c, n.visits, self.sims);
+                    w.extend(self.corrected(t, &x, c, &mut kept).map(f32::to_bits));
+                    rows.push(w);
+                }
+            }
+            for w in rows {
+                put(&mut out.rec2, &[id]);
+                put(&mut out.rec2, &w);
+            }
+            out.flush();
+            return;
         }
         // the root's moves
         let root_node = *t.s.nodes.at(0);
@@ -385,7 +415,19 @@ impl Log<'_> {
         let marks = at_visits();
         for k in 1..=8 {
             let s = marks.iter().position(|&m| m == level * k / 8).and_then(|p| e.sums.get(p)).copied();
-            w.push(if level == 1 { n.vsum } else { s.expect("a kept sum") }.to_bits());
+            let v = if level == 1 {
+                n.vsum
+            } else if LEVELS.iter().any(|l| l.0 == level) {
+                s.expect("a kept sum")
+            } else {
+                // a move of the root at the end: between the kept sums
+                let at = level as f32 * k as f32 / 8.0;
+                let p = e.sums.iter().zip(&marks).position(|(_, &m)| m as f32 >= at).unwrap_or(e.sums.len());
+                let (a, sa) = if p == 0 { (0.0, 0.0) } else { (marks[p - 1] as f32, e.sums[p - 1]) };
+                let (b, sb) = e.sums.get(p).map_or((n.visits as f32, n.vsum), |&s| (marks[p] as f32, s));
+                if b > a { sa + (sb - sa) * (at - a) / (b - a) } else { sa }
+            };
+            w.push(v.to_bits());
         }
         w.push(n.vsq.to_bits());
         // its five most visited moves: prior, visits, mean, and visits and mean when it had half of the visits
@@ -443,6 +485,58 @@ impl Log<'_> {
         let men: u32 = b.pieces().map(|p| [1, 3, 3, 5, 9, 0][chesscore::position::kind_index(p.2)]).sum();
         w.extend([n.n as u32, n.seen as u32, b.is_in_check() as u32, b.halfmove_clock(), men, n.quick.is_some() as u32]);
         w
+    }
+
+    /// What the error correction would add to the mean of node `i` now, if every evaluation below it were corrected from
+    /// all other nodes of the tree with 8 visits; and the same with the tables of the keys handed round.
+    fn corrected(&self, t: &mut FastTree, x: &[Extra], i: u32, kept: &mut Vec<Option<[u32; 5]>>) -> [f32; 2] {
+        kept.resize(t.s.nodes.len, None);
+        let mut own = HashMap::new();
+        let mut table: [HashMap<u32, (f32, f32)>; 5] = Default::default();
+        for j in 0..t.s.nodes.len {
+            let n = *t.s.nodes.at(j);
+            if n.visits < SNAP_MIN || n.terminal { continue; }
+            let k = *kept[j].get_or_insert_with(|| self.keys_of(t, x, j as u32));
+            let e = n.value - (n.vsum - n.value) / (n.visits - 1) as f32;
+            let sg = if t.s.boards.at(j).side_to_move() == Color::White { 1.0 } else { -1.0 };
+            own.insert(j as u32, e);
+            for (q, &k) in k.iter().enumerate().filter(|k| *k.1 != 0) {
+                let y = table[q].entry(k).or_default();
+                *y = (y.0 + 1.0, y.1 + if q < 2 { sg * e } else { e });
+            }
+        }
+        // each key gets the table of the next one, in the order of the numbers
+        let round: [HashMap<u32, u32>; 5] = std::array::from_fn(|q| {
+            let mut v: Vec<u32> = table[q].keys().copied().collect();
+            v.sort();
+            (0..v.len()).map(|a| (v[a], v[(a + 1) % v.len()])).collect()
+        });
+        let (mut sum, mut all) = ([0f64; 2], 0u32);
+        let mut todo = vec![(i, 1f32)];
+        while let Some((m, sign)) = todo.pop() {
+            let y = *t.s.nodes.at(m as usize);
+            if y.terminal {
+                all += y.visits;
+            } else {
+                all += 1;
+                let k = *kept[m as usize].get_or_insert_with(|| self.keys_of(t, x, m));
+                let sg = if t.s.boards.at(m as usize).side_to_move() == Color::White { 1.0 } else { -1.0 };
+                for (q, &k) in k.iter().enumerate().filter(|k| *k.1 != 0) {
+                    let side = if q < 2 { sg } else { 1.0 };
+                    if let Some(&(w, e)) = table[q].get(&k) {
+                        let mine = own.get(&m).map_or((0.0, 0.0), |&o| (1.0, side * o));
+                        sum[0] -= (sign * side * BETA[q] * (e - mine.1) / (w - mine.0 + KAPPA)) as f64;
+                    }
+                    if let Some(&(w, e)) = round[q].get(&k).and_then(|k| table[q].get(k)) {
+                        sum[1] -= (sign * side * BETA[q] * e / (w + KAPPA)) as f64;
+                    }
+                }
+            }
+            let c = t.s.cols(m as usize);
+            // SAFETY: visited moves.
+            todo.extend((0..y.seen as usize).map(|k| (unsafe { *c.child(k) } & INDEX, -sign)));
+        }
+        sum.map(|s| (s / all.max(1) as f64) as f32)
     }
 
     fn keys_of(&self, t: &FastTree, x: &[Extra], i: u32) -> [u32; 5] {

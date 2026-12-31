@@ -73,19 +73,17 @@ POW = (0.0, 0.5, 1.0)
 idx = np.flatnonzero((L == 64) | (L == 1))
 order = np.argsort(R["tree"][idx], kind="stable")
 idx = idx[order]
-so = np.argsort(S["tree"], kind="stable")
-S = S[so]
-st, sb = np.unique(S["tree"], return_index=True)
-se = np.append(sb[1:], len(S))
+# (the rows of a tree lie together)
+sb = np.flatnonzero(np.r_[True, S["tree"][1:] != S["tree"][:-1]])
+st, se = S["tree"][sb], np.append(sb[1:], len(S))
+assert len(np.unique(st)) == len(st)
 where = {t: (a, b) for t, a, b in zip(st, sb, se)}
 n = len(idx)
 Sw, Se, Cw, Ce, Aw, Ae = (np.zeros((n, 5, 3)) for _ in range(6))   # real keys, dealt out anew, and with ancestors
-B = np.zeros((n, 2))
-Bctl = np.zeros((n, 2))
+AFTER = bool(os.environ.get("TL_AFTER"))     # a later look: the search-wide means unweighted too, only idea 1
+B = np.zeros((n, 4 if AFTER else 2))
 off = lambda t, k: np.random.default_rng((int(t), int(k))).normal()
 offs = np.zeros((n, 5))
-PLw, PLe = np.zeros((n, 5, 3)), np.zeros((n, 5, 3))
-rootfix = {}
 for t in np.unique(R["tree"][idx]):
     if t not in where:
         continue
@@ -121,7 +119,9 @@ for t in np.unique(R["tree"][idx]):
         use = no if r["level"] == 64 else ok
         sr = 1.0 if r["white"] else -1.0
         ww = w[use, 1]
-        B[q] = (ww @ e[use]) / ww.sum(), sr * (ww @ (e * sg)[use]) / ww.sum()
+        B[q, :2] = (ww @ e[use]) / ww.sum(), sr * (ww @ (e * sg)[use]) / ww.sum()
+        if AFTER:
+            B[q, 2:] = e[use].mean(), sr * (e * sg)[use].mean()
         for k in range(5):
             if r["keys"][k] == 0:
                 continue
@@ -168,7 +168,7 @@ def q1(sw, se, err, sel, label, choose=None):
     e0, e1 = err[h] - X0[h] @ b0, err[h] - X[h] @ b1
     c = cut(e0, e1, g1[h])
     name = "all five" if o[0] < 0 else KEYN[o[0]]
-    print(f"{label}: {show(c)}  chosen: {name}, weight visits^{POW[o[1]]}, shrink {o[2]}; coefficient {np.round(b1[4:], 2)}; {h.sum()} unseen nodes, squared error {np.mean(err[h]**2):.4f}, after what is taken out first {np.mean(e0**2):.4f}")
+    print(f"{label}: {show(c)}  chosen: {name}, weight visits^{POW[o[1]]}, shrink {o[2]}; coefficient {np.round(b1[X0.shape[1]:], 2)}; {h.sum()} unseen nodes, squared error {np.mean(err[h]**2):.4f}, after what is taken out first {np.mean(e0**2):.4f}")
     if choose is None and label.startswith("REAL"):
         for k, (c, o2) in sorted(alone.items()):
             X = feats(o2)
@@ -201,6 +201,8 @@ for l in (64, 1):
         t2 = np.nan_to_num(R[c][idx].astype(float))
         q1(Sw, Se, v1 - t2, y, f"  judge: {nme}", choose=chosen[l][0])
 
+if AFTER:
+    sys.exit()
 # ---------------------------------------------------------------- 2
 print("\n== 2. Fading")
 trend = m - half

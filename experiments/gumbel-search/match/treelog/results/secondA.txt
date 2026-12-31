@@ -1,0 +1,8 @@
+73747 nodes in both passes, 216042 root moves
+
+== A. The correction applied to every evaluation below a node
+   64: size of the shift 0.0275; real: fitted 0.61% [0.18, 1.03] (factor +0.36), as it stands -2.46% [-3.49, -1.33]; keys handed round: fitted 0.03% [-0.01, 0.06] (factor +0.03), as it stands -8.07% [-9.47, -6.81]; 
+       judged by Rustduck: fitted 0.01% [-0.36, 0.38] (factor +0.15), as it stands -0.57% [-2.82, 1.92]; 2431 nodes
+  256: size of the shift 0.0256; real: fitted 0.05% [-0.19, 0.30] (factor +0.15), as it stands -7.41% [-9.03, -5.87]; keys handed round: fitted -0.01% [-0.05, 0.03] (factor +0.03), as it stands -10.77% [-12.74, -8.95]; 
+       judged by Rustduck: fitted -0.01% [-0.18, 0.16] (factor +0.05), as it stands -1.31% [-4.62, 1.99]; 1628 nodes
+ 1024: size of the shift 0.0245; real: fitted 0.02% [-0.17, 0.21] (factor +0.08), as it stands -10.96% [-14.18, -8.16]; keys handed round: fitted -0.03% [-0.13, 0.06] (factor +0.03), as it stands -14.12% [-17.59, -11.09]; 

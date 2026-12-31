@@ -9,24 +9,36 @@ TREES = int(sys.argv[2]) if len(sys.argv) > 2 else 10 ** 9
 rng = np.random.default_rng(1231)
 ROWS = 4162
 D = 257                                   # 256 units and a constant
-parts = []
+# (moves and hidden layers stay on disk, in two files for all workers: they do not fit in memory)
 nh = nm = 0
-evs, mvs, hs = [], [], []
+evs = []
+new = not os.path.exists(f"{base}/all.hid")
+fh, fm = (open(f"{base}/all.{x}", "wb" if new else "rb") for x in ("hid", "mv"))
 for d in sorted(x for x in glob.glob(f"{base}/w*") if os.path.isdir(x)):
-    e, m = np.fromfile(f"{d}/ev.bin", EV), np.fromfile(f"{d}/mv.bin", MV)
-    h = np.fromfile(f"{d}/hid.bin", "<f2").reshape(-1, 256)
+    e = np.fromfile(f"{d}/ev.bin", EV)
+    k, n = os.path.getsize(f"{d}/hid.bin") // 512, os.path.getsize(f"{d}/mv.bin") // 12
+    e = e[(e["hid"] < k) & (e["mv"] + e["n"] <= n) & (e["tree"] < TREES)]
     if whole(d) is not None:
         e = e[np.isin(e["tree"], whole(d))]
     if os.environ.get("TL_DEBUG"):
         e["tree"] //= int(os.environ["TL_DEBUG"])
-    e = e[(e["hid"] < len(h)) & (e["mv"] + e["n"] <= len(m)) & (e["tree"] < TREES)]
     e["mv"] += nm; e["hid"] += nh
-    nm += len(m); nh += len(h)
-    evs.append(e); mvs.append(m); hs.append(h)
-E, M, H = np.concatenate(evs), np.concatenate(mvs), np.concatenate(hs)
+    nm += n; nh += k
+    evs.append(e)
+    if new:
+        for f, x, z in ((fh, "hid", 512 * k), (fm, "mv", 12 * n)):
+            with open(f"{d}/{x}.bin", "rb") as g:
+                while z > 0:
+                    y = g.read(min(z, 1 << 24)); f.write(y); z -= len(y)
+fh.close(); fm.close()
+E = np.concatenate(evs)
+M = np.memmap(f"{base}/all.mv", MV, "r")
+# the hidden layers stay halves (as bits); HALF turns them into numbers
+H = np.asarray(np.memmap(f"{base}/all.hid", np.uint16, "r", shape=(nh, 256)))
+HALF = np.arange(65536, dtype=np.uint16).view(np.float16).astype(np.float32)
 # in order: tree, time, targets before the teachers of the same simulation
 E = E[np.lexsort((E["mark"], E["sim"], E["tree"]))]
-norm = float(np.mean(np.sum(H[rng.integers(0, len(H), 20000)].astype(np.float32) ** 2, 1)))
+norm = float(np.mean(np.sum(HALF[H[rng.integers(0, len(H), 20000)]] ** 2, 1)))
 CONST = np.float32(np.sqrt(norm) / 4)     # the constant's share of a step
 norm += float(CONST) ** 2
 print(f"{len(np.unique(E['tree']))} trees, {np.sum(E['mark']>0)} lessons, {np.sum(E['mark']==0)} targets; |h|^2 {norm:.1f}")
@@ -47,8 +59,11 @@ tree_of = {int(E["tree"][i]): (i, j) for i, j in zip(b, ends)}
 print(f"targets that count: {ok.sum()} ({np.sum(E['mark']==0)-ok.sum()} left out)")
 
 mv0, n0, hid0, mark0 = E["mv"].astype(np.int64), E["n"].astype(np.int64), E["hid"].astype(np.int64), E["mark"].astype(np.int64)
-row, logit, share = M["row"].astype(np.int64), M["logit"].astype(np.float32), M["share"].astype(np.float32)
-H = H.astype(np.float32) if H.nbytes < 1.2e9 else H
+row, logit, share = np.empty(nm, np.uint16), np.empty(nm, np.float32), np.empty(nm, np.float32)
+for i in range(0, nm, 1 << 22):
+    y = M[i:i + (1 << 22)]
+    row[i:i + len(y)], logit[i:i + len(y)], share[i:i + len(y)] = y["row"], y["logit"], y["share"]
+del M
 
 
 @nb.njit(fastmath=True)
@@ -58,7 +73,7 @@ def standing(ids, mv0, n0, hid, H, row, logit, share, temp, rate, W, A, c):
     for t in range(len(ids)):
         q = ids[t]
         a, n = mv0[q], n0[q]
-        for d in range(256): h[d] = H[hid[q], d]
+        for d in range(256): h[d] = HALF[H[hid[q], d]]
         h[256] = c
         top = -1e9
         for k in range(n):
@@ -86,7 +101,7 @@ def losses(ids, mv0, n0, hid, H, row, logit, share, temp, W, c):
         z = np.zeros(n)
         for k in range(n):
             w = W[row[a + k]]; x = w[256] * c
-            for d in range(256): x += w[d] * H[hid[q], d]
+            for d in range(256): x += w[d] * HALF[H[hid[q], d]]
             z[k] = (logit[a + k] + x) / temp
         z -= z.max(); s = np.log(np.exp(z).sum())
         for k in range(n):
@@ -121,7 +136,7 @@ def replay(tq, lq, mark0, sim, mv0, n0, hid, H, row, base_logit, share, tshare, 
         for s in range(S):
             if tau[s] > 0: scale[s] *= 0.5 ** ((now - last) / tau[s])
         last = now
-        for d in range(256): h[d] = H[hid[q], d]
+        for d in range(256): h[d] = HALF[H[hid[q], d]]
         h[256] = c
         for s in range(S):
             if lesson and (mark0[q] < low[s] or mark0[q] > high[s]): continue
@@ -156,7 +171,7 @@ def add_base(ids, mv0, n0, hid, H, row, logit, W, c, out):
         q = ids[t]
         for k in range(n0[q]):
             w = W[row[mv0[q] + k]]; x = w[256] * c
-            for d in range(256): x += w[d] * H[hid[q], d]
+            for d in range(256): x += w[d] * HALF[H[hid[q], d]]
             out[mv0[q] + k] = logit[mv0[q] + k] + x
 
 

@@ -1,0 +1,83 @@
+8961 trees, 1624 openings, 161248 judged nodes, 28350800 snapshot nodes
+Rustduck's scores: tanh(score / 760) on 19226 nodes
+
+== The truth itself
+level 1: 53760 nodes, proven 0.018, mean squared error of the mean 0.05139 (without proven 0.04524), truth at half its length against whole 0.00057; other exploration: truth differs 0.00111, errors correlate 0.989; value net alone: truth differs 0.01876, errors correlate 0.806; Rustduck's net alone: truth differs 0.00802, errors correlate 0.935; Rustduck, 100,000 nodes: truth differs 0.01438, errors correlate 0.861
+level 64: 53762 nodes, proven 0.005, mean squared error of the mean 0.01188 (without proven 0.01095), truth at half its length against whole 0.00060; other exploration: truth differs 0.00093, errors correlate 0.960; value net alone: truth differs 0.01517, errors correlate 0.473; Rustduck's net alone: truth differs 0.00667, errors correlate 0.797; Rustduck, 100,000 nodes: truth differs 0.01335, errors correlate 0.694
+level 256: 35821 nodes, proven 0.004, mean squared error of the mean 0.00840 (without proven 0.00778), truth at half its length against whole 0.00041; other exploration: truth differs 0.00083, errors correlate 0.949; value net alone: truth differs 0.01323, errors correlate 0.419; Rustduck's net alone: truth differs 0.00584, errors correlate 0.755; Rustduck, 100,000 nodes: truth differs 0.01082, errors correlate 0.667
+level 1024: 17905 nodes, proven 0.003, mean squared error of the mean 0.00609 (without proven 0.00562), truth at half its length against whole 0.00037
+
+== 1. Error correction
+-- nodes with 64 visits
+REAL:  18.34% [16.88, 19.77]  chosen: all five, weight visits^0.5, shrink 1; coefficient [0.27 0.38 0.22 0.26 0.36]; 26616 unseen nodes, squared error 0.0277, after what is taken out first 0.0219
+      all five           fitting games 18.12%, unseen  18.34% [16.84, 19.86], has other nodes: 0.99, median 600
+      pawns              fitting games  5.81%, unseen   6.02% [5.14, 6.98], has other nodes: 0.99, median 600
+      material           fitting games  7.50%, unseen   7.79% [6.46, 9.09], has other nodes: 1.00, median 1615
+      last move          fitting games 10.54%, unseen  10.88% [9.59, 12.06], has other nodes: 1.00, median 53
+      last move + pawns  fitting games 11.60%, unseen  10.95% [9.72, 12.17], has other nodes: 0.92, median 11
+      last two moves     fitting games 10.97%, unseen  10.45% [9.18, 11.77], has other nodes: 0.77, median 3
+CONTROL (keys dealt out anew):  -0.06% [-0.19, 0.06]  chosen: pawns, weight visits^0.0, shrink 30; coefficient [-0.36]; 26616 unseen nodes, squared error 0.0277, after what is taken out first 0.0219
+PLANTED 10% on pawns:  25.60% [23.97, 27.26]  chosen: all five, weight visits^0.5, shrink 1; coefficient [0.75 0.25 0.27 0.13 0.36]; 26616 unseen nodes, squared error 0.0305, after what is taken out first 0.0247
+PLANTED 10% on material:  26.08% [24.61, 27.66]  chosen: all five, weight visits^0.5, shrink 1; coefficient [0.15 0.74 0.17 0.25 0.33]; 26616 unseen nodes, squared error 0.0305, after what is taken out first 0.0247
+PLANTED 10% on last move:  25.51% [23.93, 26.97]  chosen: all five, weight visits^0.5, shrink 1; coefficient [0.33 0.32 0.68 0.04 0.27]; 26616 unseen nodes, squared error 0.0306, after what is taken out first 0.0248
+PLANTED 10% on last move + pawns:  22.87% [21.30, 24.41]  chosen: all five, weight visits^0.5, shrink 1; coefficient [ 0.11  0.38 -0.02  0.63  0.31]; 26616 unseen nodes, squared error 0.0308, after what is taken out first 0.0249
+PLANTED 10% on last two moves:  21.70% [20.28, 23.25]  chosen: all five, weight visits^0.5, shrink 1; coefficient [0.26 0.34 0.12 0.22 0.6 ]; 26616 unseen nodes, squared error 0.0305, after what is taken out first 0.0246
+   the error of the mean at 64 visits instead::   0.06% [-0.05, 0.16]  chosen: last move, weight visits^1.0, shrink 10; coefficient [0.04]; 26616 unseen nodes, squared error 0.0116, after what is taken out first 0.0104
+  judge: other exploration:  17.16% [14.26, 20.20]  chosen: all five, weight visits^0.5, shrink 1; coefficient [0.24 0.43 0.13 0.26 0.37]; 6204 unseen nodes, squared error 0.0296, after what is taken out first 0.0238
+  judge: value net alone:  14.34% [11.71, 17.21]  chosen: all five, weight visits^0.5, shrink 1; coefficient [0.16 0.41 0.17 0.16 0.27]; 6204 unseen nodes, squared error 0.0341, after what is taken out first 0.0185
+  judge: Rustduck's net alone:  16.86% [14.14, 19.59]  chosen: all five, weight visits^0.5, shrink 1; coefficient [0.3  0.49 0.14 0.32 0.41]; 6204 unseen nodes, squared error 0.0373, after what is taken out first 0.0319
+  judge: Rustduck, 100,000 nodes:   8.50% [5.73, 11.12]  chosen: all five, weight visits^0.5, shrink 1; coefficient [0.18 0.26 0.45 0.07 0.29]; 3564 unseen nodes, squared error 0.0407, after what is taken out first 0.0301
+-- new leaves
+REAL:   5.48% [4.73, 6.25]  chosen: all five, weight visits^0.0, shrink 1; coefficient [0.25 0.31 0.27 0.12 0.31]; 26616 unseen nodes, squared error 0.0510, after what is taken out first 0.0427
+      all five           fitting games  5.26%, unseen   5.48% [4.73, 6.29], has other nodes: 0.87, median 129
+      pawns              fitting games  1.56%, unseen   1.13% [0.72, 1.55], has other nodes: 0.87, median 129
+      material           fitting games  2.13%, unseen   1.99% [1.52, 2.47], has other nodes: 0.96, median 805
+      last move          fitting games  2.86%, unseen   3.36% [2.82, 3.91], has other nodes: 0.94, median 35
+      last move + pawns  fitting games  2.12%, unseen   2.37% [1.88, 2.88], has other nodes: 0.53, median 1
+      last two moves     fitting games  2.67%, unseen   2.74% [2.12, 3.40], has other nodes: 0.56, median 1
+  without its ancestors:   5.45% [4.65, 6.20]  chosen: all five, weight visits^0.0, shrink 1; coefficient [0.24 0.31 0.27 0.12 0.31]; 26616 unseen nodes, squared error 0.0510, after what is taken out first 0.0427
+  without proven truths:   6.02% [5.15, 6.86]  chosen: all five, weight visits^0.0, shrink 1; coefficient [0.25 0.32 0.28 0.09 0.31]; 26138 unseen nodes, squared error 0.0453, after what is taken out first 0.0374
+CONTROL (keys dealt out anew):   0.48% [0.29, 0.66]  chosen: material, weight visits^0.0, shrink 30; coefficient [0.97]; 26616 unseen nodes, squared error 0.0510, after what is taken out first 0.0427
+PLANTED 10% on pawns:  12.06% [11.10, 12.98]  chosen: all five, weight visits^0.0, shrink 3; coefficient [ 0.83  0.25  0.32 -0.04  0.37]; 26616 unseen nodes, squared error 0.0562, after what is taken out first 0.0479
+PLANTED 10% on material:  13.46% [12.43, 14.50]  chosen: all five, weight visits^0.0, shrink 3; coefficient [0.17 0.79 0.27 0.09 0.34]; 26616 unseen nodes, squared error 0.0560, after what is taken out first 0.0480
+PLANTED 10% on last move:  12.93% [11.95, 13.93]  chosen: all five, weight visits^0.0, shrink 1; coefficient [ 0.24  0.27  0.72 -0.07  0.17]; 26616 unseen nodes, squared error 0.0562, after what is taken out first 0.0479
+PLANTED 10% on last move + pawns:   7.76% [6.89, 8.64]  chosen: all five, weight visits^0.0, shrink 1; coefficient [0.12 0.28 0.12 0.6  0.23]; 26616 unseen nodes, squared error 0.0560, after what is taken out first 0.0478
+PLANTED 10% on last two moves:   8.49% [7.55, 9.40]  chosen: all five, weight visits^0.0, shrink 0.3; coefficient [0.22 0.26 0.15 0.06 0.53]; 26616 unseen nodes, squared error 0.0557, after what is taken out first 0.0475
+  judge: other exploration:   4.62% [3.27, 6.02]  chosen: all five, weight visits^0.0, shrink 1; coefficient [0.32 0.2  0.25 0.18 0.26]; 6204 unseen nodes, squared error 0.0551, after what is taken out first 0.0464
+  judge: value net alone:   3.48% [2.33, 4.61]  chosen: all five, weight visits^0.0, shrink 1; coefficient [0.22 0.17 0.18 0.12 0.23]; 6204 unseen nodes, squared error 0.0507, after what is taken out first 0.0362
+  judge: Rustduck's net alone:   5.23% [3.78, 6.78]  chosen: all five, weight visits^0.0, shrink 1; coefficient [0.36 0.27 0.31 0.19 0.29]; 6204 unseen nodes, squared error 0.0674, after what is taken out first 0.0575
+  judge: Rustduck, 100,000 nodes:   4.31% [2.42, 6.37]  chosen: all five, weight visits^0.0, shrink 1; coefficient [0.18 0.33 0.23 0.2  0.35]; 3564 unseen nodes, squared error 0.0623, after what is taken out first 0.0520
+
+== 2. Fading
+      64 visits:  -0.07% [-0.20, 0.05], factor on the trend +0.079; mean kept x0.990; plain mean's squared error 0.01164, after constant and factor 0.01046; fading weights (x0.95 an eighth):  -0.12% [-0.31, 0.09]
+     256 visits:   0.58% [0.16, 0.98], factor on the trend +0.201; mean kept x1.010; plain mean's squared error 0.00837, after constant and factor 0.00751; fading weights (x0.9 an eighth):   0.72% [0.20, 1.25]
+    1024 visits:   1.08% [0.14, 2.06], factor on the trend +0.397; mean kept x1.015; plain mean's squared error 0.00582, after constant and factor 0.00537; fading weights (x0.8 an eighth):   1.58% [0.46, 2.79]
+REAL:   0.53% [0.17, 0.90], factors [0.079 0.201 0.397]
+CONTROL (trends dealt out):  -0.05% [-0.09, -0.01], factors [-0.012  0.016 -0.099]
+PLANTED 8%:  11.49% [10.23, 12.86], factors [0.847 1.022 1.355]
+  without proven truths:   0.51% [0.12, 0.91], factors [0.067 0.184 0.412]
+  judge: other exploration:   0.40% [-0.01, 0.81], factors [0.145 0.173]
+  judge: value net alone:  -0.04% [-0.20, 0.13], factors [0.049 0.099]
+  judge: Rustduck's net alone:   0.45% [0.17, 0.74], factors [0.134 0.159]
+  judge: Rustduck, 100,000 nodes:  -0.08% [-0.65, 0.49], factors [-0.01   0.366]
+
+== 3. The node's record
+   ridge with squares: fitting games 11.07%, unseen   9.61% [8.59, 10.62]; by size 64:   9.84% [8.48, 11.31], 256:  10.60% [9.01, 12.09], 1024:   6.78% [4.78, 8.84]
+   16 hidden units: fitting games 11.18%, unseen  10.17% [9.35, 11.01]; by size 64:  10.66% [9.48, 11.90], 256:  10.52% [9.17, 11.87], 1024:   7.85% [6.15, 9.70]
+   boosted trees: fitting games 11.83%, unseen  10.95% [9.99, 11.84]; by size 64:  11.37% [10.15, 12.67], 256:  11.19% [9.77, 12.65], 1024:   9.15% [7.17, 11.24]
+REAL:  10.95% [9.99, 11.84]  (boosted trees)
+CONTROL (records exchanged):   1.51% [1.26, 1.75]  (boosted trees)
+PLANTED 15%:  22.54% [21.30, 23.82]  (boosted trees)
+  without proven truths:  11.00% [10.01, 12.03]  (boosted trees)
+  judge: other exploration:  11.35% [9.26, 13.46]  (boosted trees)
+  judge: value net alone:  51.58% [46.75, 56.14]  (boosted trees)
+  judge: Rustduck's net alone:  21.09% [18.59, 23.64]  (boosted trees)
+  judge: Rustduck, 100,000 nodes:  19.57% [15.74, 23.41]  (boosted trees)
+columns alone (ridge with squares would need them all; here the correlation with the remaining error):
+   bestq 0.265, q0 0.222, sddis 0.186, spread 0.186, absdis 0.167, seen 0.132, nnue 0.123, prior0 0.107, moves 0.103, v 0.099, kl 0.097, absdis0 0.094
+
+== How often the root's move would change (exploration formula, old values against new)
+fading: 7.0% [6.2, 7.8] of 4188 trees (size of the shift 0.0120); judged by the long root search: 13 towards its move, 14 away, 13 neither; mean value gained +0.0002; the formula alone gives the played move in 95%
+fading, shuffled: 17.7% [16.6, 18.9] of 4188 trees (size of the shift 0.0120); judged by the long root search: 16 towards its move, 62 away, 25 neither; mean value gained +0.0093; the formula alone gives the played move in 95%
+error correction: 15.2% [14.0, 16.4] of 4188 trees (size of the shift 0.0275); judged by the long root search: 12 towards its move, 36 away, 25 neither; mean value gained +0.0112; the formula alone gives the played move in 95%
+error correction, shuffled: 26.4% [24.9, 27.8] of 4188 trees (size of the shift 0.0275); judged by the long root search: 15 towards its move, 86 away, 36 neither; mean value gained +0.0141; the formula alone gives the played move in 95%

@@ -31,11 +31,15 @@ def whole(d):
 
 
 def load(base, name, dtype):
-    parts = []
-    for d in sorted(x for x in glob.glob(f"{base}/w*") if os.path.isdir(x)):
+    dirs = sorted(x for x in glob.glob(f"{base}/w*") if os.path.isdir(x))
+    # (one array filled piece by piece: the snapshots do not fit in memory twice)
+    out, n = np.empty(sum(os.path.getsize(f"{d}/{name}.bin") // dtype.itemsize for d in dirs), dtype), 0
+    for d in dirs:
         a, w = np.fromfile(f"{d}/{name}.bin", dtype), whole(d)
-        parts.append(a if w is None else a[np.isin(a["tree"], w)])
-    a = np.concatenate(parts)
+        a = a if w is None else a[np.isin(a["tree"], w)]
+        out[n:n + len(a)] = a
+        n += len(a)
+    a = out[:n]
     if os.environ.get("TL_DEBUG"):       # a trial log of a few trees: numbered from 0
         a["tree"] = a["tree"] // int(os.environ["TL_DEBUG"])
     return a

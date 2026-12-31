@@ -1,0 +1,54 @@
+2990 trees, 4033838 lessons, 23920 targets; |h|^2 472.4
+targets that count: 23523 (397 left out)
+REAL: unseen targets 11611; loss as played (temperature 1.75) 2.1770, best temperature 1.0: 2.0030, standing correction (temperature 1.0, rate 0.03): 1.9965
+   learning in the tree beats the standing correction by +0.0208 [+0.0178, +0.0238] on unseen games, +0.0191 on the fitting ones; chosen: step 0.3, marks 32 to 9999, half-life 0
+      step  0.03 marks 32-9999 half-life 0: fitting +0.0083, unseen +0.0089
+      step  0.03 marks 32-9999 half-life 10000: fitting +0.0047, unseen +0.0047
+      step  0.03 marks 128-9999 half-life 0: fitting +0.0046, unseen +0.0049
+      step  0.03 marks 128-9999 half-life 10000: fitting +0.0022, unseen +0.0022
+      step  0.03 marks 512-9999 half-life 0: fitting +0.0019, unseen +0.0020
+      step  0.03 marks 512-9999 half-life 10000: fitting +0.0008, unseen +0.0008
+      step  0.03 marks 32-32 half-life 0: fitting +0.0055, unseen +0.0058
+      step  0.03 marks 32-32 half-life 10000: fitting +0.0030, unseen +0.0029
+      step   0.1 marks 32-9999 half-life 0: fitting +0.0144, unseen +0.0157
+      step   0.1 marks 32-9999 half-life 10000: fitting +0.0103, unseen +0.0105
+      step   0.1 marks 128-9999 half-life 0: fitting +0.0101, unseen +0.0108
+      step   0.1 marks 128-9999 half-life 10000: fitting +0.0060, unseen +0.0061
+      step   0.1 marks 512-9999 half-life 0: fitting +0.0050, unseen +0.0052
+      step   0.1 marks 512-9999 half-life 10000: fitting +0.0025, unseen +0.0025
+      step   0.1 marks 32-32 half-life 0: fitting +0.0094, unseen +0.0103
+      step   0.1 marks 32-32 half-life 10000: fitting +0.0068, unseen +0.0068
+      step   0.3 marks 32-9999 half-life 0: fitting +0.0191, unseen +0.0208
+      step   0.3 marks 32-9999 half-life 10000: fitting +0.0164, unseen +0.0171
+      step   0.3 marks 128-9999 half-life 0: fitting +0.0152, unseen +0.0163
+      step   0.3 marks 128-9999 half-life 10000: fitting +0.0118, unseen +0.0120
+      step   0.3 marks 512-9999 half-life 0: fitting +0.0086, unseen +0.0087
+      step   0.3 marks 512-9999 half-life 10000: fitting +0.0058, unseen +0.0057
+      step   0.3 marks 32-32 half-life 0: fitting +0.0112, unseen +0.0125
+      step   0.3 marks 32-32 half-life 10000: fitting +0.0107, unseen +0.0110
+      step   1.0 marks 32-9999 half-life 0: fitting +0.0182, unseen +0.0189
+      step   1.0 marks 32-9999 half-life 10000: fitting +0.0186, unseen +0.0192
+      step   1.0 marks 128-9999 half-life 0: fitting +0.0150, unseen +0.0162
+      step   1.0 marks 128-9999 half-life 10000: fitting +0.0162, unseen +0.0167
+      step   1.0 marks 512-9999 half-life 0: fitting +0.0045, unseen +0.0039
+      step   1.0 marks 512-9999 half-life 10000: fitting +0.0089, unseen +0.0085
+      step   1.0 marks 32-32 half-life 0: fitting +0.0059, unseen +0.0065
+      step   1.0 marks 32-32 half-life 10000: fitting +0.0100, unseen +0.0106
+      step   3.0 marks 32-9999 half-life 0: fitting -0.0108, unseen -0.0154
+      step   3.0 marks 32-9999 half-life 10000: fitting -0.0040, unseen -0.0070
+      step   3.0 marks 128-9999 half-life 0: fitting -0.0114, unseen -0.0129
+      step   3.0 marks 128-9999 half-life 10000: fitting -0.0012, unseen -0.0032
+      step   3.0 marks 512-9999 half-life 0: fitting -0.0310, unseen -0.0326
+      step   3.0 marks 512-9999 half-life 10000: fitting -0.0075, unseen -0.0087
+      step   3.0 marks 32-32 half-life 0: fitting -0.0289, unseen -0.0339
+      step   3.0 marks 32-32 half-life 10000: fitting -0.0148, unseen -0.0174
+      policy asked for at simulation 6000 to 15000: +0.0156 [+0.0110, +0.0209]
+      policy asked for at simulation 15000 to 30000: +0.0188 [+0.0138, +0.0238]
+      policy asked for at simulation 30000 to 45000: +0.0245 [+0.0183, +0.0303]
+      policy asked for at simulation 45000 to 60001: +0.0233 [+0.0165, +0.0301]
+      share of targets made better: 0.553
+CONTROL (lessons of another game): unseen targets 11611; loss as played (temperature 1.75) 2.1770, best temperature 1.0: 2.0030, standing correction (temperature 1.0, rate 0.03): 1.9965
+   learning in the tree beats the standing correction by -0.0000 [-0.0000, +0.0000] on unseen games, -0.0000 on the fitting ones; chosen: step 0.03, marks 512 to 9999, half-life 10000
+planted leaning of size 0.69: worth 0.0611 to who knows it
+PLANTED: unseen targets 11611; loss as played (temperature 1.75) 2.1964, best temperature 1.0: 2.0369, standing correction (temperature 1.0, rate 0.003): 2.0353
+   learning in the tree beats the standing correction by +0.0566 [+0.0509, +0.0619] on unseen games, +0.0601 on the fitting ones; chosen: step 1.0, marks 32 to 9999, half-life 0

@@ -511,7 +511,7 @@ fn treelog(args: &[String], eng: &mut Engine) {
     let other = Config { cpuct: cfg.cpuct * 0.7, cgrow: cfg.cgrow * 0.7, ptemp: cfg.ptemp * 1.25, ..cfg.clone() };
     let (mut tree, mut judges) = (FastTree::new(), (0..4).map(|_| FastTree::new()).collect::<Vec<_>>());
     let check = snap == 0;
-    let mut l = log::Log { cfg: cfg.clone(), eval: &played, others: vec![(other, &played), (cfg.clone(), &own), (cfg.clone(), &nnue)], sims, snap: if check { sims / 2 } else { snap }, root_sims, policy: true };
+    let mut l = log::Log { cfg: cfg.clone(), eval: &played, others: vec![(other, &played), (cfg.clone(), &own), (cfg.clone(), &nnue)], sims, snap: if check { sims / 2 } else { snap }, root_sims, policy: true, second: envf("TREELOG_SECOND", 0.0) != 0.0 };
     let mut out = log::Out::new(&args[1]);
     let (mut same, mut n) = (0, 0);
     for line in std::fs::read_to_string(&args[0]).expect("IN").lines() {
@@ -521,7 +521,7 @@ fn treelog(args: &[String], eng: &mut Engine) {
         let (pos, hist) = parse_position(&rest.split(' ').skip(1).collect::<Vec<_>>());
         // (no search of the tree in play: a forced move, or an endgame that `convert` plays)
         if pos.legal_moves().len() < 2 || gumbel_search::endgame::should_convert(&pos) { continue; }
-        l.policy = id < policy;
+        l.policy = id < policy && !l.second;
         l.tree(id, &pos, &hist, &mut tree, &mut judges, &mut out);
         if check {
             let logged = log::root_moves(&mut tree);

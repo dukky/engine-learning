@@ -1,0 +1,25 @@
+73747 nodes in both passes, 216042 root moves
+
+== A. The correction applied to every evaluation below a node
+   64: size of the shift 0.0275; real: fitted 0.61% [0.18, 1.03] (factor +0.36), as it stands -2.46% [-3.49, -1.33]; keys handed round: fitted 0.03% [-0.01, 0.06] (factor +0.03), as it stands -8.07% [-9.47, -6.81]; 
+  256: size of the shift 0.0256; real: fitted 0.05% [-0.18, 0.28] (factor +0.15), as it stands -7.41% [-9.00, -5.81]; keys handed round: fitted -0.01% [-0.05, 0.03] (factor +0.03), as it stands -10.77% [-12.69, -8.96]; 
+ 1024: size of the shift 0.0245; real: fitted 0.02% [-0.15, 0.21] (factor +0.08), as it stands -10.96% [-14.18, -8.24]; keys handed round: fitted -0.03% [-0.13, 0.05] (factor +0.03), as it stands -14.12% [-17.92, -11.09]; 
+
+== B. Parts of the record
+everything 11.23% [10.09, 12.35]
+only a curve in the mean 1.84% [1.48, 2.22]
+everything, beyond that curve 9.57% [8.49, 10.68]
+   over time                    alone with the mean 4.58% [3.89, 5.28]   without it 11.09% [10.03, 12.16]
+   spread                       alone with the mean 6.20% [5.39, 7.08]   without it 10.93% [9.88, 12.01]
+   own values                   alone with the mean 3.81% [3.21, 4.43]   without it 10.85% [9.77, 11.91]
+   the nets' disagreement       alone with the mean 6.77% [5.81, 7.77]   without it 10.43% [9.34, 11.48]
+   values of the best moves     alone with the mean 7.95% [7.04, 8.86]   without it 10.98% [9.86, 12.04]
+   visits and priors            alone with the mean 5.94% [5.37, 6.59]   without it 11.05% [9.98, 12.21]
+   the rest                     alone with the mean 7.56% [6.78, 8.34]   without it 10.84% [9.75, 11.95]
+everything and the error correction 12.22% [11.02, 13.42]
+
+== C. The root's move
+error correction: changes 10.4% [9.5, 11.3] of 4188 root moves (shift between moves 0.0090); the long root search's move is met in 76.6% before, 74.6% after, difference -2.0 [-4.1, +0.0] (556 trees); squared error of the differences between root moves +0.9% off [-0.3, 2.2]
+keys handed round: changes 15.7% [14.6, 17.0] of 4188 root moves (shift between moves 0.0104); the long root search's move is met in 76.6% before, 70.3% after, difference -6.3 [-9.0, -3.6] (556 trees); squared error of the differences between root moves -0.9% off [-2.6, 0.5]
+record: changes 18.0% [16.8, 19.2] of 4188 root moves (shift between moves 0.0198); the long root search's move is met in 76.6% before, 69.1% after, difference -7.6 [-10.3, -5.0] (556 trees); squared error of the differences between root moves -3.8% off [-6.2, -1.4]
+record, shifts dealt out: changes 24.2% [22.9, 25.5] of 4188 root moves (shift between moves 0.0198); the long root search's move is met in 76.6% before, 65.3% after, difference -11.3 [-14.7, -8.1] (556 trees); squared error of the differences between root moves -6.1% off [-9.9, -2.8]
