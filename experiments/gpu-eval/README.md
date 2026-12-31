@@ -5,6 +5,7 @@
   Checked with `mcts_uci gpuparity` (Metal; the CUDA library is built but has not run yet).
 - `bench.swift`, `bench.cu`: positions per second by batch and net shape, random weights.
 - `GPU_OUT=dir cargo build --release` builds the Metal parts; the CUDA commands are at the top of the `.cu` files.
+- `M3-2026-12-31.md`: Lc0 on the laptop's GPU against our engine on its CPU; `local_match.py`, `uci_speed.py`.
 - Search: `MCTS_BATCH` leaves per batch, `MCTS_BDEPTH` batches outstanding, `MCTS_VLOSS`.
 
 ## Measured, 22 Dec 2026 (M3 laptop, bursts of 0.25-0.3 s per figure, half precision)

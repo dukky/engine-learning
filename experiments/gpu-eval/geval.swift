@@ -69,9 +69,14 @@ final class Geval {
         queue = dev.makeCommandQueue()!; lib = try! dev.makeLibrary(source: kernels, options: nil)
         let v = (0..<7).map { Int(d[$0]) } // inputs, policy H1 H2, value H1 H2, largest batch, slots
         maxB = v[5]
-        trunks = [Trunk(self, v[0], v[1], v[2], p), Trunk(self, v[0], v[3], v[4], p + 6)]
-        heads = [half(p[4]!, 4162 * v[2]), full(p[5]!, 4162), full(p[10]!, v[4] * 32), full(p[11]!, 32), full(p[12]!, 96), full(p[13]!, 3)]
-        pPolicy = pipe("policy", v[1], v[2]); pValue = pipe("value", v[3], v[4])
+        trunks = [Trunk(self, v[0], v[1], v[2], p)]
+        heads = [half(p[4]!, 4162 * v[2]), full(p[5]!, 4162)]
+        pPolicy = pipe("policy", v[1], v[2])
+        if v[3] > 0 { // a value net too (the engine keeps its values on the CPU and sends none)
+            trunks.append(Trunk(self, v[0], v[3], v[4], p + 6))
+            heads += [full(p[10]!, v[4] * 32), full(p[11]!, 32), full(p[12]!, 96), full(p[13]!, 3)]
+            pValue = pipe("value", v[3], v[4])
+        }
         slots = (0..<v[6]).map { _ in Slot(self) }
     }
     func buf(_ n: Int) -> MTLBuffer { dev.makeBuffer(length: n, options: .storageModeShared)! }
@@ -101,7 +106,7 @@ final class Geval {
             m.encode(commandBuffer: cb, leftMatrix: mat(s.x[k], r, t.h1), rightMatrix: mat(t.w2, t.h1, t.h2), resultMatrix: mat(s.y[k], r, t.h2))
         }
         if moves > 0 { run(cb, pPolicy, [s.mv, s.pos, heads[0], trunks[0].b2, heads[1], s.y[0], s.logits], MTLSize(width: moves, height: 1, depth: 1), MTLSize(width: 64, height: 1, depth: 1)) }
-        run(cb, pValue, [s.y[1], trunks[1].b2, heads[2], heads[3], heads[4], heads[5], s.wdl], MTLSize(width: n, height: 1, depth: 1), MTLSize(width: 16, height: 1, depth: 1))
+        if trunks.count > 1 { run(cb, pValue, [s.y[1], trunks[1].b2, heads[2], heads[3], heads[4], heads[5], s.wdl], MTLSize(width: n, height: 1, depth: 1), MTLSize(width: 16, height: 1, depth: 1)) }
         cb.commit(); s.cb = cb
     }
 }
