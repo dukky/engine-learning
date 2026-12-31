@@ -2,27 +2,25 @@
  "max_parallel": 6,
  "jobs": [
   {
-   "name": "q72-jackal-1t",
-   "get": "jackal",
-   "b": "OPP/jackal",
-   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=1",
-   "pairs": 25,
-   "skip": 5360,
-   "shards": 8,
-   "conc": 2,
-   "pin": "0;2"
+   "name": "q77b-400k-200k",
+   "script": "read skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['skip'], j['shard'])\")\npython3 tc_match.py --a \"$OURS\" --b \"$OURS\" --nodes 400000 --nodes-b 200000 --openings ../../t80-bootstrap/openings-i.txt --pairs 20 --skip $skip --concurrency 2 --pin \"0;2\" --jsonl games-q77b-400k-200k-$shard.jsonl",
+   "pairs": 20,
+   "skip": 0,
+   "shards": 6
   },
   {
-   "name": "q72-jackal-4t",
-   "get": "jackal",
-   "b": "OPP/jackal",
-   "a_env": "RUST_BACKTRACE=1 MCTS_THREADS=4",
-   "args": "--b-option Hash=1024 --b-option ItersAsNodes=true --b-option Threads=4",
-   "pairs": 20,
-   "skip": 5660,
-   "shards": 5,
-   "conc": 1,
-   "pin": "0,1,2,3"
+   "name": "q77a-2M-1M",
+   "script": "read skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['skip'], j['shard'])\")\npython3 tc_match.py --a \"$OURS\" --b \"$OURS\" --nodes 2000000 --nodes-b 1000000 --openings ../../t80-bootstrap/openings-i.txt --pairs 10 --skip $skip --concurrency 1 --pin \"0,1\" --jsonl games-q77a-2M-1M-$shard.jsonl",
+   "pairs": 10,
+   "skip": 0,
+   "shards": 12
+  },
+  {
+   "name": "q77c-4t-1t-1M",
+   "script": "read skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['skip'], j['shard'])\")\npython3 tc_match.py --a \"$OURS4\" --b \"$OURS\" --nodes 1000000 --nodes-b 1000000 --openings ../../t80-bootstrap/openings-i.txt --pairs 10 --skip $skip --concurrency 1 --pin \"0,1,2,3\" --jsonl games-q77c-4t-1t-1M-$shard.jsonl",
+   "pairs": 10,
+   "skip": 0,
+   "shards": 12
   }
  ]
 }
