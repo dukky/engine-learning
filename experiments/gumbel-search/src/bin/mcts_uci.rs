@@ -781,6 +781,38 @@ fn main() {
         }
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("policybench") {
+        // policybench < positions (`position ..` lines): microseconds of a policy call of MCTS_NET over the positions of the lines' games, in
+        // order as a search meets them (each position and its children), and of the rows of its moves and relations alone
+        let net = eng.net.as_ref().expect("net");
+        let mut ps: Vec<Position> = Vec::new();
+        for line in io::stdin().lock().lines().map_while(Result::ok).filter(|l| l.starts_with("position")) {
+            let (p, _) = parse_position(&line.split_whitespace().skip(1).collect::<Vec<_>>());
+            ps.extend(p.legal_moves().into_iter().take(12).map(|m| Position::from_core_plain(p.core().play(m))));
+            ps.push(p);
+        }
+        ps.retain(|p| p.legal_moves().len() > 1);
+        let mv: Vec<Vec<chesscore::Move>> = ps.iter().map(|p| p.legal_moves()).collect();
+        let time = |f: &mut dyn FnMut(usize)| {
+            (0..7).map(|_| {
+                let t = Instant::now();
+                (0..ps.len()).for_each(&mut *f);
+                t.elapsed().as_secs_f64() * 1e6 / ps.len() as f64
+            }).fold(f64::INFINITY, f64::min)
+        };
+        let mut sink = 0f32;
+        let all = time(&mut |i| sink += net.policy(&ps[i], &mv[i])[0]);
+        let trunk = time(&mut |i| sink += net.trunk_first(&ps[i]));
+        let mut rows = [[0u16; 4]; 256];
+        let what = time(&mut |i| {
+            chesscore::moverow::move_rows(ps[i].core().board(), &mv[i], &mut rows[..mv[i].len()]);
+            sink += rows[0][0] as f32;
+        });
+        let mut r = [0u32; chesscore::relation::MOST];
+        let rel = time(&mut |i| sink += chesscore::relation::relations(ps[i].core().board(), false, &mut r).0 as f32);
+        println!("{} positions, {:.1} moves: policy {all:.2} us, trunk alone {trunk:.2}, move rows alone {what:.2}, relations alone {rel:.2} (sink {sink:.0})", ps.len(), mv.iter().map(|m| m.len()).sum::<usize>() as f64 / ps.len() as f64);
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("netbench") {
         let net = eng.net.as_ref().expect("net");
         // random walks: the trunk keeps recent positions, so a few repeated ones would cost nothing

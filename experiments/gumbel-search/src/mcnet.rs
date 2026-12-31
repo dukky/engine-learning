@@ -86,10 +86,11 @@ pub struct More {
     relq: Buf<i16>, // [ROWS][h2p]
     /// `relq` to f32.
     rels: f32,
-    /// Which of the four rows of `chesscore::moverow` a move's logit has too (bits), and their table with a bias of zeroes.
+    /// Which of the four rows of `chesscore::moverow` a move's logit has too (bits), their table, and the same in 8 bits with a step for each column.
     pub moves: usize,
-    wm: Buf<f32>, // [ROWS][h2]
-    zeroes: Vec<f32>,
+    wm: Vec<f32>, // [ROWS][h2]
+    wmq: Buf<i8>,
+    wms: Vec<f32>,
     /// A third layer h2 -> h2 (empty: none).
     w3: Vec<f32>, // [h2][h2], input-major
     b3: Vec<f32>,
@@ -137,6 +138,40 @@ impl More {
         for ((o, b), s) in out.iter_mut().zip(bias).zip(sum.iter()) {
             *o = b + *s as f32 * self.rels;
         }
+    }
+
+    /// The rows of `moves` that this net has, moved to the front of each four; how many a move.
+    #[inline]
+    fn further(&self, board: &Board, moves: &[Move], rows: &mut [[u16; 4]]) -> usize {
+        chesscore::moverow::move_rows(board.core().board(), moves, rows);
+        if self.moves != 15 {
+            for r in rows.iter_mut() {
+                let all = *r;
+                (0..4).filter(|k| self.moves >> k & 1 != 0).enumerate().for_each(|(i, k)| r[i] = all[k]);
+            }
+        }
+        self.moves.count_ones() as usize
+    }
+
+    /// Adds their part to the logits.
+    #[inline]
+    fn add_further(&self, k: Kernel, quant: bool, h: &[f32], rows: &[[u16; 4]], parts: usize, o: &mut [f32]) {
+        if !quant {
+            for (o, r) in o.iter_mut().zip(rows) {
+                *o += r[..parts].iter().map(|&r| dot(h, &self.wm[r as usize * h.len()..][..h.len()])).sum::<f32>();
+            }
+            return;
+        }
+        let mut x = [0f32; 512];
+        let mut top = 1e-6f32;
+        for ((x, h), s) in x.iter_mut().zip(h).zip(&self.wms) {
+            *x = h * s;
+            top = top.max(*x); // (h is never negative)
+        }
+        let to = simd::ROWS_H as f32 / top;
+        let mut hq = [0i16; 512];
+        hq.iter_mut().zip(&x).for_each(|(q, x)| *q = (x * to + 0.5) as i16);
+        simd::rows8(k, &hq[..h.len()], &self.wmq, rows, parts, 1.0 / to, o);
     }
 
     /// The third layer, in place.
@@ -618,6 +653,23 @@ impl McNet {
     /// Policy logits only (`moves` order).
     pub fn policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
         // the rows of the head are loading while the trunk is worked out
+        if self.more.moves != 0 {
+            assert!(moves.len() <= 256);
+            let mut rows = [[0u16; 4]; 256];
+            let rows = &mut rows[..moves.len()];
+            let parts = self.more.further(board, moves, rows);
+            for r in rows.iter().flat_map(|r| &r[..parts]) {
+                simd::prefetch(self.more.wmq.as_ptr().wrapping_add(*r as usize * self.h2), self.h2);
+            }
+            for &r in &self.move_rows(board, moves)[..moves.len()] {
+                simd::prefetch(self.wp.as_ptr().wrapping_add(r as usize * self.h2), self.h2);
+            }
+            return self.with_trunk(board, |h| {
+                let mut o = self.policy_head(h, board, moves);
+                self.more.add_further(self.kernel, self.quant, h, rows, parts, &mut o);
+                o
+            });
+        }
         for &r in self.move_rows(board, &moves[..moves.len().min(256)]).iter().take(moves.len()) {
             simd::prefetch(self.wp.as_ptr().wrapping_add(r as usize * self.h2), self.h2);
         }
@@ -640,17 +692,6 @@ impl McNet {
         assert!(self.more.heads <= 1 && self.more.moves == 0 || self.h2 % 8 == 0 && moves.len() <= 256);
         if self.h2 % 8 == 0 && moves.len() <= 256 {
             simd::head(self.kernel, h, &self.wp, &self.bp, &self.move_rows(board, moves)[..moves.len()], &mut o);
-            if self.more.moves != 0 {
-                let n = moves.len();
-                let mut rows = [[0u16; 4]; 256];
-                chesscore::moverow::move_rows(board.core().board(), moves, &mut rows[..n]);
-                for part in (0..4).filter(|p| self.more.moves >> p & 1 != 0) {
-                    let r: [u16; 256] = std::array::from_fn(|i| rows[i][part]);
-                    let mut more = [0f32; 256];
-                    simd::head(self.kernel, h, &self.more.wm, &self.more.zeroes, &r[..n], &mut more[..n]);
-                    o.iter_mut().zip(&more).for_each(|(o, m)| *o += m);
-                }
-            }
         } else {
             let black = board.side_to_move() == Color::Black;
             for (o, &mv) in o.iter_mut().zip(moves) {
@@ -740,9 +781,7 @@ impl McNet {
         let b3 = take(has_third * h2)?;
         let wp_in = take(h2 * npol)?; // [h2][N_POL]
         let bp = take(npol)?;
-        let wm_in = take(if has_moves != 0 { chesscore::moverow::ROWS * h2 } else { 0 })?;
-        let mut wm = Buf::<f32>::zeroed(wm_in.len());
-        wm.copy_from_slice(&wm_in);
+        let wm = take(if has_moves != 0 { chesscore::moverow::ROWS * h2 } else { 0 })?;
         let wv1 = take(nv * h2 * 32)?;
         let bv1 = take(nv * 32)?;
         let wv2 = take(nv * 32 * 3)?;
@@ -762,7 +801,7 @@ impl McNet {
         let clip = if states == 18 { 4.0 } else { 2.0 };
         let x_clip = std::env::var("MCTS_XCLIP").ok().and_then(|v| v.parse().ok()).unwrap_or(clip);
         let mut net = McNet {
-            states, sides, has_policy, has_value, more: More { l2: l2s, heads: heads_n, rel, relq: Buf::zeroed(0), rels: 0.0, w3, b3, moves: has_moves, wm, zeroes: vec![0.0; chesscore::moverow::ROWS] }, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
+            states, sides, has_policy, has_value, more: More { l2: l2s, heads: heads_n, rel, relq: Buf::zeroed(0), rels: 0.0, w3, b3, moves: has_moves, wm, wmq: Buf::zeroed(0), wms: Vec::new() }, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
             quant: std::env::var("MCTS_QUANT").map(|v| v != "0").unwrap_or(true),
             kernel: simd::detect(),
             id: 0,
@@ -839,6 +878,19 @@ impl McNet {
                     }
                 }
                 self.w2s[c * m + j] = top / 127.0 / x_scale;
+            }
+        }
+        if self.more.moves != 0 {
+            let mut top = vec![1e-6f32; h2];
+            for row in self.more.wm.chunks_exact(h2) {
+                top.iter_mut().zip(row).for_each(|(t, w)| *t = t.max(w.abs()));
+            }
+            self.more.wms = top.iter().map(|t| t / 127.0).collect();
+            self.more.wmq = Buf::zeroed(self.more.wm.len());
+            for (q, row) in self.more.wmq.chunks_exact_mut(h2).zip(self.more.wm.chunks_exact(h2)) {
+                for ((q, w), s) in q.iter_mut().zip(row).zip(&self.more.wms) {
+                    *q = (w / s).round() as i8;
+                }
             }
         }
         if !self.more.rel.is_empty() {
@@ -965,6 +1017,9 @@ impl McNet {
     }
 
     pub fn eval(&self, board: &Board, moves: &[Move]) -> NetOut {
+        if self.more.moves != 0 {
+            return NetOut { logits: self.policy(board, moves), wdl: [0.0, 1.0, 0.0] };
+        }
         self.with_trunk(board, |h| NetOut {
             logits: if self.has_policy { self.policy_head(h, board, moves) } else { vec![0.0; moves.len()] },
             wdl: if self.has_value { self.value_head(h) } else { [0.0, 1.0, 0.0] },
@@ -1817,7 +1872,8 @@ mod tests {
                     let dot = |w: &[f32]| got.iter().zip(w).map(|(a, b)| a * b).sum::<f32>();
                     let more: f32 = (0..4).filter(|k| parts >> k & 1 != 0).map(|k| dot(&net.more.wm[r[k] as usize * h2..])).sum();
                     let want = net.bp[j] + dot(&net.wp[j * h2..]) + more;
-                    assert!((want - l).abs() < 1e-3 * (1.0 + want.abs()));
+                    // (the further rows are in 8 bits: a 254th of 0.1 for each of 4 times 32 products at the worst)
+                    assert!((want - l).abs() < 1e-3 * (1.0 + want.abs()) + if parts != 0 { 0.05 * got.iter().fold(1.0, |a: f32, b| a.max(*b)) } else { 0.0 }, "{want} {l}");
                 }
                 let float = net.trunk_more(p);
                 let far = got.iter().zip(&float).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
