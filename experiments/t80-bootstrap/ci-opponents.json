@@ -1,13 +1,20 @@
 {
- "_comment": "MATCHES.md, question 105, the price in time of the wider net, before its games (second time: the first stopped on three of four runners at a search that ended at once)",
- "max_parallel": 4,
+ "_comment": "MATCHES.md, question 105, the two correction nets D and W",
+ "max_parallel": 10,
  "jobs": [
   {
-   "name": "q105-price",
-   "script": "W=$GITHUB_WORKSPACE; e=${OURS##* }; with() { echo \"${OURS% *} MCTS_VNET=$W/$1 $e\"; }\nfetch() { curl -sSfL -o $W/$1 https://raw.githubusercontent.com/dukky/engine-learning/nets-own/$1; echo \"$2  $W/$1\" | sha256sum -c; }\nfetch own-K186nD.bin a99e948375bda7f8556f0adc58ea0aa124b80a2c2a73546be6fd8666d48d2f97\nfetch own-K186nW.bin f7589c4523cc3c9334d7731af86d82212de28989005f32c40480ef00e9bfcbaf\npython3 price/vprice.py 900 \"0;2\" ../../t80-bootstrap/openings-r.txt \"own-K186n=$OURS\" \"own-K186n again=$OURS\" \"W=$(with own-K186nW.bin)\" \"D=$(with own-K186nD.bin)\" | tee games-price.txt",
-   "pairs": 0,
+   "name": "q105-D",
+   "script": "read arm skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['name'], j['skip'], j['shard'])\")\nW=$GITHUB_WORKSPACE; e=${OURS##* }; with() { echo \"${OURS% *} MCTS_VNET=$W/$1 $e\"; }\nfetch() { curl -sSfL -o $W/$1 https://raw.githubusercontent.com/dukky/engine-learning/nets-own/$1; echo \"$2  $W/$1\" | sha256sum -c; }\nfetch own-K186nD.bin a99e948375bda7f8556f0adc58ea0aa124b80a2c2a73546be6fd8666d48d2f97\nfetch own-K186nW.bin f7589c4523cc3c9334d7731af86d82212de28989005f32c40480ef00e9bfcbaf\ncase $arm in q105-D) A=$(with own-K186nD.bin);; q105-W) A=$(with own-K186nW.bin);; *) echo \"no arm $arm\"; exit 1;; esac; B=$OURS\nlook() { printf 'uci\\nisready\\nposition startpos moves e2e4 c7c5 g1f3 d7d6\\ngo nodes 16000\\nquit\\n' | env MCTS_EDGES=1 $1 | grep '^info string edges' | tail -1; }\na=$(look \"$A\"); b=$(look \"$B\"); [ -n \"$a\" ] && [ -n \"$b\" ] && [ \"$a\" != \"$b\" ] || { echo \"the net changes nothing, or an engine does not search\"; exit 1; }\n[ \"$b\" = \"$(look \"$B\")\" ] || { echo \"not the same search twice\"; exit 1; }\necho \"A: ${a:0:300}\"; echo \"B: ${b:0:300}\"\npython3 tc_match.py --a \"$A\" --b \"$B\" --nodes 16000 --openings ../../t80-bootstrap/openings-w.txt --pairs 100 --skip $skip --concurrency 2 --pin \"0;2\" --jsonl games-$arm-$shard.jsonl",
+   "pairs": 100,
    "skip": 0,
-   "shards": 4
+   "shards": 10
+  },
+  {
+   "name": "q105-W",
+   "script": "read arm skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['name'], j['skip'], j['shard'])\")\nW=$GITHUB_WORKSPACE; e=${OURS##* }; with() { echo \"${OURS% *} MCTS_VNET=$W/$1 $e\"; }\nfetch() { curl -sSfL -o $W/$1 https://raw.githubusercontent.com/dukky/engine-learning/nets-own/$1; echo \"$2  $W/$1\" | sha256sum -c; }\nfetch own-K186nD.bin a99e948375bda7f8556f0adc58ea0aa124b80a2c2a73546be6fd8666d48d2f97\nfetch own-K186nW.bin f7589c4523cc3c9334d7731af86d82212de28989005f32c40480ef00e9bfcbaf\ncase $arm in q105-D) A=$(with own-K186nD.bin);; q105-W) A=$(with own-K186nW.bin);; *) echo \"no arm $arm\"; exit 1;; esac; B=$OURS\nlook() { printf 'uci\\nisready\\nposition startpos moves e2e4 c7c5 g1f3 d7d6\\ngo nodes 16000\\nquit\\n' | env MCTS_EDGES=1 $1 | grep '^info string edges' | tail -1; }\na=$(look \"$A\"); b=$(look \"$B\"); [ -n \"$a\" ] && [ -n \"$b\" ] && [ \"$a\" != \"$b\" ] || { echo \"the net changes nothing, or an engine does not search\"; exit 1; }\n[ \"$b\" = \"$(look \"$B\")\" ] || { echo \"not the same search twice\"; exit 1; }\necho \"A: ${a:0:300}\"; echo \"B: ${b:0:300}\"\npython3 tc_match.py --a \"$A\" --b \"$B\" --nodes 16000 --openings ../../t80-bootstrap/openings-w.txt --pairs 100 --skip $skip --concurrency 2 --pin \"0;2\" --jsonl games-$arm-$shard.jsonl",
+   "pairs": 100,
+   "skip": 0,
+   "shards": 10
   }
  ]
 }
