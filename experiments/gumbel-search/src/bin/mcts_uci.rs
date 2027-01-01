@@ -235,21 +235,15 @@ impl Engine {
             let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
             let cfg = Config { quick: envf("MCTS_QUICK", 100.0) as i32, ..cfg };
             let (seen, reuse) = (1 << (envf("MCTS_SEEN", 19.0) as u32).clamp(10, 30), envf("MCTS_REUSE", 1.0) != 0.0);
-            // (MCTS_TEAM=0: the threads on the one-thread search's tree, as until 1 January 2027)
-            let ((rep, st), nodes, stages) = if envf("MCTS_TEAM", 1.0) != 0.0 {
-                let tree = self.team.get_or_insert_with(|| Box::new(gumbel_search::mcts::fast::TeamTree::with_seen(seen)));
-                (tree.search(cfg, pos, hist, &mk, setup.threads, reuse), tree.len(), tree.stages)
-            } else {
-                let tree = self.fast.get_or_insert_with(|| Box::new(gumbel_search::mcts::fast::FastTree::with_seen(seen)));
-                (tree.search_crew(cfg, pos, hist, &mk, setup.threads, reuse), tree.len(), tree.stages)
-            };
+            let tree = self.team.get_or_insert_with(|| Box::new(gumbel_search::mcts::fast::TeamTree::with_seen(seen)));
+            let (rep, st) = tree.search(cfg, pos, hist, &mk, setup.threads, reuse);
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             if rep.leaf_evals >= 64 && ms > 1.0 {
                 let r = rep.leaf_evals as f64 / ms;
                 self.rate = if self.rate <= 0.0 { r } else { 0.7 * self.rate + 0.3 * r };
             }
             if std::env::var("MCTS_PROF").is_ok() || std::env::var("MCTS_PARSTAT").is_ok() {
-                eprintln!("crew: {st:?} ms {ms:.1}, {:.2} of them before the threads, waiting {:.2}% of thread time, mean depth {:.1}, nodes {}; ms to copy, forget, make room, start {:.2?}", ms - rep.elapsed_ms, st.wait_ns as f64 / 1e4 / ms / setup.threads as f64, st.depth as f64 / st.sims.max(1) as f64, nodes, stages);
+                eprintln!("crew: {st:?} ms {ms:.1}, {:.2} of them before the threads, waiting {:.2}% of thread time, mean depth {:.1}, nodes {}; ms to copy, forget, make room, start {:.2?}", ms - rep.elapsed_ms, st.wait_ns as f64 / 1e4 / ms / setup.threads as f64, st.depth as f64 / st.sims.max(1) as f64, tree.len(), tree.stages);
             }
             return (rep.best_move, info_line(&rep, ms));
         }
@@ -284,7 +278,7 @@ impl Engine {
         if plain && gumbel_search::mcts::fast::unsupported(&cfg).is_none() {
             // On by default here only (question 55, +6 [+2, +9]): the other trees do not know it.
             let cfg = Config { quick: envf("MCTS_QUICK", 100.0) as i32, ..cfg };
-            let tree = self.fast.get_or_insert_with(|| Box::new(gumbel_search::mcts::fast::FastTree::with_seen(1 << (envf("MCTS_SEEN", 19.0) as u32).clamp(10, 30))));
+            let tree = self.fast.get_or_insert_with(Default::default);
             let before = tree.computed;
             let ahead = envf("MCTS_ORACLE", 0.0) as u32;
             let rep = if ahead > 0 {
@@ -307,7 +301,7 @@ impl Engine {
             if std::env::var("MCTS_PARSTAT").is_ok() {
                 // (as `crew` prints it, for the same scripts)
                 let st = gumbel_search::mcts::fast::Counts { sims: tree.sims_done() as u64, evals: rep.leaf_evals as u64, values: tree.computed.0 - before.0, policies: tree.computed.1 - before.1, ..Default::default() };
-                eprintln!("crew: {st:?} ms {ms:.1}, {:.2} of them before the threads, one thread's own search, nodes {}", tree.stages[0], tree.len());
+                eprintln!("crew: {st:?} ms {ms:.1}, 0.00 of them before the threads, one thread's own search, nodes {}", tree.len());
             }
             if std::env::var("MCTS_PROF").is_ok() {
                 use std::sync::atomic::Ordering::Relaxed;

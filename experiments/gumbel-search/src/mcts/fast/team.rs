@@ -36,7 +36,10 @@
 //!   `PENDING`; `n` and the block before `moves`, which is stored last. `seen`, `next`,
 //!   `seen_prior` and the places of blocks change under the lock; a move's prior, child
 //!   and counts are complete before `seen` counts it.
-//! * Blocks of priors, nodes and words in chunks: as in `crew`.
+//! * Blocks of priors belong to all nodes with the position: the best moves are put in front
+//!   under a lock bit in the block, and read once counted there.
+//! * Nodes, words of `priors` and of `more` are handed to the threads in chunks. The buffers
+//!   do not move while threads run; if one is used up, the search ends.
 //! * `Seen` has a lock for each 1/1024 of its sets, for writing only: a lock taken to read is written too, and
 //!   its line goes from core to core. A reader looks at the key before and after; a writer takes the key away first.
 
@@ -62,6 +65,20 @@ const RANKING: u32 = 1 << 31;
 /// Bytes of the old tree from which its memory is given back after a copy: some two seconds of eight threads. (To take it
 /// again costs the system about 0.1 ms a megabyte of thread time, for clearing it: too much in short searches.)
 const RELEASE: usize = 1 << 30;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Counts {
+    pub sims: u64,
+    pub evals: u64,
+    pub depth: u64,
+    pub waits: u64,
+    pub wait_ns: u64,
+    /// A child was made by another thread meanwhile: chosen again.
+    pub again: u64,
+    /// Values and policies that had to be computed.
+    pub values: u64,
+    pub policies: u64,
+}
 
 /// What is counted of a move, or of the root.
 #[derive(Clone, Copy, Debug)]
@@ -184,7 +201,8 @@ struct Shared<'a> {
     /// A thread ended by a panic: the others must not wait for it.
     dead: AtomicBool,
     start: Instant,
-    /// `MCTS_TYIELD=1`: see `crew`.
+    /// `MCTS_TYIELD=1`, for experiments: every simulation lets the other threads run once when it has chosen its leaf and
+    /// not yet evaluated it. With many threads on one CPU each then meets the others' unfinished simulations as it would on as many CPUs.
     yields: bool,
 }
 
@@ -359,7 +377,8 @@ impl Drop for Spin<'_> {
 #[inline(always)]
 unsafe fn scores(hot: *mut Stat, prior: *mut f32, c: f32, new: f32, shy: u8) -> [f32; 4] {
     #[cfg(all(target_arch = "x86_64", not(feature = "race-check")))]
-    // SAFETY: four moves' counts and priors, both at a multiple of 16; other threads may write single words of them: see `crew`.
+    // SAFETY: four moves' counts and priors, both at a multiple of 16; other threads may write single words of them. That is outside Rust's rules for shared
+    // memory but sound on the machines there are: each word is old or new, none is torn (the feature `race-check` reads one at a time).
     unsafe {
         use std::arch::x86_64::*;
         let r = |k: usize| _mm_load_ps(hot.add(k).cast());
@@ -1129,8 +1148,14 @@ impl<'a> Worker<'a> {
         self.count.depth += (self.stem.len() + self.path.len()) as u64;
     }
 
-    /// The way to a node for `k` simulations, as in `crew`: from the root on as long as the best child has
+    /// The way to a node for `k` simulations: from the root on as long as the best child has
     /// `batch_at` visits. The nodes on it count all `k` as under way.
+    ///
+    /// Threads that all start at the root spend much of their time on passing its cache lines, and
+    /// those of the nodes below it, from core to core. Where a node has many visits a few more
+    /// hardly change what it chooses next, so there one way down serves several simulations.
+    /// (The observation, and staying below while the best way stays the best, are those of
+    /// Yoshizoe et al., "Scalable Distributed Monte-Carlo Tree Search", 2011, for many machines.)
     fn climb(&mut self, k: u32) {
         let t = self.t;
         self.stem.clear();
@@ -1383,6 +1408,11 @@ fn move_of(w: u32) -> Option<Move> {
     unsafe { std::mem::transmute::<u16, Option<Move>>(w as u16) }
 }
 const _: () = assert!(std::mem::size_of::<Option<Move>>() == 2);
+
+/// What the threads' search does not know, beside `unsupported`.
+pub fn refuses(cfg: &Config) -> Option<&'static str> {
+    [(cfg.twin != 0, "twin"), (cfg.sub != 0, "sub"), (cfg.root_ptemp != 0.0, "root_ptemp")].iter().find(|x| x.0).map(|x| x.1)
+}
 
 /// The tree, its threads and all its memory, kept for the whole game.
 pub struct TeamTree {

@@ -16,11 +16,9 @@
 
 use std::time::Instant;
 
-mod crew;
 mod gang;
 mod team;
-pub use crew::{refuses, Counts};
-pub use team::TeamTree;
+pub use team::{refuses, Counts, TeamTree};
 
 use super::{spread_factor, terminal_value, Board, Config, Edge as OldEdge, Evaluator, Node as OldNode, SearchReport, Tree, NO_CHILD};
 use crate::simd::prefetch;
@@ -131,19 +129,15 @@ const WON: u32 = 1 << 30;
 const INDEX: u32 = WON - 1;
 /// No child yet (`Node::go`).
 const NEW: u32 = INDEX;
-/// Not known (`Node::go`).
-const NONE: u32 = u32::MAX;
 const MAX_NODES: usize = NEW as usize;
 
 #[derive(Clone, Copy)]
 #[repr(C, align(64))]
 struct Node {
     key: u64,
-    /// Visits and the sum of their values: `crew` changes the two as one word.
     visits: u32,
     vsum: f32,
     vsq: f32,
-    /// Visits after the first: those that went on to a child, or came back to a finished game.
     edge_visits: u32,
     /// The position's own evaluation, or the result of a finished game.
     value: f32,
@@ -156,28 +150,24 @@ struct Node {
     /// Visited moves, and all moves (at most 218).
     seen: u8,
     n: u8,
-    _free: u8,
+    /// Place of `go` among the visited moves.
+    edge: u8,
     proven: i8,
     terminal: bool,
     /// Some visited move has a proven child.
     any_proven: bool,
-    /// For `crew`: whether the value or the moves are being worked out, and a
-    /// lock. All 0 between searches.
-    state: u8,
-    lock: u8,
     /// The first unvisited move and its prior (-1: none, or no policy yet).
     next: f32,
-    next_move: Option<Move>,
-    /// First move of a gaining capture line, for `Config::quick`.
-    quick: Option<Move>,
     /// The next simulation that comes here goes to this child, or makes a new
     /// one (`NEW`). Found when the last one came back (`choose`): then all the
     /// nodes of its path are at hand and can be worked on side by side, while
     /// on the way down each would have to wait for the one above it.
-    /// In `crew` it may also be `NONE`: somebody is under way or the numbers have changed.
     go: u32,
-    /// Place of `go` among the visited moves.
-    edge: u32,
+    next_move: Option<Move>,
+    /// First move of a gaining capture line, for `Config::quick`.
+    quick: Option<Move>,
+    /// (the columns are a cache line)
+    _free: u32,
     /// The columns of up to four visited moves.
     cols: [u32; 4 * INLINE],
 }
@@ -185,7 +175,7 @@ struct Node {
 impl Node {
     const NEW: Node = Node {
         key: 0, visits: 0, vsum: 0.0, vsq: 0.0, edge_visits: 0, value: 0.0, seen_prior: 0.0, moves: 0, slot: INLINE.trailing_zeros(),
-        seen: 0, n: 0, _free: 0, proven: 0, terminal: false, any_proven: false, state: 0, lock: 0, next: -1.0, next_move: None, quick: None, go: NEW, edge: 0, cols: [0; 4 * INLINE],
+        seen: 0, n: 0, edge: 0, proven: 0, terminal: false, any_proven: false, next: -1.0, go: NEW, next_move: None, quick: None, _free: 0, cols: [0; 4 * INLINE],
     };
 
     /// Room of the columns.
@@ -200,7 +190,7 @@ impl Node {
         self.slot & !31
     }
 }
-const _: () = assert!(std::mem::size_of::<Node>() == 128 && std::mem::offset_of!(Node, visits) == 8 && std::mem::offset_of!(Node, vsum) == 12 && std::mem::offset_of!(Node, go) == 56 && std::mem::offset_of!(Node, edge) == 60 && std::mem::offset_of!(Node, cols) == 64);
+const _: () = assert!(std::mem::size_of::<Node>() == 128 && std::mem::offset_of!(Node, visits) == 8 && std::mem::offset_of!(Node, vsum) == 12 && std::mem::offset_of!(Node, cols) == 64);
 
 /// Columns of a node's visited moves: prior, mean value, prior over visits + 1, child.
 /// The visits of a move and the sum of its values are its child's own, the sum with
@@ -363,17 +353,11 @@ fn priors_of(cfg: &Config, board: &chesscore::Position, eval: &dyn Evaluator, pr
     legal
 }
 
-/// A value of a column, which threads of `crew` may be writing (see there).
+/// A value of a column.
 #[inline(always)]
 unsafe fn read(p: *mut u32) -> u32 {
     // SAFETY: the caller's.
-    unsafe {
-        if cfg!(feature = "race-check") {
-            std::sync::atomic::AtomicU32::from_ptr(p).load(std::sync::atomic::Ordering::Relaxed)
-        } else {
-            *p
-        }
-    }
+    unsafe { *p }
 }
 
 /// What `pick` needs of a node beside its columns.
@@ -417,12 +401,12 @@ fn pick(cfg: &Config, node: &At, cols: Cols) -> usize {
             }
         }
     } else {
-        #[cfg(all(target_arch = "aarch64", not(feature = "race-check")))]
+        #[cfg(target_arch = "aarch64")]
         // SAFETY: the columns of `n` visited moves; NEON is baseline.
         {
             (top, best) = unsafe { best_neon(cols, n, c) };
         }
-        #[cfg(any(not(target_arch = "aarch64"), feature = "race-check"))]
+        #[cfg(not(target_arch = "aarch64"))]
         {
             // (a block has a multiple of 4, or of 8, places; those past `n` hold anything)
             (top, best) = if cols.cap == INLINE { best_of::<4>(n, score) } else { best_of::<8>(n, score) };
@@ -447,10 +431,6 @@ impl Space {
     fn new() -> Space {
         // SAFETY: all of them plain numbers; `boards` is only read where it was written.
         unsafe { Space { nodes: Pool::new(1 << 16), boards: Pool::new(1 << 16), priors: Pool::new(1 << 21), more: Pool::new(1 << 20), free: Default::default() } }
-    }
-
-    fn set_len(&mut self, [nodes, priors, more]: [usize; 3]) {
-        (self.nodes.len, self.boards.len, self.priors.len, self.more.len) = (nodes, nodes, priors, more);
     }
 
     fn clear(&mut self) {
@@ -587,14 +567,6 @@ pub struct FastTree {
     path: Vec<(u32, u32)>,
     keys: Vec<u64>,
     history: Vec<u64>,
-    /// The last search was one of `crew`: `go` and its like are to be worked out.
-    stale: bool,
-    /// Less room than `crew` would take (tests).
-    room: Option<usize>,
-    /// `crew`'s threads.
-    gang: gang::Gang,
-    /// `crew`'s locks on `seen`.
-    locks: Vec<std::sync::atomic::AtomicU8>,
     leaf_evals: u32,
     next_sim: usize,
     start: Instant,
@@ -602,9 +574,6 @@ pub struct FastTree {
     pub computed: (u64, u64),
     /// For `Config::sub`, made when first used.
     probe: Option<Box<crate::probe::Probe>>,
-    /// Of the last search, ms (profiling): copying the kept tree and, with `crew`, forgetting
-    /// where the blocks were, making room, until the last thread has started.
-    pub stages: [f64; 4],
     /// Small searches done, their nodes and their time in ns (profiling).
     pub subs: (u64, u64, u64),
 }
@@ -617,31 +586,21 @@ impl Default for FastTree {
 
 impl FastTree {
     pub fn new() -> FastTree {
-        FastTree::with_seen(1 << 19)
-    }
-
-    /// `seen`: entries of the table of positions, 16 bytes each.
-    pub fn with_seen(seen: usize) -> FastTree {
         let mut s = Space::new();
         s.clear();
         FastTree {
             cfg: Config::default(),
             s,
             spare: Space::new(),
-            seen: Seen::new(seen),
+            seen: Seen::new(1 << 19),
             path: Vec::new(),
             keys: Vec::new(),
             history: Vec::new(),
-            stale: false,
-            room: None,
-            gang: Default::default(),
-            locks: Vec::new(),
             leaf_evals: 0,
             next_sim: 0,
             start: Instant::now(),
             computed: (0, 0),
             probe: None,
-            stages: [0.0; 4],
             subs: (0, 0, 0),
         }
     }
@@ -748,12 +707,6 @@ impl FastTree {
                     let to = copy(old, new, (c & INDEX) as usize) as u32;
                     let cols = new.cols(i);
                     *cols.child(e) = to | (c & !INDEX);
-                    if self.stale {
-                        // threads may have left a column one visit old
-                        let child = new.nodes.at(to as usize);
-                        *cols.mean(e) = (0.0 - child.vsum) / child.visits as f32;
-                        *cols.share(e) = *cols.prior(e) / (1.0 + child.visits as f32);
-                    }
                     if c & INDEX == n.go {
                         new.nodes.at_mut(i).go = to;
                     }
@@ -1078,7 +1031,7 @@ impl FastTree {
             prefetch(self.s.boards.buf.as_ptr().wrapping_add(next), 1);
         }
         let n = self.s.nodes.at_mut(i);
-        (n.go, n.edge) = (go, e as u32);
+        (n.go, n.edge) = (go, e as u8);
     }
 
     /// One simulation; true if it evaluated a leaf.
@@ -1106,7 +1059,6 @@ impl FastTree {
                 i = go as usize;
                 prefetch(self.s.nodes.buf.as_ptr().wrapping_add(i), 1);
                 if self.s.nodes.at(i).terminal {
-                    self.s.nodes.at_mut(i).edge_visits += 1; // (for `crew`)
                     self.backup(i, self.s.nodes.at(i).value);
                     if self.cfg.sub > 0 {
                         self.small_searches();
@@ -1214,8 +1166,7 @@ impl FastTree {
     /// `search_reuse`. `reuse`: go on from the last search if `root` is in its tree.
     pub fn search(&mut self, cfg: Config, root: &Board, history: &[u64], eval: &dyn Evaluator, reuse: bool) -> SearchReport {
         assert!(unsupported(&cfg).is_none());
-        let same = self.prepare(cfg, root, history, eval, reuse, 1) && !self.stale;
-        self.stale = false;
+        let same = self.prepare(cfg, root, history, eval, reuse);
         if !same {
             (0..self.s.nodes.len).for_each(|i| if self.s.nodes.at(i).moves != 0 { self.choose(i) });
         }
@@ -1250,7 +1201,7 @@ impl FastTree {
 
     /// Settings, history and a tree with an evaluated root for a search; true if
     /// the settings that a choice depends on are those of the last search.
-    fn prepare(&mut self, cfg: Config, root: &Board, history: &[u64], eval: &dyn Evaluator, reuse: bool, threads: usize) -> bool {
+    fn prepare(&mut self, cfg: Config, root: &Board, history: &[u64], eval: &dyn Evaluator, reuse: bool) -> bool {
         assert!(eval.lazy());
         self.start = Instant::now();
         let rules = |c: &Config| [c.cpuct, c.cgrow, c.cbase, c.fpu, c.vspread, c.vref].map(f32::to_bits);
@@ -1258,11 +1209,10 @@ impl FastTree {
         self.cfg = cfg;
         self.history.clear();
         self.history.extend_from_slice(history);
-        (self.leaf_evals, self.next_sim, self.stages) = (0, 0, [0.0; 4]);
+        (self.leaf_evals, self.next_sim) = (0, 0);
         match if reuse { self.find(root) } else { None } {
             Some(i) => {
-                if threads > 1 { self.reroot_crew(i, threads) } else { self.reroot(i) }
-                self.stages[0] = self.start.elapsed().as_secs_f64() * 1e3;
+                self.reroot(i);
                 self.start = Instant::now();
             }
             None => {
