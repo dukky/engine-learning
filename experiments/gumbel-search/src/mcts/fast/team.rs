@@ -35,7 +35,9 @@
 //!   `PENDING`; `n` and the block before `moves`, which is stored last. `seen`, `next`,
 //!   `seen_prior` and the places of blocks change under the lock; a move's prior, child
 //!   and counts are complete before `seen` counts it.
-//! * Blocks of priors, nodes and words in chunks, `Seen`: as in `crew`.
+//! * Blocks of priors, nodes and words in chunks: as in `crew`.
+//! * `Seen` has a lock for each 1/1024 of its sets, for writing only: a lock taken to read is written too, and
+//!   its line goes from core to core. A reader looks at the key before and after; a writer takes the key away first.
 
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
@@ -108,7 +110,7 @@ const FRESH: Node = Node {
     head: Head { key: 0, moves: 0, more: 0, value: 0.0, seen_prior: 0.0, next: -1.0, seen: 0, n: 0, proven: 0, bits: 0, prior: [0.0; 4], child: [0; 4] },
     hot: [NOTHING; 4],
 };
-const _: () = assert!(std::mem::size_of::<Stat>() == 16 && std::mem::size_of::<Node>() == 128 && std::mem::offset_of!(Node, hot) == 64 && std::mem::offset_of!(Stat, flights) == 4 && std::mem::offset_of!(Stat, sum) == 8);
+const _: () = assert!(std::mem::size_of::<Stat>() == 16 && std::mem::size_of::<Node>() == 128 && std::mem::offset_of!(Node, hot) == 64 && std::mem::offset_of!(Stat, flights) == 4 && std::mem::size_of::<Entry>() == 16 && std::mem::offset_of!(Entry, value) == 8 && std::mem::offset_of!(Entry, moves) == 12 && std::mem::offset_of!(Stat, sum) == 8);
 
 /// Words of the block for moves `4 << k` to `(8 << k) - 1`. The first one: 16 of counts, 4 priors, 4 children, then the
 /// places of the blocks `1..=5`; the others: counts, priors, children.
@@ -508,34 +510,71 @@ impl<'a> Shared<'a> {
         }
     }
 
-    fn known(&self, key: u64) -> Option<(f32, u32)> {
-        self.seen(key, |s| s.iter().find(|e| e.key == key).map(|e| (e.value, e.moves)))
+    /// Key, and value with moves as one word, of a place in the set of `key`.
+    #[inline(always)]
+    fn entry(&self, key: u64, k: usize) -> (&'a AtomicU64, &'a AtomicU64) {
+        // SAFETY: below the table's size (a power of two); 16 bytes at a multiple of 8 (checked below), only used as atomics while threads run.
+        unsafe {
+            let e = self.seen.add(key as usize & self.seen_mask).cast::<Entry>().add(k);
+            (AtomicU64::from_ptr(&raw mut (*e).key), AtomicU64::from_ptr((&raw mut (*e).value).cast()))
+        }
     }
 
-    fn seen<R>(&self, key: u64, f: impl FnOnce(&mut [Entry; 4]) -> R) -> R {
-        let i = key as usize & self.seen_mask;
-        let l = &self.seen_locks[i % LOCKS];
+    fn known(&self, key: u64) -> Option<(f32, u32)> {
+        (0..4).find_map(|k| {
+            let (name, what) = self.entry(key, k);
+            if name.load(Acquire) != key {
+                return None;
+            }
+            let w = what.load(Acquire);
+            (name.load(Relaxed) == key).then_some((f32::from_bits(w as u32), (w >> 32) as u32))
+        })
+    }
+
+    /// The lock of the set of `key`, for writing.
+    fn hold(&self, key: u64) -> Spin<'_> {
+        let l = &self.seen_locks[(key as usize & self.seen_mask) % LOCKS];
         let mut spins = 0;
         while l.swap(1, Acquire) != 0 {
             while l.load(Relaxed) != 0 {
                 pause(&mut spins);
             }
         }
-        let _g = Spin(l);
-        // SAFETY: below the table's size (a power of two), and the set is ours while locked.
-        f(unsafe { &mut *self.seen.add(i) })
+        Spin(l)
+    }
+
+    /// Whether the position is in the table; it gets the block if that is not 0. The caller holds the set.
+    fn found(&self, key: u64, moves: u32) -> bool {
+        (0..4).any(|k| {
+            let (name, what) = self.entry(key, k);
+            if name.load(Relaxed) != key {
+                return false;
+            }
+            if moves != 0 {
+                // (what the block holds must be out before its place)
+                what.store(what.load(Relaxed) & 0xffff_ffff | (moves as u64) << 32, Release);
+            }
+            true
+        })
     }
 
     /// Value and block of a position, in place of what is there or as the newest.
     fn remember(&self, key: u64, value: f32, moves: u32) {
-        self.seen(key, |s| {
-            if let Some(e) = s.iter_mut().find(|e| e.key == key) {
-                e.moves = if moves != 0 { moves } else { e.moves };
-            } else {
-                s.copy_within(0..3, 1);
-                s[0] = Entry { key, value, moves };
-            }
-        })
+        let _g = self.hold(key);
+        if self.found(key, moves) {
+            return;
+        }
+        let put = |k: usize, name: u64, what: u64| {
+            let e = self.entry(key, k);
+            e.0.store(0, Relaxed);
+            e.1.store(what, Release);
+            e.0.store(name, Release);
+        };
+        for k in (1..4).rev() {
+            let (name, what) = self.entry(key, k - 1);
+            put(k, name.load(Relaxed), what.load(Relaxed));
+        }
+        put(0, key, value.to_bits() as u64 | (moves as u64) << 32);
     }
 
     /// Whether `block` is one of this position. (`Seen` gives only blocks that
@@ -1194,7 +1233,8 @@ impl<'a> Worker<'a> {
                     (*new.add(3), *new.add(4)) = (0, i as u32);
                     to = match place.compare_exchange(0, at as u32, AcqRel, Acquire) {
                         Ok(_) => {
-                            t.seen((*h).key, |s| s.iter_mut().filter(|e| e.key == (*h).key).for_each(|e| e.moves = at as u32));
+                            let _g = t.hold((*h).key);
+                            t.found((*h).key, at as u32);
                             at as u32
                         }
                         Err(theirs) => theirs,
