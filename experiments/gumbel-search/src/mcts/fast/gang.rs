@@ -78,8 +78,9 @@ impl Drop for Wait<'_> {
 
 impl Gang {
     /// `mine` here and `f(1)` to `f(n - 1)` on other threads, all at once; returns when all have
-    /// ended. A panic in any of them is passed on. If the system gives fewer threads, fewer run.
-    pub fn run(&mut self, n: usize, mine: impl FnOnce(), f: &(dyn Fn(usize) + Sync)) {
+    /// ended. A panic in any of them is passed on. If the system gives fewer threads, fewer run:
+    /// the result is how many.
+    pub fn run(&mut self, n: usize, mine: impl FnOnce(), f: &(dyn Fn(usize) + Sync)) -> usize {
         while self.threads.len() + 1 < n {
             let (b, me) = (self.board.clone(), self.threads.len() + 1);
             match std::thread::Builder::new().spawn(move || serve(&b, me)) {
@@ -105,6 +106,7 @@ impl Gang {
         if let Some(p) = p {
             resume_unwind(p);
         }
+        want + 1
     }
 }
 

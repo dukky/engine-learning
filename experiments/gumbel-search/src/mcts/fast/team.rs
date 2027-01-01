@@ -1530,7 +1530,16 @@ impl TeamTree {
         self.start = Instant::now();
         // Blocks move when a tree is kept, or go. `Seen` must not name a place where
         // something else will be: it forgets them all, and `settle_in` enters those kept.
-        self.seen.buf.iter_mut().flatten().for_each(|e| e.moves = 0);
+        let (sets, all) = (self.seen.buf.as_mut_ptr() as usize, self.seen.buf.len());
+        let forget = |me: usize| {
+            for i in all * me / threads..all * (me + 1) / threads {
+                // SAFETY: each thread has sets of its own.
+                unsafe { (*(sets as *mut [Entry; 4]).add(i)).iter_mut().for_each(|e| e.moves = 0) };
+            }
+        };
+        if threads > 1 && self.gang.run(threads, || forget(0), &forget) < threads || threads == 1 {
+            (0..threads).for_each(forget); // (fewer threads than asked for: what nobody did)
+        }
         self.stages = [0.0, self.start.elapsed().as_secs_f64() * 1e3, 0.0, 0.0];
         let rules = |c: &Config| [c.cpuct, c.cgrow, c.cbase, c.fpu, c.vspread, c.vref].map(f32::to_bits);
         let same = rules(&self.cfg) == rules(&cfg);
