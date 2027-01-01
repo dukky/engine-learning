@@ -107,7 +107,7 @@ load; no single place stands out, and most of it is net weights from the third c
 - Before the threads start, mostly the copy of the kept tree: 3.1% of a move's time with four threads, 1.1% with one. Not done: copying with all threads.
 - No gain on that server: reading the table without a lock, counters with their own cache lines (1.01; branch `mcts-threads-alone-1231`, question 68).
 
-## 1 January 2027: a tree laid out for threads (branch `mcts-scale-0101`, `fast/team.rs`, questions 80 to 102)
+## 1 January 2027: a tree laid out for threads (branch `mcts-scale-0101`, `fast/team.rs`, questions 80 to 111)
 
 - A move's counts stand in the parent beside its siblings', four moves to a cache line, and nowhere else; means and shares are made when needed; blocks never
   move. With one thread the same searches as the plain tree (a test, whole games). Against the old threaded tree, simulations a second by position: 1.11 with 8
