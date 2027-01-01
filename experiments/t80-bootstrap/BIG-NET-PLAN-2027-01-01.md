@@ -7,7 +7,7 @@ Goal, set by the owner: strong on one core, and better still with 4, 8 and more.
 1. **Train rows-full-2048** (2.4 h of the card) under the rules of question 101. Expected loss 2.118 to 2.125 against 2.142. Alone it should be about level with the 1024 net on one thread at 10+0.1; its use is as the big one of a pair and as the test whether more search favours a bigger net.
 2. **Before a 4096 net is trained or any pair is built, the ceiling test** (question 102). It needs no training and almost no new code, because the older one-thread tree can already change a node's policy at a given visit.
 3. **My forecast is sober: +2 to +10 Elo for the policy at 16 visits, less 5 to 8 for its time;** one chance in four that the pair is worth building. Nodes with 9 or more visits carried only about half of the policy's worth (question 78, arm F), and a mean of two nets with 0.020 less loss brought +3 [-8, +15] at *every* node (arm A).
-4. **The training target does not bury the strong replies that lose us games; the net does, and seldom.** See "Buried replies". So no other target and no other loss first, but second looks at busy nodes (question 103), tried on positions before any game.
+4. **The training target does not bury the strong replies that lose us games; the net does, and seldom.** See "Buried replies". Nor does the search leave them out: it visits them and judges them bad. Flatter priors or a better policy at busy nodes did not bring them back (question 103). That speaks for the value, not the policy, as the next thing to better at busy nodes.
 
 ## What is known
 
@@ -71,7 +71,7 @@ Against the **1024 net that is played**, not against policy-2048-xl. It replaces
 - **Larger tree instead of 8 threads.** 128,000 simulations on one thread are the tree of 8 threads at the same clock. Threads change how the tree is filled, not what a node with 16 visits is. So P16L stands for 8 threads, and the 8-thread arm (P16 with `MCTS_THREADS=8` at 128,000) is played only if P16L passes: it needs a
   hook in the threaded tree, and there alone.
 - **Step 0 for values, offline, no games.** A node with 16 or 64 visits has the mean of them already; the value of a bigger net is one more opinion, and it shares data and mistakes with ours. From the tree log (53,762 nodes at 64 visits, truth from searches 64 times as long; nodes at 16 visits are logged anew): by how much does the error of the
-  mean fall when another value net's opinion is mixed in at its best weight, fitted on half of the games? Opinions: own-A (1024 wide), own-B-long, v1, each alone and all together. **Under 10% less squared error at both sizes: values are dropped without games.** The tree log found that 10 to 18% less error did not better the moves, and question 77
+  mean fall when another value net's opinion is mixed in at its best weight, fitted on half of the games? And on the 22 buried moves of question 103: how many does it put above the move we chose? Opinions: own-A (1024 wide), own-B-long, v1, each alone and all together. **Under 10% less squared error at both sizes: values are dropped without games.** The tree log found that 10 to 18% less error did not better the moves, and question 77
   reached +61 and +162 only with values as good as Lc0's nets', which no net of ours is.
   If it passes, V takes the value with that error and that weight, not a better one.
 
@@ -95,10 +95,11 @@ in the played trees:** a node that reaches K visits gets new priors, its visited
 
 ## Buried replies
 
-Prompted by the lost games of the thread study: most went by one move, and the strong reply had under 4% of the visits. Measured on 19,841 held-out T80 positions (every tenth; the priors as played, with `MCTS_PTEMP` and the check bonus; `mcts_uci priors`), judge Rustduck at 200,000 nodes (`BURIED-FIGURES`).
+Prompted by the lost games of the thread study: most went by one move, and the strong reply had under 4% of the visits. Measured on 19,841 held-out T80 positions (every tenth; the priors as played, with `MCTS_PTEMP` and the check bonus; `mcts_uci priors`), judge Rustduck at 200,000 nodes.
 
-**Does the target bury them? No.** @TARGET@
-**Does the net? Seldom, and then it is the net's own mistake.** @NET@
+**Does the target bury them? No.** A move without hope has 0.2% of T80's visits, so the target could bury. But of 2,544 positions judged, 414 had a best move at least 0.10 of a point (of 1) better than our net's first choice; T80 gave that move 73% of its visits in the median, and under 2% in only some 1% of the cases. T80's own first move was that much worse than the
+judge's in 23 of 2,544 positions (0.9%), and in two of those the better move had under 2%.
+**Does the net? Seldom, and then it is the net's own mistake.** Of the same 414 moves, 10 had a prior under 2% in the 1024 net, 13 each in the short 2048 run and policy-2048-xl, 5 in the mean of three. So about 0.4% of all positions; in 8 or 9 of the 10 T80 had the move right.
 
 What follows:
 
@@ -107,6 +108,18 @@ What follows:
 - **The priors are flat already.** The tuned temperature gives a hopeless move 0.4 to 1.4%, three to five times what the net itself says, and `MCTS_CGROW` makes exploration grow with visits. A reply with under 1% of the visits has therefore usually been visited, and its *value* looked bad: then neither floor nor net helps, only a deeper look.
   The prior probe (question 11, +5 [-6, +15]) points the same way.
 - **These are root positions of Lc0's games, not replies to our mistakes.** The file of question 96 is the real test; this set is for numbers.
+- **Looked at after the bars were set (1 January): the buried move is visited, and its value looks bad.** 50 held-out positions in which the net gives under 2% to the move that both T80 and the judge (1,000,000 nodes) put first, by 0.10 or more; and 490 taken at random. A fresh search of the played engine, at the root:
+
+| | buried: finds the move (of 50) | its share under 4% | at random: the judge's move (of 490), against played |
+|---|---|---|---|
+| played, 1,000 simulations | 17 | 25 | 277 |
+| **played, 16,000** | **28** | 18 | **323** |
+| played, 128,000 | 35 | 13 | |
+| W 1.3, 16,000 | 29 (finds 1, loses 0) | 15 | 316 (finds 1, loses 8) |
+| W 1.6, 16,000 | 29 (finds 1, loses 0) | 16 | 313 (finds 3, loses 13) |
+| mean of two nets at every node, 16,000 | 26 (finds 0, loses 2) | 18 | 329 (finds 27, loses 21) |
+
+  **Of the 22 missed at 16,000 none was unvisited,** and 21 had a worse value than the move chosen (by 0.22 of the scale from -1 to 1 in the median).
 - The 2048 run reports the same figure (T80's first move under 2% of prior: 1.08% for the 1024 net, 1.04% for the short 2048 run, 0.80% for the mean of three).
 
 ## Question 103: bringing a buried move back
@@ -130,8 +143,14 @@ All in the older one-thread tree, both sides, equal simulations; nothing in `fas
 Before that, a look at the root alone, where a busy node can be had without new code: set (i) from the 1% of held-out positions in which T80's first move has a prior under 2% and the judge agrees with it; the played engine, the same with flatter priors at the root (`MCTS_RPTEMP` 1.75 times 1.3 and 1.6: W), and with the mean of
 two nets at every node (`MCTS_NET2`: more than P). W passes this look if it finds a quarter of what the played engine misses at 16,000 simulations, and loses at most 1% of the right choices.
 
-**Step 2, games:** 16,000 simulations, 2,000 games each, then 800 at 128,000, since the losses were seen at long clocks. On to the clock if the score is **+5 or more** in the first with the second not below 0; closed below 0 in either. Adopted only at 10+0.1 and at a long clock, with the lower end above 0 in the two together.
-Expected: W and F -5 to +5; D +0 to +8, at a third of the evaluations of P16.
+**Result of that look: W fails** (1 of 22 found where a quarter was asked; 2.5% and 4.0% of the right choices lost where 1% was allowed), **and F falls with it** under the rule on visited moves. The better policy finds none of them either, so **D is not worth its code**. This is set (i), at the root, in positions of Lc0's games. Set (ii) can overturn it: if
+question 96 finds more than half of its overlooked replies *unvisited*, W and F come back. Its table has the visits already, so that costs nothing. Until then no code is written for this question.
+
+**What it points to: the value after such a reply.** More search finds some (28, then 35 of 50 with eight times as much), but a small search of our own at nodes with 32 visits has been tried and made the engine weaker with its time free (question 58, closed). So next comes S of question 102, which gives the node a real search of its own; and for nets the **value** in
+positions after a sacrifice or a quiet strong move. The set is ready for that: which value net judges the 22 right? That is part of step 0 of question 102.
+
+**Step 2, games** (only for what set (ii) brings back)**:** 16,000 simulations, 2,000 games each, then 800 at 128,000, since the losses were seen at long clocks. On to the clock if the score is **+5 or more** in the first with the second not below 0; closed below 0 in either. Adopted only at 10+0.1 and at a long clock, with the lower end above 0 in the two together.
+
 
 ## What would stop the whole line
 
