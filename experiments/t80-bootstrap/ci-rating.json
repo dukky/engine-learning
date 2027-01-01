@@ -1,5 +1,5 @@
 {
- "_comment": "MATCHES.md, question 73. To start: copy to ci-rating.json, commit without [skip ci], push. Ratings: CCRL Blitz complete list of 25 December 2026, one-CPU entries, [rating, its own +-].",
+ "_comment": "MATCHES.md, question 100: question 73 again, with the policy net rows-full-1024. To start: copy to ci-rating.json, commit without [skip ci], push. Everything below is question 73's.",
  "main": "c431148a9831f7844d9bb9006c4a4c5399c870ea",
  "max_parallel": 10,
  "tc": "120+1",
