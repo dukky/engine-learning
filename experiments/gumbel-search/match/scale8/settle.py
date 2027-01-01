@@ -2,7 +2,8 @@
 """Which settings choose better moves with many simulations? Positions, not games; the judge is Rustduck, an engine of another kind.
 
 usage: settle.py gen OUT SKIP COUNT              positions from our own quick games after openings SKIP.. of openings-n.txt (three a game)
-       settle.py run POSITIONS DB NAME=SIMS[:ENV=V,..] ...     moves chosen from an empty tree, one thread, one search on each of CPUS
+       settle.py run POSITIONS DB NAME=SIMS[@THREADS][#ENGINE][:ENV=V,..] ...     moves chosen from an empty tree (SIMS, or 250ms: by the clock);
+                                                one thread and a search on each of CPUS, or THREADS on as many CPUs
        settle.py judge POSITIONS DB NODES        Rustduck after every move some setting chose, where they differ
        settle.py show POSITIONS DB BASE          mean loss against BASE in thousandths of a point a move, 95% by position
 Environment: CPUS "3 4 5"; OURS, RD: commands.
@@ -23,14 +24,15 @@ class E:
             if l.startswith(w): return "".join(o)
         raise SystemExit("engine died")
     def go(s, pos, n, new=True):
+        how = f"movetime {n[:-2]}" if str(n).endswith("ms") else f"nodes {n}"
         if new: s.ask("ucinewgame\nisready", "readyok")
-        o = s.ask(f"{pos}\ngo nodes {n}", "bestmove"); cp = re.findall(r"score (cp|mate) (-?\d+)", o)
+        o = s.ask(f"{pos}\ngo {how}", "bestmove"); cp = re.findall(r"score (cp|mate) (-?\d+)", o)
         v = 0 if not cp else int(cp[-1][1]) if cp[-1][0] == "cp" else (30000 if int(cp[-1][1]) > 0 else -30000)
         return o.rsplit("bestmove", 1)[1].split()[0], v
     def end(s): s.p.kill(); s.p.wait()
 
 
-def over(todo, make, one, save=None):
+def over(todo, make, one, t=1):
     """`one(engine, item)` for all items, an engine on each CPU, the next free one takes the next item."""
     it, out = iter(list(enumerate(todo))), {}
     def lane(c):
@@ -40,12 +42,13 @@ def over(todo, make, one, save=None):
             except StopIteration: break
             out[i] = one(e, x)
         e.end()
-    with ThreadPoolExecutor(len(CPUS)) as x: list(x.map(lane, CPUS))
+    sets = [",".join(CPUS[k:k + t]) for k in range(0, len(CPUS) - t + 1, t)]
+    with ThreadPoolExecutor(len(sets)) as x: list(x.map(lane, sets))
     return [out[i] for i in range(len(todo))]
 
 
 cmd, F = sys.argv[1], sys.argv[2]; here = os.path.dirname(os.path.abspath(__file__))
-ours = lambda env={}: (lambda c: E(os.environ["OURS"], c, {"MCTS_THREADS": "1", "MCTS_CONVERT": "0", "MCTS_EARLYSTOP": "0", **env}))
+ours = lambda env={}, exe=None: (lambda c: E(exe or os.environ["OURS"], c, {"MCTS_THREADS": "1", "MCTS_CONVERT": "0", "MCTS_EARLYSTOP": "0", **env}))
 if cmd == "gen":
     import chess
     L = [l.strip() for l in open(os.environ["OP"]) if l.startswith("fen")][int(sys.argv[3]):][:int(sys.argv[4])]
@@ -65,7 +68,8 @@ if cmd == "run":
     for a in sys.argv[4:]:
         name, s = a.split("=", 1); f = s.split(":", 1); env = dict(x.split("=") for x in f[1].split(",")) if len(f) > 1 else {}
         if name in D["moves"]: continue
-        D["moves"][name] = over(P, ours(env), lambda e, p: e.go(p, int(f[0]))[0]); save(); print(name, "done", flush=True)
+        what, _, exe = f[0].partition("#"); what, _, t = what.partition("@"); t = int(t or 1); env["MCTS_THREADS"] = str(t)
+        D["moves"][name] = over(P, ours(env, exe), lambda e, p: e.go(p, what)[0], t); save(); print(name, "done", flush=True)
 elif cmd == "judge":
     todo = [(p, m) for i, p in enumerate(P) for m in sorted({v[i] for v in D["moves"].values()}) if len({v[i] for v in D["moves"].values()}) > 1 and p + "|" + m not in D["judge"]]
     print(len(todo), "searches", flush=True)
