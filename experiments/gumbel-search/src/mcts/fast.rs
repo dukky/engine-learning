@@ -134,14 +134,13 @@ const MAX_NODES: usize = NEW as usize;
 #[derive(Clone, Copy)]
 #[repr(C, align(64))]
 struct Node {
-    /// Visits, the sum of their values and that of the squares: `crew` changes them as one
-    /// word, of these and `edge_visits` where the machine has words of 16 bytes.
+    key: u64,
+    /// Visits and the sum of their values: `crew` changes the two as one word.
     visits: u32,
     vsum: f32,
     vsq: f32,
     /// Visits after the first: those that went on to a child, or came back to a finished game.
     edge_visits: u32,
-    key: u64,
     /// The position's own evaluation, or the result of a finished game.
     value: f32,
     seen_prior: f32,
@@ -197,7 +196,7 @@ impl Node {
         self.slot & !31
     }
 }
-const _: () = assert!(std::mem::size_of::<Node>() == 128 && std::mem::offset_of!(Node, visits) == 0 && std::mem::offset_of!(Node, vsum) == 4 && std::mem::offset_of!(Node, vsq) == 8 && std::mem::offset_of!(Node, edge_visits) == 12 && std::mem::offset_of!(Node, cols) == 64);
+const _: () = assert!(std::mem::size_of::<Node>() == 128 && std::mem::offset_of!(Node, visits) == 8 && std::mem::offset_of!(Node, vsum) == 12 && std::mem::offset_of!(Node, cols) == 64);
 
 /// Columns of a node's visited moves: prior, mean value, prior over visits + 1, child.
 /// The visits of a move and the sum of its values are its child's own, the sum with

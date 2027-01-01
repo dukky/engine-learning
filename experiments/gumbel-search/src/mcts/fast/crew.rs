@@ -257,25 +257,6 @@ impl<'a> Shared<'a> {
     #[inline(always)]
     fn visit(&self, i: usize, k: u32, v: f32, q: f32) -> (u32, f32) {
         let n = self.node(i);
-        #[cfg(all(target_arch = "x86_64", target_feature = "cmpxchg16b"))]
-        // SAFETY: the four numbers are the node's first 16 bytes, at a multiple of 64; while threads
-        // run they are only used as atomics, here as one and elsewhere by 4 or 8 bytes, which the
-        // machine puts in one order.
-        unsafe {
-            let (lo, hi) = (stat(n), AtomicU64::from_ptr((n as *mut u64).add(1)));
-            let mut old = lo.load(Relaxed) as u128 | (hi.load(Relaxed) as u128) << 64;
-            loop {
-                let ((a, b), (c, came)) = (halves(old as u64), { let h = (old >> 64) as u64; (f32::from_bits(h as u32), h >> 32) });
-                let (a, b) = (a + k, b + v);
-                let new = a as u128 | (b.to_bits() as u128) << 32 | ((c + q).to_bits() as u128) << 64 | (came as u128) << 96;
-                let now = std::arch::x86_64::cmpxchg16b(n as *mut u128, old, new, SeqCst, Relaxed);
-                if now == old {
-                    return (a, b);
-                }
-                old = now;
-            }
-        }
-        #[cfg(not(all(target_arch = "x86_64", target_feature = "cmpxchg16b")))]
         // SAFETY: as in `sums`.
         unsafe {
             let sq = word((&raw mut (*n).vsq).cast());
