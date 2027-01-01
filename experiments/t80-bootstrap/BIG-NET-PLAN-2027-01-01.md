@@ -147,6 +147,9 @@ against 7.0), but it lowers my odds from one in four to about one in seven.
 - N0 plays at a disadvantage that is not the net's fault: Rustduck's net alone gives larger values (after 1. e4 c5 2. Nf3 d6: 0.19 against 0.12), and exploration was tuned for the mix. If it lies between -20 and -3, the coordinator may ask for one more try with `MCTS_NNUE_SCALE` raised until the mean size of the values is that of the mix, as a
   question of its own on new openings.
 
+- **From the review, before the start:** the B arms and their base play the older tree, which does not know `MCTS_QUICK` (on by itself in the engine as played), so their result is about an engine a little different from today's; the winner is therefore confirmed on today's engine, with everything on. And N0, adopted at a score of 0 or better, is adopted *for its
+  simplicity*, knowing that the match leaves an error of about 9 Elo either way. `MCTS_BEST` is never combined with `MCTS_GRAPH`: there a node has several parents and its value is not its own.
+
 **If the correction net still gains, where?** Set down now, read afterwards, adopts nothing: N0's games by phase (pieces left at move 30), by openings with queens off early, and by the kind of loss. Offline on the 2,544 random positions it corrects Rustduck's net well where it is the *more pessimistic* of the two about the side that has just moved (by 10 points or more:
 error +9.0 becomes +0.4) and overshoots where it is the more friendly one (-4.3 becomes +5.0). So two things could follow, each a question of its own: to let it speak only downwards, or to train it again on today's net with sharp and lost-looking positions among its data.
 
