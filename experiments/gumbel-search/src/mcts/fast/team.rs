@@ -26,7 +26,8 @@
 //!
 //! Who may touch what:
 //! * `Stat`: visits with flights, go and state are one word, sum and sum of squares another;
-//!   both change by atomic steps. Sums are added before the visit is counted; who reads in
+//!   both change by atomic steps, or together by one where the machine has words of 16
+//!   bytes. Else sums are added before the visit is counted; who reads in
 //!   between sees a mean a little off, once. `go` and `state` are also written as bytes.
 //! * `state` of a move's `Stat` belongs to the child: `PENDING` while the thread that
 //!   made it works out its position and value, `EXPANDING` while one finds its moves,
@@ -273,6 +274,22 @@ unsafe fn forget(s: *mut Stat, k: u32) {
 /// `k` flights have become visits, worth `v` together, `q` their squares.
 #[inline(always)]
 unsafe fn land(s: *mut Stat, k: u32, v: f32, q: f32) {
+    #[cfg(all(target_arch = "x86_64", target_feature = "cmpxchg16b"))]
+    // SAFETY: sixteen aligned bytes; while threads run they are only used as atomics, here as one and
+    // elsewhere by 1 to 8 bytes, which the machine puts in one order.
+    unsafe {
+        let mut old = counts(s).load(Relaxed) as u128 | (sums(s).load(Relaxed) as u128) << 64;
+        loop {
+            let (a, b) = (f32::from_bits((old >> 64) as u32) + v, f32::from_bits((old >> 96) as u32) + q);
+            let new = (old as u64).wrapping_add((k as u64).wrapping_sub(k as u64 * FLIGHT)) as u128 | (a.to_bits() as u128) << 64 | (b.to_bits() as u128) << 96;
+            let now = std::arch::x86_64::cmpxchg16b(s.cast(), old, new, SeqCst, Relaxed);
+            if now == old {
+                return;
+            }
+            old = now;
+        }
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "cmpxchg16b")))]
     // SAFETY: the caller's.
     unsafe {
         let p = sums(s);
