@@ -9,6 +9,9 @@ Goal, set by the owner: strong on one core, and better still with 4, 8 and more.
 3. **My forecast is sober: +2 to +10 Elo for the policy at 16 visits, less 5 to 8 for its time;** one chance in four that the pair is worth building. Nodes with 9 or more visits carried only about half of the policy's worth (question 78, arm F), and a mean of two nets with 0.020 less loss brought +3 [-8, +15] at *every* node (arm A).
 4. **The training target does not bury the strong replies that lose us games; the net does, and seldom.** See "Buried replies". Nor does the search leave them out: it visits them and judges them bad. Flatter priors or a better policy at busy nodes did not bring them back (question 103). No value net we have sees them at first sight either; a search does. So what helps is looking ahead at the node, not another net.
 
+5. **Turned towards the value (1 January, 14:30 UTC), after question 96.** The error is already in the leaf: our score after a mistake of ours is 32 points of 100 too friendly at the leaf and still 27 after 100,000 simulations. Averaging makes 4 of these, no net we have cures the rest, and a search that would is far too dear at busy
+   nodes. **What is free and promising is the way values go up the tree: passing on the best move instead of the mean from 16 visits on has 20% less squared error at the root.** So question 102 starts with that; the policy arms come second, and no bigger value net is trained.
+
 ## What is known
 
 **How many evaluations the big net would make** (rows-full-1024, 30 positions, empty tree, mean of a search; `mcts_uci busy`):
@@ -61,7 +64,83 @@ Against the **1024 net that is played**, not against policy-2048-xl. It replaces
 - **(b) less (a) is known only to +-20 Elo.** A difference of 10 or more is a hint that more search favours the bigger net, not a finding; only beyond 20 would it be separated from 0. (c) has +-23 of its own.
 - Expected: a loss of 2.118 to 2.125, so most likely no match (a) at all; if the loss is 2.110 to 2.115, (a) -2 to +2.
 
-## Question 102: the ceiling of a better answer at busy nodes
+## Question 102: the value first
+
+### Where the error sits (offline, 1 January, no games)
+
+Positions right after a move; for the side that made it, our value less the truth (1,000,000 nodes of Rustduck), in points of 100; mean, and root of the mean square. **Mistakes** (47) and **controls** (94) are those of question 96. **Open**: 700 positions after the right and the wrong moves of question 103's open set. **Random**: 2,544 held-out
+T80 positions, truth 200,000 nodes. The mistakes were chosen *because* our value was too friendly there, so that column flatters every other judge; open and random are fair.
+
+| value | mistakes | controls | open | random |
+|---|---|---|---|---|
+| **leaf as played** (Rustduck's net of 28 December, own-K186, best captures) | **+31.6**, 34.3 | +6.9, 12.2 | +12.7, 25.0 | +2.7, 11.2 |
+| Rustduck's net alone, best captures | +21.9, 29.5 | +3.4, 13.6 | +7.7, 24.0 | +0.4, 11.7 |
+| its net of 31 December; mean of the two | +22.4, 30.0; +22.1, 29.7 | 13.6; 13.5 | 24.0; 24.1 | 11.5; 11.5 |
+| 1/10 net; two with pawn pairs, mean | +22.5, 29.9; +22.3, 29.2 | 14.2; 14.6 | 23.9; 24.0 | 12.0; 11.8 |
+| Rustduck, depth 1 (some 40 nodes, real quiescence) | +17.8, 22.9 | +0.3, 12.9 | +2.2, 18.0 | |
+| Rustduck, 1,000 nodes | +18.7, 24.1 | +2.9, 10.9 | +2.2, 13.7 | |
+| Rustduck, 10,000 nodes | +20.2, 25.5 | +2.2, 8.3 | +1.2, 9.0 | |
+| Rustduck, 100,000 nodes | +10.9, 16.2 | +1.0, 4.8 | +0.8, 5.5 | |
+| our tree, 1,000 simulations | +32.7, 34.4 | +5.2, 8.8 | +5.3, 14.5 | -1.1, 8.7 |
+| our tree, 16,000 | +30.7, 32.4 | +4.4, 7.4 | +4.3, 12.6 | -0.8, 7.9 |
+| our tree, 100,000 | +27.0, 28.5 | +3.9, 6.9 | | |
+
+(Random, trees: at the root, for the side to move. Of 841 searches of 100 nodes 265 gave no score, so that line is left out.)
+
+- **It is not "Rustduck's net is right and our search spoils it".** That net alone is 22 points too friendly too; own-K186 adds 10. And Rustduck's own search needs more than 10,000 nodes: until then it is 18 to 20 points off at the same positions. These are deep tactics, and partly the way the mistakes were picked.
+- **Size, labels, pawn pairs or the mean of two nets change nothing** (all within half a point). No bigger value net is trained for this.
+- **Where nobody picked, our tree is not bad:** 1,000 simulations are about as good as 1,000 nodes of Rustduck (open 14.5 against 13.7, controls 8.8 against 10.9); 16,000 are behind 10,000 nodes in the sharp set (12.6 against 9.0) and level in the quiet one.
+- **own-K186 leans to the side that has just moved** (+5.7 on random positions; +2.7 in the mix). A constant against it betters the leaf, but in whole trees of 4,000 simulations the error grows (8.28 to 8.38 and 8.51) and the judge's move is found less often (1,597 to 1,593 and 1,563 of 2,544): both sides' leaves cancel it. Closed without a game.
+
+### Averaging: the same tree, backed up by other rules
+
+`mcts_uci backed`: one search, its values passed up again. Error at the root as above; "finds": the move that is best by that value is the judge's (random positions; among moves with a fifth of the top one's visits).
+
+| rule, 16,000 simulations | mistakes | open | random | finds, of 2,544 | reply above our favourite, of 67 |
+|---|---|---|---|---|---|
+| mean (played) | +30.7, 32.4 | 12.6 | 7.88 | 1,597 | 8 |
+| **best move from 16 visits on** | +27.0, 29.2 | **11.1** | **7.01** | **1,644** | 14 |
+| best move from 64 visits on | +28.0, 30.1 | 11.5 | 7.29 | 1,607 | 12 |
+| best move everywhere | +26.9, 29.2 | 10.8 | 6.93 | 1,648 | 18 |
+| half best, half mean, from 16 | +29.5, 31.5 | 11.9 | 7.55 | 1,603 | 7 |
+| most visited move, as it is chosen today | | | | 1,659 | 4 |
+
+- **Averaging is 4 of the 31 points after mistakes.** It does not explain them.
+- **But on fair positions the best move from 16 visits on has 21% less squared error** (20% at 1,000 and at 4,000 simulations); with 1,000 simulations (7.76) it is as good as the mean with 16,000 (7.88).
+- Two warnings. The judge is an alpha-beta engine, which passes up the best move itself. And picking the final move by such a value is no better than picking the most visited one (1,644 against 1,659), so a gain must come from *steering* the search. The tree log found once already that 10 to 18% less error did not better the moves.
+
+### What may a better value cost?
+
+Busy nodes per simulation: 2.9% reach 16 visits, 0.75% reach 64, 0.21% reach 256. A node of Rustduck's search takes about 0.3 of a simulation (desktop: 0.9 against 3.0 us). For 10% of the time, about 15 Elo:
+
+| at | time for a node | that is | 1,000 nodes of search there would cost |
+|---|---|---|---|
+| 16 visits | 3.4 simulations | 11 nodes, or a net of 37 us (a server with every core in use) | 9 times the time of the search |
+| 64 visits | 13 | 45 nodes | 2.3 times |
+| 256 visits | 48 | 160 nodes | 63% more, 70 Elo |
+
+**So a search at busy nodes that is good enough (1,000 nodes and more) cannot be paid for below 1,000 visits,** and what can be paid for was tried: 100 nodes at *every* leaf +57 (question 37, its time free), 300 nodes at 32 visits -80 (question 58, its time free), a mean of 1,000 to 7,500 simulations from 256 visits on +61 (question 77, its time free). The
+rule for passing values up costs next to nothing.
+
+### The value arms and their bars
+
+Against the same engine without, 16,000 simulations, one thread, new openings, pairs, 95% intervals, one look.
+
+| arm | what changes | games | goes on if |
+|---|---|---|---|
+| **B16** | a node with 16 visits or more passes its best move's value up, not the mean (a move counts with a twentieth of the visits, two at least) | 2,000 | **+10 or more, lower end above 0** |
+| **B16h** | half of that, half the mean | 2,000 | the same |
+| B256 | as B16 from 256 visits on | 2,000 | the same; only if B16 or B16h is between -10 and +10 |
+| V64 | the ceiling: at 64 visits the node gets the mean of a search of its own with 1,000 simulations, its time free (`MCTS_VORACLE` of question 77) | 400 | +60 or more: then a cheaper judge is worth a thought, with the table above as its budget; less: searches at busy nodes are closed for good |
+
+- A B arm that passes goes to 10+0.1 with one thread (2,000 games) and to a long clock (80+0.8, 600 games) before it is adopted: lower end above 0 in the first, not below -5 in the score of the second. `MCTS_CPUCT` and `MCTS_FPU` were tuned for the mean: if B16 or B16h lies between 0 and +10, one try with exploration 15% higher, and no more.
+- Both B arms under 0: the mean stays, closed.
+- Expected: B16 -20 to +15, B16h -5 to +12, V64 +30 to +80. About one chance in four that a B arm passes.
+- Cost: about 14 runner hours an arm for B, 6 for V64.
+- **Code:** B in the older one-thread tree (`mcts.rs`, `MCTS_FAST=0` on both sides), about 25 lines. **Only if it passes** does it touch the played trees (`fast.rs`, `crew.rs`), together with whoever holds them: with several threads a best move can fall, so the sums can no longer only be added to.
+- `mcts_uci backed` reads the compact tree through one read-only function in `fast.rs`, on this branch only.
+
+### The policy arms (second; as registered this morning, unchanged)
 
 **Arms.** The played engine with a better answer, its time free, at nodes that reach K visits, against the same engine without. Equal simulations.
 
@@ -78,10 +157,7 @@ Against the **1024 net that is played**, not against policy-2048-xl. It replaces
 - **N16 is there because means may flatter:** they gain loss by blurring, and arm A of question 78 gained almost no Elo from it. N16 is a real net. Where P16 and N16 disagree, N16 counts.
 - **Larger tree instead of 8 threads.** 128,000 simulations on one thread are the tree of 8 threads at the same clock. Threads change how the tree is filled, not what a node with 16 visits is. **The limit of this:** one thread has no collisions, no virtual losses and no waiting, and every answer is there before the next simulation; so it is a friendly stand-in, and 8 threads will get less than P16L says, not more. So P16L stands for 8 threads, and the 8-thread arm (P16 with `MCTS_THREADS=8` at 128,000) is played only if P16L passes: it needs a
   hook in the threaded tree, and there alone.
-- **Step 0 for values, offline, no games.** A node with 16 or 64 visits has the mean of them already; the value of a bigger net is one more opinion, and it shares data and mistakes with ours. From the tree log (53,762 nodes at 64 visits, truth from searches 64 times as long; nodes at 16 visits are logged anew): by how much does the error of the
-  mean fall when another value net's opinion is mixed in at its best weight, fitted on half of the games? And on the 22 buried moves of question 103: how many does it put above the move we chose? Opinions: own-A (1024 wide), own-B-long, v1, each alone and all together. **Under 10% less squared error at both sizes: values are dropped without games.** The tree log found that 10 to 18% less error did not better the moves, and question 77
-  reached +61 and +162 only with values as good as Lc0's nets', which no net of ours is.
-  If it passes, V takes the value with that error and that weight, not a better one.
+- **V16, V64 and PV16 of this table are replaced by the value arms above.**
 
 **Bars, by the score, with the lower end above 0:**
 
@@ -93,7 +169,7 @@ Against the **1024 net that is played**, not against policy-2048-xl. It replaces
 | S16 and S64 both under +30 | closed at once, and P is not played |
 
 - P16L 8 or more above P16: a sign that large trees gain more; then the threaded arm is worth its hook. Both are known to about +-7 and +-9, so less cannot be seen.
-- Order: the position screen of question 103 with the same stand-ins, step 0 and S (600 games each, under an hour), then P and N, then P16L.
+- Order: after the value arms; S (600 games each, under an hour), then P and N, then P16L.
 - Cost: S about 6 runner hours, P16, P64 and N16 42, P16L 35. All on GitHub; openings of their own.
 - Expected: S16 +40 to +90, P16 and N16 +2 to +10, P64 0 to +5, P16L as P16.
 
@@ -154,7 +230,7 @@ two nets at every node (`MCTS_NET2`: more than P). W passes this look if it find
 **Result of that look: W fails** (1 of 22 found where a quarter was asked; 2.5% and 4.0% of the right choices lost where 1% was allowed), **and F falls with it** under the rule on visited moves. The better policy finds none of them either, so **D is not worth its code**. This is set (i), at the root, in positions of Lc0's games. Set (ii) can overturn it: if
 question 96 finds more than half of its overlooked replies *unvisited*, W and F come back. Its table has the visits already, so that costs nothing. Until then no code is written for this question.
 
-**This question stays open until question 96 has reported.**
+**Question 96 has reported and agrees** (47 mistakes, 94 controls, positions inside our own games): the median prior of the replies that matter is 9%, none of 29 has under 2% with the new net, and in our repetition all 67 important replies had been visited. By the rule above W and F are closed, and D with them.
 
 ### Would another value net judge them right? No (1 January, no games)
 
@@ -182,9 +258,9 @@ Each pair: the position after the right move and after the wrong one, both after
 **What follows.** No value net is trained for this. Of question 102, S (a real search of its own at the node) becomes the arm that matters for buried replies, and it must be big: 1,000 nodes find 6 of 18, 10,000 find 10. Question 58 (300 nodes at nodes with 32 visits: weaker, its time free) fits that. The rest of step 0 of question 102, the mean of values at
 nodes with 16 and 64 visits, is not done by this.
 
-**Step 2, games** (only for what set (ii) brings back)**:** 16,000 simulations, 2,000 games each, then 800 at 128,000, since the losses were seen at long clocks. On to the clock if the score is **+5 or more** in the first with the second not below 0; closed below 0 in either. Adopted only at 10+0.1 and at a long clock, with the lower end above 0 in the two together.
+(Not needed any more:) **step 2, games:** 16,000 simulations, 2,000 games each, then 800 at 128,000, since the losses were seen at long clocks. On to the clock if the score is **+5 or more** in the first with the second not below 0; closed below 0 in either. Adopted only at 10+0.1 and at a long clock, with the lower end above 0 in the two together.
 
 
 ## What would stop the whole line
 
-rows-full-2048 above 2.125; or S under +30; or P16 under +5 and P64 under +3. Then the next step for many cores is not a bigger net.
+For the policy: rows-full-2048 above 2.125; or S under +30; or P16 under +5 and P64 under +3. For the value: both B arms under 0 and V64 under +60. Then the next step for many cores is not a bigger net.

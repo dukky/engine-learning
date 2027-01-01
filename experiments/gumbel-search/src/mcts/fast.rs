@@ -1143,6 +1143,50 @@ impl FastTree {
         out
     }
 
+    /// The tree of one search backed up again by other rules (a measurement, after a search from an empty tree with one thread). For the root and each
+    /// visited move of it (with its visits; `None`: the root): the values for the side to move at the root by
+    /// 0 the mean, as the search has it; 1 the best visited move everywhere; 2 the most visited move everywhere; 3, 4, 5 the best move at nodes with 16, 64
+    /// and 256 visits and the mean below; 6, 7 half the mean and half the best move at nodes with 16 and 64 visits; 8 the position's own value.
+    /// For 3 to 7 a move counts as best only with a twentieth of the node's visits, and two at least.
+    pub fn backed(&mut self) -> Vec<(Option<Move>, u32, [f32; 9])> {
+        let n = self.len();
+        let mut v = vec![[0f32; 9]; n];
+        // (a child always stands behind its parent)
+        for i in (0..n).rev() {
+            let node = *self.s.nodes.at(i);
+            let mean = node.vsum / node.visits.max(1) as f32;
+            let mut x = [mean, node.value, node.value, mean, mean, mean, mean, mean, node.value];
+            if node.seen > 0 && !node.terminal {
+                let c = self.s.cols(i);
+                // SAFETY: visited moves.
+                let kids: Vec<usize> = (0..node.seen as usize).map(|k| (unsafe { *c.child(k) } & INDEX) as usize).collect();
+                assert!(kids.iter().all(|&k| k > i));
+                let visits = |k: usize| self.s.nodes.at(k).visits;
+                let best = |r: usize, least: u32| kids.iter().filter(|&&k| visits(k) >= least).map(|&k| -v[k][r]).fold(f32::NEG_INFINITY, f32::max);
+                x[1] = best(1, 1);
+                x[2] = -v[*kids.iter().max_by_key(|&&k| visits(k)).expect("a move")][2];
+                let least = (node.visits / 20).max(2);
+                // the mean of the node's own value and its moves, these by the rule
+                let again = |r: usize| (node.value + kids.iter().map(|&k| -v[k][r] * visits(k) as f32).sum::<f32>()) / (1 + kids.iter().map(|&k| visits(k)).sum::<u32>()) as f32;
+                for (r, busy, lean) in [(3, 16, 1.0), (4, 64, 1.0), (5, 256, 1.0), (6, 16, 0.5), (7, 64, 0.5)] {
+                    let b = best(r, least);
+                    x[r] = if node.visits >= busy && b > f32::NEG_INFINITY { lean * b + (1.0 - lean) * again(r) } else { again(r) };
+                }
+            }
+            if node.proven != 0 {
+                x = [node.proven as f32; 9];
+                x[0] = mean;
+            }
+            v[i] = x;
+        }
+        let root = *self.s.nodes.at(0);
+        let c = self.s.cols(0);
+        let mut out = vec![(None, root.visits, v[0])];
+        // SAFETY: visited moves.
+        out.extend((0..root.seen as usize).map(|k| { let j = (unsafe { *c.child(k) } & INDEX) as usize; (Some(self.s.move_of(root.moves, k)), self.s.nodes.at(j).visits, v[j].map(|x| -x)) }));
+        out
+    }
+
     /// Nodes that have their moves and at least `least` visits below them.
     pub fn busy(&self, least: u32) -> usize {
         (0..self.len()).filter(|&i| self.s.nodes.at(i).moves != 0 && self.s.nodes.at(i).edge_visits >= least).count()

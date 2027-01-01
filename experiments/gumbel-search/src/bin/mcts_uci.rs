@@ -893,6 +893,20 @@ fn main() {
         }
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("backed") {
+        // backed NODES.. < positions: `FastTree::backed` after a search of NODES from an empty tree: `line nodes|move:visits:values,..|..` (`-`: the root)
+        for (k, line) in io::stdin().lock().lines().map_while(Result::ok).enumerate() {
+            let (p, h) = parse_position(&line.split_whitespace().skip(1).collect::<Vec<_>>());
+            for n in &args[2..] {
+                eng.forget();
+                eng.search(&p, &h, n.parse().expect("nodes"), (None, false));
+                let t = eng.fast.as_mut().expect("the compact tree");
+                let l: Vec<String> = t.backed().iter().map(|(m, v, x)| format!("{}:{v}:{}", m.map_or("-".into(), chesscore::movegen::move_to_uci), x.map(|x| format!("{x:.4}")).join(","))).collect();
+                println!("{k} {n}|{}", l.join("|"));
+            }
+        }
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("busy") {
         // busy NODES.. < positions: how many nodes of a search from an empty tree get a policy, and how many reach 16, 64 and 256 visits, by size of the search
         println!("simulations positions policies >=4 >=16 >=64 >=256 (a search, mean)");
