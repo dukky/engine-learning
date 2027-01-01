@@ -47,38 +47,44 @@ def over(todo, make, one, t=1):
     return [out[i] for i in range(len(todo))]
 
 
-cmd, F = sys.argv[1], sys.argv[2]; here = os.path.dirname(os.path.abspath(__file__))
-ours = lambda env={}, exe=None: (lambda c: E(exe or os.environ["OURS"], c, {"MCTS_THREADS": "1", "MCTS_CONVERT": "0", "MCTS_EARLYSTOP": "0", **env}))
-if cmd == "gen":
-    import chess
-    L = [l.strip() for l in open(os.environ["OP"]) if l.startswith("fen")][int(sys.argv[3]):][:int(sys.argv[4])]
-    def game(e, l):
-        rng, b, mv, out = random.Random(l), chess.Board(l[4:]), [], []; want = {rng.randrange(2, 20), rng.randrange(20, 45), rng.randrange(45, 75)}
-        for ply in range(76):
-            if b.is_game_over(claim_draw=True): break
-            p = f"position {l}" + (" moves " + " ".join(mv) if mv else ""); m, v = e.go(p, 3000, ply == 0)
-            if ply in want and abs(v) < 250 and b.legal_moves.count() > 2: out.append(p)
-            b.push_uci(m); mv.append(m)
-        return out
-    open(F, "w").write("".join(p + "\n" for g in over(L, ours(), game) for p in g)); sys.exit()
-P, DB = [l.strip() for l in open(F)], sys.argv[3]
-D = json.load(open(DB)) if os.path.exists(DB) else {"moves": {}, "judge": {}}
-def save(): json.dump(D, open(DB + ".tmp", "w")); os.rename(DB + ".tmp", DB)
-if cmd == "run":
-    for a in sys.argv[4:]:
-        name, s = a.split("=", 1); f = s.split(":", 1); env = dict(x.split("=") for x in f[1].split(",")) if len(f) > 1 else {}
-        if name in D["moves"]: continue
-        what, _, exe = f[0].partition("#"); what, _, t = what.partition("@"); t = int(t or 1); env["MCTS_THREADS"] = str(t)
-        D["moves"][name] = over(P, ours(env, exe), lambda e, p: e.go(p, what)[0], t); save(); print(name, "done", flush=True)
-elif cmd == "judge":
-    todo = [(p, m) for i, p in enumerate(P) for m in sorted({v[i] for v in D["moves"].values()}) if len({v[i] for v in D["moves"].values()}) > 1 and p + "|" + m not in D["judge"]]
-    print(len(todo), "searches", flush=True)
-    r = over(todo, lambda c: E(os.environ["RD"], c), lambda e, x: -e.go(x[0] + ("" if " moves " in x[0] else " moves") + " " + x[1], int(sys.argv[4]))[1])
-    for (p, m), v in zip(todo, r): D["judge"][p + "|" + m] = v
-    save()
-else:
-    base = sys.argv[4]; pts = lambda i, m: 500 * (1 + math.tanh(D["judge"][P[i] + "|" + m] / 297)); random.seed(1)
-    picks = [random.choices(range(len(P)), k=len(P)) for _ in range(1000)]
-    for n, v in D["moves"].items():
-        d = [0.0 if v[i] == D["moves"][base][i] else pts(i, D["moves"][base][i]) - pts(i, v[i]) for i in range(len(P))]
-        q = sorted(sum(d[i] for i in p) / len(P) for p in picks); print(f"{n:14s} other move in {100 * sum(v[i] != D['moves'][base][i] for i in range(len(P))) / len(P):4.1f}%  loss against {base} {sum(d) / len(P):+.2f} [{q[25]:+.2f}, {q[974]:+.2f}] thousandths of a point a move")
+def main():
+    global P, DB, D
+    cmd, F = sys.argv[1], sys.argv[2]; here = os.path.dirname(os.path.abspath(__file__))
+    ours = lambda env={}, exe=None: (lambda c: E(exe or os.environ["OURS"], c, {"MCTS_THREADS": "1", "MCTS_CONVERT": "0", "MCTS_EARLYSTOP": "0", **env}))
+    if cmd == "gen":
+        import chess
+        L = [l.strip() for l in open(os.environ["OP"]) if l.startswith("fen")][int(sys.argv[3]):][:int(sys.argv[4])]
+        def game(e, l):
+            rng, b, mv, out = random.Random(l), chess.Board(l[4:]), [], []; want = {rng.randrange(2, 20), rng.randrange(20, 45), rng.randrange(45, 75)}
+            for ply in range(76):
+                if b.is_game_over(claim_draw=True): break
+                p = f"position {l}" + (" moves " + " ".join(mv) if mv else ""); m, v = e.go(p, 3000, ply == 0)
+                if ply in want and abs(v) < 250 and b.legal_moves.count() > 2: out.append(p)
+                b.push_uci(m); mv.append(m)
+            return out
+        open(F, "w").write("".join(p + "\n" for g in over(L, ours(), game) for p in g)); sys.exit()
+    P, DB = [l.strip() for l in open(F)], sys.argv[3]
+    D = json.load(open(DB)) if os.path.exists(DB) else {"moves": {}, "judge": {}}
+    def save(): json.dump(D, open(DB + ".tmp", "w")); os.rename(DB + ".tmp", DB)
+    if cmd == "run":
+        for a in sys.argv[4:]:
+            name, s = a.split("=", 1); f = s.split(":", 1); env = dict(x.split("=") for x in f[1].split(",")) if len(f) > 1 else {}
+            if name in D["moves"]: continue
+            what, _, exe = f[0].partition("#"); what, _, t = what.partition("@"); t = int(t or 1); env["MCTS_THREADS"] = str(t)
+            D["moves"][name] = over(P, ours(env, exe), lambda e, p: e.go(p, what)[0], t); save(); print(name, "done", flush=True)
+    elif cmd == "judge":
+        todo = [(p, m) for i, p in enumerate(P) for m in sorted({v[i] for v in D["moves"].values()}) if len({v[i] for v in D["moves"].values()}) > 1 and p + "|" + m not in D["judge"]]
+        print(len(todo), "searches", flush=True)
+        r = over(todo, lambda c: E(os.environ["RD"], c), lambda e, x: -e.go(x[0] + ("" if " moves " in x[0] else " moves") + " " + x[1], int(sys.argv[4]))[1])
+        for (p, m), v in zip(todo, r): D["judge"][p + "|" + m] = v
+        save()
+    else:
+        base = sys.argv[4]; pts = lambda i, m: 500 * (1 + math.tanh(D["judge"][P[i] + "|" + m] / 297)); random.seed(1)
+        picks = [random.choices(range(len(P)), k=len(P)) for _ in range(1000)]
+        for n, v in D["moves"].items():
+            d = [0.0 if v[i] == D["moves"][base][i] else pts(i, D["moves"][base][i]) - pts(i, v[i]) for i in range(len(P))]
+            q = sorted(sum(d[i] for i in p) / len(P) for p in picks); print(f"{n:14s} other move in {100 * sum(v[i] != D['moves'][base][i] for i in range(len(P))) / len(P):4.1f}%  loss against {base} {sum(d) / len(P):+.2f} [{q[25]:+.2f}, {q[974]:+.2f}] thousandths of a point a move")
+
+
+if __name__ == "__main__":
+    main()
