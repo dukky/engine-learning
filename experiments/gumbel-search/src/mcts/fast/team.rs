@@ -1093,7 +1093,7 @@ impl<'a> Worker<'a> {
             // counts would have to wait for the cache; and not for a node that went to its capture first)
             let mut own = self.base_stat;
             for (d, s) in self.path.iter().enumerate() {
-                if word(&raw mut (*t.head(s.i as usize)).moves).load(Relaxed) != 0 {
+                if word(&raw mut (*t.head(s.i as usize)).moves).load(Acquire) != 0 {
                     t.plan(s.i as usize, own, if d > 0 { 1 } else { self.k - self.done - 1 + if s.i == 0 { t.own } else { 1 } });
                 }
                 own = s.stat;
@@ -1523,7 +1523,9 @@ impl TeamTree {
         }
         let clock = Instant::now();
         self.s.reserve((self.cfg.simulations as usize).min(8_000_000), threads);
-        let batch = if threads > 1 { self.cfg.batch.clamp(1, 256) } else { 1 };
+        // (all flights of all threads through one move must fit 16 bits)
+        assert!(threads <= 8192, "too many threads");
+        let batch = if threads > 1 { self.cfg.batch.clamp(1, 256.min(32_768 / threads as u32)) } else { 1 };
         if kept.is_none() {
             (*self.root, self.own) = (NOTHING, 0);
         } else if !same {

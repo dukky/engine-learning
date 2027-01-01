@@ -94,7 +94,8 @@ impl Gang {
         self.jobs += 1;
         {
             let mut s = self.board.state.lock().unwrap();
-            (s.job, s.want, s.left) = (Some((job, self.jobs)), want, want);
+            // (a panic of a run that the caller's own part ended is not this run's)
+            (s.job, s.want, s.left, s.panic) = (Some((job, self.jobs)), want, want, None);
         }
         self.board.start.notify_all();
         let wait = Wait(&self.board);
