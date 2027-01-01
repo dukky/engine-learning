@@ -8,7 +8,7 @@ Branch `mcts-speed-1229`, from 5c3533a (question 54, rating 3384 with one thread
 - What gave it: the next child is chosen when a simulation comes back (`choose`), not on the way down; moves ranked only as needed (`rank`);
   the policy net works only on groups of units with an active one, in a better order (144 to 112 groups, `orders/`); vector code for its
   head; line ends remembered (`ends`); no policy run for an only move; memory loaded a simulation ahead.
-- **Several threads**: `src/mcts/fast/crew.rs`, used with `MCTS_THREADS` > 1 unless `MCTS_FAST=0` or UCI `Hash` is set (then the old
+- **Several threads**: `src/mcts/fast/team.rs` (since 1 January 2027; before: `crew.rs`, see the end), used with `MCTS_THREADS` > 1 unless `MCTS_FAST=0` or UCI `Hash` is set (then the old
   shared tree). Four threads on the M3: 1.15 to 1.19 times the old tree. x86 and playing strength: see the results at the end.
 - `MCTS_QUICK=100` (off): the second visit takes a winning capture without the policy net. Question 55.
 - Parked: branch `mcts-round-1229` (own exp and tanh, i16 policy head, spread at every eighth visit), 0 to 3%.
@@ -21,7 +21,7 @@ Branch `mcts-speed-1229`, from 5c3533a (question 54, rating 3384 with one thread
 - `match/same_games.py`: same searches over whole games. `match/gate.py`: run it with no `MCTS_*` in the environment, or it fails.
 - `../t80-bootstrap/regroup`: a unit order for a new policy net. Worth about 20% of layer 2, no change of results: do it for every new net.
 - Race detector (Linux, rust-src): `RUSTC_BOOTSTRAP=1 RUSTFLAGS=-Zsanitizer=thread cargo test -Zbuild-std --release --features race-check
-  --target x86_64-unknown-linux-gnu --lib --no-run`, then the test binary under `setarch -R` with `fast::crew --test-threads 1`.
+  --target x86_64-unknown-linux-gnu --lib --no-run`, then the test binary under `setarch -R` with `fast::team --test-threads 1` (then `fast::gang`): see that it lists tests, and have no `MCTS_*` in the environment.
 - Waiting for memory by function (Zen 5): `perf record -e ex_no_retire.load_not_complete:u`.
 - Known failing test, also at 5c3533a: `every_option_is_followed_or_refused` (`MCTS_PROVENMEAN`, `MCTS_QPRUNE`: no effect at the test's value).
   Mended on 30 December.
@@ -83,7 +83,7 @@ load; no single place stands out, and most of it is net weights from the third c
 ## 30 December, after the review (branch `mcts-fixes-1230`)
 
 - Threaded tree: what a thread wrote about a move while another moved the node's columns to a larger block was lost; the move kept the value given to
-  moves not visited yet until its next visit. `renew` in `fast/crew.rs` works the columns out again after the move. Of the moves that were
+  moves not visited yet until its next visit. `renew` in `fast/crew.rs` (gone since) works the columns out again after the move. Of the moves that were
   last in a full block and have one visit, 182 to 281 of 11,400 had it before and none after (six runs of the test, 2 and 4 threads, M3);
   old columns of any kind 299 to 365 of 360,000 before, 34 to 118 after. Speed with 4 threads: 0.995 +- 0.011 of before (control 0.999 +- 0.009).
   One thread uses other code: the same searches.
@@ -106,3 +106,15 @@ load; no single place stands out, and most of it is net weights from the third c
 - A `share` could stay one visit too low after a backup (2 to 9 of 400,000 on a busy server, 800 on a quiet one before, none after); mended.
 - Before the threads start, mostly the copy of the kept tree: 3.1% of a move's time with four threads, 1.1% with one. Not done: copying with all threads.
 - No gain on that server: reading the table without a lock, counters with their own cache lines (1.01; branch `mcts-threads-alone-1231`, question 68).
+
+## 1 January 2027: a tree laid out for threads (branch `mcts-scale-0101`, `fast/team.rs`, questions 80 to 102)
+
+- A move's counts stand in the parent beside its siblings', four moves to a cache line, and nowhere else; means and shares are made when needed; blocks never
+  move. With one thread the same searches as the plain tree (a test, whole games). Against the old threaded tree, simulations a second by position: 1.11 with 8
+  threads, 1.05 with 4 (EPYC Zen 5); 4 threads on two cores with one cache 1.04. What else helped: the kept tree copied by all threads, threads that stay between
+  searches with the nets' sums, one thread looking for the end, the next step planned on the way back.
+- Measure by position (`match/scale8/geo.py`), not by totals: a few positions whose searches end in finished games rule a total. Values a second compare searches
+  only if their trees are about as large: in a large tree fewer simulations need a net.
+- No gain, all with 8 threads: fetching boards and moves ahead, longer stays below one node (cross-core lines halved, yet slower), not choosing nodes another thread
+  works on, wide nodes 8 or 16 moves at a time.
+- No limit to its memory but 8 million simulations a search, as before.
