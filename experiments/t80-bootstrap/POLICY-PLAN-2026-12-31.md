@@ -4,12 +4,13 @@
 
 **Recommended: today's net (2048 units, 256 hidden) with a richer description of each move in its last layer, trained in full on the GTX 1080 Ti.** Today a move's score comes from one row of numbers chosen by its from- and to-square. The new net adds: which
 piece moves, what it takes, whether its target square is attacked and covered, what it attacks from there, and the state of the square it leaves.
-Screen of about 1.2 hours first, then 1.5 to 3 hours. Expected on the clock +10 to +25 Elo; three chances in five of an adopted gain. The rows cost about 7% of speed (4 to 9% in three measurements); it was 12 to 20% before the night's work.
+Screen of at most 1.3 hours first, then about 3 hours. Expected on the clock +10 to +25 Elo; three chances in five of an adopted gain. The rows cost about 7% of speed (4 to 9% in three measurements); it was 12 to 20% before the night's work.
 
 - **A better policy is worth 6 Elo a hundredth of held-out loss** at today's settings, the same as before the tune, and as much at 48,000 simulations as at 16,000.
 - **This kind of information is where the loss falls.** Trained from nothing for 10,000 steps, 1024 wide: 2.360 without, **2.234 with** the rows. From today's finished net: 2.173 without, **2.149 with**, after 8,000 steps and still falling.
 - **It turns into Elo, at equal simulations:** two short-trained nets, equal but for the rows: **+108 [+86, +132]** (403 games). Today's net trained on for 8,000 steps with the rows, against today's net: **+22 [+13, +30]** (1,800 games) for 0.021 less loss.
-- **With the rows a narrower net may be best.** After short training 1024 units are only 0.013 behind 2048, 512 another 0.011, and they are faster. The screen decides.
+  **Those games were played with rows of 256 columns, and their number was raised twice after looking** (600, then 1,200, then 1,800), so the interval is too kind. The net that is to be trained has rows of 64 columns and has played no game yet; it has to earn its own.
+- **The full run has 2048 units.** With the rows narrower nets fall behind less in short runs (1024 by 0.013, 512 by another 0.011) and are faster, but short runs flatter narrow nets. A narrower net is a later, separate question with a bar of its own on the clock.
 - **Today's size is about right**, for the policy (2048) and the value net (512). The top is flat: half or twice the policy's width costs about 15 to 25 Elo.
 - Closed: teaching by the mean of several nets, relations between pieces, second layers by number of men, a third layer (too dear), a bigger net for busy nodes only.
 
@@ -34,7 +35,7 @@ The same facts as rows are worth 0.06 to 0.12 in short runs.
 
 - Slope by the rule (A, B and C): **6.0 [4.6, 7.4] Elo a hundredth.** A lies below the line but within its error. H asked whether gains shrink for a net that is already good: they do not. Loss won by the rows seems worth more than loss won by size or training (9 and 11 against 6), but the intervals overlap.
 - F: 15% of the policy calls carry about half (48%) of the damage, by the point values; the intervals overlap widely. The rule asked for half; no separate net for busy nodes.
-- D was dropped for G before any game of G. H was written down with 600 games and went on to 1,800 for precision (+14 [+0, +29] after 600, +17 [+7, +27] after 1,200). The check bonus needs no change.
+- D was dropped for G before any game of G. H was written down with 600 games and was extended twice after looking (+14 [+0, +29] after 600, +17 [+7, +27] after 1,200); only the first figure is by the rule. Its rows have 256 columns, not the 64 that will be trained. The check bonus needs no change.
 
 ## 2. Where the policy fails
 
@@ -119,7 +120,7 @@ Elo at equal time against today's CPU engine, one thread, AVX2. Policy, one hidd
 - More time moves the best size up slowly: at four times the clock 2048 still leads. The published scaling laws say the same in kind (best size grows as a power of the compute, [Neumann and Gros](https://arxiv.org/abs/2210.00849)); I took no number from there.
 - If the 57% of policies left before 4 visits were free, 4096 would draw level with 2048, no more.
 - **Value net: 512, range 256 to 512.** Own-A (1024) had 1.5% less loss than own-B (512) and scored 10 Elo less [-26, +7] at equal simulations; it takes 8% more time, 11 Elo. 256 was never trained; it could save 7% at most.
-- Cheapest test for the policy: the screen below, which has the new net at 1024 and 2048. With the rows a narrow net may lose less, so the best size may move down. For the value net: a 256-wide correction net, about 12 minutes of the card.
+- Cheapest test for the policy: a full run of a 512- or 1024-wide net with the rows, judged on the clock. With the rows a narrow net may lose less, so the best size may move down; the screen's figures at 100,000 steps are a hint and no more. For the value net: a 256-wide correction net, about 12 minutes of the card.
 - Not measured: AVX-512 (the desktop was busy). The policy's share is 35% there against 39%, so little should change.
 
 ## 5. The training
@@ -127,13 +128,14 @@ Elo at equal time against today's CPU engine, one thread, AVX2. Policy, one hidd
 Data: the 14 folders of policy-2048-xl (473 M positions, April to December 2024 without March and July); held-out `val200k.f` with the added facts, never trained on. Batch 4096, AdamW, rate 1e-3 to 0 by a cosine, seed 1.
 
 1. **Check on the card, 5 minutes:** the new kernels against the reference (`check4.py`). They are compiled but **have never run**: the card was not to be touched. A failure stops everything.
-2. **Screen, about 1.2 hours, 100,000 steps each:** 2048, 1024, 512 and 256 units, all with the rows. Control: the plain run of 29 December, same data and steps, 2.2107. **Go on only at 2.181 or less for 2048** (0.030 better); stopped at 30,000 steps if it is not 0.020 ahead there.
-   The width with the most Elo goes on: 6.0 a hundredth of loss, plus its speed (`cuda/rows-0101.speed`); a narrower net must lead by 10, because the speeds are rough and it may fall behind in a long run.
-3. **Full run, 1.5 to 3 hours, 800,000 steps** at that width. **Bar: 2.130 or less for 2048** (today 2.1699); a faster width may have the more loss that its speed is worth (at 6.0 Elo a hundredth; 512: 2.185). Stopped early if at 200,000 steps the loss is not at least 0.03 below policy-2048-xl's at that step.
+2. **Screen, about 1.2 hours, 100,000 steps each:** 2048 units with the rows; then 1024 and 512 for information only, if they can start within 55 minutes. Control: the plain run of 29 December, same data and steps, 2.2107. **Go on only at 2.181 or less for 2048** (0.030 better); stopped at 30,000 steps if it is not 0.020 ahead there.
+3. **Full run, about 3 hours, 800,000 steps, 2048 units**, whatever the narrower nets do in the screen. **Bar: 2.130 or less** (today 2.1699). Stopped early if at 200,000 steps the loss is not at least 0.03 below policy-2048-xl's at that step.
 4. **Games:** 1,000 at 16,000 simulations, +20 or more; then 1,200 at 10+0.1, adopted if the lower end is above 0. The engine needs the net's own order of units first (`regroup`), as every new net.
 
-Scripts: `cuda/rows-0101.sh` (two turns, `DRY=1`, pins, stop rules, last line PASS, FAIL or STOPPED), `cuda/rows-pin.sh`, and `cuda/rows-test.sh`, which plays the rules through with a stand-in trainer (18 cases, all right). Checks before the first step: kernels against autograd in four shapes, and
-memory at the full batch of the widest net with everything a run does; at least 1,500 MB of the card must stay free.
+Scripts: `cuda/rows-0101.sh` (two turns, `DRY=1`, pins, stop rules, last line PASS, FAIL or STOPPED), `cuda/rows-pin.sh`, and `cuda/rows-test.sh`, which plays the rules through with a stand-in trainer (24 cases, all right). Checks before the first step: kernels against autograd in four shapes, and
+memory at the full batch with everything a run does; at least 1,500 MB of the card must stay free. At least 25,000 MB (`df -m`) must stay free on `/`. Nothing outlives the script or the turn's lock, also after `kill -9`.
+The limits of the kernel check rest on a measured rounding floor (`floor4.py`, the kernels' arithmetic on a processor, 256 to 1024 units): gradients 4e-7, optimiser alone 2e-7 (limits 1e-5). The first version compared 20 whole steps, where rounding alone ended up to 4,600 times
+beyond autograd's own error, and would have stopped right kernels; whole steps are now only printed. The check itself was run on a processor with the emulated kernels (`test4.py`).
 Parity: `mcts_uci heldout` gives the trainer's held-out loss to four decimals for three nets; in 8 bits the new net loses 0.0034, today's 0.0033.
 
 **For the GPU agent:** the data records, the move facts (`chesscore::moverow`) and the trainer can be shared as they are. On a GPU the rows cost next to nothing, so they belong in its net too, whatever its size.
