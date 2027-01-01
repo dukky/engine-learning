@@ -173,3 +173,5 @@ own-K186n is own-K186 trained the same way on the errors of *today's* Rustduck n
 - **Expected:** -4 to +8, most likely too small to be told from 0. One chance in six that it reaches the clock. It is played because it costs about five runner hours and the net exists.
 
 **Result of the first match (1 January 2027, run 53160890151): +10 [+2, +19], 2,000 games, whole, no faults: it goes on to the clock.** The net that the offline error had kept out since 29 December. A first pass flatters itself; my expectation for the clock is +2 to +10. Request `ci-opponents-q104b.json`: 10+0.1, 2,000 games on `openings-v.txt`, 40 shards, ten runners.
+
+**On the clock (run 53162871497): +17 [+9, +25], 2,000 games, whole, no faults. own-K186n is adopted.** More than I expected (+2 to +10), from a net whose played value differs from the old one's by 0.016 in the spread: small steady differences in the value are worth a lot here, and no offline figure of ours showed it.
