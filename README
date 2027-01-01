@@ -13,3 +13,10 @@ sha256 of the whole ff537cc7fafd4d7e77292df25a4716bf3d9072466150e1012e14fbc6dc9d
 Trained by us from nothing (vnet-RULES.md on branch mcts-nets-1229) on the visit shares of Lc0's search in about 470 M positions of Leela Chess Zero test80 training games of 2024 (April to December, never March), nothing else.
 The Lc0 training data collection is made available under the Open Database License 1.0 (http://opendatacommons.org/licenses/odbl/1.0/); rights in its individual contents are under the Database Contents License 1.0
 (http://opendatacommons.org/licenses/dbcl/1.0/).
+
+rows-full-1024.mcn (1 January 2027), with rows-full-1024.mcn.order (the order in which the engine keeps its units; it changes the speed and no result): our own policy net under test in question 82, 13,824 inputs and 4 for castling,
+1024 and 256 hidden units, and for each move further rows by what it takes, where it lands, what it attacks from there and what it leaves (format MCNET4; POLICY-PLAN-2026-12-31.md on branch mcts-policy-1231).
+sha256 ac3cc4b982a00d286c135a70d4ffc96976a2df48023c2d5546af418ab9b1fce6, of the order 18e37ae1854f7a087647b07d403e1161ce05386a07eccbb4ff5447aea082c6b0.
+Trained by us from nothing on the visit shares of Lc0's search in about 470 M positions of Leela Chess Zero test80 training games of 2024 (April to December, never March), nothing else.
+The Lc0 training data collection is made available under the Open Database License 1.0 (http://opendatacommons.org/licenses/odbl/1.0/); rights in its individual contents are under the Database Contents License 1.0
+(http://opendatacommons.org/licenses/dbcl/1.0/).
