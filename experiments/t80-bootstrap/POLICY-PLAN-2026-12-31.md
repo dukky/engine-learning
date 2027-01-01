@@ -260,7 +260,7 @@ they lie more than 25 apart. What it can do is show that the forecast from loss 
 ## Question 82: the full 1024 net on the clock (written 1 January 2027, 09:35 UTC, before the net was trained)
 
 **Sides.** A: `rows-full-1024`, head in 8 bits, its own order of units. B: policy-2048-xl **with its head in 8 bits**, the best that can be shipped without a new net (that head makes it 2.9% [0.6, 4.8] faster, about +4 Elo, and costs it 0.0009 of loss). Same build, same settings, profile of the build recorded on both nets as each plays.
-Both have the new stop on the clock.
+Both have the new stop on the clock. It costs both sides alike 0.5% [0.2, 0.8] of speed, under 1 Elo (null pair on london, 1 January, 09:42 to 09:45 UTC, five cores, 120 positions).
 
 **The 320 games each of T1 and T2 do not answer this.** Their opponent had the float head and neither side had the stop; against today's opponent T1's +18 would be about +14 and T2's +5 about +1. They were played with nets of 100,000 steps on used openings. They are **not pooled** with question 82.
 
