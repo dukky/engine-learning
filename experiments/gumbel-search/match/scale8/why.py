@@ -2,8 +2,8 @@
 """Why were games lost to Rustduck? Side B (ours) of tc_match.py records.
 
 usage: why.py OUT.json SIMS MAXGAMES games-*.jsonl      (CPUS, OURS, RD as in settle.py; SIMS: about what our engine had a move)
-1. Rustduck (1,000,000 nodes) scores every position with us to move. Lost between our last turn at -60 or better and the first after it from
-   which on it stays at -200 or worse; "one move" if a single move in that stretch cost 150 or more, else "slide"; phase by pieces.
+1. Rustduck (1,000,000 nodes) scores every position with us to move. Lost between our last turn at -150 or better (the openings are unbalanced: with
+   -60 and -200 19 of 27 games counted as bad from the start) and the first after it from which on it stays at -350 or worse; "one move" if a single move in that stretch cost 150 or more, else "slide"; phase by pieces.
 2. The worst move m of that stretch against Rustduck's choice b there: our own search of SIMS nodes after b and after m, and our root search.
    unseen: our own search likes b better than m once it looks there (policy or exploration kept it from looking);
    tactics: our search prefers m, and Rustduck sees the harm of m (half of it) within 30,000 nodes;
@@ -24,13 +24,14 @@ for k, r in enumerate(G):
         b.push_uci(m)
 P = lambda k, n, *more: f"position {G[k]['start']} moves " + " ".join([*G[k]["moves"][:n], *more]) if n or more else f"position {G[k]['start']}"
 clip = lambda v: max(-1000, min(1000, v)); pts = lambda v: 50 * (1 + math.tanh(v / 297))
-A = over(T, rd, lambda e, t: e.go(P(t[0], t[1]), 1000000))
+A = json.load(open(out + ".scores")) if os.path.exists(out + ".scores") else over(T, rd, lambda e, t: e.go(P(t[0], t[1]), 1000000))
+json.dump(A, open(out + ".scores", "w"))
 R = []
 for k, r in enumerate(G):
     rows = [(t[1], clip(a[1]), a[0], t[2], t[3]) for t, a in zip(T, A) if t[0] == k]; s = [x[1] for x in rows] + [-1000]
-    ok = [i for i, x in enumerate(s) if x >= -60]
+    ok = [i for i, x in enumerate(s) if x >= -150]
     if not ok: R.append({"game": k, "kind": "bad from the start"}); continue
-    t0 = ok[-1]; t1 = next(i for i in range(t0 + 1, len(s)) if all(x <= -200 for x in s[i:]))
+    t0 = ok[-1]; t1 = next(i for i in range(t0 + 1, len(s)) if all(x <= -350 for x in s[i:]))
     d, i = max((s[i] - s[i + 1], i) for i in range(t0, t1)); n = rows[min(t1, len(rows) - 1)][3]
     R.append({"game": k, "kind": "one move" if d >= 150 else "slide", "phase": "many pieces (9+)" if n >= 9 else "middle (5-8)" if n >= 5 else "endgame (0-4)", "turns": t1 - t0, "ply": rows[i][0], "drop": d, "before": s[i], "b": rows[i][2], "m": G[k]["moves"][rows[i][0]], "san": rows[i][4]})
 W = [x for x in R if "ply" in x and x["b"] != x["m"]]
