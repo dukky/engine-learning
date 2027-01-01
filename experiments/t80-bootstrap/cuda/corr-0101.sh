@@ -6,8 +6,9 @@
 # DRY=1: everything but the trainings. A finished net is not trained again, so the same command goes on after a stop. Nothing outlives this script.
 # The last line: "CORR OVER: .." or "CORR STOPPED: ..".
 set -uo pipefail; exec 2>&1
-here=$(cd "$(dirname "$0")" && pwd); B=${CORR_BIG:-/mnt/e/mcts-policy-0101/corr}; O=$B/out; mkdir -p "$O" || exit 1
-P=${CORR_LABELS:-/mnt/d/mcts-nets/partner}; I=${CORR_INIT:-/mnt/d/mcts-nets/own-out}; T=${CORR_TRAINER:-$HOME/agent-runs/ne-kbband/bin/nnue-trainer-cuda}
+here=$(cd "$(dirname "$0")" && pwd); B=${CORR_BIG:-/mnt/e/mcts-policy-0101/corr}; O=$B/out;  # (all labels on E: the trainer reads 2 MB pieces in random order, 10 MB/s from the hard disk D, 85 to 100 from E)
+ mkdir -p "$O" || exit 1
+P=${CORR_LABELS:-$B}; I=${CORR_INIT:-/mnt/d/mcts-nets/own-out}; T=${CORR_TRAINER:-$HOME/agent-runs/ne-kbband/bin/nnue-trainer-cuda}
 CARD=${CORR_CARD:-$HOME/agent-runs/gpu-search/card.lock}; LIMIT=${CORR_LIMIT:-1200}; began=$SECONDS; export NNUE_CUDA_HEAD_CH=1024
 say() { echo "$(date -u +%FT%TZ) $*" | tee -a "$O/corr.log"; }
 end() { say "CORR STOPPED: $*"; exit 1; }

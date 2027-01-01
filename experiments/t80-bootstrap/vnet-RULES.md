@@ -206,8 +206,8 @@ correction is a harder thing to learn than the value itself, and that small diff
 
 Two correction nets, one turn of the card of at most 20 minutes (`cuda/corr-0101.sh`; expected 11). Both as own-K186n (labels q + 1.857 (q - n) with today's Rustduck net, seed 1, the same learning rates), except:
 
-- **D, twice the positions:** second stage on own32.bin and own32b.bin together, 420.2 M positions, one pass. own32b.bin is 41 hourly files of April to June and August to December 2024, drawn by lot, none of March or July. 512 columns, no cost in speed.
-- **W, twice as wide:** 1024 columns, from own-A-quiet (first stage 2.0 G samples; own-K186n's had 8.0 G, so W starts from less). The data of own-K186n.
+- **D, twice the positions:** second stage on own32.bin and own32b.bin together, 420.2 M positions, one pass (but for the shuffle buffer: some 6 M positions are never seen and as many twice, as with own-K186n). That is twice the steps too, so a gain would not say which of the two did it. own32b.bin is 41 hourly files of April to June and August to December 2024, drawn by lot, none of March or July. 512 columns, no cost in speed.
+- **W, twice as wide:** 1024 columns, from own-A-quiet (first stage 2.0 G samples; own-K186n's had 8.0 G, so W starts from less, though not from a worse net: held-out loss 0.0326 against 0.0328). The data of own-K186n. If W fails, this net is closed, not width.
 
 **Games.**
 - Each against today's engine with own-K186n: 16,000 simulations, one thread, 2,000 games, the same 1,000 new openings for both, GitHub, at most ten runners. One look, when both are in; whole and clean as in question 102.
