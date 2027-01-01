@@ -171,3 +171,5 @@ own-K186n is own-K186 trained the same way on the errors of *today's* Rustduck n
 - **Dropped:** stronger corrections (K about 2.5 and 3.5). The mix is n + w (1 + K) (q - n), so K = 2.5 at today's weight is nearly own-K186 at weight 0.545; question 49 lost 20 [-34, -7] with more weight, and the joint tune (question 63) then settled on 0.4446.
 - Trial of the job's script on our own machine after these rules were written, the first four openings: 4 points of 8. It says nothing and changed nothing; the same games count in the match.
 - **Expected:** -4 to +8, most likely too small to be told from 0. One chance in six that it reaches the clock. It is played because it costs about five runner hours and the net exists.
+
+**Result of the first match (1 January 2027, run 53160890151): +10 [+2, +19], 2,000 games, whole, no faults: it goes on to the clock.** The net that the offline error had kept out since 29 December. A first pass flatters itself; my expectation for the clock is +2 to +10. Request `ci-opponents-q104b.json`: 10+0.1, 2,000 games on `openings-v.txt`, 40 shards, ten runners.
