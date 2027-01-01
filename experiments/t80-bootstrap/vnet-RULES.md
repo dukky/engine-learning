@@ -211,8 +211,10 @@ Two correction nets, one turn of the card of at most 20 minutes (`cuda/corr-0101
 
 **Games.**
 - Each against today's engine with own-K186n: 16,000 simulations, one thread, 2,000 games, the same 1,000 new openings for both, GitHub, at most ten runners. One look, when both are in; whole and clean as in question 102.
-- **W pays for its time:** before its games its price is measured in the search, on a server with an engine on every core and a null pair; 1.5 Elo a percent. Its bar is +5 plus that price. D's bar is +5.
+- **W pays for its time:** before its games its price is measured in the search, on the GitHub runners that would play the clock match, two copies on two cores, with a null pair (`match/price/vprice.py`, four runners, 15 minutes each, the mean of their figures); 1.5 Elo a percent. Its bar is +5 plus that price. D's bar is +5.
 - **Only one goes on,** the one further above its bar: 10+0.1, 2,000 games on new openings, adopted if the lower end is above 0. If both pass, the other is asked again against the winner, as a new question.
 - Two arms: the better one flatters itself, which is why nothing is adopted at fixed simulations. Under its bar a net is *not shown*, not worthless.
 - Losses are not compared with own-K186n's: they decide nothing. A net is thrown away unplayed only if its loss is out of range (0.040 to 0.050; own-K186n 0.0446), the trainer and the engine disagree, or its weights leave the 8-bit grid.
 - Expected at 16,000 simulations: D 0 to +8, W -5 to +10, less 3 to 10 for its time. Chances of adoption: D one in five, W one in six.
+
+**Trained** (1 January 2027, 23:06 to 23:16 UTC, 583 seconds of the card): D held-out loss 0.044288, W 0.044343, own-K186n 0.044590; the engine works out the same figures to the sixth digit, both nets are on the 8-bit grid. So neither is broken, and both play.

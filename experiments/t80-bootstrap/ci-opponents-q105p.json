@@ -1,0 +1,13 @@
+{
+ "_comment": "MATCHES.md, question 105, the price in time of the wider net, before its games",
+ "max_parallel": 4,
+ "jobs": [
+  {
+   "name": "q105-price",
+   "script": "W=$GITHUB_WORKSPACE; e=${OURS##* }; with() { echo \"${OURS% *} MCTS_VNET=$W/$1 $e\"; }\nfetch() { curl -sSfL -o $W/$1 https://raw.githubusercontent.com/dukky/engine-learning/nets-own/$1; echo \"$2  $W/$1\" | sha256sum -c; }\nfetch own-K186nD.bin a99e948375bda7f8556f0adc58ea0aa124b80a2c2a73546be6fd8666d48d2f97\nfetch own-K186nW.bin f7589c4523cc3c9334d7731af86d82212de28989005f32c40480ef00e9bfcbaf\npython3 price/vprice.py 900 \"0;2\" ../../t80-bootstrap/openings-r.txt \"own-K186n=$OURS\" \"own-K186n again=$OURS\" \"W=$(with own-K186nW.bin)\" \"D=$(with own-K186nD.bin)\" | tee games-price.txt",
+   "pairs": 0,
+   "skip": 0,
+   "shards": 4
+  }
+ ]
+}
