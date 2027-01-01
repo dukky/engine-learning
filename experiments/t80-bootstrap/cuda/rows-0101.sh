@@ -8,7 +8,9 @@
 #   "ROWS SCREEN PASS WIDTH=..", "ROWS SCREEN FAIL ..", "ROWS FULL PASS ..", "ROWS FULL FAIL .." or "ROWS STOPPED: reason".
 exec 2>&1; set -u
 mode=${1:-} width=${2:-}; DRY=${DRY:-0}
-R=$(cd "$(dirname "$0")/.." && pwd); W=${ROWS_OUT:-$HOME/agent-runs/mcts-policy/card}; E=/mnt/e/mcts-day; V=$HOME/agent-runs/mcts-policy/val.full; mkdir -p "$W"; cd "$R" || exit 1
+R=$(cd "$(dirname "$0")/.." && pwd); W=${ROWS_OUT:-$HOME/agent-runs/mcts-policy/card}; E=/mnt/e/mcts-day; V=$HOME/agent-runs/mcts-policy/val.full; mkdir -p "$W"
+B=${ROWS_BIG:-/mnt/e/mcts-policy-0101/card}; mkdir -p "$B" || exit 1  # nets, saved states and records: nothing but logs goes to /
+cd "$R" || exit 1
 say() { echo "$(date -u +%FT%TZ) $*" | tee -a "$W/rows.log"; }
 bg=; end() { [ -n "$bg" ] && kill "$bg" 2>/dev/null && wait "$bg" 2>/dev/null; say "ROWS STOPPED: $*"; exit 1; }
 trap 'end "killed; the same command goes on"' INT TERM HUP
@@ -16,7 +18,7 @@ case $mode in screen) ;; full) [[ $width =~ ^(256|512|1024|2048)$ ]] || end "ful
 exec 8> "$W/lock"; flock -n 8 || { echo "ROWS STOPPED: another run of this script holds its lock"; exit 1; }
 export CUDA_HOME=$HOME/cuda-12.8 LD_LIBRARY_PATH=$HOME/cuda-12.8/lib64 PYTHONPATH=/mnt/d/mcts-nets/py UNPACK_THREADS=${UNPACK_THREADS:-4} PYTHONDONTWRITEBYTECODE=1
 PY=${ROWS_PY:-python3} SMI=${ROWS_SMI:-/usr/lib/wsl/lib/nvidia-smi} FLOOR=25600000000 TICK=${ROWS_TICK:-15}  # (stand-ins for rows-test.sh)
-free() { df --output=avail -B1 "$W" | tail -1; }
+free() { df --output=avail -B1 "$1" | tail -1; }
 
 # ---- inputs, without the card
 sha256sum --quiet -c cuda/rows-0101.sha256 || end "a pinned file has changed (cuda/rows-0101.sha256)"
@@ -25,15 +27,18 @@ packs=$(ls -d $E/old/pack0 $E/old/pack $E/pack2/[1-4] $E/pack3/[12]/[1-4] | past
 sizes=$(for d in ${packs//,/ }; do stat -Lc "%n %s" "$d"/*.pk; done | sha256sum | cut -c1-16)
 [ "$sizes" = "$(cat cuda/rows-0101.data)" ] || end "data folders: names or sizes of files differ from the pinned ones ($sizes)"
 [ "$(sha256sum < "$V" | cut -c1-16)" = "$(cat cuda/rows-0101.val)" ] || end "held-out file $V is not the pinned one"
-disk() { [ "$(free)" -ge $FLOOR ] || end "disk: $(($(free) / 1000000)) MB free, 25,600 asked"; }
-disk; [ "$(free)" -ge $((FLOOR + 2000000000)) ] || say "note: under 2 GB above the disk floor; this run writes up to 1.6 GB"
+disk() {
+  [ "$(free "$W")" -ge $FLOOR ] || end "disk: $(($(free "$W") / 1000000)) MB free on /, 25,600 asked"
+  [ "$(free "$B")" -ge 20000000000 ] || end "disk: $(($(free "$B") / 1000000)) MB free at $B, 20,000 asked"
+}
+disk
 ram=$(awk '/MemAvailable/ {print int($2 / 1000)}' /proc/meminfo); [ "$ram" -ge 3500 ] || end "only $ram MB of memory available, 3,500 asked"
 (cd cuda/policy && ./build.sh 2>&1 | grep -v 'nvcc warning'; [ -s libpolicy.so ]) || end "the kernels do not compile"
-target/release/convert unpack "$packs" 1 1 moves 2>/dev/null | head -c $((20 * 4096 * 768)) > "$W/check.rec"; [ "$(stat -c %s "$W/check.rec")" = $((20 * 4096 * 768)) ] || end "the data stream is short"
+target/release/convert unpack "$packs" 1 1 moves 2>/dev/null | head -c $((20 * 4096 * 768)) > "$B/check.rec"; [ "$(stat -c %s "$B/check.rec")" = $((20 * 4096 * 768)) ] || end "the data stream is short"
 say "ROWS $mode ${width} inputs right; DRY=$DRY"
 
 # ---- one training run: train NAME WIDTH STEPS MINUTES RULES; RULES: "step:most .." stops it if the held-out loss at that step is above
-cmd() { echo $PY -u cuda/policy/train_policy.py --pack "$packs" --val "$V" --out "$W/$1.mcn" --inputs fine --h1 "$2" --h2 256 --heads-n 6 --moves 15 --mcols 64 --seed 1 --steps "$3" --eval-every "$4" "${@:5}"; }
+cmd() { echo $PY -u cuda/policy/train_policy.py --pack "$packs" --val "$V" --out "$B/$1.mcn" --inputs fine --h1 "$2" --h2 256 --heads-n 6 --moves 15 --mcols 64 --seed 1 --steps "$3" --eval-every "$4" "${@:5}"; }
 loss_at() { grep "^eval $2 " "$W/$1.log" 2>/dev/null | tail -1 | grep -oE "'ploss': [0-9.]+" | cut -d' ' -f2; }
 above() { awk -v a="$1" -v b="$2" 'BEGIN {exit !(a > b)}'; }
 finished() { [ -n "$(loss_at "$1" "$2")" ] && tail -1 "$W/$1.log" | grep -q '^done'; }
@@ -47,7 +52,7 @@ train() {
   while kill -0 $bg 2>/dev/null; do
     sleep $TICK
     [ $(($(date +%s) - t0)) -lt $((m * 60)) ] || end "$n: over $m minutes, $(grep ^step "$W/$n.log" | tail -1)"
-    [ "$(free)" -ge $FLOOR ] || end "$n: disk under the floor"
+    disk
     kept "$n" "$rules" || { kill $bg 2>/dev/null; wait $bg 2>/dev/null; bg=; return 1; }
     if [ -z "$slow" ] && [ $(($(date +%s) - t0)) -gt 240 ]; then
       slow=told; l=$(grep ^step "$W/$n.log" | tail -1 | grep -oE '[0-9]+ pos/s' | cut -d' ' -f1); [ "${l:-0}" -ge 200000 ] || say "WARNING $n is slow: ${l:-no step yet} positions/s"
@@ -56,14 +61,14 @@ train() {
   wait $bg; r=$?; bg=
   [ $r = 0 ] && finished "$n" "$s" || end "$n: training failed, code $r: $(tail -1 "$W/$n.log" | cut -c1-200)"
   say "DONE $n: loss $(loss_at "$n" "$s"); $(grep '^card memory' "$W/$n.log" | tail -1); $(grep ^step "$W/$n.log" | tail -1 | grep -oE '[0-9]+ pos/s')"
-  rm -f "${W:?}/${n:?}.mcn.state"  # (0.6 GB; only a run that was cut short needs it)
+  rm -f "${B:?}/${n:?}.mcn.state"  # (0.6 GB; only a run that was cut short needs it)
   kept "$n" "$rules"
 }
 
 if [ "$DRY" = 1 ]; then
   export CUDA_VISIBLE_DEVICES=""  # the card stays hidden from everything below
   say "DRY: the reference on the processor"
-  OMP_NUM_THREADS=2 python3 cuda/policy/dry4.py "$W/check.rec" "$W/dry.mcn" || end "the reference net fails on the processor"
+  OMP_NUM_THREADS=2 python3 cuda/policy/dry4.py "$B/check.rec" "$B/dry.mcn" || end "the reference net fails on the processor"
 else
   u=$($SMI --query-gpu=memory.used --format=csv,noheader,nounits | head -1); [ "${u:-99999}" -lt 5000 ] || end "$u MB of the card are in use by others"
 fi
@@ -73,7 +78,7 @@ if [ "$mode" = screen ]; then
   if [ ! -e "$W/check.PASS" ]; then
     for c in "1 1 0 0 0 0" "1 6 0 0 0 0" "1 6 0 0 15 64" "1 1 0 0 5 128"; do
       say "CHECK $c"; [ "$DRY" = 1 ] && continue
-      timeout 600 $PY -u cuda/policy/check4.py "$W/check.rec" $c > "$W/check.log" 2>&1; r=$?
+      timeout 600 $PY -u cuda/policy/check4.py "$B/check.rec" $c > "$W/check.log" 2>&1; r=$?
       cat "$W/check.log" >> "$W/checks.log"; [ $r = 0 ] && tail -1 "$W/check.log" | grep -q '^PASS$' || end "kernels against the reference ($c): $(tail -1 "$W/check.log" | cut -c1-200); see checks.log"
     done; [ "$DRY" = 1 ] || touch "$W/check.PASS"
   fi
@@ -81,14 +86,14 @@ if [ "$mode" = screen ]; then
   if [ ! -e "$W/memory.PASS" ]; then
     say "MEMORY $(cmd memory 2048 100000 50 --stop 100 | sed "s#$packs#PACKS#")"
     if [ "$DRY" != 1 ]; then
-      rm -f "${W:?}/memory.mcn" "${W:?}/memory.mcn.pt" "${W:?}/memory.mcn.state"
+      rm -f "${B:?}/memory.mcn" "${B:?}/memory.mcn.pt" "${B:?}/memory.mcn.state"
       timeout 600 $(cmd memory 2048 100000 50 --stop 100) > "$W/memory.log" 2>&1 8>&- & bg=$!; top=0
       while kill -0 $bg 2>/dev/null; do u=$($SMI --query-gpu=memory.used --format=csv,noheader,nounits | head -1); [ "${u:-0}" -gt $top ] && top=$u; sleep 1; done
       wait $bg; r=$?; bg=; g=$(grep '^card memory' "$W/memory.log" | tail -1)
-      [ $r = 0 ] && tail -1 "$W/memory.log" | grep -q '^done' && [ -s "$W/memory.mcn" ] || end "memory test: code $r, $(tail -1 "$W/memory.log" | cut -c1-200)"
+      [ $r = 0 ] && tail -1 "$W/memory.log" | grep -q '^done' && [ -s "$B/memory.mcn" ] || end "memory test: code $r, $(tail -1 "$W/memory.log" | cut -c1-200)"
       total=$($SMI --query-gpu=memory.total --format=csv,noheader,nounits | head -1); [ $((total - top)) -ge 1500 ] || end "memory test: $top of $total MB in use at the peak, less than 1,500 left"
       say "MEMORY peak on the card $top of $total MB; $g"; touch "$W/memory.PASS"
-      rm -f "${W:?}/memory.mcn" "${W:?}/memory.mcn.pt" "${W:?}/memory.mcn.state"
+      rm -f "${B:?}/memory.mcn" "${B:?}/memory.mcn.pt" "${B:?}/memory.mcn.state"
     fi
   fi
   # control: the plain net of 29 December, same data, seed and steps: 2.2886 at 30,000 steps, 2.2107 at 100,000
@@ -110,5 +115,5 @@ else
   verdict=
   train "rows-full-$width" "$width" 800000 300 "200000:2.1964 800000:2.130" || { say "ROWS FULL FAIL $verdict"; exit 0; }
   [ "$DRY" = 1 ] && { say "ROWS DRY RUN OVER: full"; exit 0; }
-  say "ROWS FULL PASS rows-full-$width loss $(loss_at "rows-full-$width" 800000), bar 2.130; net $W/rows-full-$width.mcn sha256 $(sha256sum < "$W/rows-full-$width.mcn" | cut -c1-16)"
+  say "ROWS FULL PASS rows-full-$width loss $(loss_at "rows-full-$width" 800000), bar 2.130; net $B/rows-full-$width.mcn sha256 $(sha256sum < "$B/rows-full-$width.mcn" | cut -c1-16)"
 fi

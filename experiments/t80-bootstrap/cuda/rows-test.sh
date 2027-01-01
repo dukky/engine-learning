@@ -1,6 +1,6 @@
 #!/bin/bash
 # The rules of rows-0101.sh against a trainer that only writes logs; no card. Prints the last line of every case.
-cd "$(dirname "$0")/.." || exit 1; T=$(mktemp -d); export ROWS_TICK=1
+cd "$(dirname "$0")/.." || exit 1; T=$(mktemp -d -p "${ROWS_TMP:-/mnt/e/mcts-policy-0101}"); export ROWS_TICK=1
 cat > "$T/py" <<'P'
 #!/bin/bash
 # stand-in for python3: losses from $FAKE (step:loss ..), CRASH=step, CHECK=FAIL
@@ -12,7 +12,7 @@ for x in $f; do st=${x%:*}; [ "$st" -gt "$at" ] || continue; [ "$st" -le "$s" ] 
   sleep 1.5; echo "step $st ploss 2.2 400000 pos/s wait 9%"; echo "eval $st {'top1': 0.4, 'top1_20_80': 0.4, 'ploss': ${x#*:}}"; echo net > "$o"; echo "$st" > "$o.state"; done; echo done
 P
 printf '#!/bin/bash\ncase "$*" in *total*) echo 11264;; *) echo "${USED:-900}";; esac\n' > "$T/smi"; chmod +x "$T/py" "$T/smi"; export ROWS_PY=$T/py ROWS_SMI=$T/smi
-run() { local d=$1 want=$2; shift 2; got=$(env ROWS_OUT="$T/$d" cuda/rows-0101.sh "$@" | tail -1 | cut -d' ' -f2-); case $got in $want*) echo "ok    $got";; *) echo "WRONG $got (wanted $want)"; esac; }
+run() { local d=$1 want=$2; shift 2; got=$(env ROWS_OUT="$T/$d" ROWS_BIG="$T/$d" cuda/rows-0101.sh "$@" | tail -1 | cut -d' ' -f2-); case $got in $want*) echo "ok    $got";; *) echo "WRONG $got (wanted $want)"; esac; }
 export FAKE="10000:2.40 30000:2.26 100000:2.17"
 run a "ROWS SCREEN PASS WIDTH=2048" screen
 run a "ROWS SCREEN PASS WIDTH=2048" screen                                   # again: everything is finished
@@ -29,6 +29,6 @@ run a "ROWS STOPPED: the screen has not named width 512" full 512
 FAKE="200000:2.19 800000:2.12" run a "ROWS FULL PASS rows-full-2048" full 2048
 cp -r "$T/b" "$T/b3"; FAKE="200000:2.20 800000:2.12" run b3 "ROWS FULL FAIL rows-full-1024: loss 2.20 at step 200000" full 1024
 run a "ROWS STOPPED: full needs the width" full 700
-(ROWS_OUT="$T/k" FAKE="10000:2.4 20000:2.4 30000:2.26 100000:2.1" cuda/rows-0101.sh screen > "$T/k.out" 2>&1 & p=$!; for i in $(seq 60); do sleep 1; grep -q "START rows-2048" "$T/k.out" && break; done; sleep 3; kill $p; wait $p; got=$(tail -1 "$T/k.out" | cut -d' ' -f2-); case $got in "ROWS STOPPED: killed"*) echo "ok    $got";; *) echo "WRONG $got";; esac)
+(ROWS_OUT="$T/k" ROWS_BIG="$T/k" FAKE="10000:2.4 20000:2.4 30000:2.26 100000:2.1" cuda/rows-0101.sh screen > "$T/k.out" 2>&1 & p=$!; for i in $(seq 60); do sleep 1; grep -q "START rows-2048" "$T/k.out" && break; done; sleep 3; kill $p; wait $p; got=$(tail -1 "$T/k.out" | cut -d' ' -f2-); case $got in "ROWS STOPPED: killed"*) echo "ok    $got";; *) echo "WRONG $got";; esac)
 run k "ROWS SCREEN PASS" screen                                              # and goes on
 echo "logs in $T"
