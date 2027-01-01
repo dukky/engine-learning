@@ -6,6 +6,7 @@ collection is made available under the Open Database License 1.0
 (http://opendatacommons.org/licenses/odbl/1.0/); rights in its individual
 contents are under the Database Contents License 1.0
 (http://opendatacommons.org/licenses/dbcl/1.0/). Networks trained on it are
-Produced Works and carry this notice. Among them is the policy net that is
-played, rows-full-1024.mcn (1 January 2027; trained on nothing else), on branch
-`nets-own`.
+Produced Works and carry this notice. Among them are the nets that
+are played, on branch `nets-own`: the policy net rows-full-1024.mcn and the
+correction net own-K186n.bin (both 1 January 2027; trained on nothing else, the
+second with labels moved away from what Rustduck's net says).

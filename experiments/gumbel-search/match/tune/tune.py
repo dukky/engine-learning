@@ -246,7 +246,7 @@ def accept(tuned):
     """The request for mcts-opponents.yml: tuned against the defaults on all openings kept for it."""
     n = sum(l.startswith("fen") for l in open(os.path.join(HERE, "accept-openings.txt")))
     base = "MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10"
-    return {"max_parallel": 16, "jobs": [{"name": "accept", "get": "", "a_env": tuned, "b": f"env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../own-K186.bin {base} ../../../mcts",
+    return {"max_parallel": 16, "jobs": [{"name": "accept", "get": "", "a_env": tuned, "b": f"env MCTS_NET=../../../policy.mcn MCTS_VNET=../../../vnet.bin {base} ../../../mcts",
                                          "openings": "../gumbel-search/match/tune/accept-openings.txt", "pairs": math.ceil(n / 16), "shards": 16, "conc": 2, "pin": "0;2"}]}
 
 

@@ -149,3 +149,29 @@ Trained 28 December, 03:51 to 04:03 UTC, one turn of 12 minutes with the check b
 Games: question 44.
 
 **Policy runs can be cut into turns.** 3,000 steps in one go and as 1,500 + 1,500 give the same net byte for byte (2048 wide, sums in a fixed order), so policy-2048-xl can run in bursts.
+
+## Rule from 1 January 2027 on (coordinator, after question 102)
+
+**No value net for this search is accepted or dropped on an offline error against an alpha-beta judge. Games decide.** Such an error failed here three times: own-B-leaf was 22% closer to the judge and lost 37 Elo; Rustduck's net alone is ranked first and loses 17 to 111; passing up the best move had 20% less error and lost 133. Offline figures only show that a net is broken, or
+say what it costs. And before every new proposal: read this file, also on the branches where later parts of it lie (`mcts-nets-1229` has those of 29 December), and go through the questions in `MATCHES.md`.
+
+## own-K186n plays after all (question 104, rules written 1 January 2027, committed 15:43 UTC, before any game)
+
+own-K186n is own-K186 trained the same way on the errors of *today's* Rustduck net (2bfc4f3d) instead of an older one's (cc39ca13). It was kept out of games on 29 December by its offline error on 4,000 positions of our own trees (+0.4%), which by the rule above decides nothing.
+
+- **One net, not two seeds.** Seed 1, trained on all 210.5 M positions (sha256 78a0406d8b59..., the run in `k2/out2`). Two files of the same name come from the void first try, whose main stage saw a single position; they are not used. Seed 2 was never trained.
+- **Data:** first stage Lc0 test80 of January, February, April, May and June 2024, second stage about 40 hourly files of April to December 2024; never March, no self-play data of Rustduck. Rustduck's net enters through the labels q + 1.857 (q - n) only. Published on `nets-own` with the notice.
+- **How different is it? Hardly.** On 19,841 held-out positions the corrections of the two nets have a correlation of 0.992 and spreads of 0.2810 and 0.2825; the played value differs by 0.016 (on -1 to 1) and by more than 0.05 in 0.8% of the positions.
+- **Match:** today's engine with own-K186n against today's engine, 16,000 simulations, one thread, 2,000 games, `openings-s.txt` (never played), GitHub, `ci-opponents-q104.json`. One look, when all games are in, whole and clean as in question 102. The interval will be about +-8.
+- **+5 or more:** on to 10+0.1, 2,000 games, `openings-v.txt` (new); adopted there if the lower end is above 0, else own-K186 stays. Same shape, so the same speed.
+- **Under +5:** own-K186 stays, closed. That means *not shown*, not "worth nothing": with a true gain of +5 the net passes this match about half the time, and this and the clock match together about one time in eight (the reviewer's rough figures).
+- **The bar was changed, before any game:** on 29 December the rule for this net was 1,000 games and +10 or more. Twice the games allow a lower bar.
+- **No second try at another weight.** One was foreseen for a result between -5 and +5, at a weight rescaled from the spreads of the two nets, fixed beforehand. That weight is 0.4446 x 0.2810 / 0.2825 = **0.4422**: half a percent from today's, the same match again. So it is left out.
+- Seed 2 and a wider net only if this one gains.
+- **Dropped:** stronger corrections (K about 2.5 and 3.5). The mix is n + w (1 + K) (q - n), so K = 2.5 at today's weight is nearly own-K186 at weight 0.545; question 49 lost 20 [-34, -7] with more weight, and the joint tune (question 63) then settled on 0.4446.
+- Trial of the job's script on our own machine after these rules were written, the first four openings: 4 points of 8. It says nothing and changed nothing; the same games count in the match.
+- **Expected:** -4 to +8, most likely too small to be told from 0. One chance in six that it reaches the clock. It is played because it costs about five runner hours and the net exists.
+
+**Result of the first match (1 January 2027, run 53160890151): +10 [+2, +19], 2,000 games, whole, no faults: it goes on to the clock.** The net that the offline error had kept out since 29 December. A first pass flatters itself; my expectation for the clock is +2 to +10. Request `ci-opponents-q104b.json`: 10+0.1, 2,000 games on `openings-v.txt`, 40 shards, ten runners.
+
+**On the clock (run 53162871497): +17 [+9, +25], 2,000 games, whole, no faults. own-K186n is adopted.** More than I expected (+2 to +10), from a net whose played value differs from the old one's by 0.016 in the spread: small steady differences in the value are worth a lot here, and no offline figure of ours showed it.
