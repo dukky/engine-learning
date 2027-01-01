@@ -2,7 +2,9 @@
 # pslot.sh NAME MINUTES ROUNDS POSITIONS NET..: prices policy nets on a quiet server, first one process, then one a core; the OpenBench worker off through a trap. At most 120 minutes in all (off.log)
 cd ~/agents/mcts-policy || exit 1; n=$1 m=$2 r=$3 np=$4; shift 4; exec > "$n.log" 2>&1
 used=$(awk '{s += $2} END {print int(s)}' off2.log 2>/dev/null); [ $((${used:-0} + m)) -le 120 ] || { echo "over the two hours: $used used"; exit 1; }
-others() { ps -eo pcpu,args --sort=-pcpu | sed 1d | grep -vE "ps -eo|obworker|OpenBench|Rustduck-|mcts_uci|/e[0-9]+ |client.py|worker.py" | awk '$1 > 15' | cut -c1-90 | head -5; }
+# programs over 15% of a core that do not belong to this script (it is the leader of its session, started with setsid) nor to the OpenBench worker
+others() { ps -eo sid,pcpu,cgroup,args --sort=-pcpu | awk -v me=$$ 'NR > 1 && $1 != me && $2 > 15 && $3 !~ /ob-worker/' | cut -c1-120 | head -5; }
+[ "$(ps -o sid= -p $$ | tr -d ' ')" = $$ ] || { echo "start it with setsid"; exit 1; }
 o=$(others); [ -z "$o" ] || { echo "BUSY: $o"; exit 1; }
 t0=$(date +%s); back() { trap - EXIT; kill $(jobs -p) 2>/dev/null; sudo systemctl start ob-worker; echo "$n $(( ($(date +%s) - t0 + 59) / 60 ))" >> off2.log; echo "worker on $(date -u +%T): $(systemctl is-active ob-worker)"; }
 trap back EXIT; trap "exit 1" INT TERM HUP

@@ -58,6 +58,8 @@ struct Engine {
     threads: usize,
     /// When the move is due, if there is a clock: no pruning past that.
     due: Option<Instant>,
+    /// `Config::halt` of the next search.
+    halt: Option<Instant>,
     /// UCI `Hash`, if it was set (see `limits`).
     hash_mb: Option<usize>,
     /// The nets have been used since they were loaded (see `isready`).
@@ -85,6 +87,7 @@ impl Engine {
             last: None,
             threads: envf("MCTS_THREADS", 1.0).max(1.0) as usize,
             due: None,
+            halt: None,
             hash_mb: None,
             warm: false,
             shared: None,
@@ -198,6 +201,7 @@ impl Engine {
             proven_mean,
             deadline: limit.0,
             prune_by: self.due,
+            halt: self.halt,
             early_stop: limit.1,
             stop_share: envf("MCTS_STOPSHARE", 1.0),
             ..Config::default()
@@ -386,6 +390,7 @@ impl Engine {
     /// `go`, read at `t_go`: the lines to answer.
     fn go(&mut self, tokens: &[&str], pos: &Position, hist: &[u64], t_go: Instant) -> String {
         self.due = Some(t_go); // a forced move prunes nothing
+        self.halt = None;
         if let Some((Some(mv), info)) = self.only_move(pos, hist) {
             return format!("{info}\nbestmove {}", Position::uci(mv));
         }
@@ -412,6 +417,12 @@ impl Engine {
             }
         }
         self.due = budget_ms.map(|ms| t_go + std::time::Duration::from_micros((ms.max(0.0) * 1000.0) as u64));
+        // On a clock the budget is a number of simulations at the speed of the moves before. However slow they turn out (a stall, another kind of position),
+        // the search ends at four times the move's time or at half of what is left, whichever comes first (MCTS_HALT=0: never).
+        self.halt = match (budget_ms, num(if white { "wtime" } else { "btime" })) {
+            (Some(ms), Some(left)) if !fixed && envf("MCTS_HALT", 1.0) != 0.0 => Some(t_go + std::time::Duration::from_micros(((4.0 * ms.max(1.0)).min(left / 2.0).max(1.0) * 1000.0) as u64)),
+            _ => None,
+        };
         // A fixed time per move runs to its deadline; on a clock that is
         // an option (MCTS_TIMED), else the budget is a simulation count.
         let timed = envf("MCTS_ROOTPUCT", 0.0) != 0.0 && num("nodes").is_none() && (fixed || envf("MCTS_TIMED", 0.0) != 0.0);
@@ -838,7 +849,7 @@ fn main() {
         return;
     }
     if args.get(1).map(|s| s.as_str()) == Some("price") {
-        // price NODES ROUNDS NET[@BITS[@XCLIP]].. < positions: microseconds a simulation of the whole search with each net on the tree of MCTS_NET, one line a
+        // price NODES ROUNDS NET[@BITS[@XCLIP[@halt]]].. < positions: microseconds a simulation of the whole search with each net on the tree of MCTS_NET, one line a
         // position and round; the nets take turns in a new order each time. BITS: MCTS_HEAD.
         use gumbel_search::mcnet::{Price, PRICE, PRICING};
         let (nodes, rounds): (u32, usize) = (args[2].parse().expect("nodes"), args[3].parse().expect("rounds"));
@@ -850,6 +861,7 @@ fn main() {
             n.lighten();
             n
         }).collect();
+        let far: Vec<bool> = args[4..].iter().map(|a| a.split('@').nth(3) == Some("halt")).collect(); // a fourth part `halt`: with a halt set that never comes
         let played = eng.net.as_ref().expect("MCTS_NET") as *const McNet;
         let mut seed = 0x9E37_79B9_7F4A_7C15u64 ^ std::process::id() as u64;
         PRICING.set(true);
@@ -868,6 +880,7 @@ fn main() {
                 for k in order {
                     PRICE.with_borrow_mut(|x| { let x = x.as_mut().unwrap(); (x.net, x.fill) = (&nets[k], false); });
                     eng.forget();
+                    eng.halt = far[k].then(|| Instant::now() + std::time::Duration::from_secs(60));
                     let at = Instant::now();
                     let mv = eng.search(&p, &h, nodes, (None, false)).0;
                     t[k] = at.elapsed().as_secs_f64() * 1e6 / nodes as f64;
@@ -1174,19 +1187,41 @@ mod tests {
         let mut e = Engine::new(Some(McNet::load(format!("{nets}r3.mcn")).unwrap()), None);
         let free = Position::from_fen_plain(BENCH_FENS[2]).unwrap();
         let forced = Position::from_fen_plain("k7/8/8/8/8/8/4q3/6K1 w - - 0 1").unwrap();
-        for (pos, go, due_ms) in [
-            (&free, "go wtime 800 btime 9000", Some(90)), // an eighth, less 10
-            (&free, "go movetime 103", Some(100)),
-            (&free, "go nodes 200", None),
-            (&forced, "go wtime 800 btime 800", Some(0)),
-            (&forced, "go nodes 200", Some(0)),
+        for (pos, go, due_ms, halt_ms) in [
+            (&free, "go wtime 800 btime 9000", Some(90), Some(360)), // an eighth, less 10; four times that
+            (&free, "go wtime 100 btime 9000 winc 1000", Some(10), Some(40)), // a fifth, less 10
+            (&free, "go wtime 40 btime 9000 winc 1000", Some(0), Some(4)),
+            (&free, "go movetime 103", Some(100), None),
+            (&free, "go nodes 200", None, None),
+            (&forced, "go wtime 800 btime 800", Some(0), None),
+            (&forced, "go nodes 200", Some(0), None),
         ] {
             let t = Instant::now();
             e.due = None;
             let answer = e.go(&go.split(' ').collect::<Vec<_>>(), pos, &[], t);
             assert!(answer.contains("\nbestmove "), "{answer}");
             assert_eq!(e.due, due_ms.map(|ms| t + std::time::Duration::from_millis(ms)), "{go}");
+            assert_eq!(e.halt, halt_ms.map(|ms| t + std::time::Duration::from_millis(ms)), "{go}");
         }
+    }
+    /// A budget far too large for the clock (the speed was wrong, or the machine stalls) ends at the halt, on every tree; without a halt it does not.
+    #[test]
+    fn a_wrong_speed_loses_no_time() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("MCTS_ROOTPUCT", "1");
+        let nets = concat!(env!("CARGO_MANIFEST_DIR"), "/../t80-bootstrap/nets/");
+        let pos = Position::from_fen_plain(BENCH_FENS[2]).unwrap();
+        for (threads, fast) in [(1, "1"), (1, "0"), (2, "1"), (2, "0")] {
+            std::env::set_var("MCTS_FAST", fast);
+            let mut e = Engine::new(Some(McNet::load(format!("{nets}p1b.mcn")).unwrap()), Some(ValueNet::load(&format!("{nets}v1.mcn")).unwrap()));
+            e.threads = threads;
+            e.rate = 1e6; // a thousand times too fast
+            let t = Instant::now();
+            let answer = e.go(&"go wtime 1000 btime 1000 winc 0".split(' ').collect::<Vec<_>>(), &pos, &[], t);
+            let ms = t.elapsed().as_millis();
+            assert!(answer.contains("\nbestmove ") && (400..900).contains(&ms), "{threads} threads, MCTS_FAST={fast}: {ms} ms");
+        }
+        std::env::remove_var("MCTS_FAST");
     }
     /// `Hash` bounds the tree over a game, with one thread and on the shared
     /// tree; its default is the limits from before the option was read.

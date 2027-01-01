@@ -876,7 +876,7 @@ impl<'a> Worker<'a> {
 
     fn work(&mut self, threads: usize) {
         let t = self.t;
-        let (budget, deadline) = (t.cfg.simulations, t.cfg.deadline);
+        let (budget, deadline, halt) = (t.cfg.simulations, t.cfg.deadline, t.cfg.halt);
         // every 64 simulations of all threads together
         let every = (64 / threads as u64).max(1);
         let batch = t.batch;
@@ -896,7 +896,7 @@ impl<'a> Worker<'a> {
                 };
                 self.count.sims += 1;
                 let sims = self.count.sims;
-                if deadline.is_some_and(|d| sims % 16 == 0 && Instant::now() >= d) {
+                if deadline.is_some_and(|d| sims % 16 == 0 && Instant::now() >= d) || sims % 64 == 0 && halt.is_some_and(|d| Instant::now() >= d) {
                     t.stop.store(true, Relaxed);
                 }
                 if sims % every == 0 && (evaluated || threads > 1) && self.over(threads) {

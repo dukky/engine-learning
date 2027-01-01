@@ -300,7 +300,7 @@ pub fn head8(k: Kernel, h: &[i16], w: &[i8], bias: &[f32], own: &[u16], m: &[i8]
         for (a, &r) in add.iter_mut().zip(if parts > 0 { &more[i][..parts] } else { &[] }) {
             *a = &m[r as usize * cols..][..cols];
         }
-        let s = match k {
+        let s: i32 = match k {
             // SAFETY: the feature as in `nearest`; the slices have `n` and `cols` values.
             #[cfg(target_arch = "x86_64")]
             Kernel::Avx2 | Kernel::Avx512 => unsafe { avx2::head8(h, row, &add[..parts], cols) },
@@ -318,7 +318,7 @@ pub fn rows8(k: Kernel, h: &[i16], w: &[i8], rows: &[[u16; 4]], parts: usize, sc
     assert!(n % 16 == 0 && n <= 512 && parts <= 4 && rows.len() == out.len());
     assert!(rows.iter().all(|r| r[..parts].iter().all(|&r| (r as usize + 1) * n <= w.len())));
     for (r, o) in rows.iter().zip(out) {
-        let s = match k {
+        let s: i32 = match k {
             // SAFETY: the feature as in `nearest`; the rows lie in `w`, checked above.
             #[cfg(target_arch = "x86_64")]
             Kernel::Avx2 | Kernel::Avx512 => unsafe { avx2::rows8(h, w, &r[..parts]) },

@@ -35,7 +35,7 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
         // the summary of the root (`Tree::finish`)
         maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, seed: _, gumbel_scale,
         // details of refused settings
-        max_considered: _, best_k: _, graph_eps: _, prune_by: _,
+        max_considered: _, best_k: _, graph_eps: _, prune_by: _, halt: _,
     } = *cfg;
     [
         (!root_puct || full_gumbel_interior || gumbel_scale != 0.0, "Gumbel selection"),
@@ -1202,9 +1202,12 @@ impl FastTree {
         if self.cfg.root_ptemp != 0.0 && self.cfg.root_ptemp != self.cfg.ptemp {
             self.temper_root(eval);
         }
-        let (early, deadline) = (self.cfg.early_stop, self.cfg.deadline);
+        let (early, deadline, halt) = (self.cfg.early_stop, self.cfg.deadline, self.cfg.halt);
         let mut evals = 0u32;
         while self.next_sim < self.cfg.simulations as usize {
+            if self.next_sim % 64 == 63 && halt.is_some_and(|d| Instant::now() >= d) {
+                break;
+            }
             if let Some(d) = deadline {
                 if self.next_sim % 64 == 63 && (Instant::now() >= d || self.s.nodes.at(0).proven != 0) {
                     break;

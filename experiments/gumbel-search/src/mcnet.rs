@@ -334,7 +334,7 @@ fn group_units(on: &[Vec<u64>]) -> Vec<usize> {
 /// A file: a print of layer 2 (`print_of`), then the units as u16.
 static ORDERS: [&[u8]; 2] = [include_bytes!("../orders/policy-2048-long.order"), include_bytes!("../orders/policy-2048-xl.order")];
 
-/// A net's order may also lie beside it, as `NET.order`.
+/// A net's order may also lie beside it, as `NET.order`; one that belongs to other weights is an error (`load`).
 fn known_order(w2: &[f32], h1: usize, beside: &[u8]) -> Option<Vec<usize>> {
     let print = print_of(w2).to_le_bytes();
     let f = ORDERS.iter().chain(std::iter::once(&beside)).find(|f| f.len() > 8 && f[..8] == print && f.len() == 8 + 2 * h1)?;
@@ -896,6 +896,18 @@ impl McNet {
             b2p: Vec::new(),
         };
         net.beside = fs::read(format!("{}.order", path.as_ref().display())).unwrap_or_default();
+        // An order changes no result, only the speed: without one the engine is slower and nobody would know. So a wrong one is refused, a missing one is
+        // told, and with MCTS_NEEDORDER=1 (matches) it is refused too.
+        let known = !net.quant || net.h1p != net.h1 || known_order(&net.w2, h1, &net.beside).is_some();
+        if !net.beside.is_empty() && !known {
+            return Err(format!("{}.order does not belong to this net", path.as_ref().display()));
+        }
+        if !known && has_policy {
+            if std::env::var("MCTS_NEEDORDER").is_ok_and(|v| v != "0") {
+                return Err(format!("{}: no order of units is known for this net (MCTS_NEEDORDER)", path.as_ref().display()));
+            }
+            eprintln!("{}: no order of units is known for this net: slower than it could be", path.as_ref().display());
+        }
         net.quantise(127.0 / x_clip);
         Ok(net)
     }

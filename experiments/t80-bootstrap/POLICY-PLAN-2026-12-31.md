@@ -256,3 +256,25 @@ H asks whether the slope holds where today's net is, the doubt that arm A left. 
 
 10+0.1, one thread, one game on each of four cores, the same engine build, `openings-f.txt` 6100 on (used before). Expected from loss and speed: T1 +5, T2 +2 to +11. **A measurement: it adopts nothing**, and about +-17 Elo an arm cannot choose between the widths unless
 they lie more than 25 apart. What it can do is show that the forecast from loss and speed is badly wrong: if either net scores under -15, no full run is asked for before that is understood.
+
+## Question 82: the full 1024 net on the clock (written 1 January 2027, 09:45 UTC, before the net was trained)
+
+**Sides.** A: `rows-full-1024`, head in 8 bits, its own order of units. B: policy-2048-xl **with its head in 8 bits**, the best that can be shipped without a new net (that head makes it 2.9% [0.6, 4.8] faster, about +4 Elo, and costs it 0.0009 of loss). Same build, same settings, profile of the build recorded on both nets as each plays.
+Both have the new stop on the clock.
+
+**The 320 games each of T1 and T2 do not answer this.** Their opponent had the float head and neither side had the stop; against today's opponent T1's +18 would be about +14 and T2's +5 about +1. They were played with nets of 100,000 steps on used openings. They are **not pooled** with question 82.
+
+**Games.** 1,200 at 10+0.1, `openings-q.txt`, 600 pairs, nothing else ever plays them. The number is fixed and **there is one look, at the end**. A shard that fails for a reason outside the games (runner, download, build) is run again on the same openings; its own games, if any, are thrown away whole.
+
+**Before it:** the net passes its bar (2.145) in `rows-0101.sh`; its order is made (`regroup/order.sh`); the engine's own held-out loss with the 8-bit head is within 0.005 of the trainer's. Either side without its order refuses to start (`MCTS_NEEDORDER=1`) and the shard fails.
+
+**Losses on time count as losses.** If either side loses more than 12 games (1%) on time, the result stands for nothing until the cause is known, whichever way it points.
+
+**Reading,** 95% interval by pairs:
+- lower end above 0: adopted;
+- upper end below +5: closed, rows at 1024 are dropped;
+- anything else is **unclear: not adopted, no more games with this net.** The engine keeps policy-2048-xl and takes the 8-bit head by a match of its own.
+
+**A full run at 2048 after a failed or unclear 1024 is a second try at the same idea**, and two tries find a lucky one more easily. So it asks for more: its bar of loss is 2.120 instead of 2.130, and it is adopted only if the lower end of the **99%** interval is above 0, in 1,200 games on openings of their own. There is no third try.
+
+**Where.** GitHub's runners: 24 shards of 25 pairs, 12 at a time, some 27 minutes each, about an hour in all. To start, after the coordinator's word: net and order to `nets-own` with the data notice, `ci-newnet.env` with the two sums, `ci-opponents-q82.json` copied over `ci-opponents.json`, pushed.

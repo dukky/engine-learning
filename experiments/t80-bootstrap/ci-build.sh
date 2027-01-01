@@ -12,6 +12,15 @@ for x in a b; do curl -sSfL "https://raw.githubusercontent.com/dukky/engine-lear
 echo "ff537cc7fafd4d7e77292df25a4716bf3d9072466150e1012e14fbc6dc9dbe39  policy.mcn" | sha256sum -c
 curl -sSfL -o own-K186.bin "https://raw.githubusercontent.com/dukky/engine-learning/nets-own/own-K186.bin"
 echo "fdff7948b58b86ad2426d2194c2ddb27b97a0db39b338e7e8b26a77f97691736  own-K186.bin" | sha256sum -c
+# a net under test, if the branch names one (ci-newnet.env: NAME, SHA, ORDERSHA; the net and its order of units lie on nets-own) -> ./new.mcn and ./new.mcn.order
+O=${NETS_URL:-https://raw.githubusercontent.com/dukky/engine-learning/nets-own}; export PGO_NETS="$PWD/policy.mcn@"
+if [ -s $T/ci-newnet.env ]; then
+  . $T/ci-newnet.env
+  curl -sSfL -o new.mcn "$O/$NAME.mcn"; curl -sSfL -o new.mcn.order "$O/$NAME.mcn.order"
+  echo "$SHA  new.mcn
+$ORDERSHA  new.mcn.order" | sha256sum -c
+  export PGO_NETS="$PWD/new.mcn@ $PWD/policy.mcn@8"  # both sides of the match, each as it plays
+fi
 # built with a profile of its own searches, under the settings that are played (the same searches, 1 to 2% faster)
 rustup component add llvm-tools
 MCTS_NET=$PWD/policy.mcn MCTS_VNET=$PWD/own-K186.bin \
