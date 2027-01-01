@@ -1143,6 +1143,11 @@ impl FastTree {
         out
     }
 
+    /// Nodes that have their moves and at least `least` visits below them.
+    pub fn busy(&self, least: u32) -> usize {
+        (0..self.len()).filter(|&i| self.s.nodes.at(i).moves != 0 && self.s.nodes.at(i).edge_visits >= least).count()
+    }
+
     /// The visits of each move at the nodes with `least` visits or more, by position (of equal positions the most visited).
     pub fn shares(&mut self, least: u32) -> std::collections::HashMap<u64, Vec<(Move, u32)>> {
         let mut out = std::collections::HashMap::<u64, (u32, Vec<(Move, u32)>)>::new();

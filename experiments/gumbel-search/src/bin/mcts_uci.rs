@@ -832,6 +832,26 @@ fn main() {
         println!("{n} positions: loss {:.4}, best move {:.4}", loss / n as f64, top as f64 / n as f64);
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("busy") {
+        // busy NODES.. < positions: how many nodes of a search from an empty tree get a policy, and how many reach 16, 64 and 256 visits, by size of the search
+        println!("simulations positions policies >=4 >=16 >=64 >=256 (a search, mean)");
+        let lines: Vec<String> = io::stdin().lock().lines().map_while(Result::ok).filter(|l| l.starts_with("position")).collect();
+        for n in &args[2..] {
+            let n: u32 = n.parse().expect("nodes");
+            let mut sum = [0f64; 5];
+            for l in &lines {
+                let (p, h) = parse_position(&l.split_whitespace().skip(1).collect::<Vec<_>>());
+                eng.forget();
+                eng.search(&p, &h, n, (None, false));
+                let t = eng.fast.as_mut().expect("the compact tree");
+                for (s, least) in sum.iter_mut().zip([1, 4, 16, 64, 256]) {
+                    *s += t.busy(least) as f64;
+                }
+            }
+            println!("{n} {} {}", lines.len(), sum.map(|s| format!("{:.0}", s / lines.len() as f64)).join(" "));
+        }
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("units") {
         // units NODES EVERY OUT.bits < positions: the active units of MCTS_NET at every EVERY-th policy call of searches of these positions, for t80-bootstrap/regroup
         use gumbel_search::mcnet::{Price, PRICE, PRICING};
