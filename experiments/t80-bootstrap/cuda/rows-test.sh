@@ -31,9 +31,9 @@ CRASH=30000 run e "ROWS STOPPED: rows-2048: code 1: Traceback" screen
 run e "ROWS SCREEN PASS" screen                                              # goes on after the crash
 CHECK=FAIL run f "ROWS STOPPED: kernels against the reference" screen
 USED=10500 run g "ROWS STOPPED: 10500 MB of the card" screen
-FAKE="200000:2.19 800000:2.12" run a "ROWS FULL PASS rows-full-2048" full
-cp -r "$L/b" "$L/b4"; mkdir "$T/b4"; FAKE="200000:2.20 800000:2.12" run b4 "ROWS FULL FAIL rows-full-2048: loss 2.20 at step 200000" full
-cp -r "$L/b" "$L/b5"; mkdir "$T/b5"; FAKE="200000:2.19 800000:2.14" run b5 "ROWS FULL FAIL rows-full-2048: loss 2.14 at step 800000" full
+FAKE="200000:2.19 800000:2.12" run a "ROWS FULL PASS rows-full-2048 loss 2.12, bar 2.120" full
+cp -r "$L/b" "$L/b4"; mkdir "$T/b4"; FAKE="200000:2.20 800000:2.11" run b4 "ROWS FULL FAIL rows-full-2048: loss 2.20 at step 200000" full
+cp -r "$L/b" "$L/b5"; mkdir "$T/b5"; FAKE="200000:2.19 800000:2.125" run b5 "ROWS FULL FAIL rows-full-2048: loss 2.125 at step 800000" full
 FAKE="200000:2.20 800000:2.14" run a "ROWS FULL PASS rows-full-1024 loss 2.14, bar 2.145" full 1024
 cp -r "$L/b" "$L/b6"; mkdir "$T/b6"; FAKE="200000:2.20 800000:2.15" run b6 "ROWS FULL FAIL rows-full-1024: loss 2.15 at step 800000, 2.145 or less" full 1024
 judge "$(held cuda/rows-0101.sh full 512 | tail -1)" "usage: "

@@ -185,7 +185,7 @@ neither is separated from 0, nor the two from each other. Nodes a move: 1024 sea
 and at 400,000), but that is one comparison. The choice is the coordinator's; the script's default stays 2048.
 
 - **Form:** four kinds of row, 64 columns, head in 8 bits, as screened.
-- **2048 units** (`full`): bars as before, 2.1964 at 200,000 steps and 2.130 at the end; then 1,000 games at 16,000 simulations (+20 or more) and 1,200 at 10+0.1 (lower end above 0).
+- **2048 units** (`full`): bars as before, 2.1964 at 200,000 steps and 2.130 at the end; (since it would come after the 1024 run, 2.120 and the stricter reading of question 82 hold) then 1,000 games at 16,000 simulations (+20 or more) and 1,200 at 10+0.1 (lower end above 0).
 - **1024 units** (`full 1024`), a question of its own: bars 2.2114 at 200,000 steps and **2.145** at the end, which by the rates above is worth as much on the clock as 2.130 is at 2048. Its gate is the clock alone, because its gain is speed: 1,200 games at 10+0.1, lower end above 0. No gate at equal simulations.
 - **Stopping rules:** the 12% rule above; either bar missed: no games, and no second run of that width; no new search for widths or kinds of row after the first full run's match has been read.
 
@@ -268,13 +268,16 @@ Both have the new stop on the clock. It costs both sides alike 0.5% [0.2, 0.8] o
 
 **Before it:** the net passes its bar (2.145) in `rows-0101.sh`; its order is made (`regroup/order.sh`); the engine's own held-out loss with the 8-bit head is within 0.005 of the trainer's. Either side without its order refuses to start (`MCTS_NEEDORDER=1`) and the shard fails.
 
-**Losses on time count as losses.** If either side loses more than 12 games (1%) on time, the result stands for nothing until the cause is known, whichever way it points.
+**Faults count as losses:** on time, by a crash, by hanging, by an illegal move. If either side has more than 12 of them (1%), all kinds together, the run is void, whichever way it points.
+
+**The result needs exactly 600 pairs, 1,200 games.** When a shard is played again, its old file is left out whole: of each shard number only the file of its last finished run is taken. `match/complete.py openings-q.txt FILES` then checks it before the score is looked at: every opening
+of the file has exactly two games, one with each colour, and no other opening occurs. A game counted twice or missing makes it say NOT WHOLE, and then there is no result. It counts the faults of each side too.
 
 **Reading,** 95% interval by pairs:
 - lower end above 0: adopted;
 - upper end below +5: closed, rows at 1024 are dropped;
 - anything else is **unclear: not adopted, no more games with this net.** The engine keeps policy-2048-xl and takes the 8-bit head by a match of its own.
 
-**A full run at 2048 after a failed or unclear 1024 is a second try at the same idea**, and two tries find a lucky one more easily. So it asks for more: its bar of loss is 2.120 instead of 2.130, and it is adopted only if the lower end of the **99%** interval is above 0, in 1,200 games on openings of their own. There is no third try.
+**A full run at 2048 after a failed or unclear 1024 is a second try at the same idea**, and two tries find a lucky one more easily. So it asks for more: its bar of loss is 2.120 instead of 2.130 (changed in `rows-0101.sh` on the branch on 1 January; the copy that trains is replaced only when the 1024 run is over), and it is adopted only if the lower end of the **99%** interval is above 0, in 1,200 games on openings of their own. There is no third try.
 
 **Where.** GitHub's runners: 24 shards of 25 pairs, 12 at a time, some 27 minutes each, about an hour in all. To start, after the coordinator's word: net and order to `nets-own` with the data notice, `ci-newnet.env` with the two sums, `ci-opponents-q82.json` copied over `ci-opponents.json`, pushed.

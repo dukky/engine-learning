@@ -133,7 +133,8 @@ if [ "$mode" = screen ]; then
 else
   [ "$DRY" = 1 ] || grep -q "ROWS SCREEN PASS 2048 units" "$W/rows.log" || end "the screen has not passed"
   # policy-2048-xl on the same schedule: 2.2264 at 200,000 steps, 2.1699 at 800,000
-  if [ "$width" = 2048 ]; then rules="200000:2.1964 800000:2.130"; else rules="200000:2.2114 800000:2.145"; fi
+  # (2048 units: 2.120, not 2.130, for it would be a second try after 1024 units: POLICY-PLAN, question 82)
+  if [ "$width" = 2048 ]; then rules="200000:2.1964 800000:2.120"; else rules="200000:2.2114 800000:2.145"; fi
   train "rows-full-$width" "$width" 800000 300 "$rules"; r=$?
   [ $r = 1 ] && { say "ROWS FULL FAIL $verdict"; exit 0; }; [ $r = 0 ] || end "$why"
   [ "$DRY" = 1 ] && { say "ROWS DRY RUN OVER: full"; exit 0; }
