@@ -1119,7 +1119,7 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
     let Config {
         root_puct, full_gumbel_interior, graph, best_mix, lcb, twin, quick, sub, root_ptemp,
         // followed
-        simulations: _, sub_at: _, sub_w: _, sub_scale: _, batch: _, batch_at: _, stay: _, shy: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, proven_mean: _, clock_from: _, rep_count: _, max_nodes: _, prune_by: _, halt: _, mate1: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
+        simulations: _, sub_at: _, sub_w: _, sub_scale: _, batch: _, batch_at: _, cpuct: _, cgrow: _, cbase: _, fpu: _, fpu_mean: _, ptemp: _, solver: _, proven_mean: _, clock_from: _, rep_count: _, max_nodes: _, prune_by: _, halt: _, mate1: _, deadline: _, early_stop: _, stop_share: _, vspread: _, vref: _,
         // Gumbel selection, and the summary of the root (`Tree::finish`)
         max_considered: _, maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, gumbel_scale: _, seed: _,
         // details of refused settings
