@@ -2,6 +2,8 @@
 
 ## The answer
 
+**Result, 1 January 2027, 12:40 UTC: the new net is adopted. +40 [+28, +51] at 10+0.1** in the 1,200 games of question 82, against today's net with its head in 8 bits: 1024 units with the four kinds of move rows, trained in full in 1.7 h (loss 2.142). The forecast was +36 +-15 (section 5b, against the float head). What follows is the plan as it was written before.
+
 **Recommended: today's net (2048 units, 256 hidden) with a richer description of each move in its last layer, trained in full on the GTX 1080 Ti.** Today a move's score comes from one row of numbers chosen by its from- and to-square. The new net adds: which
 piece moves, what it takes, whether its target square is attacked and covered, what it attacks from there, and the state of the square it leaves.
 Screen of at most 1.3 hours first, then about 3 hours. The screen is done and passed (2.1484, bar 2.181). **The rows now cost 3.9% [2.0, 5.9] of a simulation's time with an engine on every core** (1 January, 07:45 UTC), after 11 to 19% that morning. What is expected on the clock: section 5b.
