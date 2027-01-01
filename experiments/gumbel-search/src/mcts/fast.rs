@@ -445,6 +445,10 @@ impl Space {
         unsafe { Space { nodes: Pool::new(1 << 16), boards: Pool::new(1 << 16), priors: Pool::new(1 << 21), more: Pool::new(1 << 20), free: Default::default() } }
     }
 
+    fn set_len(&mut self, [nodes, priors, more]: [usize; 3]) {
+        (self.nodes.len, self.boards.len, self.priors.len, self.more.len) = (nodes, nodes, priors, more);
+    }
+
     fn clear(&mut self) {
         self.nodes.len = 0;
         self.boards.len = 0;
@@ -594,6 +598,9 @@ pub struct FastTree {
     pub computed: (u64, u64),
     /// For `Config::sub`, made when first used.
     probe: Option<Box<crate::probe::Probe>>,
+    /// Of the last search, ms (profiling): copying the kept tree and, with `crew`, forgetting
+    /// where the blocks were, making room, until the last thread has started.
+    pub stages: [f64; 4],
     /// Small searches done, their nodes and their time in ns (profiling).
     pub subs: (u64, u64, u64),
 }
@@ -606,13 +613,18 @@ impl Default for FastTree {
 
 impl FastTree {
     pub fn new() -> FastTree {
+        FastTree::with_seen(1 << 19)
+    }
+
+    /// `seen`: entries of the table of positions, 16 bytes each.
+    pub fn with_seen(seen: usize) -> FastTree {
         let mut s = Space::new();
         s.clear();
         FastTree {
             cfg: Config::default(),
             s,
             spare: Space::new(),
-            seen: Seen::new(1 << 19),
+            seen: Seen::new(seen),
             path: Vec::new(),
             keys: Vec::new(),
             history: Vec::new(),
@@ -625,6 +637,7 @@ impl FastTree {
             start: Instant::now(),
             computed: (0, 0),
             probe: None,
+            stages: [0.0; 4],
             subs: (0, 0, 0),
         }
     }
@@ -1181,7 +1194,7 @@ impl FastTree {
     /// `search_reuse`. `reuse`: go on from the last search if `root` is in its tree.
     pub fn search(&mut self, cfg: Config, root: &Board, history: &[u64], eval: &dyn Evaluator, reuse: bool) -> SearchReport {
         assert!(unsupported(&cfg).is_none());
-        let same = self.prepare(cfg, root, history, eval, reuse) && !self.stale;
+        let same = self.prepare(cfg, root, history, eval, reuse, 1) && !self.stale;
         self.stale = false;
         if !same {
             (0..self.s.nodes.len).for_each(|i| if self.s.nodes.at(i).moves != 0 { self.choose(i) });
@@ -1214,7 +1227,7 @@ impl FastTree {
 
     /// Settings, history and a tree with an evaluated root for a search; true if
     /// the settings that a choice depends on are those of the last search.
-    fn prepare(&mut self, cfg: Config, root: &Board, history: &[u64], eval: &dyn Evaluator, reuse: bool) -> bool {
+    fn prepare(&mut self, cfg: Config, root: &Board, history: &[u64], eval: &dyn Evaluator, reuse: bool, threads: usize) -> bool {
         assert!(eval.lazy());
         self.start = Instant::now();
         let rules = |c: &Config| [c.cpuct, c.cgrow, c.cbase, c.fpu, c.vspread, c.vref].map(f32::to_bits);
@@ -1222,10 +1235,11 @@ impl FastTree {
         self.cfg = cfg;
         self.history.clear();
         self.history.extend_from_slice(history);
-        (self.leaf_evals, self.next_sim) = (0, 0);
+        (self.leaf_evals, self.next_sim, self.stages) = (0, 0, [0.0; 4]);
         match if reuse { self.find(root) } else { None } {
             Some(i) => {
-                self.reroot(i);
+                if threads > 1 { self.reroot_crew(i, threads) } else { self.reroot(i) }
+                self.stages[0] = self.start.elapsed().as_secs_f64() * 1e3;
                 self.start = Instant::now();
             }
             None => {

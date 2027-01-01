@@ -181,6 +181,34 @@ fn lock(l: &AtomicU8) -> Guard<'_> {
 }
 
 impl<'a> Shared<'a> {
+    /// For threads that fill `s` up. It must stay where it is, and not be used otherwise, until `end`.
+    #[allow(clippy::too_many_arguments)]
+    fn new(cfg: &'a Config, batch: u32, history: &'a [u64], s: &mut Space, seen: &mut Seen, locks: Vec<AtomicU8>, room: Option<usize>, start: Instant) -> Self {
+        Shared {
+            cfg,
+            batch,
+            history,
+            nodes: s.nodes.buf.as_mut_ptr(),
+            boards: s.boards.buf.as_mut_ptr(),
+            priors: s.priors.buf.as_mut_ptr(),
+            more: s.more.buf.as_mut_ptr(),
+            seen: seen.buf.as_mut_ptr(),
+            seen_mask: seen.buf.len() - 1,
+            seen_locks: if locks.is_empty() { (0..LOCKS).map(|_| AtomicU8::new(0)).collect() } else { locks },
+            free: [s.nodes.len, s.priors.len, s.more.len].map(AtomicUsize::new),
+            end: [s.nodes.buf.len().min(room.unwrap_or(usize::MAX)), s.priors.buf.len() - 8, s.more.buf.len() - 8],
+            tickets: AtomicU32::new(0),
+            stop: AtomicBool::new(false),
+            dead: AtomicBool::new(false),
+            start,
+        }
+    }
+
+    /// The places given out (nodes, words of `priors` and of `more`), and the locks.
+    fn end(self) -> ([usize; 3], Vec<AtomicU8>) {
+        (self.free.map(AtomicUsize::into_inner), self.seen_locks)
+    }
+
     #[inline(always)]
     fn node(&self, i: usize) -> *mut Node {
         debug_assert!(i < self.end[0]);
@@ -946,12 +974,136 @@ impl<'a> Worker<'a> {
     }
 }
 
+/// Copies the kept part of a tree with several threads (`FastTree::reroot_crew`), each to chunks of its own.
+struct Mover<'a> {
+    from: &'a Space,
+    /// The blocks of `from`, whose word 3 takes the block's new place.
+    blocks: *mut u32,
+    t: &'a Shared<'a>,
+    nodes: Range<usize>,
+    priors: Range<usize>,
+    more: Range<usize>,
+}
+
+impl Mover<'_> {
+    /// Node `i` of the old tree at a new place, its columns and block still the old ones.
+    /// (Room for all of the old tree was made.)
+    fn node(&mut self, i: usize) -> u32 {
+        let t = self.t;
+        let to = Worker::take(&mut self.nodes, t, 0, CHUNK, 1, |r| r.for_each(|i| unsafe { (*t.node(i)).moves = 0 })).expect("room for the kept tree");
+        // SAFETY: a place of this thread's own.
+        unsafe {
+            t.node(to).write(*self.from.nodes.at(i));
+            t.boards.add(to).write(*self.from.boards.at(i));
+        }
+        to as u32
+    }
+
+    /// Columns, block and children of node `i` of the new tree; `todo` gets the children that have some themselves.
+    fn rest(&mut self, i: usize, mut todo: impl FnMut(u32, u32)) {
+        let t = self.t;
+        // SAFETY: the node is this thread's alone; the old tree does not change but for the blocks'
+        // word 3; a block in the new one is complete before its place is given out.
+        unsafe {
+            let n = t.node(i);
+            if (*n).moves != 0 {
+                let b = self.blocks.add((*n).moves as usize);
+                let place = word(b.add(3));
+                let mut to = place.load(Acquire);
+                if to == 0 {
+                    let k = Space::words((*n).n as usize);
+                    let at = Worker::take(&mut self.priors, t, 1, WORDS, k + 8, |_| ()).expect("room for the kept tree");
+                    let new = t.priors.add(at);
+                    for x in [0, 1, 2].into_iter().chain(HEAD..k) {
+                        *new.add(x) = *b.add(x);
+                    }
+                    (*new.add(3), *new.add(4)) = (0, i as u32);
+                    to = match place.compare_exchange(0, at as u32, AcqRel, Acquire) {
+                        Ok(_) => {
+                            t.seen((*n).key, |s| s.iter_mut().filter(|e| e.key == (*n).key).for_each(|e| e.moves = at as u32));
+                            at as u32
+                        }
+                        Err(theirs) => theirs,
+                    };
+                }
+                (*n).moves = to;
+            }
+            let cap = (*n).cap();
+            if cap > INLINE {
+                let to = Worker::take(&mut self.more, t, 2, WORDS, 4 * cap, |_| ()).expect("room for the kept tree");
+                std::ptr::copy_nonoverlapping(self.from.more.buf.as_ptr().add((*n).more() as usize), t.more.add(to), 4 * cap);
+                (*n).slot = to as u32 | cap.trailing_zeros();
+            }
+            let cols = t.cols(i);
+            for e in 0..(*n).seen as usize {
+                let c = *cols.child(e);
+                let to = self.node((c & INDEX) as usize);
+                let child = t.node(to as usize);
+                *cols.child(e) = to | c & !INDEX;
+                // (threads may have left a column one visit old)
+                *cols.mean(e) = (0.0 - (*child).vsum) / (*child).visits as f32;
+                *cols.share(e) = *cols.prior(e) / (1.0 + (*child).visits as f32);
+                if (*child).seen > 0 || (*child).moves != 0 {
+                    todo((*child).visits, to);
+                }
+            }
+        }
+    }
+}
+
 /// What the threads' search does not know, beside `unsupported`.
 pub fn refuses(cfg: &Config) -> Option<&'static str> {
     [(cfg.twin != 0, "twin"), (cfg.sub != 0, "sub"), (cfg.root_ptemp != 0.0, "root_ptemp")].iter().find(|x| x.0).map(|x| x.1)
 }
 
 impl FastTree {
+    /// `reroot` with several threads: the tree is cut into pieces by visits, and each thread
+    /// copies one after the other. The same tree with its nodes in another order.
+    pub(super) fn reroot_crew(&mut self, root: usize, threads: usize) {
+        let (old, new) = (&mut self.s, &mut self.spare);
+        new.clear();
+        let more = threads * WORDS * 2;
+        new.nodes.reserve(old.nodes.len + threads * CHUNK);
+        new.boards.reserve(old.nodes.len + threads * CHUNK);
+        // (two threads may copy a block both)
+        new.priors.reserve(old.priors.len + old.priors.len / 2 + more);
+        new.more.reserve(old.more.len + more);
+        let (blocks, old) = (old.priors.buf.as_mut_ptr() as usize, &*old);
+        let shared = Shared::new(&self.cfg, 1, &self.history, new, &mut self.seen, std::mem::take(&mut self.locks), None, self.start);
+        let mover = || Mover { from: old, blocks: blocks as *mut u32, t: &shared, nodes: 0..0, priors: 0..0, more: 0..0 };
+        let mut first = mover();
+        let mut pieces = std::collections::BinaryHeap::from([(old.nodes.at(root).visits, first.node(root))]);
+        let small = old.nodes.at(root).visits / (16 * threads as u32);
+        while let Some((_, i)) = pieces.peek().copied().filter(|p| p.0 > small.max(500)) {
+            pieces.pop();
+            first.rest(i as usize, |v, c| pieces.push((v, c)));
+        }
+        let pieces: Vec<u32> = pieces.into_sorted_vec().into_iter().rev().map(|p| p.1).collect();
+        let next = AtomicUsize::new(0);
+        let work = |mut m: Mover| {
+            let mut todo = Vec::new();
+            while let Some(&i) = pieces.get(next.fetch_add(1, Relaxed)) {
+                todo.clear();
+                todo.push(i);
+                let mut at = 0;
+                while at < todo.len() {
+                    m.rest(todo[at] as usize, |_, c| todo.push(c));
+                    at += 1;
+                }
+            }
+        };
+        if pieces.len() < 8 {
+            work(first);
+        } else {
+            self.gang.run(threads, || work(first), &|_| work(mover()));
+        }
+        let (used, locks) = shared.end();
+        self.locks = locks;
+        new.set_len(used);
+        std::mem::swap(&mut self.s, &mut self.spare);
+        self.stale = true;
+    }
+
     /// `search` with several threads, each with an evaluator of its own from `mk`.
     ///
     /// The threads stay for the next search (`gang`), and with them what the nets keep.
@@ -960,8 +1112,12 @@ impl FastTree {
         let first = mk();
         // Blocks move when a tree is kept, or go. `Seen` must not name a place where
         // something else will be: it forgets them all, and `reroot` enters those kept.
+        let clock = Instant::now();
         self.seen.buf.iter_mut().flatten().for_each(|e| e.moves = 0);
-        self.prepare(cfg, root, history, &first, reuse);
+        let forgot = clock.elapsed().as_secs_f64() * 1e3;
+        self.prepare(cfg, root, history, &first, reuse, threads);
+        self.stages[1] = forgot;
+        let clock = Instant::now();
         if self.s.nodes.at(0).terminal {
             return (self.report(), Counts::default());
         }
@@ -971,26 +1127,11 @@ impl FastTree {
         self.s.boards.reserve(sims + threads * CHUNK);
         self.s.priors.reserve(sims * 100 + threads * 2 * WORDS);
         self.s.more.reserve(sims * 100 + threads * 2 * WORDS);
-        let locks = std::mem::take(&mut self.locks);
+        let batch = if threads > 1 { self.cfg.batch.clamp(1, 256) } else { 1 };
         let s = &mut self.s;
-        let shared = Shared {
-            cfg: &self.cfg,
-            batch: if threads > 1 { self.cfg.batch.clamp(1, 256) } else { 1 },
-            history: &self.history,
-            nodes: s.nodes.buf.as_mut_ptr(),
-            boards: s.boards.buf.as_mut_ptr(),
-            priors: s.priors.buf.as_mut_ptr(),
-            more: s.more.buf.as_mut_ptr(),
-            seen: self.seen.buf.as_mut_ptr(),
-            seen_mask: self.seen.buf.len() - 1,
-            seen_locks: if locks.is_empty() { (0..LOCKS).map(|_| AtomicU8::new(0)).collect() } else { locks },
-            free: [s.nodes.len, s.priors.len, s.more.len].map(AtomicUsize::new),
-            end: [s.nodes.buf.len().min(self.room.unwrap_or(usize::MAX)), s.priors.buf.len() - 8, s.more.buf.len() - 8],
-            tickets: AtomicU32::new(0),
-            stop: AtomicBool::new(false),
-            dead: AtomicBool::new(false),
-            start: self.start,
-        };
+        let shared = Shared::new(&self.cfg, batch, &self.history, s, &mut self.seen, std::mem::take(&mut self.locks), self.room, self.start);
+        self.stages[2] = clock.elapsed().as_secs_f64() * 1e3;
+        let (clock, started) = (Instant::now(), AtomicU64::new(0));
         let blocks = std::sync::Mutex::new(std::mem::take(&mut s.free));
         let total = std::sync::Mutex::new(Counts::default());
         let work = |eval: &dyn Evaluator, mine: [Vec<u32>; 9]| {
@@ -1014,11 +1155,14 @@ impl FastTree {
         self.gang.run(threads, || work(&first, mine), &|_| {
             // also when `mk` panics
             let _alarm = Alarm(&shared.dead);
-            work(&mk(), Default::default());
+            let eval = mk();
+            started.fetch_max(clock.elapsed().as_nanos() as u64, Relaxed);
+            work(&eval, Default::default());
         });
-        let used: [usize; 3] = std::array::from_fn(|k| shared.free[k].load(Relaxed));
-        self.locks = shared.seen_locks;
-        (s.nodes.len, s.boards.len, s.priors.len, s.more.len) = (used[0], used[0], used[1], used[2]);
+        self.stages[3] = started.into_inner() as f64 / 1e6;
+        let (used, locks) = shared.end();
+        self.locks = locks;
+        s.set_len(used);
         s.free = blocks.into_inner().unwrap();
         let count = total.into_inner().unwrap();
         (self.next_sim, self.stale) = (count.sims as usize, true);
@@ -1231,6 +1375,48 @@ mod tests {
         }
         eprintln!("{old} of {all} shares are old");
         assert!(all > 300_000 && old <= 20, "{old} of {all}");
+    }
+
+    /// Several threads copy the kept tree as one does.
+    #[test]
+    fn the_kept_tree_is_the_same() {
+        // every node with its columns, children in order of their moves
+        fn all(t: &mut FastTree) -> Vec<[u32; 9]> {
+            let (mut out, mut todo) = (Vec::new(), vec![0usize]);
+            while let Some(i) = todo.pop() {
+                let (n, c) = (*t.s.nodes.at(i), t.s.cols(i));
+                out.push([n.key as u32, n.visits, n.vsum.to_bits(), n.vsq.to_bits(), n.edge_visits, n.seen as u32, t.s.boards.at(i).hash() as u32, n.proven as u32, n.next.to_bits()]);
+                for k in 0..n.seen as usize {
+                    // SAFETY: a visited move.
+                    unsafe {
+                        out.push([*c.prior(k), *c.mean(k), *c.share(k), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0].map(f32::to_bits));
+                        todo.push((*c.child(k) & INDEX) as usize);
+                    }
+                }
+            }
+            out
+        }
+        for fen in STARTS[..3].iter() {
+            let board = Board::from_fen_plain(fen).unwrap();
+            let [mut a, mut b] = [1, 1].map(|_| {
+                let mut t = FastTree::new();
+                t.search_crew(config(60_000, false), &board, &[], &|| noise(true), 1, true);
+                t
+            });
+            let c = a.s.cols(0);
+            // SAFETY: visited moves.
+            let root = (0..a.s.nodes.at(0).seen as usize).map(|k| unsafe { *c.child(k) & INDEX } as usize).max_by_key(|&c| a.s.nodes.at(c).visits).unwrap();
+            a.reroot(root);
+            b.reroot_crew(root, 7);
+            assert!(a.s.nodes.at(0).visits > 1_000);
+            assert!(all(&mut a) == all(&mut b), "{fen}");
+            check(&mut b, true);
+            // the blocks are found again
+            for t in [&mut a, &mut b] {
+                let known = t.seen.buf.iter().flatten().filter(|e| e.moves != 0 && t.s.is_block_of(e.moves, e.key)).count();
+                assert!(known > 100, "{known}");
+            }
+        }
     }
 
     /// A panic in one evaluator ends all threads.
