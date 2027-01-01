@@ -385,6 +385,34 @@ unsafe fn scores(hot: *mut Stat, prior: *mut f32, c: f32, new: f32) -> [f32; 4] 
     })
 }
 
+/// The highest of the first `n` of four scores, and the first that has it.
+#[inline(always)]
+fn first_of(s: [f32; 4], n: usize) -> (f32, usize) {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: SSE2 is baseline.
+    unsafe {
+        use std::arch::x86_64::*;
+        let s: __m128 = std::mem::transmute(s);
+        let out = _mm_castsi128_ps(_mm_cmplt_epi32(_mm_setr_epi32(0, 1, 2, 3), _mm_set1_epi32(n as i32)));
+        // (-infinity where nobody is)
+        let s = _mm_or_ps(_mm_and_ps(out, s), _mm_andnot_ps(out, _mm_set1_ps(f32::NEG_INFINITY)));
+        let m = _mm_max_ps(s, _mm_movehl_ps(s, s));
+        let m = _mm_max_ss(m, _mm_shuffle_ps::<1>(m, m));
+        let is = _mm_movemask_ps(_mm_cmpeq_ps(s, _mm_shuffle_ps::<0>(m, m))) as u32;
+        (_mm_cvtss_f32(m), (is | 8).trailing_zeros() as usize)
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let (mut m, mut at) = (f32::NEG_INFINITY, 0);
+        for (l, &x) in s.iter().enumerate() {
+            let more = (x > m) & (l < n);
+            m = if more { x } else { m };
+            at = if more { l } else { at };
+        }
+        (m, at)
+    }
+}
+
 impl<'a> Shared<'a> {
     #[allow(clippy::too_many_arguments)]
     fn new(cfg: &'a Config, batch: u32, history: &'a [u64], s: &mut Trunk, root: *mut Stat, own: u32, seen: &mut Seen, locks: Vec<AtomicU8>, room: Option<usize>, start: Instant) -> Self {
@@ -476,14 +504,10 @@ impl<'a> Shared<'a> {
             let c = c * spread * (gone.max(1) as f32).sqrt();
             let fpu = (*h).value - cfg.fpu * get(&raw mut (*h).seen_prior).sqrt();
             let marked = byte(&raw mut (*h).bits).load(Relaxed) & PROVEN != 0;
-            // the highest of each lane and the first move that has it
-            let (mut max, mut at) = ([f32::NEG_INFINITY; 4], [0u32; 4]);
+            let (mut top, mut best) = (f32::NEG_INFINITY, 0usize);
             // four moves from move `m` on, `n` of them visited; a move that wins at once is the result
             let mut four = |p: Place, m: usize, n: usize| -> Option<usize> {
                 let mut s = scores(p.stat, p.prior, c, fpu);
-                if n < 4 {
-                    s[n..].fill(f32::NEG_INFINITY);
-                }
                 if marked {
                     for (l, s) in s[..n.min(4)].iter_mut().enumerate() {
                         match word(p.child.add(l)).load(Relaxed) & !INDEX {
@@ -493,11 +517,8 @@ impl<'a> Shared<'a> {
                         }
                     }
                 }
-                for l in 0..4 {
-                    let more = s[l] > max[l];
-                    max[l] = if more { s[l] } else { max[l] };
-                    at[l] = if more { (m + l) as u32 } else { at[l] };
-                }
+                let (x, l) = first_of(s, n);
+                (top, best) = if x > top { (x, m + l) } else { (top, best) };
                 None
             };
             if seen > 0 {
@@ -518,14 +539,6 @@ impl<'a> Shared<'a> {
                 }
                 from *= 2;
             }
-            for w in [2, 1] {
-                for l in 0..w {
-                    let up = (max[l + w] > max[l]) | ((max[l + w] == max[l]) & (at[l + w] < at[l]));
-                    max[l] = if up { max[l + w] } else { max[l] };
-                    at[l] = if up { at[l + w] } else { at[l] };
-                }
-            }
-            let (top, mut best) = (max[0], at[0] as usize);
             if seen < (*h).n as usize && fpu + c * get(&raw mut (*h).next) > top {
                 best = seen;
             }
