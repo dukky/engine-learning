@@ -498,7 +498,7 @@ impl McNet {
 
     /// The float weights in file order (policy rows transposed), for the GPU: trunk, then the heads present.
     pub fn float_weights(&self) -> Vec<*const f32> {
-        assert!(self.more.plain(), "MCNET4 nets are for the CPU");
+        assert!(self.more.plain(), "MCNET4 nets are for the CPU: the GPU library has no move rows (rows-full-1024 is such a net; policy-2048-xl works)");
         let mut v = vec![self.w1.as_ptr(), self.b1.as_ptr(), self.w2.as_ptr(), self.b2.as_ptr()];
         if self.has_policy {
             v.extend([self.wp.as_ptr(), self.bp.as_ptr()]);
