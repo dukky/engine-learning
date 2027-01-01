@@ -474,31 +474,57 @@ impl<'a> Shared<'a> {
             }
             let c = c * spread * (gone.max(1) as f32).sqrt();
             let fpu = (*h).value - cfg.fpu * get(&raw mut (*h).seen_prior).sqrt();
-            let (mut top, mut best) = (f32::NEG_INFINITY, 0usize);
             let marked = byte(&raw mut (*h).bits).load(Relaxed) & PROVEN != 0;
-            let mut from = 0;
-            while from < seen {
-                let p = self.place(h, from);
-                // (the moves of a block lie together: 4, then 4, 8, 16, ...)
-                let cap = if from < 4 { 4 } else { from };
-                for g in (0..cap.min(seen - from)).step_by(4) {
-                    let mut s = scores(p.stat.add(g), p.prior.add(g), c, fpu);
-                    let n = 4.min(seen - from - g);
-                    if marked {
-                        for (l, s) in s[..n].iter_mut().enumerate() {
-                            match word(p.child.add(g + l)).load(Relaxed) & !INDEX {
-                                LOST => return (from + g + l, seen),
-                                WON => *s -= 1e9,
-                                _ => {}
-                            }
+            // the highest of each lane and the first move that has it
+            let (mut max, mut at) = ([f32::NEG_INFINITY; 4], [0u32; 4]);
+            // four moves from move `m` on, `n` of them visited; a move that wins at once is the result
+            let mut four = |p: Place, m: usize, n: usize| -> Option<usize> {
+                let mut s = scores(p.stat, p.prior, c, fpu);
+                if n < 4 {
+                    s[n..].fill(f32::NEG_INFINITY);
+                }
+                if marked {
+                    for (l, s) in s[..n.min(4)].iter_mut().enumerate() {
+                        match word(p.child.add(l)).load(Relaxed) & !INDEX {
+                            LOST => return Some(m + l),
+                            WON => *s -= 1e9,
+                            _ => {}
                         }
                     }
-                    for (l, &s) in s[..n].iter().enumerate() {
-                        (top, best) = if s > top { (s, from + g + l) } else { (top, best) };
-                    }
                 }
-                from += cap;
+                for l in 0..4 {
+                    let more = s[l] > max[l];
+                    max[l] = if more { s[l] } else { max[l] };
+                    at[l] = if more { (m + l) as u32 } else { at[l] };
+                }
+                None
+            };
+            if seen > 0 {
+                if let Some(e) = four(self.place(h, 0), 0, seen) {
+                    return (e, seen);
+                }
             }
+            // (then the moves lie together in blocks of 4, 8, 16, ...)
+            let mut from = 4;
+            while from < seen {
+                let p = self.place(h, from);
+                let mut g = 0;
+                while g < from && from + g < seen {
+                    if let Some(e) = four(Place { stat: p.stat.add(g), prior: p.prior.add(g), child: p.child.add(g) }, from + g, seen - from - g) {
+                        return (e, seen);
+                    }
+                    g += 4;
+                }
+                from *= 2;
+            }
+            for w in [2, 1] {
+                for l in 0..w {
+                    let up = (max[l + w] > max[l]) | ((max[l + w] == max[l]) & (at[l + w] < at[l]));
+                    max[l] = if up { max[l + w] } else { max[l] };
+                    at[l] = if up { at[l + w] } else { at[l] };
+                }
+            }
+            let (top, mut best) = (max[0], at[0] as usize);
             if seen < (*h).n as usize && fpu + c * get(&raw mut (*h).next) > top {
                 best = seen;
             }
