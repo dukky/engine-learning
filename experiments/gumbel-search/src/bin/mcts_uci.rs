@@ -609,7 +609,9 @@ fn info_line(rep: &gumbel_search::mcts::SearchReport, ms: f64) -> String {
     let q = rep.edges.iter().max_by_key(|e| e.visits).map(|e| e.q_value).unwrap_or(rep.root_value);
     let cp = (q.clamp(-0.999, 0.999) as f64).atanh() * 250.0;
     if envf("MCTS_EDGES", 0.0) != 0.0 {
-        let l: Vec<String> = rep.edges.iter().filter(|e| e.visits > 0).map(|e| format!("{}:{}:{:.4}", Position::uci(e.mv), e.visits, e.q_value)).collect();
+        // (2: the unvisited moves too, and the priors)
+        let all = envf("MCTS_EDGES", 0.0) == 2.0;
+        let l: Vec<String> = rep.edges.iter().filter(|e| all || e.visits > 0).map(|e| format!("{}:{}:{:.4}", Position::uci(e.mv), e.visits, e.q_value) + &if all { format!(":{:.5}", e.prior) } else { String::new() }).collect();
         println!("info string edges {}", l.join(" "));
     }
     format!("info depth 1 nodes {} time {} score cp {} nps {}", rep.leaf_evals, ms as u64, cp as i32, (rep.leaf_evals as f64 / ms.max(1.0) * 1000.0) as u64)
