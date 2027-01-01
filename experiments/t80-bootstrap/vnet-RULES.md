@@ -175,3 +175,20 @@ own-K186n is own-K186 trained the same way on the errors of *today's* Rustduck n
 **Result of the first match (1 January 2027, run 53160890151): +10 [+2, +19], 2,000 games, whole, no faults: it goes on to the clock.** The net that the offline error had kept out since 29 December. A first pass flatters itself; my expectation for the clock is +2 to +10. Request `ci-opponents-q104b.json`: 10+0.1, 2,000 games on `openings-v.txt`, 40 shards, ten runners.
 
 **On the clock (run 53162871497): +17 [+9, +25], 2,000 games, whole, no faults. own-K186n is adopted.** More than I expected (+2 to +10), from a net whose played value differs from the old one's by 0.016 in the spread: small steady differences in the value are worth a lot here, and no offline figure of ours showed it.
+
+## Proposals after own-K186n (1 January 2027, 19:00 UTC; not registered, nothing started)
+
+Card minutes from the logs (GTX 1080 Ti; second stage 210.5 M positions at 2.2 M/s with 512 columns, 1.1 M/s with 1024; last stage 100 M), with a minute or two for reading the data.
+
+| net | what | card | evidence | my guess at 16,000 simulations |
+|---|---|---|---|---|
+| **W**, 1024 columns | own-K186n twice as wide, from own-A-quiet (exists, 2.0 G samples; own-K186n started from 8.0 G) | **7 min** | weak, see below | -5 to +10, and it costs 3 to 10 on the clock |
+| **D**, twice the positions | own-K186n with a second stage on own32.bin *and* own32b.bin (209.6 M more, drawn on 23 December, never used for a correction) | **6 min**, before that some 10 min of CPU for the labels | the same step for own-B gave 0.5% less loss and was never played | 0 to +8, no cost in speed |
+| **seed 2** | own-K186n again, other seed | **5 min** | none that it is better; it shows how much a seed alone moves the score | -5 to +5 |
+
+**Evidence for width, all there is.** own-A (1024) against own-B (512), 22 and 23 December: 1.5% less loss, but in games +16 [+4, +28] against +26 [+14, +37], and B over A on the same openings +10 [-7, +26]: **width has not shown a gain in games.** Its price then was 2 to 8% of the simulations; today's engine is faster, so more now, to be measured first. For it speaks that the
+correction is a harder thing to learn than the value itself, and that small differences in the value have just proved to be worth +17. I give W one chance in six of being adopted.
+
+- **My order: D and W in one turn of the card (13 minutes), seed 2 left out.** Choosing the better of two seeds by games is picking noise; it is worth the games only as a control if W or D gains.
+- **Games decide, all of them:** 16,000 simulations, 2,000 games each on the same new openings, against own-K186n. Only the better one goes on, at +5 or more (W: +5 plus the price of its time in Elo, measured before), to 10+0.1 with 2,000 games on fresh openings; adopted if the lower end is above 0. Offline only the check that a net is not broken.
+- **A standing rule worth more than any of these: whenever the Rustduck net in this engine changes, the correction net is trained again on it, and played.** 7 minutes of CPU, 5 of the card. own-K186n gained +17 over a net made for the previous one.
