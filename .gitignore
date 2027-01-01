@@ -1,1 +1,3 @@
 .DS_Store
+# nets that ci-build.sh fetches
+/vnet.bin
