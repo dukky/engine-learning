@@ -954,9 +954,7 @@ pub fn refuses(cfg: &Config) -> Option<&'static str> {
 impl FastTree {
     /// `search` with several threads, each with an evaluator of its own from `mk`.
     ///
-    /// Threads and evaluators are made anew for every search, so the nets' row
-    /// caches start cold: about 2 ms a search with four threads on an M3. A crew
-    /// kept for the whole game would save that, which counts in very fast games.
+    /// The threads stay for the next search (`gang`), and with them what the nets keep.
     pub fn search_crew<E: Evaluator>(&mut self, cfg: Config, root: &Board, history: &[u64], mk: &(dyn Fn() -> E + Sync), threads: usize, reuse: bool) -> (SearchReport, Counts) {
         assert!(unsupported(&cfg).is_none() && refuses(&cfg).is_none());
         let first = mk();
@@ -1013,13 +1011,10 @@ impl FastTree {
             c.policies += w.count.policies;
         };
         let mine = std::mem::take(&mut *blocks.lock().unwrap());
-        std::thread::scope(|sc| {
-            // also when a thread cannot be started
+        self.gang.run(threads, || work(&first, mine), &|_| {
+            // also when `mk` panics
             let _alarm = Alarm(&shared.dead);
-            for _ in 1..threads {
-                sc.spawn(|| work(&mk(), Default::default()));
-            }
-            work(&first, mine);
+            work(&mk(), Default::default());
         });
         let used: [usize; 3] = std::array::from_fn(|k| shared.free[k].load(Relaxed));
         self.locks = shared.seen_locks;

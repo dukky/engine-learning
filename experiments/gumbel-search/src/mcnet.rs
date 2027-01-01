@@ -946,23 +946,44 @@ pub struct McNetEvaluator<'a> {
     /// The NNUE too judges the position after the best capture line, in place
     /// of leaf + gain (`qmode` 1 only).
     pub nresolve: bool,
-    /// Reused NNUE position for leaf evaluation (no per-leaf allocation).
-    pub scratch: std::cell::RefCell<Option<Board>>,
+    pub kept: Kept,
     /// For `first_capture`.
     pub capture: std::cell::Cell<Option<(Move, i32)>>,
-    /// The NNUE's value of recent positions, by their keys.
-    pub ends: Ends,
 }
 
 const ENDS: usize = 1 << 13;
-pub type Ends = Box<[std::cell::Cell<(u64, i32)>]>;
-pub fn no_ends() -> Ends {
-    vec![std::cell::Cell::new((0, 0)); ENDS].into()
+type Ends = Box<[std::cell::Cell<(u64, i32)>]>;
+
+/// What an evaluator keeps of the NNUE. An evaluator is made for every search, and gets what the last
+/// one of its thread left: it depends on nothing but the NNUE, and there is one.
+pub struct Kept {
+    /// Reused NNUE position for leaf evaluation (no per-leaf allocation).
+    scratch: RefCell<Option<Board>>,
+    /// The NNUE's value of recent positions, by their keys.
+    ends: Ends,
+}
+
+thread_local! {
+    static LEFT: std::cell::Cell<Option<(Option<Board>, Ends)>> = const { std::cell::Cell::new(None) };
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        let (scratch, ends) = LEFT.take().unwrap_or_else(|| (None, vec![std::cell::Cell::new((0, 0)); ENDS].into()));
+        Kept { scratch: scratch.into(), ends }
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        // (when the thread ends its storage is gone)
+        let _ = LEFT.try_with(|l| l.set(Some((self.scratch.take(), std::mem::take(&mut self.ends)))));
+    }
 }
 
 impl<'a> McNetEvaluator<'a> {
     pub fn new(net: &'a McNet) -> Self {
-        McNetEvaluator { late: None, net, vnet: None, shadow: None, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, vresolve: false, nresolve: false, scratch: Default::default(), ends: no_ends(), capture: Default::default() }
+        McNetEvaluator { late: None, net, vnet: None, shadow: None, value_mode: 0, qdepth: 0, nnue_scale: 300.0, qprune: false, qmode: 0, vresolve: false, nresolve: false, kept: Default::default(), capture: Default::default() }
     }
 }
 
@@ -1047,11 +1068,11 @@ impl McNetEvaluator<'_> {
     fn nnue_cp(&self, pos: &chesscore::Position) -> i32 {
         // The line of a leaf and that of the child it leads to end in the same position.
         let key = pos.hash();
-        let slot = &self.ends[key as usize % ENDS];
+        let slot = &self.kept.ends[key as usize % ENDS];
         if slot.get().0 == key {
             return slot.get().1;
         }
-        let v = self.scratch.borrow_mut().get_or_insert_with(|| Board::from_core(*pos)).evaluate_as(pos);
+        let v = self.kept.scratch.borrow_mut().get_or_insert_with(|| Board::from_core(*pos)).evaluate_as(pos);
         slot.set((key, v));
         v
     }
@@ -1105,7 +1126,7 @@ impl Evaluator for McNetEvaluator<'_> {
             // Tree positions with a net attached evaluate incrementally from the
             // parent's accumulator (cheap); plain ones get a full refresh.
             let mut own;
-            let mut sb = self.scratch.borrow_mut();
+            let mut sb = self.kept.scratch.borrow_mut();
             let nb: &mut Board = if board.has_net() {
                 // materialise the node's own accumulator first, so its children
                 // (cloned from it) start from a computed entry, not the root's
@@ -1455,7 +1476,7 @@ mod tests {
             resolved += !line.is_empty() as usize;
         }
         assert!(resolved > 200);
-        assert!(e.scratch.borrow().is_none(), "no NNUE state");
+        assert!(e.kept.scratch.borrow().is_none(), "no NNUE state");
         let value = |fen: &str| {
             let p = Board::from_fen_plain(fen).unwrap();
             e.evaluate(&p, &p.legal_moves()).value

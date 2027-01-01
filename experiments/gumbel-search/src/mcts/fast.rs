@@ -17,6 +17,7 @@
 use std::time::Instant;
 
 mod crew;
+mod gang;
 pub use crew::{refuses, Counts};
 
 use super::{spread_factor, terminal_value, Board, Config, Edge as OldEdge, Evaluator, Node as OldNode, SearchReport, Tree, NO_CHILD};
@@ -582,6 +583,8 @@ pub struct FastTree {
     stale: bool,
     /// Less room than `crew` would take (tests).
     room: Option<usize>,
+    /// `crew`'s threads.
+    gang: gang::Gang,
     /// `crew`'s locks on `seen`.
     locks: Vec<std::sync::atomic::AtomicU8>,
     leaf_evals: u32,
@@ -615,6 +618,7 @@ impl FastTree {
             history: Vec::new(),
             stale: false,
             room: None,
+            gang: Default::default(),
             locks: Vec::new(),
             leaf_evals: 0,
             next_sim: 0,
