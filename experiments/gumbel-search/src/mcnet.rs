@@ -1396,6 +1396,12 @@ impl LineEnd {
     }
 }
 
+/// The position after the best capture line of a leaf, whether the other side is to move there, and the result if the game is over there.
+pub fn resolved(leaf: &chesscore::Position, depth: u32) -> (chesscore::Position, bool, Option<f32>) {
+    let e = LineEnd::new(leaf, depth);
+    (e.pos.unwrap_or(*leaf), e.odd, e.exact)
+}
+
 impl McNetEvaluator<'_> {
     /// The policy's logits before the check bonus.
     #[inline]

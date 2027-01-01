@@ -875,6 +875,24 @@ fn main() {
         }
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("along") {
+        // along: for each `position fen .. moves ..` of stdin every position of its line: `line ply|fen|fen after its best captures|is the other side to move there|
+        // value of both, of the NNUE, of MCTS_VNET`, each at that end and for the side to move at the position; with the played settings
+        use gumbel_search::mcts::Evaluator;
+        let net = eng.net.as_ref().expect("MCTS_NET");
+        let evals: Vec<_> = [2, 1, 0].iter().map(|&m| evaluator(net, eng.vnet.as_ref(), None, m, eng.qdepth)).collect();
+        for (k, line) in io::stdin().lock().lines().map_while(Result::ok).enumerate() {
+            let t: Vec<&str> = line.split_whitespace().skip(1).collect();
+            let first = t.iter().position(|x| *x == "moves").map_or(t.len(), |i| i + 1);
+            for n in first..=t.len() {
+                let p = *parse_position(&t[..n]).0.core();
+                let (end, odd, exact) = gumbel_search::mcnet::resolved(&p, eng.qdepth);
+                let v: Vec<String> = evals.iter().map(|e| exact.map_or_else(|| format!("{:.4}", e.evaluate(&Position::from_core_plain(p), &[]).value), |x| format!("{:.4}", if odd { -x } else { x }))).collect();
+                println!("{k} {}|{}|{}|{}|{}", n - first, p.to_fen(), end.to_fen(), odd as u8, v.join(" "));
+            }
+        }
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("busy") {
         // busy NODES.. < positions: how many nodes of a search from an empty tree get a policy, and how many reach 16, 64 and 256 visits, by size of the search
         println!("simulations positions policies >=4 >=16 >=64 >=256 (a search, mean)");

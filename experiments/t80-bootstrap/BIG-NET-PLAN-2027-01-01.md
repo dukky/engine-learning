@@ -7,7 +7,7 @@ Goal, set by the owner: strong on one core, and better still with 4, 8 and more.
 1. **Train rows-full-2048** (2.4 h of the card) under the rules of question 101. Expected loss 2.118 to 2.125 against 2.142. At that loss it is 4 to 8 Elo *weaker* than the 1024 net by itself on one thread, for it is slower: its use is as the big one of a pair. Only at 2.115 or less is it played as a single net.
 2. **Before a 4096 net is trained or any pair is built, the ceiling test** (question 102). It needs no training and almost no new code, because the older one-thread tree can already change a node's policy at a given visit.
 3. **My forecast is sober: +2 to +10 Elo for the policy at 16 visits, less 5 to 8 for its time;** one chance in four that the pair is worth building. Nodes with 9 or more visits carried only about half of the policy's worth (question 78, arm F), and a mean of two nets with 0.020 less loss brought +3 [-8, +15] at *every* node (arm A).
-4. **The training target does not bury the strong replies that lose us games; the net does, and seldom.** See "Buried replies". Nor does the search leave them out: it visits them and judges them bad. Flatter priors or a better policy at busy nodes did not bring them back (question 103). That speaks for the value, not the policy, as the next thing to better at busy nodes.
+4. **The training target does not bury the strong replies that lose us games; the net does, and seldom.** See "Buried replies". Nor does the search leave them out: it visits them and judges them bad. Flatter priors or a better policy at busy nodes did not bring them back (question 103). No value net we have sees them at first sight either; a search does. So what helps is looking ahead at the node, not another net.
 
 ## What is known
 
@@ -116,7 +116,7 @@ What follows:
 - **The priors are flat already.** The tuned temperature gives a hopeless move 0.4 to 1.4%, three to five times what the net itself says, and `MCTS_CGROW` makes exploration grow with visits. A reply with under 1% of the visits has therefore usually been visited, and its *value* looked bad: then neither floor nor net helps, only a deeper look.
   The prior probe (question 11, +5 [-6, +15]) points the same way.
 - **These are root positions of Lc0's games, not replies to our mistakes.** The file of question 96 is the real test; this set is for numbers.
-- **Looked at after the bars were set (1 January): the buried move is visited, and its value looks bad.** 50 held-out positions in which the net gives under 2% to the move that both T80 and the judge (1,000,000 nodes) put first, by 0.10 or more; and 490 taken at random. A fresh search of the played engine, at the root:
+- **Looked at after the bars were set (1 January): the buried move is visited, and it looks bad.** 50 held-out positions in which the net gives under 2% to the move that both T80 and the judge (1,000,000 nodes) put first, by 0.10 or more; and 490 taken at random. A fresh search of the played engine, at the root:
 
 | | buried: finds the move (of 50) | its share under 4% | at random: the judge's move (of 490), against played |
 |---|---|---|---|
@@ -154,8 +154,33 @@ two nets at every node (`MCTS_NET2`: more than P). W passes this look if it find
 **Result of that look: W fails** (1 of 22 found where a quarter was asked; 2.5% and 4.0% of the right choices lost where 1% was allowed), **and F falls with it** under the rule on visited moves. The better policy finds none of them either, so **D is not worth its code**. This is set (i), at the root, in positions of Lc0's games. Set (ii) can overturn it: if
 question 96 finds more than half of its overlooked replies *unvisited*, W and F come back. Its table has the visits already, so that costs nothing. Until then no code is written for this question.
 
-**What it points to: the value after such a reply.** More search finds some (28, then 35 of 50 with eight times as much), but a small search of our own at nodes with 32 visits has been tried and made the engine weaker with its time free (question 58, closed). So next comes S of question 102, which gives the node a real search of its own; and for nets the **value** in
-positions after a sacrifice or a quiet strong move. The set is ready for that: which value net judges the 22 right? That is part of step 0 of question 102.
+**This question stays open until question 96 has reported.**
+
+### Would another value net judge them right? No (1 January, no games)
+
+Each pair: the position after the right move and after the wrong one, both after their best captures, as the engine values a leaf. Truth: Rustduck, 1,000,000 nodes after each. Three sets: the buried moves our search **missed** at 16,000 simulations (22; in 4 of them the move it chose was nearly as good, so **18** count), those it
+**found** (28), and an **open** set of 350 pairs, chosen only because the policy net's first move was worse by 0.10 or more: no value had a say in that, so there the nets compare fairly (in the first two sets our own value is at a disadvantage, since its mistakes helped to choose them).
+
+| right move above the wrong one | missed, of 18 | found, of 28 | open, of 350 |
+|---|---|---|---|
+| today's value (Rustduck's net of 28 December with own-K186) | 4 | 11 | 218 = 62.3% +-2.6 |
+| that net alone | 3 | 12 | 63.4% |
+| own-B, own-A, without Rustduck's net | 5, 4 | 10, 10 | 38.9%, 39.7% |
+| Rustduck's net of 31 December (blended labels) | 3 | 15 | 62.6% |
+| 1/10 nets with pawn pairs, two seeds | 4, 3 | 13, 13 | 63.7%, 63.7% |
+| their controls without, two seeds | 3, 3 | 14, 16 | 64.0%, 63.1% |
+| means of two: full nets; pawn pairs; controls | 3; 3; 4 | 15; 14; 14 | 63.4%; 62.6%; 64.0% |
+| **search of 1,000 nodes (Rustduck)** | **6** | 23 | **88.9%** |
+| **search of 10,000 nodes** | **10** | 28 | **97.7%** |
+
+- **No net we have sees these moves at first sight, and none is better than another at it** (all with Rustduck's columns within 62 to 64%). Width, labels, pawn pairs and averaging change nothing here. The set cannot tell small differences between nets (+-2.6), but a net that cured this would show.
+- **What is missing is looking ahead.** Of the 132 open pairs our value gets wrong, 1,000 nodes put 105 right and 10,000 nodes 128. (The judge is the same engine with more nodes, which flatters these two lines.)
+- **The point of the missed moves comes 3 to 5 plies later.** Along the judge's line our own value is above that of the wrong move in 6 of 18 after the move itself, 10 after two more plies, 13 after four. So the value would come right if the tree went there; it does not, because first sight is bad and the prior is low.
+- **What they have in common: quiet moves with the queens on.** 17 of the 18 take nothing, and in none does the best reply take the moved piece, so they are not sacrifices of that piece. Queens are off in 1 of 18 (47% in the open set), and no more of them than elsewhere land near the king (3 of 18, 15% in the open set). In 6 the right move wins where the wrong one does not, in 3 it holds where the
+  wrong one loses. By eye: preparing moves of an attack, pawn pushes, retreats that keep everything covered; no fortress. The found ones are alike in most of this, so it describes what the *policy* buries rather than what the value lacks.
+
+**What follows.** No value net is trained for this. Of question 102, S (a real search of its own at the node) becomes the arm that matters for buried replies, and it must be big: 1,000 nodes find 6 of 18, 10,000 find 10. Question 58 (300 nodes at nodes with 32 visits: weaker, its time free) fits that. The rest of step 0 of question 102, the mean of values at
+nodes with 16 and 64 visits, is not done by this.
 
 **Step 2, games** (only for what set (ii) brings back)**:** 16,000 simulations, 2,000 games each, then 800 at 128,000, since the losses were seen at long clocks. On to the clock if the score is **+5 or more** in the first with the second not below 0; closed below 0 in either. Adopted only at 10+0.1 and at a long clock, with the lower end above 0 in the two together.
 
