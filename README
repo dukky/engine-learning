@@ -26,3 +26,9 @@ as own-K186.bin, but as a correction to Rustduck's net of 28 December 2026 (2bfc
 April to June), then one pass over 210.5 M positions of every kind (about 40 hourly files, April to December). Labels: the expected score of Lc0's search, moved away from what Rustduck's net says.
 The Lc0 training data collection is made available under the Open Database License 1.0 (http://opendatacommons.org/licenses/odbl/1.0/); rights in its individual contents are under the Database Contents License 1.0
 (http://opendatacommons.org/licenses/dbcl/1.0/).
+
+own-K186nD.bin and own-K186nW.bin (trained by us on 1 January 2027, published on that night, under test in question 105; sha256 a99e948375bda7f8556f0adc58ea0aa124b80a2c2a73546be6fd8666d48d2f97 and
+f7589c4523cc3c9334d7731af86d82212de28989005f32c40480ef00e9bfcbaf): our own value nets, made as own-K186n.bin; D with a second pass over 420.2 M positions of every kind instead of 210.5 M (41 further hourly files of April to June and August to
+December 2024), W with 1024 columns a side instead of 512 and 2.0 G samples in the first stage. Data: Leela Chess Zero test80 training games of 2024, never March. Labels: the expected score of Lc0's search, moved away from what Rustduck's net says.
+The Lc0 training data collection is made available under the Open Database License 1.0 (http://opendatacommons.org/licenses/odbl/1.0/); rights in its individual contents are under the Database Contents License 1.0
+(http://opendatacommons.org/licenses/dbcl/1.0/).
