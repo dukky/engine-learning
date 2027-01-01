@@ -1,4 +1,4 @@
-# 1,000 positions drawn (seed 100) from UHO_Lichess_4852_v1.epd, the public unbalanced book, none of them in an opening file of any branch; for the questions from 100 on of branch mcts-scale-0101
+# 1,000 positions drawn (seed 100) from UHO_Lichess_4852_v1.epd, the public unbalanced book, none of them in an opening file of any branch; for the questions from 101 on of branch mcts-scale-0101
 fen rnbq1rk1/p2p2pp/1pp1pn2/5p2/1bPP4/2N2NP1/PPQ1PPBP/R1B2RK1 b - - 1 8
 fen rnb1kbnr/pp1p1p1p/2p3p1/6B1/3qP3/2N2N2/PPP2PPP/R3KB1R w KQkq - 0 7
 fen rn1qkb1r/pp2pppp/2p1b3/8/2PPp3/2N1P3/PP3PPP/R1BQKB1R b KQkq - 3 7
