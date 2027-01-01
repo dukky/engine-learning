@@ -27,18 +27,21 @@ class Engine:
 
 
 E = {n: [Engine(c, k) for k in cpus] for n, c in engines}
-names, rounds, t0 = [n for n, _ in engines], [], time.time()
+names, rounds, t0, k = [n for n, _ in engines], [], time.time(), 0
 while time.time() - t0 < seconds or len(rounds) < 8:
-    k = len(rounds); r = {}
+    r = {}
     for n in names[k % len(names):] + names[:k % len(names)]:
         for i, e in enumerate(E[n]):
             e.say(f"ucinewgame\nposition fen {fens[(k * len(cpus) + i) % len(fens)]}\ngo nodes 150000")
         per = []
         for e in E[n]:
-            t = e.until("bestmove").split(); per.append(float(t[t.index("time") + 1]) / float(t[t.index("nodes") + 1]))
-        r[n] = sum(map(math.log, per)) / len(per)
-    rounds.append(r)
-m = len(rounds); print(f"{m} rounds, {len(cpus)} copies at a time; {names[0]}: {1000 / math.exp(sum(r[names[0]] for r in rounds) / m):,.0f} simulations a second")
+            t = e.until("bestmove").split(); per.append(tuple(float(t[t.index(w) + 1]) if w in t else 0.0 for w in ("time", "nodes")))
+        # (a position whose result is proven at once says nothing about speed: its round is left out for every engine)
+        r[n] = sum(math.log(x / y) for x, y in per) / len(per) if all(x > 0 and y >= 20000 for x, y in per) else None
+    k += 1
+    if None not in r.values():
+        rounds.append(r)
+m = len(rounds); print(f"{m} of {k} rounds count, {len(cpus)} copies at a time; {names[0]}: {1000 / math.exp(sum(r[names[0]] for r in rounds) / m):,.0f} simulations a second")
 for n in names[1:]:
     d = [r[n] - r[names[0]] for r in rounds]; a = sum(d) / m; s = math.sqrt(sum((x - a) ** 2 for x in d) / (m - 1) / m)
     print(f"{n}: time a simulation {100 * (math.exp(a) - 1):+.1f}% [{100 * (math.exp(a - 1.96 * s) - 1):+.1f}, {100 * (math.exp(a + 1.96 * s) - 1):+.1f}] of {names[0]}'s")
