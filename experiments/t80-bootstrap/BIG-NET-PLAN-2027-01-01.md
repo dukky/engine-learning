@@ -9,8 +9,8 @@ Goal, set by the owner: strong on one core, and better still with 4, 8 and more.
 3. **My forecast is sober: +2 to +10 Elo for the policy at 16 visits, less 5 to 8 for its time;** one chance in four that the pair is worth building. Nodes with 9 or more visits carried only about half of the policy's worth (question 78, arm F), and a mean of two nets with 0.020 less loss brought +3 [-8, +15] at *every* node (arm A).
 4. **The training target does not bury the strong replies that lose us games; the net does, and seldom.** See "Buried replies". Nor does the search leave them out: it visits them and judges them bad. Flatter priors or a better policy at busy nodes did not bring them back (question 103). No value net we have sees them at first sight either; a search does. So what helps is looking ahead at the node, not another net.
 
-5. **Turned towards the value (1 January, 14:30 UTC), after question 96.** The error is already in the leaf: our score after a mistake of ours is 32 points of 100 too friendly at the leaf and still 27 after 100,000 simulations. Averaging makes 4 of these, no net we have cures the rest, and a search that would is far too dear at busy
-   nodes. **What is free and promising is the way values go up the tree: passing on the best move instead of the mean from 16 visits on has 20% less squared error at the root.** So question 102 starts with that; the policy arms come second, and no bigger value net is trained.
+5. **Corrected on 1 January, 15:45 UTC, after question 102's games. All three value arms failed, and with them the yardstick I had used.** Passing up the best move: **-133**; half of it: -15; no correction net: **-111**. Offline the first had 20% less error and the third looked like a repair after our mistakes. So "error against an alpha-beta judge" does
+   not say what a value is worth to this search, and what I concluded from it is taken back: **that no bigger or better value net is worth training is open again**, and the correction net, which I had under suspicion, is worth some 110 Elo at equal simulations. Value nets are judged by games.
 
 ## What is known
 
@@ -88,7 +88,7 @@ T80 positions, truth 200,000 nodes. The mistakes were chosen *because* our value
 (Random, trees: at the root, for the side to move. Of 841 searches of 100 nodes 265 gave no score, so that line is left out.)
 
 - **It is not "Rustduck's net is right and our search spoils it".** That net alone is 22 points too friendly too; own-K186 adds 10. And Rustduck's own search needs more than 10,000 nodes: until then it is 18 to 20 points off at the same positions. These are deep tactics, and partly the way the mistakes were picked.
-- **Size, labels, pawn pairs or the mean of two nets change nothing** (all within half a point). No bigger value net is trained for this.
+- **Size, labels, pawn pairs or the mean of two nets change nothing** (all within half a point). (The conclusion drawn here, no bigger value net, was taken back after the games below.)
 - **Where nobody picked, our tree is not bad:** 1,000 simulations are about as good as 1,000 nodes of Rustduck (open 14.5 against 13.7, controls 8.8 against 10.9); 16,000 are behind 10,000 nodes in the sharp set (12.6 against 9.0) and level in the quiet one.
 - **own-K186 leans to the side that has just moved** (+5.7 on random positions; +2.7 in the mix). A constant against it betters the leaf, but in whole trees of 4,000 simulations the error grows (8.28 to 8.38 and 8.51) and the judge's move is found less often (1,597 to 1,593 and 1,563 of 2,544): both sides' leaves cancel it. Closed without a game.
 
@@ -159,6 +159,35 @@ Trial on our own machine after the bars were written and before the start, 8 gam
 1 and 13%, a busy machine), which is some 10 Elo.
 
 Cost: three arms about 15 runner hours. Code: the rule is in `mcts.rs` alone (`Node::leaned`, tested against a recount of the whole tree); the played trees refuse `MCTS_BEST` as before and are not touched. `mcts_uci backed` reads the compact tree through one read-only function in `fast.rs`, on this branch only.
+
+### Result of the three value arms (1 January 2027, run 53154172360, 6,000 games, each arm whole and clean, no faults)
+
+| arm | score | Elo | won, drawn, lost | rule |
+|---|---|---|---|---|
+| B16, best move from 16 visits on | 0.3177 [0.3067, 0.3288] | **-133 [-142, -124]** | 151, 969, 880 | closed |
+| B16h, half of it | 0.4783 [0.4656, 0.4909] | **-15 [-24, -6]** | 431, 1051, 518 | closed |
+| N0, no correction net | 0.3458 [0.3323, 0.3592] | **-111 [-121, -101]** | 267, 849, 884 | the correction net stays; under -20, so no try with another scale either |
+
+Nothing goes on to the clock; `openings-s.txt` and `openings-u.txt` stay unused. All three lie outside or at the edge of what I expected (-25 to +10, -12 to +8, -20 to +5).
+
+- **The mean stays.** With question 40 that is four tries at leaning towards one move, all lost. Averaging is not what loses our games.
+- **Where the correction net earns its place: everywhere** (read as set down before the games). Without it, by pieces left at move 30: 9 or more -97, 5 to 8 -111, 4 or fewer -125; queens off by move 25 -102, on -115. Of its 884 losses it was behind by two pawns or more 20 moves before mate in 440 and level in 424: outplayed slowly as often as hit. So there is no kind of
+  position in which the correction net should be silent. A part of the 111 is that exploration and the other settings were tuned with it.
+- **What I had overlooked.** Question 8 (e) had played Rustduck's net alone on 23 December (-17 [-32, -3]; with later nets -43), and `vnet-RULES.md` of 28 December says of a test much like mine that it "is not used", because it ranks that net first. I read neither before proposing to trust the offline error.
+
+**What is taken back, and what stands**
+
+| said this morning or at noon | now |
+|---|---|
+| own-K186 adds 10 points to the error, perhaps it harms | wrong: worth about 110 Elo |
+| best move from 16 visits on, 21% less squared error, promising | wrong: -133 |
+| no bigger value net, since no net judges the sharp positions better | **withdrawn**; the test cannot tell. Games must |
+| the offset for the side to move, closed offline | closed by the same yardstick, so not proven; small in any case |
+| buried replies are visited and sent away by their value (questions 96, 103) | stands, it is a count of visits; *what* value would cure it is open |
+| a 1,000-node search at busy nodes cannot be paid for | stands, it is a matter of time |
+
+**Proposed next, in place of V64** (not registered, waits for the coordinator's word): better *correction* nets, by games. The line has paid every time it was played with more of the same idea: K05 +8, K10 +14, K186 +23 over own-B (question 44, 500 games each), and stopped there because of an offline figure. (1) own-K186n, the same net fitted to *today's* net of Rustduck,
+is trained in two seeds and was never played, on the strength of "0.4% less error on T80, more on our trees": two arms of 1,000 games at 16,000 simulations, no card. (2) Stronger corrections, K about 2.5 and 3.5, some 12 minutes of the card each. (3) Only then a wider one.
 
 ### The policy arms (second; as registered this morning, unchanged)
 
@@ -269,13 +298,13 @@ Each pair: the position after the right move and after the wrong one, both after
 | **search of 1,000 nodes (Rustduck)** | **6** | 23 | **88.9%** |
 | **search of 10,000 nodes** | **10** | 28 | **97.7%** |
 
-- **No net we have sees these moves at first sight, and none is better than another at it** (all with Rustduck's columns within 62 to 64%). Width, labels, pawn pairs and averaging change nothing here. The set cannot tell small differences between nets (+-2.6), but a net that cured this would show.
+- (Judged by the yardstick that failed in question 102: read it as a description, not as what a net is worth.) **No net we have sees these moves at first sight, and none is better than another at it** (all with Rustduck's columns within 62 to 64%). Width, labels, pawn pairs and averaging change nothing here. The set cannot tell small differences between nets (+-2.6), but a net that cured this would show.
 - **What is missing is looking ahead.** Of the 132 open pairs our value gets wrong, 1,000 nodes put 105 right and 10,000 nodes 128. (The judge is the same engine with more nodes, which flatters these two lines.)
 - **The point of the missed moves comes 3 to 5 plies later.** Along the judge's line our own value is above that of the wrong move in 6 of 18 after the move itself, 10 after two more plies, 13 after four. So the value would come right if the tree went there; it does not, because first sight is bad and the prior is low.
 - **What they have in common: quiet moves with the queens on.** 17 of the 18 take nothing, and in none does the best reply take the moved piece, so they are not sacrifices of that piece. Queens are off in 1 of 18 (47% in the open set), and no more of them than elsewhere land near the king (3 of 18, 15% in the open set). In 6 the right move wins where the wrong one does not, in 3 it holds where the
   wrong one loses. By eye: preparing moves of an attack, pawn pushes, retreats that keep everything covered; no fortress. The found ones are alike in most of this, so it describes what the *policy* buries rather than what the value lacks.
 
-**What follows.** No value net is trained for this. Of question 102, S (a real search of its own at the node) becomes the arm that matters for buried replies, and it must be big: 1,000 nodes find 6 of 18, 10,000 find 10. Question 58 (300 nodes at nodes with 32 visits: weaker, its time free) fits that. The rest of step 0 of question 102, the mean of values at
+**What follows** (the first sentence was taken back after question 102)**.** No value net is trained for this. Of question 102, S (a real search of its own at the node) becomes the arm that matters for buried replies, and it must be big: 1,000 nodes find 6 of 18, 10,000 find 10. Question 58 (300 nodes at nodes with 32 visits: weaker, its time free) fits that. The rest of step 0 of question 102, the mean of values at
 nodes with 16 and 64 visits, is not done by this.
 
 (Not needed any more:) **step 2, games:** 16,000 simulations, 2,000 games each, then 800 at 128,000, since the losses were seen at long clocks. On to the clock if the score is **+5 or more** in the first with the second not below 0; closed below 0 in either. Adopted only at 10+0.1 and at a long clock, with the lower end above 0 in the two together.
