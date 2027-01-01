@@ -122,23 +122,40 @@ Busy nodes per simulation: 2.9% reach 16 visits, 0.75% reach 64, 0.21% reach 256
 **So a search at busy nodes that is good enough (1,000 nodes and more) cannot be paid for below 1,000 visits,** and what can be paid for was tried: 100 nodes at *every* leaf +57 (question 37, its time free), 300 nodes at 32 visits -80 (question 58, its time free), a mean of 1,000 to 7,500 simulations from 256 visits on +61 (question 77, its time free). The
 rule for passing values up costs next to nothing.
 
-### The value arms and their bars
+### The value arms and their bars (rewritten 1 January, before any game; the coordinator added N0)
 
-Against the same engine without, 16,000 simulations, one thread, new openings, pairs, 95% intervals, one look.
+Each against the same engine without the change: 16,000 simulations, one thread, 2,000 games, the same 1,000 openings for all three (`openings-r.txt`, new). Request `ci-opponents-q102.json`, ten runners.
 
-| arm | what changes | games | goes on if |
-|---|---|---|---|
-| **B16** | a node with 16 visits or more passes its best move's value up, not the mean (a move counts with a twentieth of the visits, two at least) | 2,000 | **+10 or more, lower end above 0** |
-| **B16h** | half of that, half the mean | 2,000 | the same |
-| B256 | as B16 from 256 visits on | 2,000 | the same; only if B16 or B16h is between -10 and +10 |
-| V64 | the ceiling: at 64 visits the node gets the mean of a search of its own with 1,000 simulations, its time free (`MCTS_VORACLE` of question 77) | 400 | +60 or more: then a cheaper judge is worth a thought, with the table above as its budget; less: searches at busy nodes are closed for good |
+| arm | what changes | both sides |
+|---|---|---|
+| **B16** | a node with 16 visits or more passes its best move's value up, not the mean. Best is the highest value among moves with a twentieth of the visits, two at least, that are not proven lost (`MCTS_BEST=-1 MCTS_BESTK=16`) | the older one-thread tree (`MCTS_FAST=0`) |
+| **B16h** | half of that, half the mean (`MCTS_BEST=-0.5`) | the same |
+| **N0** | **no correction net:** the value is Rustduck's net alone (`MCTS_VALUE=1`) | the compact tree, as played |
 
-- A B arm that passes goes to 10+0.1 with one thread (2,000 games) and to a long clock (80+0.8, 600 games) before it is adopted: lower end above 0 in the first, not below -5 in the score of the second. `MCTS_CPUCT` and `MCTS_FPU` were tuned for the mean: if B16 or B16h lies between 0 and +10, one try with exploration 15% higher, and no more.
-- Both B arms under 0: the mean stays, closed.
-- Expected: B16 -20 to +15, B16h -5 to +12, V64 +30 to +80. About one chance in four that a B arm passes.
-- Cost: about 14 runner hours an arm for B, 6 for V64.
-- **Code:** B in the older one-thread tree (`mcts.rs`, `MCTS_FAST=0` on both sides), about 25 lines. **Only if it passes** does it touch the played trees (`fast.rs`, `crew.rs`), together with whoever holds them: with several threads a best move can fall, so the sums can no longer only be added to.
-- `mcts_uci backed` reads the compact tree through one read-only function in `fast.rs`, on this branch only.
+**An earlier result that speaks against B, found before these games:** question 40 (29 December, 600 games an arm) leaned towards the *most visited* move from about 50 visits on and lost: -15 [-27, -3] at a quarter, -8 [-20, +4] at a half. This rule is another one (offline the most visited move's value has 3.4 times the squared error of the best move's: 12.8
+against 7.0), but it lowers my odds from one in four to about one in seven.
+
+**One look, when all 6,000 games are in.** 95% intervals by pairs of games.
+
+- **B16, B16h:** goes on at **+10 or more with the lower end above 0**. Both under 0: the mean stays, closed. One of them between 0 and +10: no second try unless the coordinator asks for it (exploration was tuned for the mean).
+- **N0:** it is simpler and faster, so **level is enough: a score of -3 or better goes on.** Below that the correction net stays, and the games are read for where it earns its place (next paragraph).
+- **Three arms, one confirmation.** The best of three flatters itself, so nothing is adopted from these games. Only one goes on: of those past their bar the one with the highest score (N0 counts with the speed it saves, 1.5 Elo a percent, measured before). It plays **10+0.1, 2,000 games on `openings-s.txt`** (new, for nothing else):
+  adopted if the lower end is above 0; N0 also at a score of 0 or better, being the simpler engine. Then 600 games at 80+0.8 (`openings-u.txt`) as a check: if that score is below -5, the coordinator decides. If B and N0 both pass their bars, the second is asked again on top of the first, as a new question.
+  B has to be built into the compact tree before its match on the clock; the thread study's new layout keeps a move's counts beside its siblings', which makes the rule cheap there. I tell them if it wins.
+- Whole and clean as in question 82 (`match/complete.py openings-r.txt`, for each arm by itself): 2,000 games an arm, each opening twice, at most 1% faults on a side. A shard that fails for a reason outside the games is played again whole.
+- **Expected:** B16 -25 to +10, B16h -12 to +8, N0 -20 to +5.
+- N0 plays at a disadvantage that is not the net's fault: Rustduck's net alone gives larger values (after 1. e4 c5 2. Nf3 d6: 0.19 against 0.12), and exploration was tuned for the mix. If it lies between -20 and -3, the coordinator may ask for one more try with `MCTS_NNUE_SCALE` raised until the mean size of the values is that of the mix, as a
+  question of its own on new openings.
+
+**If the correction net still gains, where?** Set down now, read afterwards, adopts nothing: N0's games by phase (pieces left at move 30), by openings with queens off early, and by the kind of loss. Offline on the 2,544 random positions it corrects Rustduck's net well where it is the *more pessimistic* of the two about the side that has just moved (by 10 points or more:
+error +9.0 becomes +0.4) and overshoots where it is the more friendly one (-4.3 becomes +5.0). So two things could follow, each a question of its own: to let it speak only downwards, or to train it again on today's net with sharp and lost-looking positions among its data.
+
+**V64, the ceiling,** comes after these, with low odds: at 64 visits the node gets the mean of a search of its own with 1,000 simulations, its time free (`MCTS_VORACLE` of question 77), 400 games; +60 or more: a cheaper judge is worth a thought, with the table above as its budget; less: searches at busy nodes are closed for good.
+
+Trial on our own machine after the bars were written and before the start, 8 games an arm on the first four openings, to see that they run: 2.5, 3 and 2 points for B16, B16h and N0. It says nothing about strength (+-350 Elo and more) and changed nothing; the same games will be played again in the match and count there. N0 searches about 7% faster (four measurements between
+1 and 13%, a busy machine), which is some 10 Elo.
+
+Cost: three arms about 15 runner hours. Code: the rule is in `mcts.rs` alone (`Node::leaned`, tested against a recount of the whole tree); the played trees refuse `MCTS_BEST` as before and are not touched. `mcts_uci backed` reads the compact tree through one read-only function in `fast.rs`, on this branch only.
 
 ### The policy arms (second; as registered this morning, unchanged)
 
@@ -263,4 +280,4 @@ nodes with 16 and 64 visits, is not done by this.
 
 ## What would stop the whole line
 
-For the policy: rows-full-2048 above 2.125; or S under +30; or P16 under +5 and P64 under +3. For the value: both B arms under 0 and V64 under +60. Then the next step for many cores is not a bigger net.
+For the policy: rows-full-2048 above 2.125; or S under +30; or P16 under +5 and P64 under +3. For the value: both B arms under 0, N0 under -3 and V64 under +60. Then the next step for many cores is not a bigger net.

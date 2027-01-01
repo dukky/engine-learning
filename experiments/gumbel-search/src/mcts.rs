@@ -119,6 +119,8 @@ pub struct Config {
     pub vref: f32,
     /// Backed-up value of a node: mean of its simulations, moved by up to this
     /// share towards its most visited move's value, as visits exceed `best_k`.
+    /// Negative (question 102): from `best_k` visits on a node is worth this share of its
+    /// best move *by value* and for the rest the mean (`Node::leaned`); below that the mean.
     pub best_mix: f32,
     pub best_k: f32,
     /// When a node gets its policy, look for a checkmating move; if there is
@@ -369,6 +371,23 @@ struct Node {
 }
 
 impl Node {
+    /// What the node is worth to its side to move under a negative `best_mix`: the mean of its own evaluation and its moves, each move as
+    /// its child is worth under this rule, and from `from` visits on `share` of the best of them in place of as much of the mean. As best
+    /// counts a move with a twentieth of the node's visits, two at least, that is not proven lost.
+    fn leaned(&self, share: f32, from: f32) -> f32 {
+        let least = (self.visits / 20).max(2);
+        let (mut n, mut sum, mut best) = (1, self.value, f32::NEG_INFINITY);
+        for e in self.edges.iter().filter(|e| e.visits > 0) {
+            n += e.visits;
+            sum += e.mean * e.visits as f32;
+            if e.visits >= least && e.proven != 1 {
+                best = best.max(e.mean);
+            }
+        }
+        let mean = sum / n as f32;
+        if self.visits as f32 >= from && best > f32::NEG_INFINITY { share * best + (1.0 - share) * mean } else { mean }
+    }
+
     fn empty() -> Node {
         Node { key: 0, edges: Vec::new(), value: 0.0, visits: 0, terminal: false, repeated: false, next_ready: false, early: false, seen: 0, seen_prior: 0.0, edge_visits: 0, vsum: 0.0, vsq: 0.0, best: 0, proven: 0, vl: 0 }
     }
@@ -1209,6 +1228,8 @@ impl Tree {
                 }
                 let w = bm * node.visits as f32 / (node.visits as f32 + bk);
                 child_v = Some((1.0 - w) * node.vsum / node.visits as f32 + w * node.edges[node.best as usize].mean);
+            } else if bm < 0.0 {
+                child_v = Some(node.leaned(-bm, bk));
             }
         }
         if self.cfg.solver {
@@ -2175,6 +2196,33 @@ mod tree_rules {
             }
         }
         assert!(seen > 10, "{seen}");
+    }
+
+    #[test]
+    fn leaned_values_are_those_of_the_whole_tree() {
+        for (share, from) in [(1.0, 16.0), (0.5, 16.0), (1.0, 64.0)] {
+            let t = run(MID, Config { best_mix: -share, best_k: from, solver: false, ..cfg(4000) }, vec![], &noise(false));
+            // from the leaves up, not as the search did it
+            fn worth(t: &Tree, i: usize, share: f32, from: f32) -> f32 {
+                let n = &t.nodes[i];
+                let k: Vec<(u32, f32)> = n.edges.iter().filter(|e| e.visits > 0).map(|e| (e.visits, -worth(t, e.child as usize, share, from))).collect();
+                if k.is_empty() {
+                    return n.vsum / n.visits as f32;
+                }
+                let mean = (n.value + k.iter().map(|x| x.0 as f32 * x.1).sum::<f32>()) / (1 + k.iter().map(|x| x.0).sum::<u32>()) as f32;
+                let best = k.iter().filter(|x| x.0 >= 2 && x.0 >= n.visits / 20).map(|x| x.1).fold(f32::NEG_INFINITY, f32::max);
+                if n.visits as f32 >= from && best > f32::NEG_INFINITY { share * best + (1.0 - share) * mean } else { mean }
+            }
+            let (mut seen, mut moved) = (0, 0);
+            for i in 0..t.nodes.len() {
+                for e in t.nodes[i].edges.iter().filter(|e| e.visits > 0) {
+                    assert!((e.mean + worth(&t, e.child as usize, share, from)).abs() < 1e-3, "node {i}: {} {}", e.mean, worth(&t, e.child as usize, share, from));
+                    seen += 1;
+                    moved += ((e.mean - e.value_sum / e.visits as f32).abs() > 0.01) as u32;
+                }
+            }
+            assert!(seen > 1000 && moved > 20, "{seen} {moved}");
+        }
     }
 
     #[test]
