@@ -728,19 +728,14 @@ impl<'a> Worker<'a> {
                 let (go, e) = (way as u32, (way >> 32) as usize);
                 if go != NONE {
                     t.way(i).store(NONE as u64, Relaxed);
-                    if go != NEW {
-                        let c = go as usize;
-                        prefetch(t.node(c), 1);
-                        let came = 1 + t.came(c).fetch_add(1, SeqCst);
-                        if came > 64 || came <= t.sums(c).0 {
-                            t.share(i, e, c);
-                            self.path.push((i as u32, e as u32, c as u32));
-                            i = c;
-                            continue;
-                        }
-                        t.came(c).fetch_sub(1, SeqCst);
+                    let c = go as usize;
+                    // (not to a child with few visits where another thread is at work: see below)
+                    if go != NEW && { prefetch(t.node(c), 1); let came = 1 + t.came(c).load(Relaxed); came > 64 || came <= t.sums(c).0 } {
+                        t.came(c).fetch_add(1, SeqCst);
                         t.share(i, e, c);
-                        self.count.again += 1;
+                        self.path.push((i as u32, e as u32, c as u32));
+                        i = c;
+                        continue;
                     }
                 }
                 let (e, seen, at) = loop {
