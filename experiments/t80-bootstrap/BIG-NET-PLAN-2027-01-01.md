@@ -4,7 +4,7 @@ Goal, set by the owner: strong on one core, and better still with 4, 8 and more.
 
 ## The answer
 
-1. **Train rows-full-2048** (2.4 h of the card) under the rules of question 101. Expected loss 2.118 to 2.125 against 2.142. Alone it should be about level with the 1024 net on one thread at 10+0.1; its use is as the big one of a pair and as the test whether more search favours a bigger net.
+1. **Train rows-full-2048** (2.4 h of the card) under the rules of question 101. Expected loss 2.118 to 2.125 against 2.142. At that loss it is 4 to 8 Elo *weaker* than the 1024 net by itself on one thread, for it is slower: its use is as the big one of a pair. Only at 2.115 or less is it played as a single net.
 2. **Before a 4096 net is trained or any pair is built, the ceiling test** (question 102). It needs no training and almost no new code, because the older one-thread tree can already change a node's policy at a given visit.
 3. **My forecast is sober: +2 to +10 Elo for the policy at 16 visits, less 5 to 8 for its time;** one chance in four that the pair is worth building. Nodes with 9 or more visits carried only about half of the policy's worth (question 78, arm F), and a mean of two nets with 0.020 less loss brought +3 [-8, +15] at *every* node (arm A).
 4. **The training target does not bury the strong replies that lose us games; the net does, and seldom.** See "Buried replies". Nor does the search leave them out: it visits them and judges them bad. Flatter priors or a better policy at busy nodes did not bring them back (question 103). That speaks for the value, not the policy, as the next thing to better at busy nodes.
@@ -41,17 +41,25 @@ Against the **1024 net that is played**, not against policy-2048-xl. It replaces
 - **Training:** `rows-0101.sh full 2048`, data, seed and schedule as the 1024 run. Stopped at 200,000 steps if its loss is above **2.172** (the 1024 run had 2.1855 there).
 - **Bar on loss: 2.125** (the 1024 net 2.142). It was 2.120 while this net would have been a second try at question 82, against policy-2048-xl; that reason is gone, and 2.125 is set before the training. Above it no games, no use in a pair, and no wider net is trained: then width has stopped paying.
 - **Before games:** its order of units, the engine's own loss within 0.005 of the trainer's, its price per core with a null pair. Expected: 13% slower than the 1024 net, 18 Elo on one thread at 10+0.1.
+- **What a loss is worth, by our own rates** (6.0 [4.6, 7.4] Elo per 0.01; 18 Elo for the time): 2.125 is about -8 Elo for a single net on one thread at 10+0.1, 2.118 -4, **2.112 level** (2.103 to 2.119 within the error of the rate). So the bar of 2.125 is not a bar for a better single net, and the loss decides what the net is for:
+
+| loss at the end | what it is for | matches |
+|---|---|---|
+| above 2.125 | nothing | none |
+| **2.115 to 2.125** | **only the big one of a pair** (N16 of question 102) | none of its own; (b) only if the coordinator wants to know about long clocks |
+| **2.115 or less** | perhaps the played net too | (a), (b), (c) |
+
 - **Games,** all against the 1024 net, 95% intervals by pairs, one look each, new openings, faults as in question 82:
 
-| arm | clock | games | where | asks |
+| match | clock | games | where | its role |
 |---|---|---|---|---|
-| a | 10+0.1, one thread | 1,200 | GitHub, 1 h | is it the better single net? |
-| b | 80+0.8, one thread | 600 | GitHub, 3 h on 12 runners | the same with 8 times the search |
-| c | 10+0.1, 8 threads | 300 | a server with 8 real cores, one game at a time, about 4 h | does it hold for threads? |
+| **a** | 10+0.1, one thread | 1,200 | GitHub, 1 h | **the only one that decides:** the 2048 net becomes the played net if and only if the lower end of its interval is above 0 |
+| b | 80+0.8, one thread | 600 | GitHub, 3 h on 12 runners | a hint whether more search favours the bigger net; adopts nothing |
+| c | 10+0.1, 8 threads | 300 | a server with 8 real cores, one game at a time, about 4 h | a check of (b) with threads; adopts nothing |
 
-- **Reading.** (a) lower end above 0: it becomes the played net. (b) less (a) is the trend, known to about +-20 Elo: **10 or more in favour of the 2048 net** is what the plan for many cores hopes for; under 0 the idea that more search favours the bigger net has no support. (c) is about +-23: it can only contradict (b), not replace it.
-  If (a) is not won and (b) is (lower end above 0), the 2048 net is offered for long clocks and many threads, by the coordinator's decision.
-- Expected: a -5 to +15, b 0 to +25.
+- **One decision, so no correction for three matches.** A good (b) or (c) after a failed (a) changes nothing by itself; it may be the reason for a new question, with new openings and a bar of its own.
+- **(b) less (a) is known only to +-20 Elo.** A difference of 10 or more is a hint that more search favours the bigger net, not a finding; only beyond 20 would it be separated from 0. (c) has +-23 of its own.
+- Expected: a loss of 2.118 to 2.125, so most likely no match (a) at all; if the loss is 2.110 to 2.115, (a) -2 to +2.
 
 ## Question 102: the ceiling of a better answer at busy nodes
 
@@ -68,7 +76,7 @@ Against the **1024 net that is played**, not against policy-2048-xl. It replaces
 
 - **P** says what a net of the kind we can train would bring. **S** is the true ceiling: if even that is small, nothing of the kind can pay. It knows more than any net can, for it has searched, so a high S proves nothing.
 - **N16 is there because means may flatter:** they gain loss by blurring, and arm A of question 78 gained almost no Elo from it. N16 is a real net. Where P16 and N16 disagree, N16 counts.
-- **Larger tree instead of 8 threads.** 128,000 simulations on one thread are the tree of 8 threads at the same clock. Threads change how the tree is filled, not what a node with 16 visits is. So P16L stands for 8 threads, and the 8-thread arm (P16 with `MCTS_THREADS=8` at 128,000) is played only if P16L passes: it needs a
+- **Larger tree instead of 8 threads.** 128,000 simulations on one thread are the tree of 8 threads at the same clock. Threads change how the tree is filled, not what a node with 16 visits is. **The limit of this:** one thread has no collisions, no virtual losses and no waiting, and every answer is there before the next simulation; so it is a friendly stand-in, and 8 threads will get less than P16L says, not more. So P16L stands for 8 threads, and the 8-thread arm (P16 with `MCTS_THREADS=8` at 128,000) is played only if P16L passes: it needs a
   hook in the threaded tree, and there alone.
 - **Step 0 for values, offline, no games.** A node with 16 or 64 visits has the mean of them already; the value of a bigger net is one more opinion, and it shares data and mistakes with ours. From the tree log (53,762 nodes at 64 visits, truth from searches 64 times as long; nodes at 16 visits are logged anew): by how much does the error of the
   mean fall when another value net's opinion is mixed in at its best weight, fitted on half of the games? And on the 22 buried moves of question 103: how many does it put above the move we chose? Opinions: own-A (1024 wide), own-B-long, v1, each alone and all together. **Under 10% less squared error at both sizes: values are dropped without games.** The tree log found that 10 to 18% less error did not better the moves, and question 77
