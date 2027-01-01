@@ -187,6 +187,7 @@ impl Engine {
             batch: envf("MCTS_TBATCH", 16.0) as u32,
             batch_at: envf("MCTS_TBATCHAT", 128.0) as u32,
             stay: envf("MCTS_TSTAY", 0.0) as u32,
+            shy: envf("MCTS_TSHY", 0.0) != 0.0,
             ptemp: envf("MCTS_PTEMP", 1.0),
             root_ptemp: envf("MCTS_RPTEMP", 0.0),
             fpu: envf("MCTS_FPU", 0.3),

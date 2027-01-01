@@ -107,6 +107,8 @@ pub struct Config {
     pub batch_at: u32,
     /// Team tree: so many batches more a thread may make at one node, as long as the node above still prefers it.
     pub stay: u32,
+    /// Team tree: a thread does not choose a move whose node another thread is just making or expanding, while there is another.
+    pub shy: bool,
     /// Policy temperature: priors are softmax(logits / temp).
     pub ptemp: f32,
     /// Compact tree with one thread only: another temperature for the moves of the
@@ -175,6 +177,7 @@ impl Default for Config {
             batch: 0,
             batch_at: 256,
             stay: 0,
+            shy: false,
             ptemp: 1.0,
             root_ptemp: 0.0,
             cgrow: 0.0,

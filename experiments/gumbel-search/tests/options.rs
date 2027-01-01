@@ -97,6 +97,7 @@ const OPTIONS: &[(&str, &str, Kind)] = &[
     ("MCTS_SUBAT", "16", Outside("detail of MCTS_SUB")),
     ("MCTS_SUBW", "0.5", Outside("detail of MCTS_SUB")),
     ("MCTS_TBATCH", "8", Outside("compact tree with several threads only: a detail of how they share it")),
+    ("MCTS_TSHY", "1", Outside("compact tree with several threads only: a detail of how they share it")),
     ("MCTS_TSTAY", "3", Outside("compact tree with several threads only: a detail of how they share it")),
     ("MCTS_TBATCHAT", "64", Outside("detail of MCTS_TBATCH")),
     ("MCTS_TYIELD", "1", Outside("compact tree with several threads only, for experiments: gives way at every leaf")),

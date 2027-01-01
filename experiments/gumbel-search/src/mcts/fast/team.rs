@@ -347,9 +347,10 @@ impl Drop for Spin<'_> {
     }
 }
 
-/// Four scores: mean + c * prior / (1 + visits and flights). A move without a visit yet has the mean `new`.
+/// Four scores: mean + c * prior / (1 + visits and flights). A move without a visit yet has the mean `new`;
+/// one whose `state` has a bit of `shy` is not for choosing.
 #[inline(always)]
-unsafe fn scores(hot: *mut Stat, prior: *mut f32, c: f32, new: f32) -> [f32; 4] {
+unsafe fn scores(hot: *mut Stat, prior: *mut f32, c: f32, new: f32, shy: u8) -> [f32; 4] {
     #[cfg(all(target_arch = "x86_64", not(feature = "race-check")))]
     // SAFETY: four moves' counts and priors, both at a multiple of 16; other threads may write single words of them: see `crew`.
     unsafe {
@@ -362,7 +363,9 @@ unsafe fn scores(hot: *mut Stat, prior: *mut f32, c: f32, new: f32) -> [f32; 4] 
         let mean = _mm_div_ps(_mm_sub_ps(_mm_setzero_ps(), s), _mm_cvtepi32_ps(visits));
         let mean = _mm_or_ps(_mm_and_ps(none, _mm_set1_ps(new)), _mm_andnot_ps(none, mean));
         let share = _mm_div_ps(_mm_load_ps(prior), _mm_add_ps(_mm_set1_ps(1.0), _mm_cvtepi32_ps(_mm_add_epi32(visits, flights))));
-        std::mem::transmute(_mm_add_ps(mean, _mm_mul_ps(_mm_set1_ps(c), share)))
+        let no = _mm_castsi128_ps(_mm_cmpeq_epi32(_mm_and_si128(_mm_castps_si128(b), _mm_set1_epi32((shy as i32) << 24)), _mm_setzero_si128()));
+        let s = _mm_add_ps(mean, _mm_mul_ps(_mm_set1_ps(c), share));
+        std::mem::transmute(_mm_or_ps(_mm_and_ps(no, s), _mm_andnot_ps(no, _mm_set1_ps(f32::NEG_INFINITY))))
     }
     #[cfg(all(target_arch = "aarch64", not(feature = "race-check")))]
     // SAFETY: as above; NEON is baseline.
@@ -373,12 +376,16 @@ unsafe fn scores(hot: *mut Stat, prior: *mut f32, c: f32, new: f32) -> [f32; 4] 
         let mean = vdivq_f32(vsubq_f32(vdupq_n_f32(0.0), vreinterpretq_f32_u32(r.2)), vcvtq_f32_u32(r.0));
         let mean = vbslq_f32(vceqzq_u32(r.0), vdupq_n_f32(new), mean);
         let share = vdivq_f32(vld1q_f32(prior), vaddq_f32(vdupq_n_f32(1.0), vcvtq_f32_u32(vaddq_u32(r.0, flights))));
-        std::mem::transmute(vaddq_f32(mean, vmulq_f32(vdupq_n_f32(c), share)))
+        let no = vceqzq_u32(vandq_u32(r.1, vdupq_n_u32((shy as u32) << 24)));
+        std::mem::transmute(vbslq_f32(no, vaddq_f32(mean, vmulq_f32(vdupq_n_f32(c), share)), vdupq_n_f32(f32::NEG_INFINITY)))
     }
     #[cfg(any(not(any(target_arch = "x86_64", target_arch = "aarch64")), feature = "race-check"))]
     std::array::from_fn(|k| unsafe {
         // SAFETY: as above, one word at a time.
         let s = hot.add(k);
+        if state(s).load(Relaxed) & shy != 0 {
+            return f32::NEG_INFINITY;
+        }
         let ((visits, flights), sum) = (came(s), f32::from_bits(sums(s).load(Relaxed) as u32));
         let mean = if visits == 0 { new } else { (0.0 - sum) / visits as f32 };
         mean + c * (get(prior.add(k)) / (1.0 + (visits + flights) as f32))
@@ -485,6 +492,16 @@ impl<'a> Shared<'a> {
     /// moves for the next new one. `here`: simulations of this thread that have arrived and not gone on, and the node's own evaluation.
     #[inline(always)]
     unsafe fn pick(&self, h: *mut Head, own: *mut Stat, here: u32) -> (usize, usize) {
+        // SAFETY: the caller's.
+        unsafe {
+            let (e, seen) = self.pick_from(h, own, here, if self.cfg.shy { PENDING | EXPANDING } else { 0 });
+            // (`MAKE`: every move was for others to choose)
+            if e == MAKE as usize { self.pick_from(h, own, here, 0) } else { (e, seen) }
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn pick_from(&self, h: *mut Head, own: *mut Stat, here: u32, shy: u8) -> (usize, usize) {
         let cfg = self.cfg;
         // SAFETY: a node with moves, the rules at the top of this file.
         unsafe {
@@ -507,7 +524,7 @@ impl<'a> Shared<'a> {
             let (mut top, mut best) = (f32::NEG_INFINITY, 0usize);
             // four moves from move `m` on, `n` of them visited; a move that wins at once is the result
             let mut four = |p: Place, m: usize, n: usize| -> Option<usize> {
-                let mut s = scores(p.stat, p.prior, c, fpu);
+                let mut s = scores(p.stat, p.prior, c, fpu, shy);
                 if marked {
                     for (l, s) in s[..n.min(4)].iter_mut().enumerate() {
                         match word(p.child.add(l)).load(Relaxed) & !INDEX {
@@ -541,6 +558,8 @@ impl<'a> Shared<'a> {
             }
             if seen < (*h).n as usize && fpu + c * get(&raw mut (*h).next) > top {
                 best = seen;
+            } else if shy != 0 && seen > 0 && top == f32::NEG_INFINITY {
+                best = MAKE as usize;
             }
             (best, seen)
         }
@@ -1027,7 +1046,7 @@ impl<'a> Worker<'a> {
     }
 
     /// Whether other threads are at work on a move with few visits: two that go there side by side would go on together and soon wait
-    /// for each other, so a thread does not follow an old plan there.
+    /// for each other, so a thread does not follow an old plan there, but chooses.
     #[inline(always)]
     unsafe fn busy(&self, s: *mut Stat) -> bool {
         // SAFETY: the caller's.
@@ -1814,7 +1833,7 @@ mod tests {
                 let mut t = tree();
                 game(fen, 30, |board, hist, ply| {
                     let sims = [50, 3000, 20000][ply % 3];
-                    let c = Config { batch, batch_at: 40, stay: threads as u32 / 4, quick, ..config(sims, ply % 2 == 0) };
+                    let c = Config { batch, batch_at: 40, stay: threads as u32 / 4, shy: batch > 5, quick, ..config(sims, ply % 2 == 0) };
                     let (r, count) = t.search(c, board, hist, &|| captures(), threads, true);
                     if count.sims == 0 {
                         return None;
