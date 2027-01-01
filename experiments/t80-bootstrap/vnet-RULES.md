@@ -192,3 +192,27 @@ correction is a harder thing to learn than the value itself, and that small diff
 - **My order: D and W in one turn of the card (13 minutes), seed 2 left out.** Choosing the better of two seeds by games is picking noise; it is worth the games only as a control if W or D gains.
 - **Games decide, all of them:** 16,000 simulations, 2,000 games each on the same new openings, against own-K186n. Only the better one goes on, at +5 or more (W: +5 plus the price of its time in Elo, measured before), to 10+0.1 with 2,000 games on fresh openings; adopted if the lower end is above 0. Offline only the check that a net is not broken.
 - **A standing rule worth more than any of these: whenever the Rustduck net in this engine changes, the correction net is trained again on it, and played.** 7 minutes of CPU, 5 of the card. own-K186n gained +17 over a net made for the previous one.
+
+## Standing practice (coordinator, 1 January 2027): a new Rustduck net brings a new correction net
+
+**Whenever the Rustduck net in this engine changes, the correction net is trained again on it and plays a match.** own-K186n gained +17 [+9, +25] on the clock over a net made for the previous one, after three days in which nobody played it. The steps, in this order, before the change counts as done:
+
+1. The new net alone goes in with its own scale (`MCTS_NNUE_SCALE`) and its match, as questions 42 and 47.
+2. Labels: `mcts_uci relabel` on own32.bin and val32.bin with K = 1.857, *built with the new net and run with its scale* (some 10 minutes of CPU). Check: the same command with the net and scale of the last time gives that time's file byte for byte.
+3. Training: `cuda/partner-arms.sh` or its successor, second stage and 8-bit grid (5 minutes of the card).
+4. **Games decide:** 2,000 at 16,000 simulations against the engine with the old correction net; +5 or more goes to 10+0.1, 2,000 games, adopted if the lower end is above 0. No offline error keeps it out; only a broken net (loss far off) is thrown away.
+
+## D and W (question 105, rules written 1 January 2027, before any training)
+
+Two correction nets, one turn of the card of at most 20 minutes (`cuda/corr-0101.sh`; expected 11). Both as own-K186n (labels q + 1.857 (q - n) with today's Rustduck net, seed 1, the same learning rates), except:
+
+- **D, twice the positions:** second stage on own32.bin and own32b.bin together, 420.2 M positions, one pass. own32b.bin is 41 hourly files of April to June and August to December 2024, drawn by lot, none of March or July. 512 columns, no cost in speed.
+- **W, twice as wide:** 1024 columns, from own-A-quiet (first stage 2.0 G samples; own-K186n's had 8.0 G, so W starts from less). The data of own-K186n.
+
+**Games.**
+- Each against today's engine with own-K186n: 16,000 simulations, one thread, 2,000 games, the same 1,000 new openings for both, GitHub, at most ten runners. One look, when both are in; whole and clean as in question 102.
+- **W pays for its time:** before its games its price is measured in the search, on a server with an engine on every core and a null pair; 1.5 Elo a percent. Its bar is +5 plus that price. D's bar is +5.
+- **Only one goes on,** the one further above its bar: 10+0.1, 2,000 games on new openings, adopted if the lower end is above 0. If both pass, the other is asked again against the winner, as a new question.
+- Two arms: the better one flatters itself, which is why nothing is adopted at fixed simulations. Under its bar a net is *not shown*, not worthless.
+- Losses are not compared with own-K186n's: they decide nothing. A net is thrown away unplayed only if its loss is out of range (0.040 to 0.050; own-K186n 0.0446), the trainer and the engine disagree, or its weights leave the 8-bit grid.
+- Expected at 16,000 simulations: D 0 to +8, W -5 to +10, less 3 to 10 for its time. Chances of adoption: D one in five, W one in six.

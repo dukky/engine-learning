@@ -59,6 +59,8 @@ The net is for the CPU: the GPU library (`MCTS_GPU`) takes only plain policy net
  `ci-build.sh` fetches
 the two nets (branch `nets-own`) and Rustduck's `nnue.bin` and `rel.bin` from 2bfc4f3d, and builds the engine; the scale belongs to that net.
 
+**When Rustduck's net changes, four things change with it:** the commit and hashes in `ci-build.sh`, the scale (`MCTS_NNUE_SCALE` in `played-settings.txt`), the reference searches of the gate (`gumbel-search/match/gate/`), and **the correction net, which is trained again on the new net and plays a match** (steps in `vnet-RULES.md`, "Standing practice"; some 10 minutes of CPU, 5 of the card; the last time it was worth +17 [+9, +25]).
+
 ## In progress and parked (22 Dec 2026, 12:20 UTC)
 
 The project continues with about two agents (lead and nets). In progress: the match batch (questions 6 and 4, then 5
