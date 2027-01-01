@@ -32,7 +32,9 @@
 //! * Memory: nodes, words of `priors` and of `more` are handed to the threads
 //!   in chunks. The buffers do not move while threads run; if one is used up,
 //!   the search ends.
-//! * `Seen` has a lock for each 1/1024 of its sets.
+//! * `Seen` has a lock for each 1/1024 of its sets, for writing only: a lock taken to
+//!   read is written too, and its cache line goes from core to core each time. A
+//!   reader looks at the key before and after; a writer takes the key away first.
 //!
 //! `go`, `edge`, `few` belong to the search with one thread, which works them
 //! out again after a search of this kind (`FastTree::stale`).
@@ -65,6 +67,13 @@ pub struct Counts {
     pub policies: u64,
 }
 
+/// Has its cache lines to itself (two, for they are fetched in pairs): what all threads
+/// write must not lie beside what all threads read.
+#[repr(align(128))]
+struct Alone<T>(T);
+
+const _: () = assert!(std::mem::size_of::<Entry>() == 16 && std::mem::offset_of!(Entry, key) == 0 && std::mem::offset_of!(Entry, value) == 8 && std::mem::offset_of!(Entry, moves) == 12);
+
 struct Shared<'a> {
     cfg: &'a Config,
     /// Simulations for one way down, 1 with one thread.
@@ -78,9 +87,9 @@ struct Shared<'a> {
     seen_mask: usize,
     seen_locks: Vec<AtomicU8>,
     /// First free place and end of nodes, priors and more.
-    free: [AtomicUsize; 3],
+    free: Alone<[AtomicUsize; 3]>,
     end: [usize; 3],
-    tickets: AtomicU32,
+    tickets: Alone<AtomicU32>,
     stop: AtomicBool,
     /// A thread ended by a panic: the others must not wait for it.
     dead: AtomicBool,
@@ -199,9 +208,9 @@ impl<'a> Shared<'a> {
             seen: seen.buf.as_mut_ptr(),
             seen_mask: seen.buf.len() - 1,
             seen_locks: if locks.is_empty() { (0..LOCKS).map(|_| AtomicU8::new(0)).collect() } else { locks },
-            free: [s.nodes.len, s.priors.len, s.more.len].map(AtomicUsize::new),
+            free: Alone([s.nodes.len, s.priors.len, s.more.len].map(AtomicUsize::new)),
             end: [s.nodes.buf.len().min(room.unwrap_or(usize::MAX)), s.priors.buf.len() - 8, s.more.buf.len() - 8],
-            tickets: AtomicU32::new(0),
+            tickets: Alone(AtomicU32::new(0)),
             stop: AtomicBool::new(false),
             dead: AtomicBool::new(false),
             start,
@@ -211,7 +220,7 @@ impl<'a> Shared<'a> {
 
     /// The places given out (nodes, words of `priors` and of `more`), and the locks.
     fn end(self) -> ([usize; 3], Vec<AtomicU8>) {
-        (self.free.map(AtomicUsize::into_inner), self.seen_locks)
+        (self.free.0.map(AtomicUsize::into_inner), self.seen_locks)
     }
 
     #[inline(always)]
@@ -365,26 +374,58 @@ impl<'a> Shared<'a> {
         }
     }
 
-    fn seen<R>(&self, key: u64, f: impl FnOnce(&mut [Entry; 4]) -> R) -> R {
-        let i = key as usize & self.seen_mask;
-        let _g = lock(&self.seen_locks[i % LOCKS]);
-        // SAFETY: below the table's size (a power of two), and the set is ours while locked.
-        f(unsafe { &mut *self.seen.add(i) })
+    /// Key, and value with moves as one word, of a place in the set of `key`.
+    #[inline(always)]
+    fn entry(&self, key: u64, k: usize) -> (&'a AtomicU64, &'a AtomicU64) {
+        // SAFETY: below the table's size (a power of two); 16 bytes at a multiple of 8 (checked at `Alone`), only used as atomics while threads run.
+        unsafe {
+            let e = self.seen.add(key as usize & self.seen_mask).cast::<Entry>().add(k);
+            (AtomicU64::from_ptr(&raw mut (*e).key), AtomicU64::from_ptr((&raw mut (*e).value).cast()))
+        }
     }
 
     fn known(&self, key: u64) -> Option<(f32, u32)> {
-        self.seen(key, |s| s.iter().find(|e| e.key == key).map(|e| (e.value, e.moves)))
+        (0..4).find_map(|k| {
+            let (name, what) = self.entry(key, k);
+            if name.load(Acquire) != key {
+                return None;
+            }
+            let w = what.load(Acquire);
+            (name.load(Relaxed) == key).then_some((f32::from_bits(w as u32), (w >> 32) as u32))
+        })
     }
 
     /// Value and block of a position, in place of what is there or as the newest.
     fn remember(&self, key: u64, value: f32, moves: u32) {
-        self.seen(key, |s| {
-            if let Some(e) = s.iter_mut().find(|e| e.key == key) {
-                e.moves = if moves != 0 { moves } else { e.moves };
-            } else {
-                s.copy_within(0..3, 1);
-                s[0] = Entry { key, value, moves };
+        let _g = lock(&self.seen_locks[(key as usize & self.seen_mask) % LOCKS]);
+        if self.found(key, moves) {
+            return;
+        }
+        let put = |k: usize, name: u64, what: u64| {
+            let e = self.entry(key, k);
+            e.0.store(0, Relaxed);
+            e.1.store(what, Release);
+            e.0.store(name, Release);
+        };
+        for k in (1..4).rev() {
+            let (name, what) = self.entry(key, k - 1);
+            put(k, name.load(Relaxed), what.load(Relaxed));
+        }
+        put(0, key, value.to_bits() as u64 | (moves as u64) << 32);
+    }
+
+    /// Whether the position is in the table; it gets the block if that is not 0. The caller has the set's lock.
+    fn found(&self, key: u64, moves: u32) -> bool {
+        (0..4).any(|k| {
+            let (name, what) = self.entry(key, k);
+            if name.load(Relaxed) != key {
+                return false;
             }
+            if moves != 0 {
+                // (what the block holds must be out before its place)
+                what.store(what.load(Relaxed) & 0xffff_ffff | (moves as u64) << 32, Release);
+            }
+            true
         })
     }
 
@@ -479,9 +520,9 @@ impl<'a> Worker<'a> {
     fn take(own: &mut Range<usize>, t: &Shared, which: usize, chunk: usize, n: usize, fresh: impl Fn(Range<usize>)) -> Option<usize> {
         if own.len() < n {
             let size = chunk.max(n);
-            let at = t.free[which].fetch_add(size, Relaxed);
+            let at = t.free.0[which].fetch_add(size, Relaxed);
             if at + size > t.end[which] {
-                t.free[which].fetch_sub(size, Relaxed);
+                t.free.0[which].fetch_sub(size, Relaxed);
                 return None;
             }
             *own = at..at + size;
@@ -913,9 +954,9 @@ impl<'a> Worker<'a> {
         let looks = me == 0;
         let batch = t.batch;
         while !t.stop.load(Relaxed) && !t.dead.load(Relaxed) {
-            let k = batch.min(budget.saturating_sub(t.tickets.fetch_add(batch, Relaxed)));
+            let k = batch.min(budget.saturating_sub(t.tickets.0.fetch_add(batch, Relaxed)));
             if k < batch {
-                t.tickets.fetch_sub(batch - k, Relaxed);
+                t.tickets.0.fetch_sub(batch - k, Relaxed);
             }
             if k == 0 {
                 return;
@@ -940,7 +981,7 @@ impl<'a> Worker<'a> {
             }
             self.finish(k);
             if self.done < k {
-                t.tickets.fetch_sub(k - self.done, Relaxed);
+                t.tickets.0.fetch_sub(k - self.done, Relaxed);
             }
         }
     }
@@ -968,7 +1009,7 @@ impl<'a> Worker<'a> {
                     b = v;
                 }
             }
-            let given = t.tickets.load(Relaxed);
+            let given = t.tickets.0.load(Relaxed);
             let left = (threads as u32 * t.batch - 1)
                 + match t.cfg.deadline {
                     Some(d) => {
@@ -1029,7 +1070,8 @@ impl Mover<'_> {
                     (*new.add(3), *new.add(4)) = (0, i as u32);
                     to = match place.compare_exchange(0, at as u32, AcqRel, Acquire) {
                         Ok(_) => {
-                            t.seen((*n).key, |s| s.iter_mut().filter(|e| e.key == (*n).key).for_each(|e| e.moves = at as u32));
+                            let _g = lock(&t.seen_locks[((*n).key as usize & t.seen_mask) % LOCKS]);
+                            t.found((*n).key, at as u32);
                             at as u32
                         }
                         Err(theirs) => theirs,
