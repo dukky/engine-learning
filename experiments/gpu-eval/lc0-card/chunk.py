@@ -102,7 +102,10 @@ def sides(arm):
 
 
 # ---- engines that live as long as the turn
-class Kept(tc_match.Uci):
+Real = tc_match.Uci
+
+
+class Kept(Real):
     def tell(self, line):
         if line.startswith("position "):
             time.sleep(GAP)
@@ -141,7 +144,7 @@ def get(cmd, options=()):
 
 def quit_all(keep=()):
     for k in [k for k in alive if k not in keep]:
-        tc_match.Uci.close(alive.pop(k))
+        Real.close(alive.pop(k))
 
 
 tc_match.Uci = get
