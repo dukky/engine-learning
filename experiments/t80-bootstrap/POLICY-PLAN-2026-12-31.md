@@ -257,7 +257,7 @@ H asks whether the slope holds where today's net is, the doubt that arm A left. 
 10+0.1, one thread, one game on each of four cores, the same engine build, `openings-f.txt` 6100 on (used before). Expected from loss and speed: T1 +5, T2 +2 to +11. **A measurement: it adopts nothing**, and about +-17 Elo an arm cannot choose between the widths unless
 they lie more than 25 apart. What it can do is show that the forecast from loss and speed is badly wrong: if either net scores under -15, no full run is asked for before that is understood.
 
-## Question 82: the full 1024 net on the clock (written 1 January 2027, 09:45 UTC, before the net was trained)
+## Question 82: the full 1024 net on the clock (written 1 January 2027, 09:35 UTC, before the net was trained)
 
 **Sides.** A: `rows-full-1024`, head in 8 bits, its own order of units. B: policy-2048-xl **with its head in 8 bits**, the best that can be shipped without a new net (that head makes it 2.9% [0.6, 4.8] faster, about +4 Elo, and costs it 0.0009 of loss). Same build, same settings, profile of the build recorded on both nets as each plays.
 Both have the new stop on the clock.
