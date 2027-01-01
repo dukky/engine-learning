@@ -258,6 +258,13 @@ unsafe fn go<'a>(s: *mut Stat) -> &'a AtomicU8 {
     unsafe { byte(&raw mut (*s).go) }
 }
 
+/// Whether a node is a finished game. (That does not change, but another bit of the byte does.)
+#[inline(always)]
+unsafe fn over(h: *mut Head) -> bool {
+    // SAFETY: the caller's.
+    unsafe { byte(&raw mut (*h).bits).load(Relaxed) & TERMINAL != 0 }
+}
+
 /// `k` flights more.
 #[inline(always)]
 unsafe fn leave(s: *mut Stat, k: u32) {
@@ -934,7 +941,7 @@ impl<'a> Worker<'a> {
             let (state, h) = (state(own), t.head(i));
             loop {
                 if state.load(Acquire) & (PENDING | EXPANDING) == 0 {
-                    if word(&raw mut (*h).moves).load(Acquire) != 0 || (*h).bits & TERMINAL != 0 {
+                    if word(&raw mut (*h).moves).load(Acquire) != 0 || over(h) {
                         break true;
                     }
                     if state.fetch_or(EXPANDING, Acquire) & EXPANDING == 0 {
@@ -977,7 +984,7 @@ impl<'a> Worker<'a> {
             let h = t.head(i);
             // SAFETY: the rules at the top of this file.
             unsafe {
-                if (*h).bits & TERMINAL != 0 {
+                if over(h) {
                     self.backup((*h).value);
                     return Some(false);
                 }
@@ -1099,7 +1106,7 @@ impl<'a> Worker<'a> {
         // SAFETY: the rules at the top of this file.
         unsafe {
             let last = t.head(self.path.last().map_or(self.base, |p| p.c as usize));
-            let mut proven = if (*last).bits & TERMINAL != 0 { (*last).proven } else { 0 };
+            let mut proven = if over(last) { (*last).proven } else { 0 };
             for (d, s) in self.path.iter().enumerate().rev() {
                 land(s.stat, 1, 1, v, v * v);
                 if proven != 0 {
@@ -1149,7 +1156,7 @@ impl<'a> Worker<'a> {
                 let p = t.place(h, e);
                 let x = word(p.child).load(Relaxed);
                 let c = (x & INDEX) as usize;
-                if x != c as u32 || came(p.stat).0 < t.cfg.batch_at || state(p.stat).load(Acquire) & (PENDING | EXPANDING) != 0 || (*t.head(c)).bits & TERMINAL != 0 {
+                if x != c as u32 || came(p.stat).0 < t.cfg.batch_at || state(p.stat).load(Acquire) & (PENDING | EXPANDING) != 0 || over(t.head(c)) {
                     return;
                 }
                 t.fetch(c);
