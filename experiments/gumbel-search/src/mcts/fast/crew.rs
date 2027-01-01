@@ -85,6 +85,10 @@ struct Shared<'a> {
     /// A thread ended by a panic: the others must not wait for it.
     dead: AtomicBool,
     start: Instant,
+    /// `MCTS_TYIELD=1`, for experiments: every simulation lets the other threads run once, on its
+    /// way, when it has chosen its leaf and not yet evaluated it. With many threads on one CPU each
+    /// then meets the others' unfinished simulations as it would on as many CPUs.
+    yields: bool,
 }
 
 // SAFETY: the rules above.
@@ -201,6 +205,7 @@ impl<'a> Shared<'a> {
             stop: AtomicBool::new(false),
             dead: AtomicBool::new(false),
             start,
+            yields: std::env::var("MCTS_TYIELD").is_ok_and(|v| v == "1"),
         }
     }
 
@@ -772,6 +777,9 @@ impl<'a> Worker<'a> {
     /// Position and value of the new node `c`, as `FastTree::add_node` and `evaluate`; true if it is no finished game.
     unsafe fn fill(&mut self, c: usize, board: chesscore::Position) -> bool {
         let t = self.t;
+        if t.yields {
+            std::thread::yield_now();
+        }
         let key = board.hash();
         prefetch(t.seen.wrapping_add(key as usize & t.seen_mask), 1);
         let repeated = t.history.contains(&key) || self.keys.contains(&key);
