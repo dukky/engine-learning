@@ -34,8 +34,11 @@
 //!   the search ends.
 //! * `Seen` has a lock for each 1/1024 of its sets.
 //!
-//! `go`, `edge`, `few` belong to the search with one thread, which works them
-//! out again after a search of this kind (`FastTree::stale`).
+//! * `go` with `edge`, one word, is where the next simulation goes from a node, found as
+//!   in the search with one thread by the one that came back last (`plan`). Whoever follows
+//!   it takes it away; a thread that finds none there chooses for itself. So does one that
+//!   meets others at a child with few visits. It names a child and its place, and these stay
+//!   right however old it is. (`FastTree::stale`: the other search works all of them out again.)
 
 use std::ops::Range;
 use std::sync::atomic::{fence, AtomicBool, AtomicI8, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
@@ -274,6 +277,36 @@ impl<'a> Shared<'a> {
     fn came(&self, i: usize) -> &'a AtomicU32 {
         // SAFETY: only used as an atomic while threads run.
         unsafe { word(&raw mut (*self.node(i)).edge_visits) }
+    }
+
+    /// `go` and `edge` of a node.
+    #[inline(always)]
+    fn way(&self, i: usize) -> &'a AtomicU64 {
+        // SAFETY: two words side by side at a multiple of 8 (checked at `Node`), only used as one while threads run.
+        unsafe { AtomicU64::from_ptr((&raw mut (*self.node(i)).go).cast()) }
+    }
+
+    /// Finds where the next simulation goes from node `i`, which has its moves, and loads what it
+    /// needs there: as `FastTree::choose`, while the node is at hand.
+    #[inline(always)]
+    fn plan(&self, i: usize, here: u32) {
+        let (at, cols) = self.look(i, here);
+        let e = pick(self.cfg, &at, cols);
+        // SAFETY: a visited move.
+        let (go, few) = if e < at.seen {
+            unsafe {
+                let float = |p: *mut f32| f32::from_bits(word(p.cast()).load(Relaxed));
+                (word(cols.child(e)).load(Relaxed) & INDEX, 5.5 * float(cols.share(e)) >= float(cols.prior(e)))
+            }
+        } else {
+            (NEW, true)
+        };
+        let next = if go == NEW { i } else { go as usize };
+        prefetch(self.node(next), 1);
+        if few {
+            prefetch(self.boards.wrapping_add(next), 1);
+        }
+        self.way(i).store(go as u64 | (e as u64) << 32, Relaxed);
     }
 
     /// What `pick` needs of node `i`, whose moves are there. `here`: simulations
@@ -540,6 +573,9 @@ impl<'a> Worker<'a> {
                 block
             };
             (*n).n = count as u8;
+            if (*n).seen > 0 {
+                t.way(i).store(NONE as u64, Relaxed);
+            }
             // `next` reads `moves`; the others see it once it is stored for good
             let k = (*n).seen as usize;
             let (m, p) = if k < count {
@@ -687,6 +723,26 @@ impl<'a> Worker<'a> {
                 let here = if self.path.is_empty() { self.k - self.done } else { 1 };
                 let float = |p: *mut f32| f32::from_bits(word(p.cast()).load(Relaxed));
                 let mut tries = 0;
+                // what the last one that was here found
+                let way = t.way(i).load(Relaxed);
+                let (go, e) = (way as u32, (way >> 32) as usize);
+                if go != NONE {
+                    t.way(i).store(NONE as u64, Relaxed);
+                    if go != NEW {
+                        let c = go as usize;
+                        prefetch(t.node(c), 1);
+                        let came = 1 + t.came(c).fetch_add(1, SeqCst);
+                        if came > 64 || came <= t.sums(c).0 {
+                            t.share(i, e, c);
+                            self.path.push((i as u32, e as u32, c as u32));
+                            i = c;
+                            continue;
+                        }
+                        t.came(c).fetch_sub(1, SeqCst);
+                        t.share(i, e, c);
+                        self.count.again += 1;
+                    }
+                }
                 let (e, seen, at) = loop {
                     let (at, cols) = t.look(i, here);
                     let seen = at.seen;
@@ -825,6 +881,13 @@ impl<'a> Worker<'a> {
             v = -v;
         }
         t.visit(self.base, 1, v, v * v);
+        // (as in the other search in a loop of its own, and not for a node that went to its capture first)
+        for (d, &(i, ..)) in self.path.iter().enumerate() {
+            // SAFETY: an atomic while threads run.
+            if unsafe { word(&raw mut (*t.node(i as usize)).moves).load(Relaxed) } != 0 {
+                t.plan(i as usize, if d == 0 { self.k - self.done - 1 } else { 0 });
+            }
+        }
         (self.done, self.sum, self.squares, self.proven) = (self.done + 1, self.sum + v, self.squares + v * v, proven);
         self.count.depth += (self.stem.len() + self.path.len()) as u64;
     }
@@ -863,6 +926,7 @@ impl<'a> Worker<'a> {
                 }
                 t.came(c).fetch_add(k, SeqCst);
                 t.share(i, e, c);
+                t.way(i).store(NONE as u64, Relaxed);
                 self.stem.push((i as u32, e as u32, c as u32));
                 self.keys.push((*t.node(i)).key);
                 (i, self.base) = (c, c);
@@ -886,6 +950,7 @@ impl<'a> Worker<'a> {
                 t.share(i, e, c);
             }
             proven = t.heard(i, e, c, proven);
+            t.way(i).store(NONE as u64, Relaxed);
             v = -v;
         }
         if !self.stem.is_empty() && n > 0 {
@@ -1004,6 +1069,7 @@ impl Mover<'_> {
         unsafe {
             t.node(to).write(*self.from.nodes.at(i));
             t.boards.add(to).write(*self.from.boards.at(i));
+            (*t.node(to)).go = NONE;
         }
         to as u32
     }
@@ -1124,7 +1190,10 @@ impl FastTree {
         let clock = Instant::now();
         self.seen.buf.iter_mut().flatten().for_each(|e| e.moves = 0);
         let forgot = clock.elapsed().as_secs_f64() * 1e3;
-        self.prepare(cfg, root, history, &first, reuse, threads);
+        if !self.prepare(cfg, root, history, &first, reuse, threads) {
+            // other rules: other ways
+            (0..self.s.nodes.len).for_each(|i| self.s.nodes.at_mut(i).go = NONE);
+        }
         self.stages[1] = forgot;
         let clock = Instant::now();
         if self.s.nodes.at(0).terminal {

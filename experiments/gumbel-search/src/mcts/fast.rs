@@ -129,6 +129,8 @@ const WON: u32 = 1 << 30;
 const INDEX: u32 = WON - 1;
 /// No child yet (`Node::go`).
 const NEW: u32 = INDEX;
+/// Not known (`Node::go`).
+const NONE: u32 = u32::MAX;
 const MAX_NODES: usize = NEW as usize;
 
 #[derive(Clone, Copy)]
@@ -152,8 +154,7 @@ struct Node {
     /// Visited moves, and all moves (at most 218).
     seen: u8,
     n: u8,
-    /// Place of `go` among the visited moves.
-    edge: u8,
+    _free: u8,
     proven: i8,
     terminal: bool,
     /// Some visited move has a proven child.
@@ -164,16 +165,17 @@ struct Node {
     lock: u8,
     /// The first unvisited move and its prior (-1: none, or no policy yet).
     next: f32,
+    next_move: Option<Move>,
+    /// First move of a gaining capture line, for `Config::quick`.
+    quick: Option<Move>,
     /// The next simulation that comes here goes to this child, or makes a new
     /// one (`NEW`). Found when the last one came back (`choose`): then all the
     /// nodes of its path are at hand and can be worked on side by side, while
     /// on the way down each would have to wait for the one above it.
+    /// In `crew` it may also be `NONE`: somebody is under way or the numbers have changed.
     go: u32,
-    next_move: Option<Move>,
-    /// First move of a gaining capture line, for `Config::quick`.
-    quick: Option<Move>,
-    /// (the columns are a cache line)
-    _free: u16,
+    /// Place of `go` among the visited moves.
+    edge: u32,
     /// The columns of up to four visited moves.
     cols: [u32; 4 * INLINE],
 }
@@ -181,7 +183,7 @@ struct Node {
 impl Node {
     const NEW: Node = Node {
         key: 0, visits: 0, vsum: 0.0, vsq: 0.0, edge_visits: 0, value: 0.0, seen_prior: 0.0, moves: 0, slot: INLINE.trailing_zeros(),
-        seen: 0, n: 0, edge: 0, proven: 0, terminal: false, any_proven: false, state: 0, lock: 0, next: -1.0, go: NEW, next_move: None, quick: None, _free: 0, cols: [0; 4 * INLINE],
+        seen: 0, n: 0, _free: 0, proven: 0, terminal: false, any_proven: false, state: 0, lock: 0, next: -1.0, next_move: None, quick: None, go: NEW, edge: 0, cols: [0; 4 * INLINE],
     };
 
     /// Room of the columns.
@@ -196,7 +198,7 @@ impl Node {
         self.slot & !31
     }
 }
-const _: () = assert!(std::mem::size_of::<Node>() == 128 && std::mem::offset_of!(Node, visits) == 8 && std::mem::offset_of!(Node, vsum) == 12 && std::mem::offset_of!(Node, cols) == 64);
+const _: () = assert!(std::mem::size_of::<Node>() == 128 && std::mem::offset_of!(Node, visits) == 8 && std::mem::offset_of!(Node, vsum) == 12 && std::mem::offset_of!(Node, go) == 56 && std::mem::offset_of!(Node, edge) == 60 && std::mem::offset_of!(Node, cols) == 64);
 
 /// Columns of a node's visited moves: prior, mean value, prior over visits + 1, child.
 /// The visits of a move and the sum of its values are its child's own, the sum with
@@ -1074,7 +1076,7 @@ impl FastTree {
             prefetch(self.s.boards.buf.as_ptr().wrapping_add(next), 1);
         }
         let n = self.s.nodes.at_mut(i);
-        (n.go, n.edge) = (go, e as u8);
+        (n.go, n.edge) = (go, e as u32);
     }
 
     /// One simulation; true if it evaluated a leaf.
