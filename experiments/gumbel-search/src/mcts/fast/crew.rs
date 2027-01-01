@@ -726,10 +726,6 @@ impl<'a> Worker<'a> {
                     return Some(open);
                 }
                 let here = if self.path.is_empty() { self.k - self.done } else { 1 };
-                if (*n).seen < 8 {
-                    // a new child is likely: then the block is read for the move after it
-                    prefetch(t.priors.add((*n).moves as usize) as *const [u32; 16], 1 + (*n).n as usize / 11);
-                }
                 let float = |p: *mut f32| f32::from_bits(word(p.cast()).load(Relaxed));
                 let mut tries = 0;
                 let (e, seen, at) = loop {
@@ -753,10 +749,6 @@ impl<'a> Worker<'a> {
                             continue;
                         }
                         t.share(i, e, c);
-                        if came <= 6 {
-                            // (it may get a new child or its moves)
-                            prefetch(t.boards.add(c), 1);
-                        }
                         self.path.push((i as u32, e as u32, c as u32));
                         break (c, seen, None);
                     }

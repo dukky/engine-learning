@@ -30,12 +30,11 @@ class E:
         f = open(f"/proc/{s.p.pid}/stat").read().rsplit(")", 1)[1].split(); return (int(f[11]) + int(f[12])) * 1000 / TICK
 
 
-CPUS = [int(c) for c in os.environ.get("CPUS", "0 1 2 3 4 5 6 7").split()]
 C = {}
 for a in sys.argv[4:]:
     name, spec = a.split("=", 1); f = spec.split(":", 3); t, n = int(f[1]), int(f[2])
     env = dict(x.split("=") for x in f[3].split(",")) if len(f) > 3 else {}
-    C[name] = [(f[0], CPUS[k * t % len(CPUS):][:t], {**env, "MCTS_THREADS": str(t)}) for k in range(n)]
+    C[name] = [(f[0], range(k * t % 8, min(k * t % 8 + t, 8)) if t <= 8 else range(8), {**env, "MCTS_THREADS": str(t)}) for k in range(n)]
 R = collections.defaultdict(list)
 for r in range(rounds):
     fresh = int(ms) >= 2000
