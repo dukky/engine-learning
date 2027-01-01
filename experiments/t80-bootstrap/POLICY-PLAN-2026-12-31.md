@@ -4,13 +4,13 @@
 
 **Recommended: today's net (2048 units, 256 hidden) with a richer description of each move in its last layer, trained in full on the GTX 1080 Ti.** Today a move's score comes from one row of numbers chosen by its from- and to-square. The new net adds: which
 piece moves, what it takes, whether its target square is attacked and covered, what it attacks from there, and the state of the square it leaves.
-Screen of at most 1.3 hours first, then about 3 hours. Expected on the clock 0 to +20 Elo; two chances in five of an adopted gain. **The rows cost 11% of speed on a quiet server, and about 19% [5, 33] with an engine on every core** (1 January, 07:00 UTC; the 7% given here before came from busy machines).
+Screen of at most 1.3 hours first, then about 3 hours. The screen is done and passed (2.1484, bar 2.181). **The rows now cost 3.9% [2.0, 5.9] of a simulation's time with an engine on every core** (1 January, 07:45 UTC), after 11 to 19% that morning. What is expected on the clock: section 5b.
 
 - **A better policy is worth 6 Elo a hundredth of held-out loss** at today's settings, the same as before the tune, and as much at 48,000 simulations as at 16,000.
 - **This kind of information is where the loss falls.** Trained from nothing for 10,000 steps, 1024 wide: 2.360 without, **2.234 with** the rows. From today's finished net: 2.173 without, **2.149 with**, after 8,000 steps and still falling.
 - **It turns into Elo, at equal simulations:** two short-trained nets, equal but for the rows: **+108 [+86, +132]** (403 games). Today's net trained on for 8,000 steps with the rows, against today's net: **+22 [+13, +30]** (1,800 games) for 0.021 less loss.
   **Those games were played with rows of 256 columns, and their number was raised twice after looking** (600, then 1,200, then 1,800), so the interval is too kind. The net that is to be trained has rows of 64 columns and has played no game yet; it has to earn its own.
-- **The full run has 2048 units.** With the rows narrower nets fall behind less in short runs (1024 by 0.013, 512 by another 0.011) and are faster, but short runs flatter narrow nets. A narrower net is a later, separate question with a bar of its own on the clock.
+- **Which width is trained in full is open again** (section 5b): 1024 units now run 8% faster than today's net and equal its loss after an eighth of the training. With the rows narrower nets fall behind less in short runs (1024 by 0.013, 512 by another 0.011) and are faster; short runs may flatter them.
 - **Today's size is about right**, for the policy (2048) and the value net (512). The top is flat: half or twice the policy's width costs about 15 to 25 Elo.
 - Closed: teaching by the mean of several nets, relations between pieces, second layers by number of men, a third layer (too dear), a bigger net for busy nodes only.
 
@@ -64,7 +64,7 @@ Loss from nothing, 1024 wide, 10,000 steps (41 M positions), same positions and 
 | four second layers by number of men | 2.3563 | -0.004 | +0.6 |
 | third layer | not run from nothing | | +2.8 |
 
-1. **All move rows, 64 numbers each: recommended.** Expected full-length gain 0.03 to 0.05 over today's net: +20 to +35 Elo free of time, less 16 for 11% of the time (26 at 19%).
+1. **All move rows, 64 numbers each: recommended.** Expected full-length gain 0.03 to 0.05 over today's net: +20 to +35 Elo free of time, less 6 for 4% of the time.
 2. Relations: 0.017 on top, worth 10 Elo, for 7% of the time, worth 10. Closed.
 3. A wider net: section "Size". Closed.
 4. Teaching by the mean of nets: the mean of two that started apart (2048 and 1024) has 0.009 less loss, of the two 2048 nets 0.020; 0.03 was asked. Closed.
@@ -104,7 +104,25 @@ Cost in the search against the plain 2048 net, % of the time of a simulation (st
 | all rows, 256 columns | +17 | +20 |
 
 Each net ran beside the played one, so two policy nets shared the caches; alone it may do a little better. barking has the slowest memory of our servers.
-**A rule I had written and then lost:** the first version of section 5 said that a speed cost not under 12% on a quiet machine stops the run before the card. The sentence fell out when the section was rewritten that night. By one process the rows pass it narrowly, by one process a core they do not.
+**Correction, 1 January 2027: the 12% rule is back.** The first version of section 5 said: "What kills it before the card: the speed cost not under 12% on a quiet machine". The sentence fell out when the section was rewritten in the night. It holds again, in this form:
+**no full run while the chosen form costs 12% or more of a simulation's time with one engine on every core of a quiet server; if no form gets there, the line stops and the card is not asked for.**
+
+**The price after the work on it** (1 January, 07:37 to 07:45 UTC, barking, AVX2, worker off; `mcts_uci price`, `pslot.sh` and `prices.py` in `gumbel-search/match/price/`). Real nets of the screen. Each net works alone in place of the played one, on one and the same tree (its priors
+are recorded first), and all nets take turns in one process, so no second net is in the caches. Time of a whole simulation against the mean of two copies of today's net, 95% intervals over 96 positions:
+
+| net | loss in the engine | one process | **one on each core** |
+|---|---|---|---|
+| today's net, its two copies (null pair) | 2.1732 | -0.2, +0.2 | +0.1 [-1.0, +1.2], -0.1 |
+| **rows-2048, head in 8 bits** | 2.1504 | +0.9 [-3.0, +5.7] | **+3.9 [+2.0, +5.9]** |
+| the same with the head in 16 bits | 2.1503 | +4.4 | +4.9 [+2.9, +6.8] |
+| the same with two kinds of row (target state, hits) | | -0.7 | +1.7 [-0.4, +4.0] |
+| **rows-1024, head in 8 bits** | 2.1692 | -5.5 [-7.5, -2.6] | **-7.9 [-9.8, -6.0]** |
+| rows-512, head in 8 bits | 2.1914 | -12.9 | -14.9 [-16.6, -13.2] |
+| today's net with its head in 8 bits | 2.1741 | 0.0 | -2.9 [-4.8, -0.6] |
+
+What did it: the whole head in 8 bits, a move's own row and its four further rows added in one pass (8 cache lines a move where today's float row takes 16), the attack maps worked out once for the trunk and the rows, and a tuned order of units for each net (`NET.order` beside it), which today's net has too.
+An earlier slot the same morning, without the orders, gave +8.6 and -2.1. The loss of the 8-bit head is 0.0002. The form that is trained has not changed, so **no new screen is needed**. Dropping two kinds of row saves 2% (3 Elo) and costs about 0.001 to 0.004 of loss (1 to 2 Elo): not worth a new net.
+
 **Trained: all four rows, 64 columns.** In a full run the differences between the variants shrink with the whole gain, to a third or a quarter: 128 columns would bring 2 to 3 Elo more loss-wise and cost about as much. Dropping kinds of rows loses more than it saves.
 Not done: rows only for moves with a prior worth having. The prior is not known before the rows are added.
 
@@ -139,21 +157,44 @@ Data: the 14 folders of policy-2048-xl (473 M positions, April to December 2024 
 
 1. **Check on the card, 5 minutes:** the new kernels against the reference (`check4.py`). They are compiled but **have never run**: the card was not to be touched. A failure stops everything.
 2. **Screen, about 1.2 hours, 100,000 steps each:** 2048 units with the rows; then 1024 and 512 for information only, if they can start within 55 minutes. Control: the plain run of 29 December, same data and steps, 2.2107. **Go on only at 2.181 or less for 2048** (0.030 better); stopped at 30,000 steps if it is not 0.020 ahead there.
-3. **Full run, about 3 hours, 800,000 steps, 2048 units**, whatever the narrower nets do in the screen. **Bar: 2.130 or less** (today 2.1699). Stopped early if at 200,000 steps the loss is not at least 0.03 below policy-2048-xl's at that step.
+3. **Full run, 800,000 steps:** 2048 units, or 1024 by the coordinator's decision (5b). **Bar: 2.130 or less** (today 2.1699). Stopped early if at 200,000 steps the loss is not at least 0.03 below policy-2048-xl's at that step.
 4. **Games:** 1,000 at 16,000 simulations, +20 or more; then 1,200 at 10+0.1, adopted if the lower end is above 0. The engine needs the net's own order of units first (`regroup`), as every new net.
 
-Scripts: `cuda/rows-0101.sh` (two turns, `DRY=1`, pins, stop rules, last line PASS, FAIL or STOPPED), `cuda/rows-pin.sh`, and `cuda/rows-test.sh`, which plays the rules through with a stand-in trainer (24 cases, all right). Checks before the first step: kernels against autograd in four shapes, and
+Scripts: `cuda/rows-0101.sh` (two turns, `DRY=1`, pins, stop rules, last line PASS, FAIL or STOPPED), `cuda/rows-pin.sh`, and `cuda/rows-test.sh`, which plays the rules through with a stand-in trainer (26 cases, all right). Checks before the first step: kernels against autograd in four shapes, and
 memory at the full batch with everything a run does; at least 1,500 MB of the card must stay free. At least 25,000 MB (`df -m`) must stay free on `/`. Nothing outlives the script or the turn's lock, also after `kill -9`.
 The limits of the kernel check rest on a measured rounding floor (`floor4.py`, the kernels' arithmetic on a processor, 256 to 1024 units): gradients 4e-7, optimiser alone 2e-7 (limits 1e-5). The first version compared 20 whole steps, where rounding alone ended up to 4,600 times
 beyond autograd's own error, and would have stopped right kernels; whole steps are now only printed. The check itself was run on a processor with the emulated kernels (`test4.py`).
 Parity: `mcts_uci heldout` gives the trainer's held-out loss to four decimals for three nets; in 8 bits the new net loses 0.0034, today's 0.0033.
+
+### 5b. Which full run (written 1 January, 08:00 UTC, before any further card time)
+
+By 6.0 Elo a hundredth of loss [4.6, 7.4] and 105 Elo a doubling of speed, against today's net:
+
+| | now (100,000 steps) | after 800,000 steps | card time |
+|---|---|---|---|
+| 2048 | +14 - 6 = **+8** | loss about 2.11: +35 - 6 = **+29** | 2.4 h |
+| 1024 | +2 + 12 = **+15** | loss about 2.13: +24 + 12 = **+36** | 1.5 h |
+| 512 | -11 + 24 = **+13** | loss about 2.16: +7 + 24 = **+31** | 1.3 h |
+
+The long-run losses are guesses: the plain nets lost 0.035 to 0.041 from 100,000 to 400,000 and 800,000 steps, at 1024 as at 2048 units. Nothing is known for 512. Ranges about +-15 Elo; **the three widths cannot be told apart by this**.
+
+**On the clock already** (10+0.1, one game on each core, barking, 320 games each, 07:45 to 09:17 UTC; rule at the end of this file): **rows-1024 +18 [-4, +41]**, rows-2048 +5 [-18, +29], against today's net. As forecast (+15 and +8), far from the -15 that would have stopped the line;
+neither is separated from 0, nor the two from each other. Nodes a move: 1024 searched 13% more than today's net, 2048 3% fewer. One loss on time in 640 games.
+
+**My advice: the full run at 1024 units first.** It is at least as good by every figure there is, costs 1.5 h of the card in place of 2.4, and its gain does not rest on loss alone. The argument against it: short runs may flatter narrow nets. The plain nets do not show that between 1024 and 2048 (0.038 apart at 100,000 steps
+and at 400,000), but that is one comparison. The choice is the coordinator's; the script's default stays 2048.
+
+- **Form:** four kinds of row, 64 columns, head in 8 bits, as screened.
+- **2048 units** (`full`): bars as before, 2.1964 at 200,000 steps and 2.130 at the end; then 1,000 games at 16,000 simulations (+20 or more) and 1,200 at 10+0.1 (lower end above 0).
+- **1024 units** (`full 1024`), a question of its own: bars 2.2114 at 200,000 steps and **2.145** at the end, which by the rates above is worth as much on the clock as 2.130 is at 2048. Its gate is the clock alone, because its gain is speed: 1,200 games at 10+0.1, lower end above 0. No gate at equal simulations.
+- **Stopping rules:** the 12% rule above; either bar missed: no games, and no second run of that width; no new search for widths or kinds of row after the first full run's match has been read.
 
 **For the GPU agent:** the data records, the move facts (`chesscore::moverow`) and the trainer can be shared as they are. On a GPU the rows cost next to nothing, so they belong in its net too, whatever its size.
 
 ## Doubts
 
 - Short runs flatter new inputs: a long-trained net finds part of it by itself. The gain fell from 0.13 to 0.02 between the start from nothing and the start from today's net after 8,000 steps; where a full run ends is my estimate.
-- The speed (3b): at 19% the rows would have to be worth 26 Elo only to break even.
+- The price (3b) is from one server. On slower memory it may be higher.
 - One seed throughout.
 
 ## Missing (1 January, 02:30 UTC)

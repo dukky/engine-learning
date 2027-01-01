@@ -2,13 +2,14 @@
 # commit-check: the next policy net of the Monte Carlo engine, the owner's next step; screen up to 1.3 h, then a full run of about 3 h; +10 to +25 Elo on the clock expected; alternative is an idle card
 # The policy net with move rows (POLICY-PLAN-2026-12-31.md), 2048 units, rows of 64 columns, two turns on the GTX 1080 Ti:
 #   turn.sh mcts-rows-screen now ./rows-0101.sh screen          check of the kernels, memory at the full batch, 100,000 steps; then 1024 and 512 units, for information only
-#   turn.sh mcts-rows-full now ./rows-0101.sh full              800,000 steps
+#   turn.sh mcts-rows-full now ./rows-0101.sh full              800,000 steps, 2048 units
+#   turn.sh mcts-rows-full now ./rows-0101.sh full 1024         the same with 1024 units, a question of its own with its own bar (POLICY-PLAN, section 5b)
 #   DRY=1 ./rows-0101.sh screen|full                            all that can be tried without the card (which stays hidden), and the commands
 # Can be killed at any time: the same command goes on from the last state (every 20,000 steps); finished parts are skipped. Nothing outlives this script (also after
 # kill -9) or the turn's lock. The last line says how it ended:
 #   "ROWS SCREEN PASS ..", "ROWS SCREEN FAIL ..", "ROWS FULL PASS ..", "ROWS FULL FAIL .." or "ROWS STOPPED: reason".
 exec 2>&1; set -u
-mode=${1:-}; DRY=${DRY:-0}; began=$(date +%s)
+mode=${1:-} width=${2:-2048}; DRY=${DRY:-0}; began=$(date +%s)
 R=$(cd "$(dirname "$0")/.." && pwd); W=${ROWS_OUT:-$HOME/agent-runs/mcts-policy/card}; E=/mnt/e/mcts-day; V=$HOME/agent-runs/mcts-policy/val.full; mkdir -p "$W"
 B=${ROWS_BIG:-/mnt/e/mcts-policy-0101/card}; mkdir -p "$B" || exit 1  # nets, saved states and records: nothing but logs goes to /
 cd "$R" || exit 1
@@ -21,7 +22,7 @@ halt() { # the process in the background and, if it does not go, by force
 }
 end() { halt; say "ROWS STOPPED: $*"; exit 1; }
 trap 'trap "" INT TERM HUP; end "killed; the same command goes on"' INT TERM HUP
-[ $# = 1 ] && { [ "$mode" = screen ] || [ "$mode" = full ]; } || { echo "usage: rows-0101.sh screen | full   (no width: the full run has 2048 units)"; exit 2; }
+case "$*" in screen | full | "full 2048" | "full 1024") ;; *) echo "usage: rows-0101.sh screen | full [2048|1024]"; exit 2;; esac
 exec 8> "$W/lock"; flock -n 8 || { echo "ROWS STOPPED: another run of this script holds its lock"; exit 1; }
 export CUDA_HOME=$HOME/cuda-12.8 LD_LIBRARY_PATH=$HOME/cuda-12.8/lib64 PYTHONPATH=/mnt/d/mcts-nets/py UNPACK_THREADS=${UNPACK_THREADS:-4} PYTHONDONTWRITEBYTECODE=1
 # (stand-ins for rows-test.sh)
@@ -132,8 +133,9 @@ if [ "$mode" = screen ]; then
 else
   [ "$DRY" = 1 ] || grep -q "ROWS SCREEN PASS 2048 units" "$W/rows.log" || end "the screen has not passed"
   # policy-2048-xl on the same schedule: 2.2264 at 200,000 steps, 2.1699 at 800,000
-  train rows-full-2048 2048 800000 300 "200000:2.1964 800000:2.130"; r=$?
+  if [ "$width" = 2048 ]; then rules="200000:2.1964 800000:2.130"; else rules="200000:2.2114 800000:2.145"; fi
+  train "rows-full-$width" "$width" 800000 300 "$rules"; r=$?
   [ $r = 1 ] && { say "ROWS FULL FAIL $verdict"; exit 0; }; [ $r = 0 ] || end "$why"
   [ "$DRY" = 1 ] && { say "ROWS DRY RUN OVER: full"; exit 0; }
-  say "ROWS FULL PASS rows-full-2048 loss $(loss_at rows-full-2048 800000), bar 2.130; net $B/rows-full-2048.mcn sha256 $(sha256sum < "$B/rows-full-2048.mcn" | cut -c1-16)"
+  say "ROWS FULL PASS rows-full-$width loss $(loss_at "rows-full-$width" 800000), bar ${rules##*:}; net $B/rows-full-$width.mcn sha256 $(sha256sum < "$B/rows-full-$width.mcn" | cut -c1-16)"
 fi
