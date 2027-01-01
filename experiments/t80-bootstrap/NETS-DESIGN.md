@@ -98,4 +98,7 @@ Loss is not Elo: question 59 plays an offset for losing moves.
 ## Correction, 31 December 2026
 
 The mirrored net's screen had been run on 29 December and its result never written down: 2.2040 against 2.2107 for the plain net, 0.0067 less where 0.020 was asked, so closed by its rule.
-Step 0 above closed the rows by class too early: as rows, trained, the facts about a move are worth far more than as offsets (`POLICY-PLAN-2026-12-31.md`).
+
+**The closure of the move-class net (step 0 above) was wrong.** Its test added fixed offsets to a finished net's output and never trained a row. An offset is one number for every position; a row is multiplied with the net's view of the position, so it can say
+when a losing capture or an attacked square matters. The offsets gave 0.0037 and were called a floor, but the bar treated them as the ceiling. Trained, the same facts and a few more lower the loss by 0.10 to 0.13 in short runs from nothing and by 0.021 within 8,000 steps from today's net,
+and that last net scores +22 [+13, +30] against it at equal simulations. Lesson: a ceiling test must be able to reach the ceiling; a short training from nothing, all arms on the same positions, costs an hour on a processor (`lab/`). Details: `POLICY-PLAN-2026-12-31.md`.

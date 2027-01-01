@@ -17,7 +17,7 @@ trap 'end "killed; the same command goes on"' INT TERM HUP
 case $mode in screen) ;; full) [[ $width =~ ^(256|512|1024|2048)$ ]] || end "full needs the width: 256, 512, 1024 or 2048";; *) echo "usage: rows-0101.sh screen | full WIDTH"; exit 2;; esac
 exec 8> "$W/lock"; flock -n 8 || { echo "ROWS STOPPED: another run of this script holds its lock"; exit 1; }
 export CUDA_HOME=$HOME/cuda-12.8 LD_LIBRARY_PATH=$HOME/cuda-12.8/lib64 PYTHONPATH=/mnt/d/mcts-nets/py UNPACK_THREADS=${UNPACK_THREADS:-4} PYTHONDONTWRITEBYTECODE=1
-PY=${ROWS_PY:-python3} SMI=${ROWS_SMI:-/usr/lib/wsl/lib/nvidia-smi} FLOOR=25600000000 TICK=${ROWS_TICK:-15}  # (stand-ins for rows-test.sh)
+PY=${ROWS_PY:-python3} SMI=${ROWS_SMI:-/usr/lib/wsl/lib/nvidia-smi} FLOOR=25600000000 TICK=${ROWS_TICK:-15} SPEED=${ROWS_SPEED:-cuda/rows-0101.speed}  # (stand-ins for rows-test.sh)
 free() { df --output=avail -B1 "$1" | tail -1; }
 
 # ---- inputs, without the card
@@ -103,17 +103,19 @@ if [ "$mode" = screen ]; then
   [ "$DRY" = 1 ] && { say "ROWS DRY RUN OVER: screen"; exit 0; }
   a=$(loss_at rows-2048 100000)
   # Elo of a width against 2048: 6.0 a hundredth of loss, and its speed (cuda/rows-0101.speed, measured before the run)
-  for w in 2048 1024 512 256; do l=$(loss_at rows-$w 100000); awk -v w=$w -v l="$l" -v a="$a" '$1 == w {printf "%.1f %d %s\n", (a - l) * 600 + $2, w, l}' cuda/rows-0101.speed; done > "$W/widths.txt"
+  for w in 2048 1024 512 256; do l=$(loss_at rows-$w 100000); awk -v w=$w -v l="$l" -v a="$a" '$1 == w {printf "%.1f %d %s\n", (a - l) * 600 + $2, w, l}' "$SPEED"; done > "$W/widths.txt"
   [ "$(wc -l < "$W/widths.txt")" = 4 ] || end "cuda/rows-0101.speed has not one line for each width"
   say "widths (Elo against 2048, width, loss): $(paste -sd';' "$W/widths.txt")"
-  # a narrower net must lead by 5: it may fall further behind in a long run
-  read -r lead w _ <<< "$(sort -rn "$W/widths.txt" | head -1)"; [ "$w" = 2048 ] || above "$lead" 5 || w=2048
+  # a narrower net must lead by 10: the speeds are good to some 7 Elo, and it may fall further behind in a long run
+  read -r lead w _ <<< "$(sort -rn "$W/widths.txt" | head -1)"; [ "$w" = 2048 ] || above "$lead" 10 || w=2048
   say "ROWS SCREEN PASS WIDTH=$w loss $(loss_at rows-$w 100000) (bar for 2048: 2.181, its loss $a)"
 else
   [ "$DRY" = 1 ] || grep -q "ROWS SCREEN PASS WIDTH=$width " "$W/rows.log" || end "the screen has not named width $width"
   # policy-2048-xl on the same schedule: 2.2264 at 200,000 steps, 2.1699 at 800,000
+  # the bars are those of 2048 units; a faster width may have the more loss that its speed is worth, at 6.0 Elo a hundredth
+  read -r at200 bar <<< "$(awk -v w="$width" '$1 == w {printf "%.4f %.4f\n", 2.1964 + $2 / 600, 2.130 + $2 / 600}' "$SPEED")"; [ -n "$bar" ] || end "no speed for width $width"
   verdict=
-  train "rows-full-$width" "$width" 800000 300 "200000:2.1964 800000:2.130" || { say "ROWS FULL FAIL $verdict"; exit 0; }
+  train "rows-full-$width" "$width" 800000 300 "200000:$at200 800000:$bar" || { say "ROWS FULL FAIL $verdict"; exit 0; }
   [ "$DRY" = 1 ] && { say "ROWS DRY RUN OVER: full"; exit 0; }
-  say "ROWS FULL PASS rows-full-$width loss $(loss_at "rows-full-$width" 800000), bar 2.130; net $B/rows-full-$width.mcn sha256 $(sha256sum < "$B/rows-full-$width.mcn" | cut -c1-16)"
+  say "ROWS FULL PASS rows-full-$width loss $(loss_at "rows-full-$width" 800000), bar $bar; net $B/rows-full-$width.mcn sha256 $(sha256sum < "$B/rows-full-$width.mcn" | cut -c1-16)"
 fi
