@@ -905,11 +905,12 @@ impl<'a> Worker<'a> {
         }
     }
 
-    fn work(&mut self, threads: usize) {
+    fn work(&mut self, me: usize, threads: usize) {
         let t = self.t;
         let (budget, deadline) = (t.cfg.simulations, t.cfg.deadline);
-        // every 64 simulations of all threads together
-        let every = (64 / threads as u64).max(1);
+        // One thread looks whether the search is over: it reads the counts of all the root's
+        // children, and a line that is read must be fetched back by the next thread to write it.
+        let looks = me == 0;
         let batch = t.batch;
         while !t.stop.load(Relaxed) && !t.dead.load(Relaxed) {
             let k = batch.min(budget.saturating_sub(t.tickets.fetch_add(batch, Relaxed)));
@@ -930,7 +931,7 @@ impl<'a> Worker<'a> {
                 if deadline.is_some_and(|d| sims % 16 == 0 && Instant::now() >= d) {
                     t.stop.store(true, Relaxed);
                 }
-                if sims % every == 0 && (evaluated || threads > 1) && self.over(threads) {
+                if looks && sims % 64 == 0 && (evaluated || threads > 1) && self.over(threads) {
                     t.stop.store(true, Relaxed);
                 }
                 if self.proven != 0 || t.stop.load(Relaxed) {
@@ -1142,10 +1143,10 @@ impl FastTree {
         let (clock, started) = (Instant::now(), AtomicU64::new(0));
         let blocks = std::sync::Mutex::new(std::mem::take(&mut s.free));
         let total = std::sync::Mutex::new(Counts::default());
-        let work = |eval: &dyn Evaluator, mine: [Vec<u32>; 9]| {
+        let work = |me: usize, eval: &dyn Evaluator, mine: [Vec<u32>; 9]| {
             let _alarm = Alarm(&shared.dead);
             let mut w = Worker { t: &shared, eval, nodes: 0..0, priors: 0..0, more: 0..0, blocks: mine, left: Default::default(), stem: Vec::new(), base: 0, path: Vec::new(), keys: Vec::new(), k: 0, done: 0, sum: 0.0, squares: 0.0, proven: 0, count: Counts::default() };
-            w.work(threads);
+            w.work(me, threads);
             let mut all = blocks.lock().unwrap();
             all.iter_mut().zip(&mut w.blocks).for_each(|(a, b)| a.append(b));
             all.iter_mut().zip(&mut w.left).for_each(|(a, b)| a.append(b));
@@ -1160,12 +1161,12 @@ impl FastTree {
             c.policies += w.count.policies;
         };
         let mine = std::mem::take(&mut *blocks.lock().unwrap());
-        self.gang.run(threads, || work(&first, mine), &|_| {
+        self.gang.run(threads, || work(0, &first, mine), &|me| {
             // also when `mk` panics
             let _alarm = Alarm(&shared.dead);
             let eval = mk();
             started.fetch_max(clock.elapsed().as_nanos() as u64, Relaxed);
-            work(&eval, Default::default());
+            work(me, &eval, Default::default());
         });
         self.stages[3] = started.into_inner() as f64 / 1e6;
         let (used, locks) = shared.end();
