@@ -384,6 +384,79 @@ unsafe fn scores(hot: *mut Stat, prior: *mut f32, c: f32, new: f32) -> [f32; 4] 
     })
 }
 
+/// The highest of `scores` of the first `n` moves of a block of eight or more, and the first move that has it.
+#[cfg(all(target_arch = "x86_64", target_feature = "avx2", not(feature = "race-check")))]
+#[inline(always)]
+unsafe fn best_of_block(hot: *mut Stat, prior: *mut f32, n: usize, c: f32, new: f32) -> (f32, usize) {
+    use std::arch::x86_64::*;
+    // SAFETY: a block has room for a multiple of eight (of sixteen, if more than eight are visited) moves; as `scores`.
+    unsafe {
+        let (mut top, mut best) = (f32::NEG_INFINITY, 0usize);
+        // (`s`, the scores, and `ids`, whose they are: the higher one, on ties the earlier move)
+        let mut take = |s: &[f32], ids: &[i32]| {
+            let (mut m, mut at) = (s[0], ids[0]);
+            for (&x, &i) in s[1..].iter().zip(&ids[1..]) {
+                let up = (x > m) | ((x == m) & (i < at));
+                m = if up { x } else { m };
+                at = if up { i } else { at };
+            }
+            (top, best) = if m > top { (m, at as usize) } else { (top, best) };
+        };
+        let mut k = 0;
+        #[cfg(target_feature = "avx512f")]
+        if n > 8 {
+            // (counts of four moves are a line; turned round, the columns hold moves 0, 4, 8, 12, 1, 5, ...)
+            let turn = _mm512_setr_epi32(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15);
+            let (mut max, mut at) = (_mm512_set1_ps(f32::NEG_INFINITY), _mm512_setzero_si512());
+            while k < n {
+                let l = |j: usize| _mm512_load_ps(hot.add(k + 4 * j).cast());
+                let (p, q, r, t) = (l(0), l(1), l(2), l(3));
+                let (a, b, d, e) = (_mm512_unpacklo_ps(p, q), _mm512_unpackhi_ps(p, q), _mm512_unpacklo_ps(r, t), _mm512_unpackhi_ps(r, t));
+                let pd = |x: __m512| _mm512_castps_pd(x);
+                let visits = _mm512_castpd_si512(_mm512_unpacklo_pd(pd(a), pd(d)));
+                let flights = _mm512_and_si512(_mm512_castpd_si512(_mm512_unpackhi_pd(pd(a), pd(d))), _mm512_set1_epi32(0xffff));
+                let sum = _mm512_castpd_ps(_mm512_unpacklo_pd(pd(b), pd(e)));
+                let mean = _mm512_div_ps(_mm512_sub_ps(_mm512_setzero_ps(), sum), _mm512_cvtepi32_ps(visits));
+                let mean = _mm512_mask_blend_ps(_mm512_cmpeq_epi32_mask(visits, _mm512_setzero_si512()), mean, _mm512_set1_ps(new));
+                let prior = _mm512_permutexvar_ps(turn, _mm512_loadu_ps(prior.add(k)));
+                let share = _mm512_div_ps(prior, _mm512_add_ps(_mm512_set1_ps(1.0), _mm512_cvtepi32_ps(_mm512_add_epi32(visits, flights))));
+                let s = _mm512_add_ps(mean, _mm512_mul_ps(_mm512_set1_ps(c), share));
+                let ids = _mm512_add_epi32(turn, _mm512_set1_epi32(k as i32));
+                let more = _mm512_mask_cmp_ps_mask::<_CMP_GT_OQ>(_mm512_cmplt_epi32_mask(ids, _mm512_set1_epi32(n as i32)), s, max);
+                max = _mm512_mask_blend_ps(more, max, s);
+                at = _mm512_mask_blend_epi32(more, at, ids);
+                k += 16;
+            }
+            let m = _mm512_reduce_max_ps(max);
+            let first = _mm512_mask_reduce_min_epi32(_mm512_cmpeq_ps_mask(max, _mm512_set1_ps(m)), at);
+            return (m, first as usize);
+        }
+        let turn = _mm256_setr_epi32(0, 2, 4, 6, 1, 3, 5, 7);
+        let (mut max, mut at) = (_mm256_set1_ps(f32::NEG_INFINITY), _mm256_setzero_si256());
+        while k < n {
+            let l = |j: usize| _mm256_load_ps(hot.add(k + 2 * j).cast());
+            let (p, q, r, t) = (l(0), l(1), l(2), l(3));
+            let (a, b, d, e) = (_mm256_unpacklo_ps(p, q), _mm256_unpackhi_ps(p, q), _mm256_unpacklo_ps(r, t), _mm256_unpackhi_ps(r, t));
+            let pd = |x: __m256| _mm256_castps_pd(x);
+            let visits = _mm256_castpd_si256(_mm256_unpacklo_pd(pd(a), pd(d)));
+            let flights = _mm256_and_si256(_mm256_castpd_si256(_mm256_unpackhi_pd(pd(a), pd(d))), _mm256_set1_epi32(0xffff));
+            let sum = _mm256_castpd_ps(_mm256_unpacklo_pd(pd(b), pd(e)));
+            let mean = _mm256_div_ps(_mm256_sub_ps(_mm256_setzero_ps(), sum), _mm256_cvtepi32_ps(visits));
+            let mean = _mm256_blendv_ps(mean, _mm256_set1_ps(new), _mm256_castsi256_ps(_mm256_cmpeq_epi32(visits, _mm256_setzero_si256())));
+            let prior = _mm256_permutevar8x32_ps(_mm256_loadu_ps(prior.add(k)), turn);
+            let share = _mm256_div_ps(prior, _mm256_add_ps(_mm256_set1_ps(1.0), _mm256_cvtepi32_ps(_mm256_add_epi32(visits, flights))));
+            let s = _mm256_add_ps(mean, _mm256_mul_ps(_mm256_set1_ps(c), share));
+            let ids = _mm256_add_epi32(turn, _mm256_set1_epi32(k as i32));
+            let more = _mm256_and_ps(_mm256_cmp_ps::<_CMP_GT_OQ>(s, max), _mm256_castsi256_ps(_mm256_cmpgt_epi32(_mm256_set1_epi32(n as i32), ids)));
+            max = _mm256_blendv_ps(max, s, more);
+            at = _mm256_castps_si256(_mm256_blendv_ps(_mm256_castsi256_ps(at), _mm256_castsi256_ps(ids), more));
+            k += 8;
+        }
+        take(&std::mem::transmute::<__m256, [f32; 8]>(max), &std::mem::transmute::<__m256i, [i32; 8]>(at));
+        (top, best)
+    }
+}
+
 impl<'a> Shared<'a> {
     #[allow(clippy::too_many_arguments)]
     fn new(cfg: &'a Config, batch: u32, history: &'a [u64], s: &mut Trunk, root: *mut Stat, own: u32, seen: &mut Seen, locks: Vec<AtomicU8>, room: Option<usize>, start: Instant) -> Self {
@@ -506,8 +579,17 @@ impl<'a> Shared<'a> {
             }
             // (then the moves lie together in blocks of 4, 8, 16, ...)
             let mut from = 4;
+            #[allow(unused_mut)]
+            let mut wide = (f32::NEG_INFINITY, 0usize);
             while from < seen {
                 let p = self.place(h, from);
+                #[cfg(all(target_arch = "x86_64", target_feature = "avx2", not(feature = "race-check")))]
+                if from > 4 && !marked {
+                    let b = best_of_block(p.stat, p.prior, from.min(seen - from), c, fpu);
+                    wide = if b.0 > wide.0 { (b.0, from + b.1) } else { wide };
+                    from *= 2;
+                    continue;
+                }
                 let mut g = 0;
                 while g < from && from + g < seen {
                     if let Some(e) = four(Place { stat: p.stat.add(g), prior: p.prior.add(g), child: p.child.add(g) }, from + g, seen - from - g) {
@@ -524,7 +606,7 @@ impl<'a> Shared<'a> {
                     at[l] = if up { at[l + w] } else { at[l] };
                 }
             }
-            let (top, mut best) = (max[0], at[0] as usize);
+            let (top, mut best) = if wide.0 > max[0] { wide } else { (max[0], at[0] as usize) };
             if seen < (*h).n as usize && fpu + c * get(&raw mut (*h).next) > top {
                 best = seen;
             }
