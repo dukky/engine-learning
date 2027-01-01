@@ -1,0 +1,24 @@
+{
+ "_comment": "MATCHES.md, question 73. To start: copy to ci-rating.json, commit without [skip ci], push. Ratings: CCRL Blitz complete list of 25 December 2026, one-CPU entries, [rating, its own +-].",
+ "main": "c431148a9831f7844d9bb9006c4a4c5399c870ea",
+ "max_parallel": 10,
+ "tc": "120+1",
+ "rounds": 12,
+ "shards": 2,
+ "seed": 7300,
+ "ratings_date": "25 December 2026",
+ "anchors": {
+  "weiss-2.0": [3319, 7],
+  "reckless-0.6.0": [3378, 14],
+  "stash-37.0": [3421, 11],
+  "koivisto-6.0": [3488, 15],
+  "carp-3.0.1": [3525, 8],
+  "berserk-8": [3554, 14],
+  "altair-7.0.0": [3579, 9],
+  "seer-2.8.0": [3641, 7]
+ },
+ "arms": {
+  "mcts-1t": {"threads": 1, "at_once": 2},
+  "mcts-4t": {"threads": 4, "at_once": 1}
+ }
+}
