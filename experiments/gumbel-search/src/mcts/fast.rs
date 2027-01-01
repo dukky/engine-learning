@@ -138,6 +138,7 @@ struct Node {
     visits: u32,
     vsum: f32,
     vsq: f32,
+    /// Visits after the first: those that went on to a child, or came back to a finished game.
     edge_visits: u32,
     /// The position's own evaluation, or the result of a finished game.
     value: f32,
@@ -157,7 +158,7 @@ struct Node {
     /// Some visited move has a proven child.
     any_proven: bool,
     /// For `crew`: whether the value or the moves are being worked out, and a
-    /// lock. All 0 between searches, as is `fly`.
+    /// lock. All 0 between searches.
     state: u8,
     lock: u8,
     /// The first unvisited move and its prior (-1: none, or no policy yet).
@@ -170,8 +171,8 @@ struct Node {
     next_move: Option<Move>,
     /// First move of a gaining capture line, for `Config::quick`.
     quick: Option<Move>,
-    /// For `crew`: simulations under way through this node.
-    fly: u16,
+    /// (the columns are a cache line)
+    _free: u16,
     /// The columns of up to four visited moves.
     cols: [u32; 4 * INLINE],
 }
@@ -179,7 +180,7 @@ struct Node {
 impl Node {
     const NEW: Node = Node {
         key: 0, visits: 0, vsum: 0.0, vsq: 0.0, edge_visits: 0, value: 0.0, seen_prior: 0.0, moves: 0, slot: INLINE.trailing_zeros(),
-        seen: 0, n: 0, edge: 0, proven: 0, terminal: false, any_proven: false, state: 0, lock: 0, next: -1.0, go: NEW, next_move: None, quick: None, fly: 0, cols: [0; 4 * INLINE],
+        seen: 0, n: 0, edge: 0, proven: 0, terminal: false, any_proven: false, state: 0, lock: 0, next: -1.0, go: NEW, next_move: None, quick: None, _free: 0, cols: [0; 4 * INLINE],
     };
 
     /// Room of the columns.
@@ -1084,6 +1085,7 @@ impl FastTree {
                 i = go as usize;
                 prefetch(self.s.nodes.buf.as_ptr().wrapping_add(i), 1);
                 if self.s.nodes.at(i).terminal {
+                    self.s.nodes.at_mut(i).edge_visits += 1; // (for `crew`)
                     self.backup(i, self.s.nodes.at(i).value);
                     if self.cfg.sub > 0 {
                         self.small_searches();
