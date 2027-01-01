@@ -1,19 +1,17 @@
 //! A better order of a policy net's 2048 hidden units: groups of four that are active together, so that fewer groups
 //! are active at all (policy-2048-long: 144 with the engine's own quick method, 112 with this).
-//! usage: regroup SECONDS TRAIN.bits OUT.order16 [TEST.bits...]
-//! A .bits file has 256 bytes a position: bit u % 8 of byte u / 8 says whether unit u (numbered as in the net file) has an
-//! activation. To make one, write them out in `McNet::sums_cached` for every 37th call or so while the engine plays whole
-//! games (800 simulations a move, 200 games are plenty). Then `order_file.py NET OUT.order16 ORDER` makes the engine's file
-//! (gumbel-search/orders, listed in `ORDERS` in mcnet.rs). The order changes no result.
+//! usage: [UNITS=2048] regroup SECONDS TRAIN.bits OUT.order16 [TEST.bits...]
+//! A .bits file has UNITS / 8 bytes a position: bit u % 8 of byte u / 8 says whether unit u (numbered as in the net file) has an
+//! activation: `mcts_uci units` writes one. Then `order_file.py NET OUT.order16 ORDER` makes the engine's file
+//! (gumbel-search/orders, listed in `ORDERS` in mcnet.rs; or `NET.order` beside the net). The order changes no result.
 use std::io::Write;
-const U:usize=2048;
-fn load(p:&str,max:usize)->Vec<Vec<u64>>{ let d=std::fs::read(p).unwrap(); let n=d.len()/(U/8); let st=(n/max).max(1); let ids:Vec<usize>=(0..n).step_by(st).collect(); let mut on=vec![vec![0u64;ids.len().div_ceil(64)];U];
+#[allow(non_snake_case)] fn load(p:&str,max:usize,U:usize)->Vec<Vec<u64>>{ let d=std::fs::read(p).unwrap(); let n=d.len()/(U/8); let st=(n/max).max(1); let ids:Vec<usize>=(0..n).step_by(st).collect(); let mut on=vec![vec![0u64;ids.len().div_ceil(64)];U];
  for (i,&k) in ids.iter().enumerate(){ let r=&d[k*U/8..(k+1)*U/8]; for u in 0..U{ if r[u/8]>>(u%8)&1!=0 { on[u][i/64]|=1<<(i%64);} } } eprintln!("{p}: {} samples",ids.len()); on }
 fn or4(on:&[Vec<u64>],g:&[usize])->u32{ (0..on[0].len()).map(|k|g.iter().fold(0,|a,&u|a|on[u][k]).count_ones()).sum() }
 fn cost(on:&[Vec<u64>],o:&[usize],ns:usize,g:usize)->f64{ o.chunks(g).map(|c|or4(on,c) as f64).sum::<f64>()/ns as f64 }
-fn nsamp(p:&str,max:usize)->usize{ let n=std::fs::metadata(p).unwrap().len() as usize/(U/8); let st=(n/max).max(1); n.div_ceil(st) }
-fn main(){ let a:Vec<String>=std::env::args().collect(); let secs:f64=a[1].parse().unwrap(); let m=20000;
- let on=load(&a[2],m); let ns=nsamp(&a[2],m); let tests:Vec<_>=a[4..].iter().map(|p|(p.clone(),load(p,4096),nsamp(p,4096))).collect();
+#[allow(non_snake_case)] fn nsamp(p:&str,max:usize,U:usize)->usize{ let n=std::fs::metadata(p).unwrap().len() as usize/(U/8); let st=(n/max).max(1); n.div_ceil(st) }
+#[allow(non_snake_case)] fn main(){ let a:Vec<String>=std::env::args().collect(); let U:usize=std::env::var("UNITS").map_or(2048,|u|u.parse().unwrap()); let secs:f64=a[1].parse().unwrap(); let m=20000;
+ let on=load(&a[2],m,U); let ns=nsamp(&a[2],m,U); let tests:Vec<_>=a[4..].iter().map(|p|(p.clone(),load(p,4096,U),nsamp(p,4096,U))).collect();
  let dens=on.iter().map(|v|v.iter().map(|x|x.count_ones()).sum::<u32>() as f64).sum::<f64>()/ns as f64; println!("active units {dens:.0}");
  // greedy start
  let cnt:Vec<u32>=on.iter().map(|v|v.iter().map(|x|x.count_ones()).sum()).collect(); let mut left:Vec<usize>=(0..U).collect(); left.sort_by_key(|&u|std::cmp::Reverse(cnt[u])); let mut o=vec![];

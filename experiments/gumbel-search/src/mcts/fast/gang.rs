@@ -142,7 +142,10 @@ mod tests {
         for who in [0, 2] {
             assert!(catch_unwind(AssertUnwindSafe(|| g.run(4, || assert!(who != 0), &|k| assert!(k != who)))).is_err());
             let n = AtomicUsize::new(0);
-            g.run(4, || drop(n.fetch_add(1, SeqCst)), &|_| drop(n.fetch_add(1, SeqCst)));
+            let f = |_| {
+                n.fetch_add(1, SeqCst);
+            };
+            g.run(4, || f(0), &f);
             assert_eq!(n.into_inner(), 4);
         }
     }

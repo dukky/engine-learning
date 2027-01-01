@@ -972,7 +972,7 @@ impl<'a> Worker<'a> {
 
     fn work(&mut self, me: usize, threads: usize) {
         let t = self.t;
-        let (budget, deadline) = (t.cfg.simulations, t.cfg.deadline);
+        let (budget, deadline, halt) = (t.cfg.simulations, t.cfg.deadline, t.cfg.halt);
         // One thread looks whether the search is over: it reads the counts of all the root's
         // children, and a line that is read must be fetched back by the next thread to write it.
         let looks = me == 0;
@@ -993,7 +993,7 @@ impl<'a> Worker<'a> {
                 };
                 self.count.sims += 1;
                 let sims = self.count.sims;
-                if deadline.is_some_and(|d| sims % 16 == 0 && Instant::now() >= d) {
+                if deadline.is_some_and(|d| sims % 16 == 0 && Instant::now() >= d) || sims % 64 == 0 && halt.is_some_and(|d| Instant::now() >= d) {
                     t.stop.store(true, Relaxed);
                 }
                 if looks && sims % 64 == 0 && (evaluated || threads > 1) && self.over(threads) {

@@ -59,9 +59,46 @@ built and waiting in the trainer and on branch `mcts-mirror-1229`. It adds capac
 Expected: a screen gain of 0.02 to 0.06 and +15 to +35 Elo on the clock. My estimate of success is one in two. It rests on the check bonus
 (+38) and on the input list; neither is a measurement of this design, which is why step 0 comes first.
 
+## Result of step 0: no go (30 December 2026)
+
+**Fall in policy loss 0.0037 [0.0033, 0.0042]; the bar was 0.010.** `val200k.f`: 200,000 records, 1,826 whole games of the held-out July hour, loss
+2.1699 as the trainer gave it. Offsets fitted on half of the games (100,392 positions), reported on the other half (99,608); intervals from
+resampling games. `convert classes`, `class_logits.py`, `class_offsets.py`; the classes agree with python-chess (checks) and a plain
+exchange search on all 139,207 moves of 5,000 positions.
+
+| on the reporting half | loss | fall from no bonus | fall from the bonus of +1 | most visited move under 5% prior |
+|---|---|---|---|---|
+| net alone | 2.1780 | | 0.0167 | 13.95% |
+| with the hand-set check bonus of +1, as played | 2.1947 | -0.0167 | | 15.44% |
+| check offset alone, +0.11 | 2.1778 | 0.0002 | 0.0169 | 14.00% |
+| **three offsets: check, safe +0.17; quiet, losing -0.36; check, losing -0.44** | **2.1743** | **0.0037** | 0.0204 | 13.74% |
+| +1 kept, one offset for losing moves, -0.48 | 2.1895 | -0.0115 | 0.0052 | 15.06% |
+| +1 kept, two offsets for losing moves, -0.31 and -1.34 | 2.1869 | -0.0089 | 0.0077 | 14.98% |
+
+- **The two readings differ.** Against the played setting the fall is 0.0204, over the bar, but 0.0167 of it is only the bonus taken away again. With the
+  bonus kept, what exchanges add is 0.005 to 0.008, under the bar as well. The rule is about the net's own logits: 0.0037.
+- At the played temperature of 1.2 the fall is 0.0106 from no bonus, 0.0187 from the bonus and 0.0116 to 0.0133 with the bonus kept. Part of that is the
+  offsets sharpening what the temperature flattened: the net alone at temperature 1 (2.1780) is still better than the three offsets at 1.2 (2.1851).
+- **The bonus of +1 is not a fact the net lacks.** The data ask for +0.11, and +1 makes the loss worse. Its Elo came from searching checks more than the
+  target does, so it was no evidence for this design.
+- The net knows exchanges mostly: losing moves are 28% of the legal moves, get 6.9% of its prior and 5.1% of the target.
+- More classes add little: by moving piece 0.0050, by size of the loss 0.0050, by piece and phase (54 offsets) 0.0052, by to-square (192) 0.0040.
+  By men on the board: over 24 0.0010, 13 to 24 0.0073, 12 or fewer 0.0026. Controls without classes give 0.0000.
+
+Not answered: rows can depend on the position and offsets cannot, so this is a floor, as said above. Float logits were used, not the engine's int8.
+Loss is not Elo: question 59 plays an offset for losing moves.
+
 ## What is not proposed, and why
 
 - **A new value net.** No source of labels or positions with shown headroom is left (above). The small search at busy nodes (`MCTS_SUB`,
   question 58) is the other way at the same weakness.
 - **A wider policy.** 2048 already costs more than a third of the search's time.
 - **Fewer active units** (Net 2): measured, pays nothing.
+
+## Correction, 31 December 2026
+
+The mirrored net's screen had been run on 29 December and its result never written down: 2.2040 against 2.2107 for the plain net, 0.0067 less where 0.020 was asked, so closed by its rule.
+
+**The closure of the move-class net (step 0 above) was wrong.** Its test added fixed offsets to a finished net's output and never trained a row. An offset is one number for every position; a row is multiplied with the net's view of the position, so it can say
+when a losing capture or an attacked square matters. The offsets gave 0.0037 and were called a floor, but the bar treated them as the ceiling. Trained, the same facts and a few more lower the loss by 0.10 to 0.13 in short runs from nothing and by 0.021 within 8,000 steps from today's net,
+and that last net scores +22 [+13, +30] against it at equal simulations. Lesson: a ceiling test must be able to reach the ceiling; a short training from nothing, all arms on the same positions, costs an hour on a processor (`lab/`). Details: `POLICY-PLAN-2026-12-31.md`.

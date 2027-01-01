@@ -960,12 +960,34 @@ pub fn threat_states_fine(board: &Board) -> [u8; 64] {
 /// `1 + theirs * 6 + kind + 12 * (threat_states_fine % 18)`, at most 216.
 #[inline]
 pub fn piece_codes_fine(board: &Board, out: &mut [u8; 64]) {
+    piece_codes_from(board, &Attacks::of(board), out)
+}
+
+/// What both sides attack, for `piece_codes_from` and `moverow::move_rows`, which need the same maps.
+#[derive(Clone, Copy)]
+pub struct Attacks {
+    /// Of the side to move, and of the other side.
+    pub(crate) ours: ThreatMaps,
+    pub(crate) theirs: ThreatMaps,
+}
+
+impl Attacks {
+    #[inline]
+    pub fn of(board: &Board) -> Attacks {
+        let us = board.side_to_move;
+        Attacks { ours: threat_maps(board, us), theirs: threat_maps(board, us.opposite()) }
+    }
+}
+
+/// `piece_codes_fine` with the maps at hand.
+#[inline]
+pub fn piece_codes_from(board: &Board, maps: &Attacks, out: &mut [u8; 64]) {
     let us = board.side_to_move;
     let turn = |b: u64| if us == Color::Black { b.swap_bytes() } else { b };
     let (own, opp) = (board.occ[us as usize], board.occ[us.opposite() as usize]);
-    let (m, t) = (threat_maps(board, us), threat_maps(board, us.opposite()));
-    let attacked = |f: fn(&ThreatMaps) -> u64| turn((own & f(&t)) | (opp & f(&m)));
-    let defended = |f: fn(&ThreatMaps) -> u64| turn((own & f(&m)) | (opp & f(&t)));
+    let (m, t) = (&maps.ours, &maps.theirs);
+    let attacked = |f: fn(&ThreatMaps) -> u64| turn((own & f(t)) | (opp & f(m)));
+    let defended = |f: fn(&ThreatMaps) -> u64| turn((own & f(m)) | (opp & f(t)));
     // The maps are nested, so each cheaper class of attacker takes one state
     // off the 5 of "attacked", and a pawn takes one off the 2 of "defended"
     // (bytes wrap; the sums do not).

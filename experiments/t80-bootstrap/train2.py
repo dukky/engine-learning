@@ -23,15 +23,15 @@ import torch.nn.functional as F
 from train import NPOL, _up_lut, auc
 
 REC = 352  # record size with coarse threat states; "fine" ones take 384
-STATES = {"plain": 0, "threat": 6, "fine": 18, "finepin": 36}  # chesscore::threat_states, threat_states_fine (without and with the pin)
+STATES = {"plain": 0, "threat": 6, "fine": 18, "finepin": 36, "finemirror": 18}  # chesscore::threat_states, threat_states_fine (without and with the pin)
 MAXF = 36
 
 
 class Stream:
-    def __init__(self, pack_dir, seed, fine, quiet=False):
+    def __init__(self, pack_dir, seed, fine, quiet=False):  # fine: True or "finemirror" (`mirror` in pack.rs; the held-out file must be mirrored too)
         self.rec = 384 if fine else REC
         exe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "target/release/convert")
-        self.p = subprocess.Popen([exe, "unpack", pack_dir, str(seed), "1000", "fine" if fine else "wide"] + ["quiet"] * quiet, stdout=subprocess.PIPE, bufsize=0)
+        self.p = subprocess.Popen([exe, "unpack", pack_dir, str(seed), "1000", fine if isinstance(fine, str) else "fine" if fine else "wide"] + ["quiet"] * quiet, stdout=subprocess.PIPE, bufsize=0)
 
     def batch(self, b):
         buf = bytearray(b * self.rec)
@@ -294,7 +294,7 @@ def main():
     torch.set_num_threads(2)
     torch.manual_seed(args.seed)
     val = np.memmap(args.val, dtype=np.uint8, mode="r").reshape(-1, 384 if args.inputs.startswith("fine") else REC)
-    tr = Stream(args.pack, args.seed, args.inputs.startswith("fine"), args.quiet)
+    tr = Stream(args.pack, args.seed, args.inputs if args.inputs == "finemirror" else args.inputs.startswith("fine"), args.quiet)
     net = Net(args.inputs, args.heads, args.h1, args.h2, args.sides).to(args.device)
     if args.init:
         net.load_state_dict(torch.load(args.init, map_location=args.device))

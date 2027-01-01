@@ -119,7 +119,9 @@ impl Sink {
 ///                             (wide: 352 bytes, + threat-state nibbles)
 ///                             (quiet: only positions not in check and without a winning capture)
 /// convert widen IN.t80p N [fine]   first N records with the threat nibbles, on stdout
+/// convert fullfile < IN       384-byte records with relations and move facts added ("full", 768 bytes): the held-out file of nets with extra parts
 /// convert unquiet SIZE < IN   one byte per record: 1 in check, 2 has a winning capture (SIZE 320 or 352)
+/// convert classes SIZE < IN   192 bytes per record, for its 64 move slots: u8 class, then i16 exchange (see pack::classes)
 /// convert resolve < IN.t80p   each position at the end of its best capture line (see pack::resolve)
 /// convert packtest IN.t80p N  round-trip check on the first N records
 fn main() {
@@ -128,7 +130,10 @@ fn main() {
         Some("repack") => return pack::repack(&args[2], &args[3], args[4].parse().unwrap()),
         Some("unpack") => return pack::unpack(&args[2], args[3].parse().unwrap(), args[4].parse().unwrap(), pack::Extra::parse(args.get(5)), args.get(6).map(|s| s == "quiet").unwrap_or(false)),
         Some("widen") => return pack::widen(&args[2], args[3].parse().unwrap(), if args.len() > 4 { pack::Extra::parse(args.get(4)) } else { pack::Extra::Wide }),
+        Some("mirror") => return pack::mirror_file(),
+        Some("fullfile") => return pack::rel_file(),
         Some("unquiet") => return pack::unquiet(args[2].parse().unwrap()),
+        Some("classes") => return pack::classes(args[2].parse().unwrap()),
         Some("resolve") => return pack::resolve(),
         Some("own32") => return pack::own32(&args[2], &args[3], args[4].parse().unwrap(), args[5].parse().unwrap(), args.get(6).map_or(1, |v| v.parse().unwrap())),
         Some("val32") => return pack::val32(&args[2], args[3].parse().unwrap(), &args[4]),

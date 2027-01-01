@@ -1,0 +1,12 @@
+{
+ "max_parallel": 12,
+ "jobs": [
+  {
+   "name": "q82-rows",
+   "script": "read skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['skip'], j['shard'])\")\nW=$GITHUB_WORKSPACE; e=${OURS##* }; [ -s $W/new.mcn ] && [ -s $W/new.mcn.order ] || { echo \"no net under test\"; exit 1; }\nA=\"${OURS% *} MCTS_NET=$W/new.mcn MCTS_NEEDORDER=1 $e\"; B=\"${OURS% *} MCTS_HEAD=8 MCTS_NEEDORDER=1 $e\"\nfor c in \"$A\" \"$B\"; do printf 'uci\\nisready\\nposition startpos\\ngo nodes 500\\nquit\\n' | $c | grep '^bestmove'; done\npython3 tc_match.py --a \"$A\" --b \"$B\" --tc 10+0.1 --openings ../../t80-bootstrap/openings-q.txt --pairs 25 --skip $skip --concurrency 2 --pin \"0;2\" --jsonl games-q82-rows-$shard.jsonl",
+   "pairs": 25,
+   "skip": 0,
+   "shards": 24
+  }
+ ]
+}
