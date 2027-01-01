@@ -18,7 +18,9 @@ use std::time::Instant;
 
 mod crew;
 mod gang;
+mod team;
 pub use crew::{refuses, Counts};
+pub use team::TeamTree;
 
 use super::{spread_factor, terminal_value, Board, Config, Edge as OldEdge, Evaluator, Node as OldNode, SearchReport, Tree, NO_CHILD};
 use crate::simd::prefetch;

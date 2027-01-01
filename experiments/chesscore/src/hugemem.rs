@@ -93,6 +93,22 @@ extern "C" {
     fn munmap(addr: *mut std::ffi::c_void, len: usize) -> i32;
 }
 
+impl<T: Copy> HugeBuf<T> {
+    /// Gives the memory of a buffer from `reserved` back to the system; the buffer stays, and is taken where it is
+    /// used again. What was in it is lost: zeroes or, where the system lends no memory that way, as it was.
+    pub fn release(&mut self) {
+        #[cfg(target_os = "linux")]
+        if self.mapped {
+            extern "C" {
+                fn madvise(addr: *mut std::ffi::c_void, len: usize, advice: i32) -> i32;
+            }
+            const MADV_DONTNEED: i32 = 4;
+            // SAFETY: the whole of a live private mapping of our own; it reads as zeroes afterwards, which `reserved`'s caller vouched for.
+            unsafe { madvise(self.ptr.as_ptr() as *mut _, self.layout.size(), MADV_DONTNEED) };
+        }
+    }
+}
+
 impl<T: Copy> Clone for HugeBuf<T> {
     fn clone(&self) -> Self {
         // SAFETY: a HugeBuf<T> only exists through `zeroed`, whose caller
