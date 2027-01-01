@@ -4,7 +4,7 @@
 
 **Recommended: today's net (2048 units, 256 hidden) with a richer description of each move in its last layer, trained in full on the GTX 1080 Ti.** Today a move's score comes from one row of numbers chosen by its from- and to-square. The new net adds: which
 piece moves, what it takes, whether its target square is attacked and covered, what it attacks from there, and the state of the square it leaves.
-Screen of at most 1.3 hours first, then about 3 hours. Expected on the clock +10 to +25 Elo; three chances in five of an adopted gain. The rows cost about 7% of speed (4 to 9% in three measurements); it was 12 to 20% before the night's work.
+Screen of at most 1.3 hours first, then about 3 hours. Expected on the clock 0 to +20 Elo; two chances in five of an adopted gain. **The rows cost 11% of speed on a quiet server, and about 19% [5, 33] with an engine on every core** (1 January, 07:00 UTC; the 7% given here before came from busy machines).
 
 - **A better policy is worth 6 Elo a hundredth of held-out loss** at today's settings, the same as before the tune, and as much at 48,000 simulations as at 16,000.
 - **This kind of information is where the loss falls.** Trained from nothing for 10,000 steps, 1024 wide: 2.360 without, **2.234 with** the rows. From today's finished net: 2.173 without, **2.149 with**, after 8,000 steps and still falling.
@@ -64,7 +64,7 @@ Loss from nothing, 1024 wide, 10,000 steps (41 M positions), same positions and 
 | four second layers by number of men | 2.3563 | -0.004 | +0.6 |
 | third layer | not run from nothing | | +2.8 |
 
-1. **All move rows, 64 numbers each: recommended.** Expected full-length gain 0.03 to 0.05 over today's net: +20 to +35 Elo free of time, less 10 for 7% of the time.
+1. **All move rows, 64 numbers each: recommended.** Expected full-length gain 0.03 to 0.05 over today's net: +20 to +35 Elo free of time, less 16 for 11% of the time (26 at 19%).
 2. Relations: 0.017 on top, worth 10 Elo, for 7% of the time, worth 10. Closed.
 3. A wider net: section "Size". Closed.
 4. Teaching by the mean of nets: the mean of two that started apart (2048 and 1024) has 0.009 less loss, of the two 2048 nets 0.020; 0.03 was asked. Closed.
@@ -94,7 +94,17 @@ Cost in the search against the plain 2048 net, % of the time of a simulation (st
 | 512, 64 columns | -13 | -10 | -19 | -14 |
 | 256, 64 columns | -17 | -12 | -26 | -19 |
 
-**None of these timings is clean**: the desktop was busy, and on warsaw the other study still had two processes running when mine began at 02:01 UTC. Errors about +-5 points each.
+**None of the timings in this table is clean**: the desktop was busy, and on warsaw the other study still had two processes running when mine began at 02:01 UTC. Errors about +-5 points each.
+
+**The clean one** (1 January, 07:01 to 07:15 UTC, barking, AVX2, four cores, worker off, nothing else above 4% of a core; warsaw was still in use). Against the plain 2048 net in the same form, % of a simulation's time:
+
+| | one process | one on each core |
+|---|---|---|
+| all rows, 64 columns | **+11** | **+19** [+5, +33] |
+| all rows, 256 columns | +17 | +20 |
+
+Each net ran beside the played one, so two policy nets shared the caches; alone it may do a little better. barking has the slowest memory of our servers.
+**A rule I had written and then lost:** the first version of section 5 said that a speed cost not under 12% on a quiet machine stops the run before the card. The sentence fell out when the section was rewritten that night. By one process the rows pass it narrowly, by one process a core they do not.
 **Trained: all four rows, 64 columns.** In a full run the differences between the variants shrink with the whole gain, to a third or a quarter: 128 columns would bring 2 to 3 Elo more loss-wise and cost about as much. Dropping kinds of rows loses more than it saves.
 Not done: rows only for moves with a prior worth having. The prior is not known before the rows are added.
 
@@ -143,14 +153,14 @@ Parity: `mcts_uci heldout` gives the trainer's held-out loss to four decimals fo
 ## Doubts
 
 - Short runs flatter new inputs: a long-trained net finds part of it by itself. The gain fell from 0.13 to 0.02 between the start from nothing and the start from today's net after 8,000 steps; where a full run ends is my estimate.
-- No timing was clean (3b). If the rows cost 12% after all, 7 Elo of the expected gain go.
+- The speed (3b): at 19% the rows would have to be worth 26 Elo only to break even.
 - One seed throughout.
 
 ## Missing (1 January, 02:30 UTC)
 
-A timing on a quiet machine. No kernel has run on a card yet.
+No kernel has run on a card yet.
 
-The variants again from today's net, 8,000 steps: all rows with 256 columns 2.1492, **with 64 columns 2.1520**, piece, target state and hits with 64 columns 2.1533, no rows 2.1730. So on a finished net 64 columns cost 0.003, as expected, and the choice stands.
+The variants again from today's net, 8,000 steps: all rows with 256 columns 2.1492, **with 64 columns 2.1520**, piece, target state and hits with 64 columns 2.1533, no rows 2.1730. So on a finished net 64 columns cost 0.003, as expected, and the choice stands. Two of the four kinds of row cost only 0.001 there: the first thing to drop if speed decides.
 
 ## Rules, written before any game
 
