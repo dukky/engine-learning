@@ -186,8 +186,7 @@ Nothing goes on to the clock; `openings-s.txt` and `openings-u.txt` stay unused.
 | buried replies are visited and sent away by their value (questions 96, 103) | stands, it is a count of visits; *what* value would cure it is open |
 | a 1,000-node search at busy nodes cannot be paid for | stands, it is a matter of time |
 
-**Proposed next, in place of V64** (not registered, waits for the coordinator's word): better *correction* nets, by games. The line has paid every time it was played with more of the same idea: K05 +8, K10 +14, K186 +23 over own-B (question 44, 500 games each), and stopped there because of an offline figure. (1) own-K186n, the same net fitted to *today's* net of Rustduck,
-is trained in two seeds and was never played, on the strength of "0.4% less error on T80, more on our trees": two arms of 1,000 games at 16,000 simulations, no card. (2) Stronger corrections, K about 2.5 and 3.5, some 12 minutes of the card each. (3) Only then a wider one.
+**Next, in place of V64: question 104, own-K186n by games;** rules in `vnet-RULES.md`. Two things first proposed here were wrong and are dropped: there is one such net, not two seeds (the other files are a void first try), and stronger corrections are nearly the same as more weight for the net we have, which question 49 and the joint tune have answered.
 
 ### The policy arms (second; as registered this morning, unchanged)
 

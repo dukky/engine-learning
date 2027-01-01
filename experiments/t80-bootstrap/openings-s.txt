@@ -1,4 +1,4 @@
-# 1000 positions drawn (seed 102) from UHO_Lichess_4852_v1.epd, the public unbalanced book, none of them in an opening or position file of any branch on 1 January 2027; for the match on the clock that confirms the best arm of question 102, and nothing else
+# 1000 positions drawn (seed 102) from UHO_Lichess_4852_v1.epd, the public unbalanced book, none of them in an opening or position file of any branch on 1 January 2027; meant for the clock match of question 102, which was never played; used for question 104, 16,000 simulations, and nothing else
 fen r1bqkb1r/pp1p1ppp/2n2n2/2p5/3p4/2PBPP2/PP4PP/RNBQK1NR w KQkq - 0 6
 fen r2qkbnr/p1pbpppp/1pnp4/8/2PPPP2/2N5/PP4PP/R1BQKBNR b KQkq - 0 5
 fen r1b1kbnr/pp1n1ppp/2p1p3/q2pP3/3P4/5NP1/PPP2P1P/RNBQKB1R w KQkq - 1 6
