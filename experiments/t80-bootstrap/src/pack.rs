@@ -91,8 +91,64 @@ fn extra(p: &Position, mode: Extra) -> Vec<u8> {
     match mode {
         Extra::None => Vec::new(),
         Extra::Wide => threat_nibbles(p).to_vec(),
-        Extra::Fine => chesscore::threat_states_fine(p.board()).to_vec(),
+        Extra::Fine | Extra::FineMirror => chesscore::threat_states_fine(p.board()).to_vec(),
+        Extra::Full | Extra::Moves => panic!("the facts of a record's moves need the record: `full`"),
+        Extra::FineRel => {
+            let mut v = chesscore::threat_states_fine(p.board()).to_vec();
+            v.extend_from_slice(&relation_words(p));
+            v
+        }
     }
+}
+
+/// What each move slot of a record does (`chesscore::moverow`): captured piece, state of the target square, piece hit from there and state of the
+/// square it leaves, three bits each from the lowest on; 0xFFFF for an empty slot.
+fn move_facts(p: &Position, rec: &[u8]) -> [u8; 128] {
+    use chesscore::moverow::*;
+    let moves = p.legal_moves();
+    let mut rows = vec![[0u16; 4]; moves.len()];
+    move_rows(p.board(), &moves, &mut rows);
+    let mut by: Vec<(u16, u16)> = moves.iter().zip(&rows).map(|(&m, r)| {
+        let of = |i: usize, first: usize, n: usize| (r[i] as usize - first) / 64 % n;
+        (crate::code_from_move(m), (of(0, TAKES, 6) | of(1, LANDS, 8) << 3 | of(2, HITS, 7) << 6 | of(3, LEAVES, 8) << 9) as u16)
+    }).collect();
+    by.sort_unstable();
+    let mut o = [0xFFu8; 128];
+    for k in 0..rec[34] as usize {
+        let at = by.binary_search_by_key(&u16_at(rec, 64 + 2 * k), |x| x.0).expect("a stored move is not legal");
+        o[2 * k..2 * k + 2].copy_from_slice(&by[at].1.to_le_bytes());
+    }
+    o
+}
+
+/// The part after the 320 bytes of a "full" record: fine states, relations, `move_facts`.
+fn full(p: &Position, rec: &[u8], relations: bool) -> Vec<u8> {
+    let mut v = extra(p, if relations { Extra::FineRel } else { Extra::Fine });
+    if !relations {
+        v.extend_from_slice(&[0, 0, 0, 0]);
+        v.resize(64 + 2 * REL_WORDS, 0xFF);
+    }
+    v.extend_from_slice(&move_facts(p, rec));
+    v
+}
+
+/// Relations in a "finerel" record: their number, how many of them have an attacker of the side to move, then the rows
+/// (`chesscore::relation`), the other side's less `SIDE` so that all fit in 16 bits, 0xFFFF after the last; 128 words.
+/// A position with more than 126 of them loses the last ones, here and in the engine.
+pub const REL_WORDS: usize = 128;
+fn relation_words(p: &Position) -> [u8; 2 * REL_WORDS] {
+    use chesscore::relation::{relations, MOST, SIDE};
+    let mut rows = [0u32; MOST];
+    let (n, own) = relations(p.board(), false, &mut rows);
+    let (n, own) = (n.min(REL_WORDS - 2), own.min(REL_WORDS - 2));
+    let mut o = [0xFFu8; 2 * REL_WORDS];
+    let mut put = |k: usize, x: usize| o[2 * k..2 * k + 2].copy_from_slice(&(x as u16).to_le_bytes());
+    put(0, n);
+    put(1, own);
+    for (k, &r) in rows[..n].iter().enumerate() {
+        put(2 + k, r as usize - if k < own { 0 } else { SIDE });
+    }
+    o
 }
 
 /// What is appended to the 320-byte record: nothing, threat states as nibbles
@@ -102,6 +158,61 @@ pub enum Extra {
     None,
     Wide,
     Fine,
+    /// "Fine", files reversed when the own king stands on files a to d (`mirror`).
+    FineMirror,
+    /// "Fine", then the relations between pieces (`relation_words`): 640 bytes.
+    FineRel,
+    /// "Finerel", then what each move does (`move_facts`): 768 bytes.
+    Full,
+    /// "Full" without the relations (their number is 0), for nets that do not read them.
+    Moves,
+}
+
+/// A record as a mirrored net sees it: if the king of the side to move stands on files a to d, every file is reversed, in the board,
+/// the moves, the threat states and the castling rights (of the other side: with a right of its own the king stands on e1).
+/// Such a right then belongs to a king on d8. Nothing else about the position changes, so the record is not one to generate moves from.
+pub fn mirror(rec: &mut [u8]) {
+    let b = board_of(rec);
+    if b.iter().position(|&p| p == 6).expect("a king") % 8 >= 4 {
+        return;
+    }
+    for s in 0..32 {
+        rec[s] = b[(2 * s) ^ 7] | b[(2 * s + 1) ^ 7] << 4;
+    }
+    rec[32] = (rec[32] & 0b0101) << 1 | (rec[32] & 0b1010) >> 1;
+    for at in std::iter::once(62).chain((64..192).step_by(2)) {
+        let c = u16_at(rec, at);
+        if c != 0xFFFF {
+            rec[at..at + 2].copy_from_slice(&(c ^ 7 ^ 7 << 6).to_le_bytes());
+        }
+    }
+    if rec.len() == 384 {
+        rec[320..].chunks_exact_mut(8).for_each(|r| r.reverse());
+    }
+}
+
+/// `mirror` for each 384-byte record of stdin (the held-out file of a mirrored net).
+pub fn mirror_file() {
+    let mut f = std::io::BufReader::with_capacity(1 << 22, std::io::stdin().lock());
+    let mut out = BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
+    let mut rec = [0u8; 384];
+    while f.read_exact(&mut rec).is_ok() {
+        mirror(&mut rec);
+        out.write_all(&rec).unwrap();
+    }
+}
+
+/// The relations, and what each move does, added to each 384-byte record of stdin.
+pub fn rel_file() {
+    let mut f = std::io::BufReader::with_capacity(1 << 22, std::io::stdin().lock());
+    let mut out = BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
+    let mut rec = [0u8; 384];
+    while f.read_exact(&mut rec).is_ok() {
+        let p = position(&board_of(&rec), rec[32], rec[33]).expect("position");
+        out.write_all(&rec).unwrap();
+        out.write_all(&relation_words(&p)).unwrap();
+        out.write_all(&move_facts(&p, &rec)).unwrap();
+    }
 }
 
 impl Extra {
@@ -109,6 +220,10 @@ impl Extra {
         match s.map(|s| s.as_str()) {
             Some("wide") => Extra::Wide,
             Some("fine") => Extra::Fine,
+            Some("finemirror") => Extra::FineMirror,
+            Some("finerel") => Extra::FineRel,
+            Some("full") => Extra::Full,
+            Some("moves") => Extra::Moves,
             None => Extra::None,
             Some(x) => panic!("unknown record type {x}"),
         }
@@ -117,7 +232,9 @@ impl Extra {
         match self {
             Extra::None => 320,
             Extra::Wide => 352,
-            Extra::Fine => 384,
+            Extra::Fine | Extra::FineMirror => 384,
+            Extra::FineRel => 384 + 2 * REL_WORDS,
+            Extra::Full | Extra::Moves => 384 + 2 * REL_WORDS + 128,
         }
     }
 }
@@ -299,6 +416,33 @@ pub fn unquiet(size: usize) {
     }
 }
 
+/// Class of every move slot of each record (stdin, `size` bytes each), for the ceiling test of
+/// NETS-DESIGN.md: 64 bytes, bit 0 the move gives check, bit 1 it loses material (`see_ge` 0 fails),
+/// 255 for an empty slot; then 64 i16 with the static exchange in centipawns.
+pub fn classes(size: usize) {
+    let mut f = std::io::BufReader::with_capacity(1 << 22, std::io::stdin().lock());
+    let mut out = BufWriter::with_capacity(1 << 20, std::io::stdout().lock());
+    let mut rec = vec![0u8; size];
+    while f.read_exact(&mut rec).is_ok() {
+        let p = position(&board_of(&rec), rec[32], rec[33]).expect("position");
+        let b = p.board();
+        let moves = p.legal_moves();
+        let checks = chesscore::checking_flags(b, &moves);
+        let codes: Vec<u16> = moves.iter().map(|&m| crate::code_from_move(m)).collect();
+        let (mut class, mut exch) = ([255u8; 64], [0i16; 64]);
+        for k in 0..rec[34] as usize {
+            let i = codes.iter().position(|&c| c == u16_at(&rec, 64 + 2 * k)).expect("a stored move is not legal");
+            let ge = chesscore::see_ge(b, moves[i], 0);
+            class[k] = checks[i] as u8 | (!ge as u8) << 1;
+            exch[k] = chesscore::see(b, moves[i]).clamp(-30000, 30000) as i16;
+        }
+        out.write_all(&class).unwrap();
+        for e in exch {
+            out.write_all(&e.to_le_bytes()).unwrap();
+        }
+    }
+}
+
 /// Material capture search from `p` with stand-pat, `depth` plies: the gain for the side to
 /// move and the line that gets it (the same moves as `material_q` of gumbel-search, no window).
 fn capture_line(p: &mut Position, depth: u32) -> (i32, Vec<chesscore::Move>) {
@@ -392,8 +536,12 @@ pub fn widen(inp: &str, n: usize, mode: Extra) {
             break;
         }
         let p = position(&board_of(&rec), rec[32], rec[33]).expect("position");
-        out.write_all(&rec).unwrap();
-        out.write_all(&extra(&p, mode)).unwrap();
+        let mut r = rec.to_vec();
+        r.extend_from_slice(&if matches!(mode, Extra::Full | Extra::Moves) { full(&p, &rec, mode == Extra::Full) } else { extra(&p, mode) });
+        if mode == Extra::FineMirror {
+            mirror(&mut r);
+        }
+        out.write_all(&r).unwrap();
     }
 }
 
@@ -476,7 +624,11 @@ pub fn unpack(dir: &str, seed: u64, epochs: u64, mode: Extra, quiet_only: bool) 
                                     continue;
                                 }
                                 v.extend_from_slice(&rec);
-                                v.extend_from_slice(&extra(&p, mode));
+                                v.extend_from_slice(&if matches!(mode, Extra::Full | Extra::Moves) { full(&p, &rec, mode == Extra::Full) } else { extra(&p, mode) });
+                                if mode == Extra::FineMirror {
+                                    let at = v.len() - size;
+                                    mirror(&mut v[at..]);
+                                }
                             }
                             v
                         })
@@ -673,6 +825,47 @@ pub fn val32(inp: &str, size: usize, out: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A position and its mirror image give the same record after `mirror`, but for the order of moves with equal visits,
+    /// and mirroring what has the king on files e to h changes nothing. The threat states come from chesscore on both sides.
+    #[test]
+    fn mirror_images_agree() {
+        for (left, right) in [
+            ("2kr3r/pp1n1p2/2p1b1pp/8/3P4/2N1BP2/PPP3PP/1K1R3R w - - 3 1", "r3rk2/2p1n1pp/pp1b1p2/8/4P3/2PB1N2/PP3PPP/R3R1K1 w - - 3 1"),
+            ("8/P5k1/8/8/3pP3/8/6p1/K7 w - - 0 1", "8/1k5P/8/8/3Pp3/8/1p6/7K w - - 0 1"),
+            ("1n6/P5k1/8/8/8/8/6p1/2K5 w - - 0 1", "6n1/1k5P/8/8/8/8/1p6/5K2 w - - 0 1"),
+        ] {
+            let make = |fen: &str| {
+                let p = Position::from_fen(fen).unwrap();
+                let mut r = t80p(fen, 1.0, 0.5, 0.25).to_vec();
+                for k in 0..64 {
+                    r[64 + 2 * k..66 + 2 * k].copy_from_slice(&0xFFFFu16.to_le_bytes());
+                }
+                for (k, c) in codes_of(&p).into_iter().enumerate() {
+                    r[64 + 2 * k..66 + 2 * k].copy_from_slice(&c.to_le_bytes());
+                }
+                r.extend_from_slice(&extra(&p, Extra::Fine));
+                r
+            };
+            let sorted = |r: &[u8]| {
+                let mut m: Vec<u16> = (0..64).map(|k| u16_at(r, 64 + 2 * k)).collect();
+                m.sort_unstable();
+                (r[..62].to_vec(), m, r[192..].to_vec())
+            };
+            let (mut a, b) = (make(left), make(right));
+            assert_ne!(sorted(&a), sorted(&b));
+            mirror(&mut a);
+            let mut again = b.clone();
+            mirror(&mut again);
+            assert_eq!(again, b);
+            assert_eq!(sorted(&a), sorted(&b), "{left}");
+        }
+        // the other side's right to castle on the king's side becomes one on the queen's side
+        let mut r = t80p("4k2r/8/8/8/8/8/8/2K5 w k - 0 1", 0.0, 0.0, 0.0);
+        r[32] = 4;
+        mirror(&mut r);
+        assert_eq!(r[32], 8);
+    }
 
     /// A T80P record without moves.
     fn t80p(fen: &str, result: f32, q: f32, d: f32) -> [u8; 320] {

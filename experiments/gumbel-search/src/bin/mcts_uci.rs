@@ -51,11 +51,15 @@ struct Engine {
     cache: std::cell::RefCell<gumbel_search::mcnet::EvalCache>,
     /// The compact tree (`mcts::fast`), used where it follows all settings.
     fast: Option<Box<gumbel_search::mcts::fast::FastTree>>,
+    /// The longer search of `MCTS_ORACLE`.
+    ahead: Option<Box<gumbel_search::mcts::fast::FastTree>>,
     last: Option<gumbel_search::mcts::Tree>,
     /// Threads > 1 (or MCTS_INFLIGHT > 1, MCTS_PAR=1): the shared tree of `mcts::par`.
     threads: usize,
     /// When the move is due, if there is a clock: no pruning past that.
     due: Option<Instant>,
+    /// `Config::halt` of the next search.
+    halt: Option<Instant>,
     /// UCI `Hash`, if it was set (see `limits`).
     hash_mb: Option<usize>,
     /// The nets have been used since they were loaded (see `isready`).
@@ -79,9 +83,11 @@ impl Engine {
             qdepth: envf("MCTS_QDEPTH", 8.0) as u32,
             cache: Default::default(),
             fast: None,
+            ahead: None,
             last: None,
             threads: envf("MCTS_THREADS", 1.0).max(1.0) as usize,
             due: None,
+            halt: None,
             hash_mb: None,
             warm: false,
             shared: None,
@@ -195,6 +201,7 @@ impl Engine {
             proven_mean,
             deadline: limit.0,
             prune_by: self.due,
+            halt: self.halt,
             early_stop: limit.1,
             stop_share: envf("MCTS_STOPSHARE", 1.0),
             ..Config::default()
@@ -264,7 +271,19 @@ impl Engine {
             // On by default here only (question 55, +6 [+2, +9]): the other trees do not know it.
             let cfg = Config { quick: envf("MCTS_QUICK", 100.0) as i32, ..cfg };
             let tree = self.fast.get_or_insert_with(Default::default);
-            let rep = tree.search(cfg, pos, hist, &eval, envf("MCTS_REUSE", 1.0) != 0.0);
+            let ahead = envf("MCTS_ORACLE", 0.0) as u32;
+            let rep = if ahead > 0 {
+                let long = self.ahead.get_or_insert_with(Default::default);
+                long.search(Config { simulations: ahead, deadline: None, early_stop: false, ..cfg.clone() }, pos, hist, &eval, false);
+                let o = gumbel_search::mcnet::Oracle { inner: &eval, shares: long.shares(envf("MCTS_ORACLEMIN", 256.0) as u32), mix: envf("MCTS_ORACLEMIX", 0.25), sums: Default::default() };
+                let rep = tree.search(cfg, pos, hist, &o, envf("MCTS_REUSE", 1.0) != 0.0);
+                if std::env::var("MCTS_PROF").is_ok() {
+                    eprintln!("oracle: with shares, calls, entropy, net, mixed {:?}", o.sums.get());
+                }
+                rep
+            } else {
+                tree.search(cfg, pos, hist, &eval, envf("MCTS_REUSE", 1.0) != 0.0)
+            };
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             if rep.leaf_evals >= 64 && ms > 1.0 {
                 let r = rep.leaf_evals as f64 / ms;
@@ -371,6 +390,7 @@ impl Engine {
     /// `go`, read at `t_go`: the lines to answer.
     fn go(&mut self, tokens: &[&str], pos: &Position, hist: &[u64], t_go: Instant) -> String {
         self.due = Some(t_go); // a forced move prunes nothing
+        self.halt = None;
         if let Some((Some(mv), info)) = self.only_move(pos, hist) {
             return format!("{info}\nbestmove {}", Position::uci(mv));
         }
@@ -397,6 +417,12 @@ impl Engine {
             }
         }
         self.due = budget_ms.map(|ms| t_go + std::time::Duration::from_micros((ms.max(0.0) * 1000.0) as u64));
+        // On a clock the budget is a number of simulations at the speed of the moves before. However slow they turn out (a stall, another kind of position),
+        // the search ends at four times the move's time or at half of what is left, whichever comes first (MCTS_HALT=0: never).
+        self.halt = match (budget_ms, num(if white { "wtime" } else { "btime" })) {
+            (Some(ms), Some(left)) if !fixed && envf("MCTS_HALT", 1.0) != 0.0 => Some(t_go + std::time::Duration::from_micros(((4.0 * ms.max(1.0)).min(left / 2.0).max(1.0) * 1000.0) as u64)),
+            _ => None,
+        };
         // A fixed time per move runs to its deadline; on a clock that is
         // an option (MCTS_TIMED), else the budget is a simulation count.
         let timed = envf("MCTS_ROOTPUCT", 0.0) != 0.0 && num("nodes").is_none() && (fixed || envf("MCTS_TIMED", 0.0) != 0.0);
@@ -464,6 +490,18 @@ fn late_net() -> Option<&'static McNet> {
     .as_ref()
 }
 
+/// `MCTS_PSHADOW`, loaded once.
+fn shadow_policy() -> Option<&'static McNet> {
+    static NET: std::sync::OnceLock<Option<McNet>> = std::sync::OnceLock::new();
+    NET.get_or_init(|| std::env::var("MCTS_PSHADOW").ok().map(|p| McNet::load(p).expect("MCTS_PSHADOW"))).as_ref()
+}
+
+/// `MCTS_NET2`, loaded once, with the `MCTS_XCLIP` of the main net.
+fn second_net() -> Option<&'static McNet> {
+    static NET: std::sync::OnceLock<Option<McNet>> = std::sync::OnceLock::new();
+    NET.get_or_init(|| std::env::var("MCTS_NET2").ok().map(|p| McNet::load(p).expect("MCTS_NET2"))).as_ref()
+}
+
 fn evaluator<'a>(net: &'a McNet, vnet: Option<&'a ValueNet>, shadow: Option<&'a ValueNet>, value_mode: u32, qdepth: u32) -> McNetEvaluator<'a> {
     let nresolve = envf("MCTS_NRESOLVE", 0.0) != 0.0;
     let mut qmode = envf("MCTS_QMODE", 0.0) as u32;
@@ -475,6 +513,8 @@ fn evaluator<'a>(net: &'a McNet, vnet: Option<&'a ValueNet>, shadow: Option<&'a 
     }
     McNetEvaluator {
         late: late_net(),
+        second: second_net(),
+        shadow_policy: shadow_policy(),
         net,
         vnet,
         shadow,
@@ -752,6 +792,137 @@ fn main() {
         }
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("heldout") {
+        // heldout FILE SIZE [N]: policy loss and best-move rate of MCTS_NET on held-out records of SIZE bytes (t80-bootstrap/src/pack.rs), worked
+        // out by the engine: with MCTS_QUANT=0 it must be the trainer's figure, without it says what the 8-bit form costs
+        let net = eng.net.as_ref().expect("MCTS_NET");
+        let data = std::fs::read(&args[2]).expect("records");
+        let size: usize = args[3].parse().expect("record size");
+        let most = args.get(4).map_or(usize::MAX, |n| n.parse().expect("N"));
+        let (mut n, mut loss, mut top) = (0usize, 0f64, 0usize);
+        for r in data.chunks_exact(size).take(most) {
+            let man = |s: usize| (r[s / 2] >> (4 * (s % 2)) & 15) as usize;
+            // the side to move is always White here
+            let ranks: Vec<String> = (0..8).rev().map(|y| (0..8).map(|x| b"1PNBRQKpnbrqk"[man(y * 8 + x)] as char).collect()).collect();
+            let rights: String = "KQkq".chars().enumerate().filter(|(i, _)| r[32] >> i & 1 != 0).map(|(_, c)| c).collect();
+            let fen = format!("{} w {} - {} 1", ranks.join("/"), if rights.is_empty() { "-" } else { &rights }, r[33]);
+            let p = Position::from_fen_plain(&fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
+            let moves = p.legal_moves();
+            let logits = net.policy(&p, &moves);
+            let word = |at: usize| u16::from_le_bytes([r[at], r[at + 1]]);
+            let slots: Vec<(u16, f64)> = (0..64).map(|k| (word(64 + 2 * k), word(192 + 2 * k) as f64)).take_while(|x| x.0 != 0xFFFF).collect();
+            assert_eq!(slots.len(), moves.len().min(64), "{fen}"); // (a record holds 64 moves; the trainer knows no others)
+            let code = |m: &chesscore::Move| {
+                use chesscore::PieceType::*;
+                m.from() as u16 | (m.to() as u16) << 6 | match m.promotion() { Some(Knight) => 1, Some(Rook) => 2, Some(Bishop) => 3, _ => 0 } << 12
+            };
+            let (moves, logits): (Vec<_>, Vec<_>) = moves.iter().zip(logits).filter(|(m, _)| slots.iter().any(|x| x.0 == code(m))).unzip();
+            assert_eq!(slots.len(), moves.len(), "{fen}");
+            let max = logits.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+            let all: f64 = logits.iter().map(|l| ((l - max) as f64).exp()).sum();
+            let sum: f64 = slots.iter().map(|x| x.1).sum();
+            let mut this = 0.0;
+            for (m, l) in moves.iter().zip(&logits) {
+                let (_, t) = slots.iter().find(|x| x.0 == code(m)).expect("the move is in the record");
+                this -= t / sum * ((l - max) as f64 - all.ln());
+                top += (*l == max && slots[0].0 == code(m)) as usize;
+            }
+            (n, loss) = (n + 1, loss + this);
+        }
+        println!("{n} positions: loss {:.4}, best move {:.4}", loss / n as f64, top as f64 / n as f64);
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("units") {
+        // units NODES EVERY OUT.bits < positions: the active units of MCTS_NET at every EVERY-th policy call of searches of these positions, for t80-bootstrap/regroup
+        use gumbel_search::mcnet::{Price, PRICE, PRICING};
+        let (nodes, every): (u32, u32) = (args[2].parse().expect("nodes"), args[3].parse().expect("every"));
+        PRICING.set(true);
+        PRICE.set(Some(Price { net: eng.net.as_ref().expect("MCTS_NET") as *const McNet, fill: true, units: Some((0, every, Vec::new())), played: Default::default() }));
+        for line in io::stdin().lock().lines().map_while(Result::ok).filter(|l| l.starts_with("position")) {
+            let (p, h) = parse_position(&line.split_whitespace().skip(1).collect::<Vec<_>>());
+            eng.forget();
+            PRICE.with_borrow_mut(|x| x.as_mut().unwrap().played.clear());
+            eng.search(&p, &h, nodes, (None, false));
+        }
+        let bits = PRICE.take().unwrap().units.unwrap().2;
+        std::fs::write(&args[4], bits).expect("the bits");
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("price") {
+        // price NODES ROUNDS NET[@BITS[@XCLIP[@halt]]].. < positions: microseconds a simulation of the whole search with each net on the tree of MCTS_NET, one line a
+        // position and round; the nets take turns in a new order each time. BITS: MCTS_HEAD.
+        use gumbel_search::mcnet::{Price, PRICE, PRICING};
+        let (nodes, rounds): (u32, usize) = (args[2].parse().expect("nodes"), args[3].parse().expect("rounds"));
+        let nets: Vec<McNet> = args[4..].iter().map(|a| {
+            let w: Vec<&str> = a.split('@').collect();
+            match w.get(1).filter(|b| !b.is_empty()) { Some(b) => std::env::set_var("MCTS_HEAD", b), None => std::env::remove_var("MCTS_HEAD") }
+            if let Some(x) = w.get(2) { std::env::set_var("MCTS_XCLIP", x) }
+            let mut n = McNet::load(w[0]).unwrap_or_else(|e| panic!("{e}"));
+            n.lighten();
+            n
+        }).collect();
+        let far: Vec<bool> = args[4..].iter().map(|a| a.split('@').nth(3) == Some("halt")).collect(); // a fourth part `halt`: with a halt set that never comes
+        let played = eng.net.as_ref().expect("MCTS_NET") as *const McNet;
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64 ^ std::process::id() as u64;
+        PRICING.set(true);
+        PRICE.set(Some(Price { net: played, fill: true, units: None, played: Default::default() }));
+        for line in io::stdin().lock().lines().map_while(Result::ok).filter(|l| l.starts_with("position")) {
+            let (p, h) = parse_position(&line.split_whitespace().skip(1).collect::<Vec<_>>());
+            PRICE.with_borrow_mut(|x| { let x = x.as_mut().unwrap(); (x.net, x.fill) = (played, true); x.played.clear(); });
+            eng.forget();
+            let first = eng.search(&p, &h, nodes, (None, false)).0;
+            for _ in 0..rounds {
+                let (mut order, mut t): (Vec<usize>, Vec<f64>) = ((0..nets.len()).collect(), vec![0.0; nets.len()]);
+                for i in (1..order.len()).rev() {
+                    (seed ^= seed << 13, seed ^= seed >> 7, seed ^= seed << 17);
+                    order.swap(i, (seed % (i as u64 + 1)) as usize);
+                }
+                for k in order {
+                    PRICE.with_borrow_mut(|x| { let x = x.as_mut().unwrap(); (x.net, x.fill) = (&nets[k], false); });
+                    eng.forget();
+                    eng.halt = far[k].then(|| Instant::now() + std::time::Duration::from_secs(60));
+                    let at = Instant::now();
+                    let mv = eng.search(&p, &h, nodes, (None, false)).0;
+                    t[k] = at.elapsed().as_secs_f64() * 1e6 / nodes as f64;
+                    assert!(mv == first, "another tree");
+                }
+                println!("{}", t.iter().map(|x| format!("{x:.4}")).collect::<Vec<_>>().join(" "));
+            }
+        }
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("policybench") {
+        // policybench < positions (`position ..` lines): microseconds of a policy call of MCTS_NET over the positions of the lines' games, in
+        // order as a search meets them (each position and its children), and of the rows of its moves and relations alone
+        let net = eng.net.as_ref().expect("net");
+        let mut ps: Vec<Position> = Vec::new();
+        for line in io::stdin().lock().lines().map_while(Result::ok).filter(|l| l.starts_with("position")) {
+            let (p, _) = parse_position(&line.split_whitespace().skip(1).collect::<Vec<_>>());
+            ps.extend(p.legal_moves().into_iter().take(12).map(|m| Position::from_core_plain(p.core().play(m))));
+            ps.push(p);
+        }
+        ps.retain(|p| p.legal_moves().len() > 1);
+        let mv: Vec<Vec<chesscore::Move>> = ps.iter().map(|p| p.legal_moves()).collect();
+        let time = |f: &mut dyn FnMut(usize)| {
+            (0..envf("BENCH_ROUNDS", 7.0) as usize).map(|_| {
+                let t = Instant::now();
+                (0..ps.len()).for_each(&mut *f);
+                t.elapsed().as_secs_f64() * 1e6 / ps.len() as f64
+            }).fold(f64::INFINITY, f64::min)
+        };
+        let mut sink = 0f32;
+        let all = time(&mut |i| sink += net.policy(&ps[i], &mv[i])[0]);
+        let trunk = time(&mut |i| sink += net.trunk_first(&ps[i]));
+        let mut rows = [[0u16; 4]; 256];
+        let what = time(&mut |i| {
+            chesscore::moverow::move_rows(ps[i].core().board(), &mv[i], &mut rows[..mv[i].len()]);
+            sink += rows[0][0] as f32;
+        });
+        let mut r = [0u32; chesscore::relation::MOST];
+        let rel = time(&mut |i| sink += chesscore::relation::relations(ps[i].core().board(), false, &mut r).0 as f32);
+        println!("{} positions, {:.1} moves: policy {all:.2} us, trunk alone {trunk:.2}, move rows alone {what:.2}, relations alone {rel:.2} (sink {sink:.0})", ps.len(), mv.iter().map(|m| m.len()).sum::<usize>() as f64 / ps.len() as f64);
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("netbench") {
         let net = eng.net.as_ref().expect("net");
         // random walks: the trunk keeps recent positions, so a few repeated ones would cost nothing
@@ -1016,19 +1187,41 @@ mod tests {
         let mut e = Engine::new(Some(McNet::load(format!("{nets}r3.mcn")).unwrap()), None);
         let free = Position::from_fen_plain(BENCH_FENS[2]).unwrap();
         let forced = Position::from_fen_plain("k7/8/8/8/8/8/4q3/6K1 w - - 0 1").unwrap();
-        for (pos, go, due_ms) in [
-            (&free, "go wtime 800 btime 9000", Some(90)), // an eighth, less 10
-            (&free, "go movetime 103", Some(100)),
-            (&free, "go nodes 200", None),
-            (&forced, "go wtime 800 btime 800", Some(0)),
-            (&forced, "go nodes 200", Some(0)),
+        for (pos, go, due_ms, halt_ms) in [
+            (&free, "go wtime 800 btime 9000", Some(90), Some(360)), // an eighth, less 10; four times that
+            (&free, "go wtime 100 btime 9000 winc 1000", Some(10), Some(40)), // a fifth, less 10
+            (&free, "go wtime 40 btime 9000 winc 1000", Some(0), Some(4)),
+            (&free, "go movetime 103", Some(100), None),
+            (&free, "go nodes 200", None, None),
+            (&forced, "go wtime 800 btime 800", Some(0), None),
+            (&forced, "go nodes 200", Some(0), None),
         ] {
             let t = Instant::now();
             e.due = None;
             let answer = e.go(&go.split(' ').collect::<Vec<_>>(), pos, &[], t);
             assert!(answer.contains("\nbestmove "), "{answer}");
             assert_eq!(e.due, due_ms.map(|ms| t + std::time::Duration::from_millis(ms)), "{go}");
+            assert_eq!(e.halt, halt_ms.map(|ms| t + std::time::Duration::from_millis(ms)), "{go}");
         }
+    }
+    /// A budget far too large for the clock (the speed was wrong, or the machine stalls) ends at the halt, on every tree; without a halt it does not.
+    #[test]
+    fn a_wrong_speed_loses_no_time() {
+        let _env = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("MCTS_ROOTPUCT", "1");
+        let nets = concat!(env!("CARGO_MANIFEST_DIR"), "/../t80-bootstrap/nets/");
+        let pos = Position::from_fen_plain(BENCH_FENS[2]).unwrap();
+        for (threads, fast) in [(1, "1"), (1, "0"), (2, "1"), (2, "0")] {
+            std::env::set_var("MCTS_FAST", fast);
+            let mut e = Engine::new(Some(McNet::load(format!("{nets}p1b.mcn")).unwrap()), Some(ValueNet::load(&format!("{nets}v1.mcn")).unwrap()));
+            e.threads = threads;
+            e.rate = 1e6; // a thousand times too fast
+            let t = Instant::now();
+            let answer = e.go(&"go wtime 1000 btime 1000 winc 0".split(' ').collect::<Vec<_>>(), &pos, &[], t);
+            let ms = t.elapsed().as_millis();
+            assert!(answer.contains("\nbestmove ") && (400..900).contains(&ms), "{threads} threads, MCTS_FAST={fast}: {ms} ms");
+        }
+        std::env::remove_var("MCTS_FAST");
     }
     /// `Hash` bounds the tree over a game, with one thread and on the shared
     /// tree; its default is the limits from before the option was read.

@@ -35,7 +35,7 @@ pub fn unsupported(cfg: &Config) -> Option<&'static str> {
         // the summary of the root (`Tree::finish`)
         maxvisit_init: _, value_scale: _, use_mixed_value: _, rescale_values: _, seed: _, gumbel_scale,
         // details of refused settings
-        max_considered: _, best_k: _, graph_eps: _, prune_by: _,
+        max_considered: _, best_k: _, graph_eps: _, prune_by: _, halt: _,
     } = *cfg;
     [
         (!root_puct || full_gumbel_interior || gumbel_scale != 0.0, "Gumbel selection"),
@@ -1143,6 +1143,22 @@ impl FastTree {
         out
     }
 
+    /// The visits of each move at the nodes with `least` visits or more, by position (of equal positions the most visited).
+    pub fn shares(&mut self, least: u32) -> std::collections::HashMap<u64, Vec<(Move, u32)>> {
+        let mut out = std::collections::HashMap::<u64, (u32, Vec<(Move, u32)>)>::new();
+        for i in 0..self.len() {
+            let node = *self.s.nodes.at(i);
+            if node.moves == 0 || node.edge_visits < least || out.get(&node.key).is_some_and(|x| x.0 >= node.edge_visits) {
+                continue;
+            }
+            let c = self.s.cols(i);
+            // SAFETY: visited moves.
+            let v = (0..node.seen as usize).map(|k| (self.s.move_of(node.moves, k), self.s.nodes.at((unsafe { *c.child(k) } & INDEX) as usize).visits)).collect();
+            out.insert(node.key, (node.edge_visits, v));
+        }
+        out.into_iter().map(|(k, v)| (k, v.1)).collect()
+    }
+
     /// `Tree::decided`.
     fn decided(&mut self) -> bool {
         let root = *self.s.nodes.at(0);
@@ -1186,9 +1202,12 @@ impl FastTree {
         if self.cfg.root_ptemp != 0.0 && self.cfg.root_ptemp != self.cfg.ptemp {
             self.temper_root(eval);
         }
-        let (early, deadline) = (self.cfg.early_stop, self.cfg.deadline);
+        let (early, deadline, halt) = (self.cfg.early_stop, self.cfg.deadline, self.cfg.halt);
         let mut evals = 0u32;
         while self.next_sim < self.cfg.simulations as usize {
+            if self.next_sim % 64 == 63 && halt.is_some_and(|d| Instant::now() >= d) {
+                break;
+            }
             if let Some(d) = deadline {
                 if self.next_sim % 64 == 63 && (Instant::now() >= d || self.s.nodes.at(0).proven != 0) {
                     break;

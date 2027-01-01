@@ -74,6 +74,9 @@ pub struct Config {
     /// No pruning that would not be done by then (nor by `deadline`): the
     /// search ends instead.
     pub prune_by: Option<Instant>,
+    /// The search ends at this time at the latest, whatever `simulations` says (looked at every 64 simulations; nothing else hangs on it, unlike `deadline`).
+    /// On a clock the budget is a number of simulations: one that is much slower than the moves before must not lose the game on time.
+    pub halt: Option<Instant>,
     /// Evaluations fade to a draw as the fifty-move clock runs from this ply
     /// to 100 (100 = off, see `fade`).
     pub clock_from: f32,
@@ -157,6 +160,7 @@ impl Default for Config {
             clock_from: 100.0,
             max_nodes: 0,
             prune_by: None,
+            halt: None,
             rep_count: false,
             fpu: 0.0,
             fpu_mean: false,
@@ -859,6 +863,9 @@ impl Tree {
         while self.next_sim < self.cfg.simulations as usize {
             // Simulations that end in known results never reach the caller, so
             // the deadline and a solved root are checked here as well.
+            if self.next_sim % 64 == 63 && self.cfg.halt.is_some_and(|d| Instant::now() >= d) {
+                break;
+            }
             if let Some(d) = self.cfg.deadline {
                 if self.next_sim % 64 == 63 && (Instant::now() >= d || self.nodes[0].proven != 0) {
                     break;

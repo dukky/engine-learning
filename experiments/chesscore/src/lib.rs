@@ -9,7 +9,9 @@ pub mod bitboard;
 pub(crate) mod fill;
 pub mod hugemem;
 pub mod movegen;
-pub use movegen::{captured_kind, checking_flags, piece_codes, piece_codes_fine, see, see_ge, threat_states, threat_states_fine, MoveList};
+pub mod moverow;
+pub mod relation;
+pub use movegen::{captured_kind, checking_flags, piece_codes, piece_codes_fine, piece_codes_from, Attacks, see, see_ge, threat_states, threat_states_fine, MoveList};
 pub mod tt;
 
 pub mod position;
@@ -274,7 +276,7 @@ impl Board {
 
     /// Kind index (0 pawn .. 5 king) of the piece on an occupied square.
     #[inline(always)]
-    pub(crate) fn kind_on(&self, sq: u8) -> usize {
+    pub fn kind_on(&self, sq: u8) -> usize {
         let b = |k: usize| (self.kinds[k] >> sq) & 1;
         (b(1) + 2 * b(2) + 3 * b(3) + 4 * b(4) + 5 * b(5)) as usize
     }
