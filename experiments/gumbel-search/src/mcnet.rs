@@ -65,6 +65,8 @@ pub struct McNet {
     /// Unit order of the quantised trunk, and activations per f32 unit.
     order: Vec<usize>,
     x_scale: f32,
+    /// Content of the file with this net's order of units, if there is one.
+    beside: Vec<u8>,
     /// x_scale / s1: layer-1 sums to activations.
     k1: f32,
     /// Sums up to this one give no activation.
@@ -97,10 +99,17 @@ pub struct More {
     /// float rows alone, and waiting for them is most of the head's time.
     wpq: Buf<i16>,
     wps: Vec<f32>,
+    /// `MCTS_HEAD`: bits of the head's weights, 32 (float), 16 or 8. Nets without `moves` have 32 unless it is set.
+    pub bits: u32,
+    /// With 8 bits: the moves' own rows; `wmq` and they then share the steps `wps`.
+    w8: Buf<i8>,
     /// A third layer h2 -> h2 (empty: none).
     w3: Vec<f32>, // [h2][h2], input-major
     b3: Vec<f32>,
 }
+
+/// Bits of the head of a net with move rows.
+const HEAD_BITS: u32 = 8;
 
 type Related = [u32; chesscore::relation::MOST];
 
@@ -135,6 +144,15 @@ fn column_steps(w: &[f32], n: usize, top: f32) -> Vec<f32> {
         most.iter_mut().zip(row).for_each(|(t, w)| *t = t.max(w.abs()));
     }
     most.iter().map(|t| t / top).collect()
+}
+
+/// A table of rows in whole numbers of its columns' steps.
+fn in_steps<T: crate::buf::Plain>(w: &[f32], step: &[f32], to: impl Fn(f32) -> T) -> Buf<T> {
+    let mut q = Buf::zeroed(w.len());
+    for (q, row) in q.chunks_exact_mut(step.len()).zip(w.chunks_exact(step.len())) {
+        q.iter_mut().zip(row).zip(step).for_each(|((q, w), s)| *q = to((w / s).round()));
+    }
+    q
 }
 
 impl More {
@@ -172,17 +190,19 @@ impl More {
         }
     }
 
-    /// The rows of `moves` that this net has, moved to the front of each four; how many a move.
+    /// The rows of `moves` that this net has, moved to the front of each four.
     #[inline]
-    fn further(&self, board: &Board, moves: &[Move], rows: &mut [[u16; 4]]) -> usize {
-        chesscore::moverow::move_rows(board.core().board(), moves, rows);
+    fn further(&self, board: &Board, maps: Option<&chesscore::Attacks>, moves: &[Move], rows: &mut [[u16; 4]]) {
+        match maps {
+            Some(m) => chesscore::moverow::move_rows_from(board.core().board(), m, moves, rows),
+            None => chesscore::moverow::move_rows(board.core().board(), moves, rows),
+        }
         if self.moves != 15 {
             for r in rows.iter_mut() {
                 let all = *r;
                 (0..4).filter(|k| self.moves >> k & 1 != 0).enumerate().for_each(|(i, k)| r[i] = all[k]);
             }
         }
-        self.moves.count_ones() as usize
     }
 
     /// The third layer, in place.
@@ -314,9 +334,10 @@ fn group_units(on: &[Vec<u64>]) -> Vec<usize> {
 /// A file: a print of layer 2 (`print_of`), then the units as u16.
 static ORDERS: [&[u8]; 2] = [include_bytes!("../orders/policy-2048-long.order"), include_bytes!("../orders/policy-2048-xl.order")];
 
-fn known_order(w2: &[f32], h1: usize) -> Option<Vec<usize>> {
+/// A net's order may also lie beside it, as `NET.order`.
+fn known_order(w2: &[f32], h1: usize, beside: &[u8]) -> Option<Vec<usize>> {
     let print = print_of(w2).to_le_bytes();
-    let f = ORDERS.iter().find(|f| f.len() > 8 && f[..8] == print && f.len() == 8 + 2 * h1)?;
+    let f = ORDERS.iter().chain(std::iter::once(&beside)).find(|f| f.len() > 8 && f[..8] == print && f.len() == 8 + 2 * h1)?;
     let order: Vec<usize> = f[8..].chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize).collect();
     let mut seen = vec![false; h1];
     order.iter().all(|&u| u < h1 && !std::mem::replace(&mut seen[u], true)).then_some(order)
@@ -496,12 +517,15 @@ impl McNet {
     /// The position as codes for the quantised trunk: 1 + input / 64 on each
     /// occupied square of the side-to-move frame, and the castling inputs as
     /// four bits.
-    fn codes(&self, board: &Board) -> (Codes, u8) {
+    fn codes(&self, board: &Board, maps: Option<&chesscore::Attacks>) -> (Codes, u8) {
         let b = board.core().board();
         let black = board.side_to_move() == Color::Black;
         let mut c = Codes([0; 64]);
         if self.states == 18 {
-            chesscore::piece_codes_fine(b, &mut c.0);
+            match maps {
+                Some(m) => chesscore::piece_codes_from(b, m, &mut c.0),
+                None => chesscore::piece_codes_fine(b, &mut c.0),
+            }
         } else {
             chesscore::piece_codes(b, self.states == 6, &mut c.0);
         }
@@ -510,14 +534,20 @@ impl McNet {
     }
 
     /// Run `f` on the trunk output of `board`.
+    #[inline]
     fn with_trunk<T>(&self, board: &Board, f: impl FnOnce(&[f32]) -> T) -> T {
+        self.with_trunk_from(board, None, f)
+    }
+
+    /// `with_trunk`, with the attack maps if they are at hand.
+    fn with_trunk_from<T>(&self, board: &Board, maps: Option<&chesscore::Attacks>, f: impl FnOnce(&[f32]) -> T) -> T {
         if !self.quant && !self.more.plain() {
             return f(&self.trunk_more(board));
         }
         if !self.quant {
             return f(&self.trunk_float(&self.inputs(board)));
         }
-        let (codes, castling) = self.codes(board);
+        let (codes, castling) = self.codes(board, maps);
         let occ = side_occupied(board);
         if (occ.count_ones() + castling.count_ones()) as usize > self.max_active {
             assert!(self.more.plain(), "more men than the net is made for");
@@ -664,35 +694,49 @@ impl McNet {
     /// Policy logits only (`moves` order).
     pub fn policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
         // the rows of the head are loading while the trunk is worked out
-        if self.more.moves != 0 {
+        if self.more.moves != 0 || self.quant && self.more.bits != 32 {
             assert!(moves.len() <= 256);
-            let (own, mut rows) = (self.move_rows(board, moves), [[0u16; 4]; 256]);
-            let (own, rows) = (&own[..moves.len()], &mut rows[..moves.len()]);
+            let own = self.move_rows(board, moves);
+            let own = &own[..moves.len()];
+            let (n, parts) = (self.more.move_cols, self.more.moves.count_ones() as usize);
             for &r in own {
-                simd::prefetch(self.more.wpq.as_ptr().wrapping_add(r as usize * self.h2), self.h2);
+                let at = r as usize * self.h2;
+                if self.more.bits == 8 { simd::prefetch(self.more.w8.as_ptr().wrapping_add(at), if self.h2 == 256 { 256 } else { self.h2 }) } else { simd::prefetch(self.more.wpq.as_ptr().wrapping_add(at), self.h2) }
             }
-            let parts = self.more.further(board, moves, rows);
-            let n = self.more.move_cols;
-            for r in rows.iter() {
-                for r in &r[..parts] {
-                    let p = self.more.wmq.as_ptr().wrapping_add(*r as usize * n);
-                    if n == 64 { simd::prefetch(p, 64) } else { simd::prefetch(p, n) }
+            // the trunk and the further rows read the same maps
+            let maps = (self.states == 18).then(|| chesscore::Attacks::of(board.core().board()));
+            let mut rows = [std::mem::MaybeUninit::<[u16; 4]>::uninit(); 256];
+            let used = if parts > 0 { moves.len() } else { 0 };
+            rows[..used].iter_mut().for_each(|r| _ = r.write([0; 4]));
+            // SAFETY: the first `used` were just written.
+            let rows = unsafe { std::slice::from_raw_parts_mut(rows.as_mut_ptr() as *mut [u16; 4], used) };
+            if parts > 0 {
+                self.more.further(board, maps.as_ref(), moves, rows);
+                for r in rows.iter() {
+                    for r in &r[..parts] {
+                        simd::prefetch(self.more.wmq.as_ptr().wrapping_add(*r as usize * n), if n == 64 { 64 } else { n });
+                    }
                 }
             }
-            return self.with_trunk(board, |h| {
+            return self.with_trunk_from(board, maps.as_ref(), |h| {
                 let mut o = vec![0.0; moves.len()];
-                if self.quant {
-                    let mut q = [0i16; 512];
+                let mut q = [0i16; 512];
+                if !self.quant || self.more.bits == 32 {
+                    for (i, (o, &r)) in o.iter_mut().zip(own).enumerate() {
+                        *o = self.bp[r as usize] + dot(h, &self.wp[r as usize * self.h2..][..self.h2]);
+                        if parts > 0 {
+                            *o += rows[i][..parts].iter().map(|&r| dot(&h[..n], &self.more.wm[r as usize * n..][..n])).sum::<f32>();
+                        }
+                    }
+                } else if self.more.bits == 8 {
+                    let scale = steps(h, &self.more.wps, &mut q);
+                    simd::head8(self.kernel, &q[..self.h2], &self.more.w8, &self.bp, own, &self.more.wmq, n, rows, parts, scale, &mut o);
+                } else {
                     let scale = steps(h, &self.more.wps, &mut q);
                     simd::head16(self.kernel, &q[..self.h2], &self.more.wpq, &self.bp, own, scale, &mut o);
-                    let n = self.more.move_cols;
-                    let scale = steps(&h[..n], &self.more.wms, &mut q);
-                    simd::rows8(self.kernel, &q[..n], &self.more.wmq, rows, parts, scale, &mut o);
-                } else {
-                    for ((o, &r), more) in o.iter_mut().zip(own).zip(rows.iter()) {
-                        let n = self.more.move_cols;
-                        *o = self.bp[r as usize] + dot(h, &self.wp[r as usize * self.h2..][..self.h2]);
-                        *o += more[..parts].iter().map(|&r| dot(&h[..n], &self.more.wm[r as usize * n..][..n])).sum::<f32>();
+                    if parts > 0 {
+                        let scale = steps(&h[..n], &self.more.wms, &mut q);
+                        simd::rows8(self.kernel, &q[..n], &self.more.wmq, rows, parts, scale, &mut o);
                     }
                 }
                 o
@@ -752,8 +796,13 @@ impl McNet {
             rows[..moves.len()].iter_mut().for_each(|r| *r += first);
         } else if self.more.heads == 6 {
             let b = board.core().board();
+            // (the moves of a piece follow each other)
+            let (mut from, mut first) = (64, 0);
             for (r, &mv) in rows.iter_mut().zip(moves) {
-                *r += (b.piece_on(mv.from()).map_or(0, |p| chesscore::position::kind_index(p.kind)) * N_POL) as u16;
+                if mv.from() != from {
+                    (from, first) = (mv.from(), (b.kind_on(mv.from()) * N_POL) as u16);
+                }
+                *r += first;
             }
         }
         rows
@@ -829,7 +878,7 @@ impl McNet {
         let clip = if states == 18 { 4.0 } else { 2.0 };
         let x_clip = std::env::var("MCTS_XCLIP").ok().and_then(|v| v.parse().ok()).unwrap_or(clip);
         let mut net = McNet {
-            states, sides, has_policy, has_value, more: More { l2: l2s, heads: heads_n, rel, relq: Buf::zeroed(0), rels: 0.0, w3, b3, moves: has_moves, move_cols, wm, wmq: Buf::zeroed(0), wms: Vec::new(), wpq: Buf::zeroed(0), wps: Vec::new() }, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
+            states, sides, has_policy, has_value, more: More { l2: l2s, heads: heads_n, rel, relq: Buf::zeroed(0), rels: 0.0, w3, b3, moves: has_moves, move_cols, wm, wmq: Buf::zeroed(0), wms: Vec::new(), wpq: Buf::zeroed(0), wps: Vec::new(), bits: std::env::var("MCTS_HEAD").ok().and_then(|v| v.parse().ok()).unwrap_or(if has_moves != 0 { HEAD_BITS } else { 32 }), w8: Buf::zeroed(0) }, max_active, h1, h2, w1, b1, w2, b2, wp, bp, wv1, bv1, wv2, bv2,
             quant: std::env::var("MCTS_QUANT").map(|v| v != "0").unwrap_or(true),
             kernel: simd::detect(),
             id: 0,
@@ -838,6 +887,7 @@ impl McNet {
             w1q: Buf::zeroed(0),
             b1q: Buf::zeroed(0),
             order: Vec::new(),
+            beside: Vec::new(),
             x_scale: 0.0,
             k1: 0.0,
             quiet: 0,
@@ -845,6 +895,7 @@ impl McNet {
             w2s: Vec::new(),
             b2p: Vec::new(),
         };
+        net.beside = fs::read(format!("{}.order", path.as_ref().display())).unwrap_or_default();
         net.quantise(127.0 / x_clip);
         Ok(net)
     }
@@ -875,7 +926,7 @@ impl McNet {
         static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let (h1, h2, n, m) = (self.h1, self.h2, self.h1p, self.h2p);
-        let order = if self.quant { known_order(&self.w2, h1) } else { None }.unwrap_or_else(|| self.sampled_order(x_scale));
+        let order = if self.quant { known_order(&self.w2, h1, &self.beside) } else { None }.unwrap_or_else(|| self.sampled_order(x_scale));
         let top = |v: &[f32]| v.iter().fold(0f32, |m, &x| m.max(x.abs()));
         let s1 = (32000.0 / (top(&self.b1) + self.max_active as f32 * top(&self.w1)).max(1e-6)).min(1024.0);
         self.k1 = x_scale / s1;
@@ -908,18 +959,23 @@ impl McNet {
                 self.w2s[c * m + j] = top / 127.0 / x_scale;
             }
         }
-        if self.more.moves != 0 {
-            let n = self.more.move_cols;
-            self.more.wms = column_steps(&self.more.wm, n, 127.0);
-            self.more.wmq = Buf::zeroed(self.more.wm.len());
-            for (q, row) in self.more.wmq.chunks_exact_mut(n).zip(self.more.wm.chunks_exact(n)) {
-                q.iter_mut().zip(row).zip(&self.more.wms).for_each(|((q, w), s)| *q = (w / s).round() as i8);
+        let n = self.more.move_cols;
+        let bits = if self.quant && self.has_policy { self.more.bits } else { 32 };
+        if bits == 16 {
+            if n > 0 {
+                self.more.wms = column_steps(&self.more.wm, n, 127.0);
+                self.more.wmq = in_steps(&self.more.wm, &self.more.wms, |x| x as i8);
             }
             self.more.wps = column_steps(&self.wp, h2, simd::HEAD_W as f32);
-            self.more.wpq = Buf::zeroed(self.wp.len());
-            for (q, row) in self.more.wpq.chunks_exact_mut(h2).zip(self.wp.chunks_exact(h2)) {
-                q.iter_mut().zip(row).zip(&self.more.wps).for_each(|((q, w), s)| *q = (w / s).round() as i16);
+            self.more.wpq = in_steps(&self.wp, &self.more.wps, |x| x as i16);
+        } else if bits == 8 {
+            self.more.wps = column_steps(&self.wp, h2, 127.0);
+            if n > 0 {
+                let m = column_steps(&self.more.wm, n, 127.0);
+                self.more.wps.iter_mut().zip(&m).for_each(|(s, m)| *s = s.max(*m));
+                self.more.wmq = in_steps(&self.more.wm, &self.more.wps[..n], |x| x as i8);
             }
+            self.more.w8 = in_steps(&self.wp, &self.more.wps, |x| x as i8);
         }
         if !self.more.rel.is_empty() {
             // 126 rows of the largest weight must fit; a finer step than 1/4096 has no use
@@ -930,6 +986,24 @@ impl McNet {
         }
         self.order = order;
         self.x_scale = x_scale;
+    }
+
+    /// The units (numbered as in the file) that the quantised second layer sees as active, a bit each: what `regroup` reads.
+    pub fn active_units(&self, board: &Board) -> Vec<u8> {
+        let mut o = vec![0u8; self.h1 / 8];
+        for (u, x) in self.layer1(&self.inputs(board)).iter().enumerate() {
+            o[u / 8] |= ((x * self.x_scale >= 0.5) as u8) << (u % 8);
+        }
+        o
+    }
+
+    /// Lets go of the float weights that the quantised net does not read (`price`, with many nets in memory).
+    pub fn lighten(&mut self) {
+        assert!(self.quant);
+        (self.w1, self.w2, self.more.wm) = (Vec::new(), Vec::new(), Vec::new());
+        if self.more.bits != 32 {
+            self.wp = Buf::zeroed(0);
+        }
     }
 
     /// Use kernel `k` from now on (tests).
@@ -1253,6 +1327,20 @@ impl McNetEvaluator<'_> {
     }
 }
 
+/// `mcts_uci price`: what a search costs with each of several policy nets on one and the same tree. The net named here works at every policy call
+/// in place of the played one, and the search goes by the logits that were kept when `fill` was on: so no second net is in the caches.
+pub struct Price {
+    pub net: *const McNet,
+    pub fill: bool,
+    /// `mcts_uci units`: what `net` has active at every `.1`th policy call (`.0` counts them).
+    pub units: Option<(u32, u32, Vec<u8>)>,
+    pub played: std::collections::HashMap<u64, Vec<f32>, std::hash::BuildHasherDefault<KeyHash>>,
+}
+thread_local! {
+    pub static PRICING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub static PRICE: RefCell<Option<Price>> = const { RefCell::new(None) };
+}
+
 /// Profiling counters (ns spent in the net and in the NNUE/quiescence value; quiescence nodes).
 pub static PROF_NET_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static PROF_P_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1300,6 +1388,27 @@ impl McNetEvaluator<'_> {
     /// The policy's logits before the check bonus.
     #[inline]
     pub fn raw_policy(&self, board: &Board, moves: &[Move]) -> Vec<f32> {
+        if PRICING.get() {
+            return PRICE.with_borrow_mut(|p| {
+                let p = p.as_mut().expect("a net to price");
+                // SAFETY: `price` in mcts_uci keeps its nets until the last search is over.
+                let l = unsafe { &*p.net }.policy(board, moves);
+                if let Some((n, every, bits)) = &mut p.units {
+                    *n += 1;
+                    if *n % *every == 0 {
+                        // SAFETY: as above.
+                        bits.extend(unsafe { &*p.net }.active_units(board));
+                    }
+                }
+                let key = board.core().hash();
+                if p.fill {
+                    p.played.insert(key, l.clone());
+                    return l;
+                }
+                std::hint::black_box(l);
+                p.played.get(&key).expect("the same tree").clone()
+            });
+        }
         if let Some(n) = self.shadow_policy {
             std::hint::black_box(n.policy(board, moves));
         }
@@ -2087,7 +2196,7 @@ mod tests {
                 let mut some_on = 0;
                 for (i, p) in sample_positions(600).iter().enumerate() {
                     let feats = net.inputs(p);
-                    let (codes, castling) = net.codes(p);
+                    let (codes, castling) = net.codes(p, None);
                     let mut from_codes: Vec<usize> = (0..64).filter(|&s| codes.0[s] != 0).map(|s| (codes.0[s] as usize - 1) * 64 + s).collect();
                     from_codes.extend((0..4).filter(|b| castling >> b & 1 != 0).map(|b| 768 * states + b));
                     let mut sorted = feats.clone();

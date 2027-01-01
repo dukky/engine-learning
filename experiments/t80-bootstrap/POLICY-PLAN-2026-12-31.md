@@ -205,3 +205,13 @@ worth its card time and I say so.** The check bonus stays as played on both side
 | I | as H, with `MCTS_CHECKBONUS=0.7` instead of 1.4013 on the side with the rows | 400 |
 
 H asks whether the slope holds where today's net is, the doubt that arm A left. Expected +12 from the slope. A measurement: it adopts nothing and stops nothing unless its upper end is below +5; then the full run is put to the coordinator again. I only says whether the bonus must be tuned again with the new net.
+
+**Added on 1 January, 07:50 UTC, before the games named here.** The screen gave 2048 units 2.1484, 1024 units 2.1673, 512 units 2.1890 (100,000 steps; today's net 2.1699). Two of these nets play today's net on the clock:
+
+| arm | net against policy-2048-xl | games |
+|---|---|---|
+| T1 | rows-1024, head in 8 bits, its own order of units | as many as fit, up to 300 |
+| T2 | rows-2048, the same | as many as fit, up to 300 |
+
+10+0.1, one thread, one game on each of four cores, the same engine build, `openings-f.txt` 6100 on (used before). Expected from loss and speed: T1 +5, T2 +2 to +11. **A measurement: it adopts nothing**, and about +-17 Elo an arm cannot choose between the widths unless
+they lie more than 25 apart. What it can do is show that the forecast from loss and speed is badly wrong: if either net scores under -15, no full run is asked for before that is understood.

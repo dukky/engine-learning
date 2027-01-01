@@ -285,6 +285,31 @@ pub fn head16(k: Kernel, h: &[i16], w: &[i16], bias: &[f32], rows: &[u16], scale
     }
 }
 
+/// The whole head in 8 bits: `out[i] = bias[own[i]] + scale * (h . (w[own[i]] + sum of the rows more[i][k] of m for k < parts))`, where the rows of m have
+/// `cols` columns (a multiple of 16, 0 for none) and stand for the first ones. Both tables share the columns' steps, so a move takes one pass.
+/// `h.len()` is a multiple of 16, at most 256; |h| at most `HEAD8_H`.
+pub const HEAD8_H: i32 = 8191;
+#[allow(clippy::too_many_arguments)]
+pub fn head8(k: Kernel, h: &[i16], w: &[i8], bias: &[f32], own: &[u16], m: &[i8], cols: usize, more: &[[u16; 4]], parts: usize, scale: f32, out: &mut [f32]) {
+    let n = h.len();
+    assert!(n % 16 == 0 && n <= 256 && cols % 16 == 0 && cols <= n && parts <= 4 && out.len() == own.len() && (parts == 0 || more.len() == own.len()));
+    assert!(w.len() == bias.len() * n && own.iter().all(|&r| (r as usize) < bias.len()));
+    for (i, (o, &r)) in out.iter_mut().zip(own).enumerate() {
+        let row = &w[r as usize * n..][..n];
+        let mut add = [&[0i8; 0][..]; 4];
+        for (a, &r) in add.iter_mut().zip(if parts > 0 { &more[i][..parts] } else { &[] }) {
+            *a = &m[r as usize * cols..][..cols];
+        }
+        let s = match k {
+            // SAFETY: the feature as in `nearest`; the slices have `n` and `cols` values.
+            #[cfg(target_arch = "x86_64")]
+            Kernel::Avx2 | Kernel::Avx512 => unsafe { avx2::head8(h, row, &add[..parts], cols) },
+            _ => h.iter().enumerate().map(|(c, h)| *h as i32 * (row[c] as i32 + if c < cols { add[..parts].iter().map(|a| a[c] as i32).sum::<i32>() } else { 0 })).sum(),
+        };
+        *o = bias[r as usize] + s as f32 * scale;
+    }
+}
+
 /// `out[i] += scale * (h . (sum of the rows rows[i][k] of w for k < parts))`, all in integers but the last step: every kernel gives the
 /// same. `h.len()` is a multiple of 16, |h| at most `ROWS_H`, so that 512 products of a sum of four rows fit in 32 bits.
 pub const ROWS_H: i32 = 8191;
@@ -606,6 +631,26 @@ mod avx2 {
     }
 
     #[target_feature(enable = "avx2")]
+    pub unsafe fn head8(h: &[i16], row: &[i8], add: &[&[i8]], cols: usize) -> i32 {
+        // SAFETY: the caller's lengths: `h` and `row` alike, each of `add` `cols`, all multiples of 16.
+        unsafe {
+            let wide = |p: *const i8| _mm256_cvtepi8_epi16(_mm_loadu_si128(p as *const _));
+            let mut all = _mm256_setzero_si256();
+            for i in (0..cols).step_by(16) {
+                let mut s = wide(row.as_ptr().add(i));
+                for a in add {
+                    s = _mm256_add_epi16(s, wide(a.as_ptr().add(i)));
+                }
+                all = _mm256_add_epi32(all, _mm256_madd_epi16(s, _mm256_loadu_si256(h.as_ptr().add(i) as *const _)));
+            }
+            for i in (cols..h.len()).step_by(16) {
+                all = _mm256_add_epi32(all, _mm256_madd_epi16(wide(row.as_ptr().add(i)), _mm256_loadu_si256(h.as_ptr().add(i) as *const _)));
+            }
+            sum32(all)
+        }
+    }
+
+    #[target_feature(enable = "avx2")]
     pub unsafe fn rows8(h: &[i16], w: &[i8], rows: &[u16]) -> i32 {
         // SAFETY: the caller's rows of `h.len()` bytes lie in `w`; `h.len()` is a multiple of 16.
         unsafe {
@@ -885,6 +930,32 @@ mod tests {
                         break;
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn head8_matches_scalar() {
+        let mut rnd = rng();
+        for (n, cols) in [(16usize, 0usize), (64, 64), (256, 64), (256, 256)] {
+            let h: Vec<i16> = (0..n).map(|i| if i % 3 == 0 { HEAD8_H as i16 } else { (rnd() % HEAD8_H as u64) as i16 }).collect();
+            let mut v = |k: usize, top: usize| (0..k).map(|i| if i < top { 127 } else { (rnd() % 255) as i8 }).collect::<Vec<i8>>();
+            let (w, m) = (v(n * 50, n), v(cols * 40, cols * 4));
+            let b: Vec<f32> = (0..50).map(|i| i as f32 * 0.1).collect();
+            let own: Vec<u16> = (0..37).map(|i| if i == 0 { 0 } else { (rnd() % 50) as u16 }).collect();
+            let more: Vec<[u16; 4]> = (0..37).map(|i| if i == 0 { [0, 1, 2, 3] } else { std::array::from_fn(|_| (rnd() % 40) as u16) }).collect();
+            for parts in if cols == 0 { 0..=0 } else { 0..=4 } {
+                let run = |k| {
+                    let mut o = vec![0f32; 37];
+                    head8(k, &h, &w, &b, &own, &m, cols, &more, parts, 1e-6, &mut o);
+                    o.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+                };
+                for k in available() {
+                    assert_eq!(run(k), run(Kernel::Scalar), "{k:?}");
+                }
+                // the largest sum there is fits in 32 bits
+                let most: i64 = h.iter().enumerate().map(|(c, &h)| h as i64 * 127 * (1 + if c < cols { parts as i64 } else { 0 })).sum();
+                assert!(most < i32::MAX as i64 && (f32::from_bits(run(Kernel::Scalar)[0]) - most as f32 * 1e-6).abs() < 1e-3 * (1.0 + most as f32 * 1e-6));
             }
         }
     }

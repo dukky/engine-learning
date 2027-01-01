@@ -821,6 +821,63 @@ fn main() {
         println!("{n} positions: loss {:.4}, best move {:.4}", loss / n as f64, top as f64 / n as f64);
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("units") {
+        // units NODES EVERY OUT.bits < positions: the active units of MCTS_NET at every EVERY-th policy call of searches of these positions, for t80-bootstrap/regroup
+        use gumbel_search::mcnet::{Price, PRICE, PRICING};
+        let (nodes, every): (u32, u32) = (args[2].parse().expect("nodes"), args[3].parse().expect("every"));
+        PRICING.set(true);
+        PRICE.set(Some(Price { net: eng.net.as_ref().expect("MCTS_NET") as *const McNet, fill: true, units: Some((0, every, Vec::new())), played: Default::default() }));
+        for line in io::stdin().lock().lines().map_while(Result::ok).filter(|l| l.starts_with("position")) {
+            let (p, h) = parse_position(&line.split_whitespace().skip(1).collect::<Vec<_>>());
+            eng.forget();
+            PRICE.with_borrow_mut(|x| x.as_mut().unwrap().played.clear());
+            eng.search(&p, &h, nodes, (None, false));
+        }
+        let bits = PRICE.take().unwrap().units.unwrap().2;
+        std::fs::write(&args[4], bits).expect("the bits");
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("price") {
+        // price NODES ROUNDS NET[@BITS[@XCLIP]].. < positions: microseconds a simulation of the whole search with each net on the tree of MCTS_NET, one line a
+        // position and round; the nets take turns in a new order each time. BITS: MCTS_HEAD.
+        use gumbel_search::mcnet::{Price, PRICE, PRICING};
+        let (nodes, rounds): (u32, usize) = (args[2].parse().expect("nodes"), args[3].parse().expect("rounds"));
+        let nets: Vec<McNet> = args[4..].iter().map(|a| {
+            let w: Vec<&str> = a.split('@').collect();
+            match w.get(1).filter(|b| !b.is_empty()) { Some(b) => std::env::set_var("MCTS_HEAD", b), None => std::env::remove_var("MCTS_HEAD") }
+            if let Some(x) = w.get(2) { std::env::set_var("MCTS_XCLIP", x) }
+            let mut n = McNet::load(w[0]).unwrap_or_else(|e| panic!("{e}"));
+            n.lighten();
+            n
+        }).collect();
+        let played = eng.net.as_ref().expect("MCTS_NET") as *const McNet;
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64 ^ std::process::id() as u64;
+        PRICING.set(true);
+        PRICE.set(Some(Price { net: played, fill: true, units: None, played: Default::default() }));
+        for line in io::stdin().lock().lines().map_while(Result::ok).filter(|l| l.starts_with("position")) {
+            let (p, h) = parse_position(&line.split_whitespace().skip(1).collect::<Vec<_>>());
+            PRICE.with_borrow_mut(|x| { let x = x.as_mut().unwrap(); (x.net, x.fill) = (played, true); x.played.clear(); });
+            eng.forget();
+            let first = eng.search(&p, &h, nodes, (None, false)).0;
+            for _ in 0..rounds {
+                let (mut order, mut t): (Vec<usize>, Vec<f64>) = ((0..nets.len()).collect(), vec![0.0; nets.len()]);
+                for i in (1..order.len()).rev() {
+                    (seed ^= seed << 13, seed ^= seed >> 7, seed ^= seed << 17);
+                    order.swap(i, (seed % (i as u64 + 1)) as usize);
+                }
+                for k in order {
+                    PRICE.with_borrow_mut(|x| { let x = x.as_mut().unwrap(); (x.net, x.fill) = (&nets[k], false); });
+                    eng.forget();
+                    let at = Instant::now();
+                    let mv = eng.search(&p, &h, nodes, (None, false)).0;
+                    t[k] = at.elapsed().as_secs_f64() * 1e6 / nodes as f64;
+                    assert!(mv == first, "another tree");
+                }
+                println!("{}", t.iter().map(|x| format!("{x:.4}")).collect::<Vec<_>>().join(" "));
+            }
+        }
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("policybench") {
         // policybench < positions (`position ..` lines): microseconds of a policy call of MCTS_NET over the positions of the lines' games, in
         // order as a search meets them (each position and its children), and of the rows of its moves and relations alone
