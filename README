@@ -20,3 +20,9 @@ sha256 ac3cc4b982a00d286c135a70d4ffc96976a2df48023c2d5546af418ab9b1fce6, of the 
 Trained by us from nothing on the visit shares of Lc0's search in about 470 M positions of Leela Chess Zero test80 training games of 2024 (April to December, never March), nothing else.
 The Lc0 training data collection is made available under the Open Database License 1.0 (http://opendatacommons.org/licenses/odbl/1.0/); rights in its individual contents are under the Database Contents License 1.0
 (http://opendatacommons.org/licenses/dbcl/1.0/).
+
+own-K186n.bin (trained by us on 29 December 2026, published on 1 January 2027, under test in question 104; sha256 78a0406d8b59bc136eb6a3d3e03d32df09684e550b26c8acd25c0844a1965511): our own value net with 512 columns a side, made
+as own-K186.bin, but as a correction to Rustduck's net of 28 December 2026 (2bfc4f3d) instead of cc39ca13. Data: Leela Chess Zero test80 training games of 2024, never March: first 8.0 G samples of quiet positions (January, February,
+April to June), then one pass over 210.5 M positions of every kind (about 40 hourly files, April to December). Labels: the expected score of Lc0's search, moved away from what Rustduck's net says.
+The Lc0 training data collection is made available under the Open Database License 1.0 (http://opendatacommons.org/licenses/odbl/1.0/); rights in its individual contents are under the Database Contents License 1.0
+(http://opendatacommons.org/licenses/dbcl/1.0/).
