@@ -1,24 +1,10 @@
 {
- "_comment": "MATCHES.md, question 102, the three value arms. To start: copy to ci-opponents.json, commit without [skip ci], push.",
+ "_comment": "MATCHES.md, question 104, own-K186n against own-K186. To start: copy to ci-opponents.json, commit without [skip ci], push.",
  "max_parallel": 10,
  "jobs": [
   {
-   "name": "q102-B16",
-   "script": "read arm skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['name'], j['skip'], j['shard'])\")\ne=${OURS##* }; with() { echo \"${1% *} $2 $e\"; }\ncase $arm in\nq102-B16) A=$(with \"$OLDTREE\" \"MCTS_BEST=-1 MCTS_BESTK=16\"); B=$OLDTREE;;\nq102-B16h) A=$(with \"$OLDTREE\" \"MCTS_BEST=-0.5 MCTS_BESTK=16\"); B=$OLDTREE;;\nq102-N0) A=$(with \"$OURS\" \"MCTS_VALUE=1\"); B=$OURS;;\n*) echo \"no arm $arm\"; exit 1;; esac\nlook() { printf 'uci\\nisready\\nposition startpos moves e2e4 c7c5 g1f3 d7d6\\ngo nodes 16000\\nquit\\n' | env MCTS_EDGES=1 $1 | grep '^info string edges' | tail -1; }\na=$(look \"$A\"); b=$(look \"$B\"); [ -n \"$a\" ] && [ -n \"$b\" ] && [ \"$a\" != \"$b\" ] || { echo \"the arm changes nothing, or an engine does not search\"; exit 1; }\n[ \"$b\" = \"$(look \"$B\")\" ] || { echo \"not the same search twice\"; exit 1; }\necho \"A: ${a:0:300}\"; echo \"B: ${b:0:300}\"\npython3 tc_match.py --a \"$A\" --b \"$B\" --nodes 16000 --openings ../../t80-bootstrap/openings-r.txt --pairs 100 --skip $skip --concurrency 2 --pin \"0;2\" --jsonl games-$arm-$shard.jsonl",
-   "pairs": 100,
-   "skip": 0,
-   "shards": 10
-  },
-  {
-   "name": "q102-B16h",
-   "script": "read arm skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['name'], j['skip'], j['shard'])\")\ne=${OURS##* }; with() { echo \"${1% *} $2 $e\"; }\ncase $arm in\nq102-B16) A=$(with \"$OLDTREE\" \"MCTS_BEST=-1 MCTS_BESTK=16\"); B=$OLDTREE;;\nq102-B16h) A=$(with \"$OLDTREE\" \"MCTS_BEST=-0.5 MCTS_BESTK=16\"); B=$OLDTREE;;\nq102-N0) A=$(with \"$OURS\" \"MCTS_VALUE=1\"); B=$OURS;;\n*) echo \"no arm $arm\"; exit 1;; esac\nlook() { printf 'uci\\nisready\\nposition startpos moves e2e4 c7c5 g1f3 d7d6\\ngo nodes 16000\\nquit\\n' | env MCTS_EDGES=1 $1 | grep '^info string edges' | tail -1; }\na=$(look \"$A\"); b=$(look \"$B\"); [ -n \"$a\" ] && [ -n \"$b\" ] && [ \"$a\" != \"$b\" ] || { echo \"the arm changes nothing, or an engine does not search\"; exit 1; }\n[ \"$b\" = \"$(look \"$B\")\" ] || { echo \"not the same search twice\"; exit 1; }\necho \"A: ${a:0:300}\"; echo \"B: ${b:0:300}\"\npython3 tc_match.py --a \"$A\" --b \"$B\" --nodes 16000 --openings ../../t80-bootstrap/openings-r.txt --pairs 100 --skip $skip --concurrency 2 --pin \"0;2\" --jsonl games-$arm-$shard.jsonl",
-   "pairs": 100,
-   "skip": 0,
-   "shards": 10
-  },
-  {
-   "name": "q102-N0",
-   "script": "read arm skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['name'], j['skip'], j['shard'])\")\ne=${OURS##* }; with() { echo \"${1% *} $2 $e\"; }\ncase $arm in\nq102-B16) A=$(with \"$OLDTREE\" \"MCTS_BEST=-1 MCTS_BESTK=16\"); B=$OLDTREE;;\nq102-B16h) A=$(with \"$OLDTREE\" \"MCTS_BEST=-0.5 MCTS_BESTK=16\"); B=$OLDTREE;;\nq102-N0) A=$(with \"$OURS\" \"MCTS_VALUE=1\"); B=$OURS;;\n*) echo \"no arm $arm\"; exit 1;; esac\nlook() { printf 'uci\\nisready\\nposition startpos moves e2e4 c7c5 g1f3 d7d6\\ngo nodes 16000\\nquit\\n' | env MCTS_EDGES=1 $1 | grep '^info string edges' | tail -1; }\na=$(look \"$A\"); b=$(look \"$B\"); [ -n \"$a\" ] && [ -n \"$b\" ] && [ \"$a\" != \"$b\" ] || { echo \"the arm changes nothing, or an engine does not search\"; exit 1; }\n[ \"$b\" = \"$(look \"$B\")\" ] || { echo \"not the same search twice\"; exit 1; }\necho \"A: ${a:0:300}\"; echo \"B: ${b:0:300}\"\npython3 tc_match.py --a \"$A\" --b \"$B\" --nodes 16000 --openings ../../t80-bootstrap/openings-r.txt --pairs 100 --skip $skip --concurrency 2 --pin \"0;2\" --jsonl games-$arm-$shard.jsonl",
+   "name": "q104-K186n",
+   "script": "read skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['skip'], j['shard'])\")\nW=$GITHUB_WORKSPACE; e=${OURS##* }; N=$W/own-K186n.bin\ncurl -sSfL -o $N https://raw.githubusercontent.com/dukky/engine-learning/nets-own/own-K186n.bin\necho \"78a0406d8b59bc136eb6a3d3e03d32df09684e550b26c8acd25c0844a1965511  $N\" | sha256sum -c\nA=\"${OURS% *} MCTS_VNET=$N $e\"; B=$OURS\nlook() { printf 'uci\\nisready\\nposition startpos moves e2e4 c7c5 g1f3 d7d6\\ngo nodes 16000\\nquit\\n' | env MCTS_EDGES=1 $1 | grep '^info string edges' | tail -1; }\na=$(look \"$A\"); b=$(look \"$B\"); [ -n \"$a\" ] && [ -n \"$b\" ] && [ \"$a\" != \"$b\" ] || { echo \"the net changes nothing, or an engine does not search\"; exit 1; }\n[ \"$b\" = \"$(look \"$B\")\" ] || { echo \"not the same search twice\"; exit 1; }\necho \"A: ${a:0:300}\"; echo \"B: ${b:0:300}\"\npython3 tc_match.py --a \"$A\" --b \"$B\" --nodes 16000 --openings ../../t80-bootstrap/openings-s.txt --pairs 100 --skip $skip --concurrency 2 --pin \"0;2\" --jsonl games-q104-K186n-$shard.jsonl",
    "pairs": 100,
    "skip": 0,
    "shards": 10

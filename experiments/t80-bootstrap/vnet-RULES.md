@@ -155,7 +155,7 @@ Games: question 44.
 **No value net for this search is accepted or dropped on an offline error against an alpha-beta judge. Games decide.** Such an error failed here three times: own-B-leaf was 22% closer to the judge and lost 37 Elo; Rustduck's net alone is ranked first and loses 17 to 111; passing up the best move had 20% less error and lost 133. Offline figures only show that a net is broken, or
 say what it costs. And before every new proposal: read this file, also on the branches where later parts of it lie (`mcts-nets-1229` has those of 29 December), and go through the questions in `MATCHES.md`.
 
-## own-K186n plays after all (question 104, rules written 1 January 2027, 16:15 UTC, before any game)
+## own-K186n plays after all (question 104, rules written 1 January 2027, committed 15:43 UTC, before any game)
 
 own-K186n is own-K186 trained the same way on the errors of *today's* Rustduck net (2bfc4f3d) instead of an older one's (cc39ca13). It was kept out of games on 29 December by its offline error on 4,000 positions of our own trees (+0.4%), which by the rule above decides nothing.
 
@@ -164,7 +164,8 @@ own-K186n is own-K186 trained the same way on the errors of *today's* Rustduck n
 - **How different is it? Hardly.** On 19,841 held-out positions the corrections of the two nets have a correlation of 0.992 and spreads of 0.2810 and 0.2825; the played value differs by 0.016 (on -1 to 1) and by more than 0.05 in 0.8% of the positions.
 - **Match:** today's engine with own-K186n against today's engine, 16,000 simulations, one thread, 2,000 games, `openings-s.txt` (never played), GitHub, `ci-opponents-q104.json`. One look, when all games are in, whole and clean as in question 102. The interval will be about +-8.
 - **+5 or more:** on to 10+0.1, 2,000 games, `openings-v.txt` (new); adopted there if the lower end is above 0, else own-K186 stays. Same shape, so the same speed.
-- **Under +5:** own-K186 stays, closed.
+- **Under +5:** own-K186 stays, closed. That means *not shown*, not "worth nothing": with a true gain of +5 the net passes this match about half the time, and this and the clock match together about one time in eight (the reviewer's rough figures).
+- **The bar was changed, before any game:** on 29 December the rule for this net was 1,000 games and +10 or more. Twice the games allow a lower bar.
 - **No second try at another weight.** One was foreseen for a result between -5 and +5, at a weight rescaled from the spreads of the two nets, fixed beforehand. That weight is 0.4446 x 0.2810 / 0.2825 = **0.4422**: half a percent from today's, the same match again. So it is left out.
 - Seed 2 and a wider net only if this one gains.
 - **Dropped:** stronger corrections (K about 2.5 and 3.5). The mix is n + w (1 + K) (q - n), so K = 2.5 at today's weight is nearly own-K186 at weight 0.545; question 49 lost 20 [-34, -7] with more weight, and the joint tune (question 63) then settled on 0.4446.
