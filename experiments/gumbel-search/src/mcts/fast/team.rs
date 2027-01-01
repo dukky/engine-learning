@@ -59,8 +59,9 @@ const CHUNK: usize = 64;
 const WORDS: usize = 1 << 13;
 const LOCKS: usize = 1024;
 const RANKING: u32 = 1 << 31;
-/// Bytes of the old tree from which its memory is given back after a copy.
-const RELEASE: usize = 256 << 20;
+/// Bytes of the old tree from which its memory is given back after a copy: some two seconds of eight threads. (To take it
+/// again costs the system about 0.1 ms a megabyte of thread time, for clearing it: too much in short searches.)
+const RELEASE: usize = 1 << 30;
 
 /// What is counted of a move, or of the root.
 #[derive(Clone, Copy, Debug)]
