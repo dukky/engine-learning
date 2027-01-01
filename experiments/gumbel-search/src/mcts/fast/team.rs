@@ -271,9 +271,9 @@ unsafe fn forget(s: *mut Stat, k: u32) {
     unsafe { counts(s).fetch_sub(k as u64 * FLIGHT, Relaxed) };
 }
 
-/// `k` flights have become visits, worth `v` together, `q` their squares.
+/// `n` visits more, worth `v` together, `q` their squares, and `k` flights less.
 #[inline(always)]
-unsafe fn land(s: *mut Stat, k: u32, v: f32, q: f32) {
+unsafe fn land(s: *mut Stat, n: u32, k: u32, v: f32, q: f32) {
     #[cfg(all(target_arch = "x86_64", target_feature = "cmpxchg16b"))]
     // SAFETY: sixteen aligned bytes; while threads run they are only used as atomics, here as one and
     // elsewhere by 1 to 8 bytes, which the machine puts in one order.
@@ -281,7 +281,7 @@ unsafe fn land(s: *mut Stat, k: u32, v: f32, q: f32) {
         let mut old = counts(s).load(Relaxed) as u128 | (sums(s).load(Relaxed) as u128) << 64;
         loop {
             let (a, b) = (f32::from_bits((old >> 64) as u32) + v, f32::from_bits((old >> 96) as u32) + q);
-            let new = (old as u64).wrapping_add((k as u64).wrapping_sub(k as u64 * FLIGHT)) as u128 | (a.to_bits() as u128) << 64 | (b.to_bits() as u128) << 96;
+            let new = (old as u64).wrapping_add((n as u64).wrapping_sub(k as u64 * FLIGHT)) as u128 | (a.to_bits() as u128) << 64 | (b.to_bits() as u128) << 96;
             let now = std::arch::x86_64::cmpxchg16b(s.cast(), old, new, SeqCst, Relaxed);
             if now == old {
                 return;
@@ -301,7 +301,7 @@ unsafe fn land(s: *mut Stat, k: u32, v: f32, q: f32) {
                 Err(x) => old = x,
             }
         }
-        counts(s).fetch_add((k as u64).wrapping_sub(k as u64 * FLIGHT), Release);
+        counts(s).fetch_add((n as u64).wrapping_sub(k as u64 * FLIGHT), Release);
     }
 }
 
@@ -1042,13 +1042,13 @@ impl<'a> Worker<'a> {
             let last = t.head(self.path.last().map_or(self.base, |p| p.c as usize));
             let mut proven = if (*last).bits & TERMINAL != 0 { (*last).proven } else { 0 };
             for (d, s) in self.path.iter().enumerate().rev() {
-                land(s.stat, 1, v, v * v);
+                land(s.stat, 1, 1, v, v * v);
                 if proven != 0 {
                     proven = t.mark(s.i as usize, if d > 0 { self.path[d - 1].stat } else { self.base_stat }, s.e as usize, proven);
                 }
                 v = -v;
             }
-            land(self.base_stat, 1, v, v * v);
+            land(self.base_stat, 1, 1, v, v * v);
             // (in a loop of its own: read as vectors right after single words in them were written, the
             // counts would have to wait for the cache; and not for a node that went to its capture first)
             let mut own = self.base_stat;
@@ -1104,21 +1104,30 @@ impl<'a> Worker<'a> {
         }
     }
 
-    /// The nodes above `base` hear of the batch: of its `k` simulations `done` were made.
+    /// Whether the node above `base` would go there again now, with what the batch has found. What `base`
+    /// has become counts there already; the nodes above hear of it in `finish`.
+    fn stays(&self) -> bool {
+        let t = self.t;
+        let Some(s) = self.stem.last() else { return false };
+        let above = if self.stem.len() > 1 { self.stem[self.stem.len() - 2].stat } else { t.root };
+        // SAFETY: the rules at the top of this file.
+        unsafe { t.pick(t.head(s.i as usize), above, if s.i == 0 { t.own } else { 1 }).0 == s.e as usize }
+    }
+
+    /// The nodes above `base` hear of the simulations there: `k` were announced to them, `done` were made.
     fn finish(&mut self, k: u32) {
         let t = self.t;
         let (n, mut v, mut proven) = (self.done, self.sum, self.proven);
-        let less = k - n;
+        let less = self.k - n;
         // SAFETY: the rules at the top of this file.
         unsafe {
             for d in (0..self.stem.len()).rev() {
                 let s = self.stem[d];
                 let above = if d > 0 { self.stem[d - 1].stat } else { t.root };
-                // (`base` has its own visits already)
-                if d + 1 < self.stem.len() && n > 0 {
-                    land(s.stat, n, v, self.squares);
-                }
-                if less > 0 {
+                if d + 1 < self.stem.len() {
+                    land(s.stat, n, k, v, self.squares);
+                } else if less > 0 {
+                    // (`base` has its own visits already)
                     forget(s.stat, less);
                 }
                 if proven != 0 {
@@ -1127,10 +1136,9 @@ impl<'a> Worker<'a> {
                 go(above).store(ASK, Relaxed);
                 v = -v;
             }
-            if !self.stem.is_empty() && n > 0 {
-                land(t.root, n, v, self.squares);
-            }
-            if less > 0 {
+            if !self.stem.is_empty() {
+                land(t.root, n, k, v, self.squares);
+            } else if less > 0 {
                 forget(t.root, less);
             }
         }
@@ -1158,7 +1166,8 @@ impl<'a> Worker<'a> {
                 return;
             }
             self.climb(k);
-            while self.done < k {
+            let mut more = t.cfg.stay;
+            while self.done < self.k {
                 let Some(evaluated) = self.simulate() else {
                     t.stop.store(true, Relaxed);
                     break;
@@ -1174,10 +1183,19 @@ impl<'a> Worker<'a> {
                 if self.proven != 0 || t.stop.load(Relaxed) {
                     break;
                 }
+                if self.done == self.k && more > 0 && self.stays() {
+                    let k = batch.min(budget.saturating_sub(t.tickets.fetch_add(batch, Relaxed)));
+                    if k < batch {
+                        t.tickets.fetch_sub(batch - k, Relaxed);
+                    }
+                    // SAFETY: counts of a node of the tree.
+                    unsafe { leave(self.base_stat, k) };
+                    (self.k, more) = (self.k + k, more - 1);
+                }
             }
             self.finish(k);
-            if self.done < k {
-                t.tickets.fetch_sub(k - self.done, Relaxed);
+            if self.done < self.k {
+                t.tickets.fetch_sub(self.k - self.done, Relaxed);
             }
         }
     }
@@ -1754,7 +1772,7 @@ mod tests {
                 let mut t = tree();
                 game(fen, 30, |board, hist, ply| {
                     let sims = [50, 3000, 20000][ply % 3];
-                    let c = Config { batch, batch_at: 40, quick, ..config(sims, ply % 2 == 0) };
+                    let c = Config { batch, batch_at: 40, stay: threads as u32 / 4, quick, ..config(sims, ply % 2 == 0) };
                     let (r, count) = t.search(c, board, hist, &|| captures(), threads, true);
                     if count.sims == 0 {
                         return None;
