@@ -146,7 +146,9 @@ Parity: `mcts_uci heldout` gives the trainer's held-out loss to four decimals fo
 
 ## Missing (1 January, 02:30 UTC)
 
-A timing on a quiet machine. No kernel has run on a card yet. A continuation of today's net with rows of 64 is being trained on a processor as a further check; nothing waits for it.
+A timing on a quiet machine. No kernel has run on a card yet.
+
+The variants again from today's net, 8,000 steps: all rows with 256 columns 2.1492, **with 64 columns 2.1520**, piece, target state and hits with 64 columns 2.1533, no rows 2.1730. So on a finished net 64 columns cost 0.003, as expected, and the choice stands.
 
 ## Rules, written before any game
 
