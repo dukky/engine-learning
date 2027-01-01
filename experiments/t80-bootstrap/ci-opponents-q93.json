@@ -1,9 +1,9 @@
 {
- "max_parallel": 12,
+ "max_parallel": 10,
  "jobs": [
   {
    "name": "q93-new-old-4t",
-   "get": "ours:4387a50",
+   "get": "ours:4387a508a5283adf156ecdae9c31678ceb64a549",
    "script": "read skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['skip'], j['shard'])\")\npython3 tc_match.py --a \"$OURS4\" --b \"${OURS4% *} $OPP/ours-old\" --concurrency 1 --pin 0,1,2,3 --tc 10+0.1 --openings ../../t80-bootstrap/openings-n.txt --pairs 20 --skip $skip --jsonl games-q93-new-old-4t-$shard.jsonl",
    "pairs": 20,
    "skip": 800,

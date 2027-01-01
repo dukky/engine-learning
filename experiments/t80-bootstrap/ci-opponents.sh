@@ -34,7 +34,7 @@ lc0-openblas|lc0-dnnl)
   (cd lc0-src && meson setup ../b-$w --buildtype release -Dgtest=false $o > ../$w.log 2>&1 && ninja -C ../b-$w lc0 >> ../$w.log 2>&1) || { tail -40 $w.log; exit 1; }
   grep -iE "blas|dnnl|ispc|eigen" $w.log | head -12 || true
   cp b-$w/lc0 $w ;;
-ours:*)  # our own engine at an older commit -> opp/ours-old, built as ci-build.sh builds (profile of its own searches, the nets of today)
+ours:*)  # our own engine at an older commit (its full name) -> opp/ours-old, built as ci-build.sh builds (profile of its own searches, the nets of today)
   git fetch -q --depth 1 origin "${w#ours:}"; git worktree add -q --detach ours-src "${w#ours:}"
   cp ../experiments/chesscore-nnue/net/*.bin ours-src/experiments/chesscore-nnue/net/
   RUSTFLAGS="-C target-cpu=native" MCTS_NET=$PWD/../policy.mcn MCTS_VNET=$PWD/../own-K186.bin env $(cat ../experiments/t80-bootstrap/played-settings.txt) ours-src/experiments/gumbel-search/pgo.sh "$PWD/ours-old"
