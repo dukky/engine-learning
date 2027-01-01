@@ -832,6 +832,49 @@ fn main() {
         println!("{n} positions: loss {:.4}, best move {:.4}", loss / n as f64, top as f64 / n as f64);
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("priors") {
+        // priors FILE SIZE EVERY NET..: for every EVERY-th held-out record its position, and for each move the visit share in the record and the prior that
+        // each net gives it as played (with MCTS_XCLIP, MCTS_CHECKBONUS and MCTS_PTEMP): `fen;move share prior ..;..`
+        use gumbel_search::mcts::Evaluator;
+        let nets: Vec<McNet> = args[5..].iter().map(|f| McNet::load(f).expect("net")).collect();
+        let evals: Vec<_> = nets.iter().map(|n| evaluator(n, eng.vnet.as_ref(), None, 2, 0)).collect();
+        let data = std::fs::read(&args[2]).expect("records");
+        let (size, every): (usize, usize) = (args[3].parse().expect("record size"), args[4].parse().expect("EVERY"));
+        let temp = envf("MCTS_PTEMP", 1.0);
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        for r in data.chunks_exact(size).step_by(every) {
+            let man = |s: usize| (r[s / 2] >> (4 * (s % 2)) & 15) as usize;
+            let ranks: Vec<String> = (0..8).rev().map(|y| (0..8).map(|x| b"1PNBRQKpnbrqk"[man(y * 8 + x)] as char).collect()).collect();
+            let rights: String = "KQkq".chars().enumerate().filter(|(i, _)| r[32] >> i & 1 != 0).map(|(_, c)| c).collect();
+            let fen = format!("{} w {} - {} 1", ranks.join("/"), if rights.is_empty() { "-" } else { &rights }, r[33]);
+            let p = Position::from_fen_plain(&fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
+            let moves = p.legal_moves();
+            if moves.len() < 2 || moves.len() > 64 {
+                continue;
+            }
+            let word = |at: usize| u16::from_le_bytes([r[at], r[at + 1]]);
+            let code = |m: &chesscore::Move| {
+                use chesscore::PieceType::*;
+                m.from() as u16 | (m.to() as u16) << 6 | match m.promotion() { Some(Knight) => 1, Some(Rook) => 2, Some(Bishop) => 3, _ => 0 } << 12
+            };
+            let share = |m: &chesscore::Move| (0..64).find(|k| word(64 + 2 * k) == code(m)).map_or(0.0, |k| word(192 + 2 * k) as f32);
+            let all: f32 = moves.iter().map(share).sum();
+            let priors: Vec<Vec<f32>> = evals.iter().map(|e| {
+                let l = e.policy(&p, &moves);
+                let max = l.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+                let x: Vec<f32> = l.iter().map(|l| ((l - max) / temp).exp()).collect();
+                let sum: f32 = x.iter().sum();
+                x.iter().map(|x| x / sum).collect()
+            }).collect();
+            write!(out, "{fen}").unwrap();
+            for (i, m) in moves.iter().enumerate() {
+                write!(out, ";{} {:.5}", chesscore::movegen::move_to_uci(*m), share(m) / all).unwrap();
+                priors.iter().for_each(|p| write!(out, " {:.5}", p[i]).unwrap());
+            }
+            writeln!(out).unwrap();
+        }
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("busy") {
         // busy NODES.. < positions: how many nodes of a search from an empty tree get a policy, and how many reach 16, 64 and 256 visits, by size of the search
         println!("simulations positions policies >=4 >=16 >=64 >=256 (a search, mean)");
