@@ -3,6 +3,7 @@
 
 usage: split.py OUT.json ROUNDS MOVETIME_MS NAME=ENGINE:THREADS:COPIES[:ENV=V,..] ...
 Games of ../speed/positions.txt (two searches a game, the tree kept from the first to the second where it can be), engines alive for a whole round;
+(from 2 s a search on started for each game: together they would need more memory than there is);
 the configurations take turns game by game in a new order each time. Copies search shifted games at the same time, each on a CPU of its own.
 Of every search: wall ms, CPU ms, simulations, positions evaluated, values and policies computed, ms before the threads start, waiting, chosen again, depth.
 """
@@ -36,10 +37,11 @@ for a in sys.argv[4:]:
     C[name] = [(f[0], range(k * t % 8, min(k * t % 8 + t, 8)) if t <= 8 else range(8), {**env, "MCTS_THREADS": str(t)}) for k in range(n)]
 R = collections.defaultdict(list)
 for r in range(rounds):
-    live = {n: [E(*x) for x in c] for n, c in C.items()}
+    fresh = int(ms) >= 2000
+    live = {} if fresh else {n: [E(*x) for x in c] for n, c in C.items()}
     for i in range(len(G)):
         for n in random.sample(list(C), len(C)):
-            e = live[n]; g = [G[(i + 5 * k) % len(G)] for k in range(len(e))]
+            e = [E(*x) for x in C[n]] if fresh else live[n]; g = [G[(i + 5 * k) % len(G)] for k in range(len(e))]
             for x in e: x.ask("ucinewgame\nisready", "readyok")
             for m in range(min(map(len, g))):
                 c0 = [x.cpu() for x in e]
@@ -49,6 +51,8 @@ for r in range(rounds):
                     if not w: continue
                     d = {a: int(b) for a, b in re.findall(r"(\w+): (\d+)", w[-1][0])}
                     R[n].append({**d, "ms": float(w[-1][1]), "early": float(w[-1][2]), "tree": int(w[-1][3]), "cpu": x.cpu() - c0[k], "game": (i + 5 * k) % len(G), "move": m, "round": r})
+            if fresh:
+                for x in e: x.p.kill(); x.p.wait()
     for e in live.values():
         for x in e: x.p.kill(); x.p.wait()
     json.dump({"threads": {n: (c[0][2]["MCTS_THREADS"], len(c)) for n, c in C.items()}, "rows": R}, open(out, "w"))
