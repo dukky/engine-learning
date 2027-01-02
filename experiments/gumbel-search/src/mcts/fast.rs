@@ -1536,20 +1536,43 @@ mod tests {
         }
     }
 
+    /// Offers a move at every position it values, as if it were a winning capture.
+    struct Captures<E>(Pair<E>, std::cell::Cell<Option<Move>>);
+    impl<E: Evaluator> Evaluator for Captures<E> {
+        fn evaluate(&self, b: &Board, m: &[Move]) -> super::super::EvalOut {
+            let legal = b.core().legal_list();
+            self.1.set((b.core().hash() % 3 != 0 && legal.len() > 0).then(|| legal[b.core().hash() as usize % legal.len()]));
+            self.0.evaluate(b, m)
+        }
+        fn first_capture(&self) -> Option<(Move, i32)> {
+            self.1.get().map(|m| (m, 900))
+        }
+        fn lazy(&self) -> bool {
+            true
+        }
+        fn policy(&self, b: &Board, m: &[Move]) -> Vec<f32> {
+            self.0.policy(b, m)
+        }
+        fn early_policy(&self, b: &Board, m: &[Move]) -> Vec<f32> {
+            self.0.early_policy(b, m)
+        }
+    }
+
     /// As played (answers of the big net shared, the capture first): every node has the priors of one net whole, the big one's from `ask_at` visits on, its
     /// visited moves in front with the same numbers as their columns, and no position is asked about twice in one search.
     #[test]
     fn pair_keeps_the_blocks_in_order() {
-        let (eval, mut fast, mut hist) = (Pair(noise(true)), FastTree::new().with_pair(16), Vec::new());
+        let (eval, mut fast, mut hist) = (Captures(Pair(noise(true)), Default::default()), FastTree::new().with_pair(16), Vec::new());
         let mut board = Board::from_fen_plain("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1").unwrap();
         let c = Config { vspread: 1.0, vref: 0.25, ptemp: 1.2, fpu: 0.3, cpuct: 1.8, solver: true, gumbel_scale: 0.0, quick: 100, ..cfg(4000) };
-        let (mut early, mut late) = (0, 0);
+        let (mut early, mut late, mut quick) = (0, 0, 0);
         for ply in 0..14 {
             let before = fast.asked;
             let r = fast.search(c.clone(), &board, &hist, &eval, true);
             let mut positions = std::collections::HashSet::new();
             for i in 0..fast.len() {
                 let n = *fast.s.nodes.at(i);
+                quick += (n.quick.is_some() && n.seen > 0) as u32;
                 if n.moves == 0 || n.n < 2 {
                     continue;
                 }
@@ -1583,7 +1606,7 @@ mod tests {
             hist.push(board.hash());
             board = board.play(mv);
         }
-        assert!(early > 1000 && late > 300, "{early} {late}");
+        assert!(early > 1000 && late > 300 && quick > 1000, "{early} {late} {quick}");
     }
 
     /// The root of every search of a game has its priors at `root_ptemp`, once, also where the
