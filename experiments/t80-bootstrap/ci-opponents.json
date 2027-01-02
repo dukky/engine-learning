@@ -1,29 +1,13 @@
 {
+ "_comment": "MATCHES.md, question 109, the mend of the capture that stood in front for other nodes. To start: copy to ci-opponents.json, commit without [skip ci], push.",
  "max_parallel": 10,
  "jobs": [
   {
-   "name": "q93-new-old-4t",
-   "get": "ours:4387a508a5283adf156ecdae9c31678ceb64a549",
-   "script": "read skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['skip'], j['shard'])\")\npython3 tc_match.py --a \"$OURS4\" --b \"${OURS4% *} $OPP/ours-old\" --concurrency 1 --pin 0,1,2,3 --tc 10+0.1 --openings ../../t80-bootstrap/openings-n.txt --pairs 20 --skip $skip --jsonl games-q93-new-old-4t-$shard.jsonl",
-   "pairs": 20,
-   "skip": 800,
-   "shards": 10
-  },
-  {
-   "name": "q98-rustduck-ours-4t",
-   "get": "rustduck:5624619b",
-   "script": "read skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['skip'], j['shard'])\")\npython3 tc_match.py --a \"$OPP/rustduck\" --a-option Hash=256 --a-option \"Move Overhead=1\" --a-option Threads=4 --b \"$OURS4\" --concurrency 1 --pin 0,1,2,3 --tc 10+0.1 --openings ../../t80-bootstrap/openings-n.txt --pairs 20 --skip $skip --jsonl games-q98-rustduck-ours-4t-$shard.jsonl",
-   "pairs": 20,
+   "name": "q109-settle",
+   "script": "read name skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['name'], j['skip'], j['shard'])\")\ne=${OURS##* }; A=$OURS; B=\"${OURS% *} MCTS_SETTLE=0 $e\"\nlook() { printf 'uci\\nisready\\nposition startpos moves e2e4 c7c5 g1f3 d7d6\\ngo nodes 60000\\nposition startpos moves e2e4 c7c5 g1f3 d7d6 d2d4 c5d4\\ngo nodes 60000\\nquit\\n' | env MCTS_EDGES=1 $1 | grep '^info string edges' | tail -1; }\na=$(look \"$A\"); b=$(look \"$B\"); [ -n \"$a\" ] && [ -n \"$b\" ] && [ \"$a\" != \"$b\" ] || { echo \"the mend changes nothing, or an engine does not search\"; exit 1; }\necho \"A: ${a:0:300}\"; echo \"B: ${b:0:300}\"\npython3 tc_match.py --a \"$A\" --b \"$B\" --tc 10+0.1 --openings ../../t80-bootstrap/openings-zb.txt --pairs 40 --skip $skip --concurrency 2 --pin \"0;2\" --jsonl games-$name-$shard.jsonl",
+   "pairs": 40,
    "skip": 0,
-   "shards": 10
-  },
-  {
-   "name": "q98-rustduck-ours-1t",
-   "get": "rustduck:5624619b",
-   "script": "read skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['skip'], j['shard'])\")\npython3 tc_match.py --a \"$OPP/rustduck\" --a-option Hash=256 --a-option \"Move Overhead=1\" --a-option Threads=1 --b \"$OURS\" --concurrency 2 --pin \"0;2\" --tc 10+0.1 --openings ../../t80-bootstrap/openings-n.txt --pairs 20 --skip $skip --jsonl games-q98-rustduck-ours-1t-$shard.jsonl",
-   "pairs": 20,
-   "skip": 0,
-   "shards": 10
+   "shards": 50
   }
  ]
 }
