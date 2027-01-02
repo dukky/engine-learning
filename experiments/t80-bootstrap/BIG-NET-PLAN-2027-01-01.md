@@ -188,7 +188,28 @@ Nothing goes on to the clock; `openings-s.txt` and `openings-u.txt` stay unused.
 
 **Next, in place of V64: question 104, own-K186n by games;** rules in `vnet-RULES.md`. Two things first proposed here were wrong and are dropped: there is one such net, not two seeds (the other files are a void first try), and stronger corrections are nearly the same as more weight for the net we have, which question 49 and the joint tune have answered.
 
-### The policy arms (second; as registered this morning, unchanged)
+### Question 106: the pair at equal simulations (rules written 2 January 2027, before any game; this replaces the policy arms below)
+
+rows-full-2048 ended at a loss of 2.1225 (the played net 2.1420), so it is the big net of a pair and nothing else (question 101). Here the pair plays with its time free, in the older one-thread tree, which can change a node's priors at a given visit.
+
+| arm | |
+|---|---|
+| **N16** | every node has the played net's priors; at its 16th visit it asks rows-full-2048 once and goes on with that net's |
+| **N64** | the same from the 64th visit |
+
+- Both sides: the engine of mcts-1230 at 605c841 with own-K186n, played settings, `MCTS_FAST=0`; the pair is `MCTS_NET` = big, `MCTS_LATENET` = played, `MCTS_LATE` = 16 or 64, `MCTS_LATE_XCLIP=10` (the limit of both nets). The root has the big net at once: it passes any number of visits.
+- 16,000 simulations, one thread, 4,000 games an arm, `openings-y.txt` (2,000, new), the same for both, GitHub, ten runners, `ci-opponents-q106.json`. Interval about +-6.
+- **Bars, by the score, each with the lower end above 0: N16 +8, N64 +4.** They were +5 and +3; raised before any game, because asking costs some 5 and 1 Elo of time, and at +5 N16 would only pay for itself.
+- **Both miss: the pair is closed, and the 4096 net with it.** One or both pass: the better one, counted above its bar, plays 128,000 simulations, 1,500 games on new openings, as the tree of 8 threads; only then is anything built.
+- One look, when both arms are in; whole and clean as in question 102.
+- **Dropped:** S16 and S64 (a search of its own at the node: S16 alone would take some 17 runner hours, not the 6 I had written, and it says nothing about a net that can be trained), P16 and P64 (means of several nets; the real net now exists).
+- **Checked before the games:** with the big net never asked (`MCTS_LATE=4294967295`) the engine is the base node for node: 679 searches of 2,000 and 16,000 simulations in 6 whole games, the tree kept from move to move, same move, count of positions and score. With the played net in both places and asked again from 16 visits: the same in 479 searches of 4 games. Every job on GitHub repeats
+  the first check on one position before it plays.
+- The big net as it plays: held-out loss 2.1266 on 200,000 positions (trainer 2.1225; the played net 2.1461 and 2.1420, so both lose 0.004 to their 8 bits). Order of units tuned in the same way as the played net's.
+- Trial of the job's script on our own machine after the bars were written, on the first three openings: 1.5 of 6 points for either arm. It says nothing (+-1,200 Elo) and changed nothing; the same games count in the match.
+- **Expected:** N16 +3 to +7, N64 +1 to +4. One chance in four that either passes, one in ten that the pair ends up in the engine.
+
+### The policy arms (as registered on 1 January; replaced by question 106, nothing of it was played)
 
 **Arms.** The played engine with a better answer, its time free, at nodes that reach K visits, against the same engine without. Equal simulations.
 

@@ -544,7 +544,8 @@ pub struct Tree {
     pending: Option<Pending>,
     /// A simulation to continue from a node that has just got its policy.
     resume: Option<(Vec<(usize, usize)>, usize)>,
-    /// `MCTS_LATE`: a node gets the policy of `policy` in place of `early_policy` at this many visits; 0: off.
+    /// `MCTS_LATE`: a node gets the policy of `policy` in place of `early_policy` at this many visits; 0: off. The root has it at once,
+    /// except with the largest number, 4294967295, which is never: a check that the two nets do not get into each other's way.
     pub late_at: u32,
     root_idx: usize,
     finished: bool,
@@ -922,7 +923,7 @@ impl Tree {
     }
 
     fn wants_early_at(&self, node: usize) -> bool {
-        self.late_at > 0 && node != self.root_idx && self.nodes[node].visits < self.late_at
+        self.late_at > 0 && (node != self.root_idx || self.late_at == u32::MAX) && self.nodes[node].visits < self.late_at
     }
 
     /// Is the outstanding policy request one for `early_policy`?
