@@ -175,3 +175,55 @@ own-K186n is own-K186 trained the same way on the errors of *today's* Rustduck n
 **Result of the first match (1 January 2027, run 53160890151): +10 [+2, +19], 2,000 games, whole, no faults: it goes on to the clock.** The net that the offline error had kept out since 29 December. A first pass flatters itself; my expectation for the clock is +2 to +10. Request `ci-opponents-q104b.json`: 10+0.1, 2,000 games on `openings-v.txt`, 40 shards, ten runners.
 
 **On the clock (run 53162871497): +17 [+9, +25], 2,000 games, whole, no faults. own-K186n is adopted.** More than I expected (+2 to +10), from a net whose played value differs from the old one's by 0.016 in the spread: small steady differences in the value are worth a lot here, and no offline figure of ours showed it.
+
+## Proposals after own-K186n (1 January 2027, 19:00 UTC; not registered, nothing started)
+
+Card minutes from the logs (GTX 1080 Ti; second stage 210.5 M positions at 2.2 M/s with 512 columns, 1.1 M/s with 1024; last stage 100 M), with a minute or two for reading the data.
+
+| net | what | card | evidence | my guess at 16,000 simulations |
+|---|---|---|---|---|
+| **W**, 1024 columns | own-K186n twice as wide, from own-A-quiet (exists, 2.0 G samples; own-K186n started from 8.0 G) | **7 min** | weak, see below | -5 to +10, and it costs 3 to 10 on the clock |
+| **D**, twice the positions | own-K186n with a second stage on own32.bin *and* own32b.bin (209.6 M more, drawn on 23 December, never used for a correction) | **6 min**, before that some 10 min of CPU for the labels | the same step for own-B gave 0.5% less loss and was never played | 0 to +8, no cost in speed |
+| **seed 2** | own-K186n again, other seed | **5 min** | none that it is better; it shows how much a seed alone moves the score | -5 to +5 |
+
+**Evidence for width, all there is.** own-A (1024) against own-B (512), 22 and 23 December: 1.5% less loss, but in games +16 [+4, +28] against +26 [+14, +37], and B over A on the same openings +10 [-7, +26]: **width has not shown a gain in games.** Its price then was 2 to 8% of the simulations; today's engine is faster, so more now, to be measured first. For it speaks that the
+correction is a harder thing to learn than the value itself, and that small differences in the value have just proved to be worth +17. I give W one chance in six of being adopted.
+
+- **My order: D and W in one turn of the card (13 minutes), seed 2 left out.** Choosing the better of two seeds by games is picking noise; it is worth the games only as a control if W or D gains.
+- **Games decide, all of them:** 16,000 simulations, 2,000 games each on the same new openings, against own-K186n. Only the better one goes on, at +5 or more (W: +5 plus the price of its time in Elo, measured before), to 10+0.1 with 2,000 games on fresh openings; adopted if the lower end is above 0. Offline only the check that a net is not broken.
+- **A standing rule worth more than any of these: whenever the Rustduck net in this engine changes, the correction net is trained again on it, and played.** 7 minutes of CPU, 5 of the card. own-K186n gained +17 over a net made for the previous one.
+
+## Standing practice (coordinator, 1 January 2027): a new Rustduck net brings a new correction net
+
+**Whenever the Rustduck net in this engine changes, the correction net is trained again on it and plays a match.** own-K186n gained +17 [+9, +25] on the clock over a net made for the previous one, after three days in which nobody played it. The steps, in this order, before the change counts as done:
+
+1. The new net alone goes in with its own scale (`MCTS_NNUE_SCALE`) and its match, as questions 42 and 47.
+2. Labels: `mcts_uci relabel` on own32.bin and val32.bin with K = 1.857, *built with the new net and run with its scale* (some 10 minutes of CPU). Check: the same command with the net and scale of the last time gives that time's file byte for byte.
+3. Training: `cuda/partner-arms.sh` or its successor, second stage and 8-bit grid (5 minutes of the card).
+4. **Games decide:** 2,000 at 16,000 simulations against the engine with the old correction net; +5 or more goes to 10+0.1, 2,000 games, adopted if the lower end is above 0. No offline error keeps it out; only a broken net (loss far off) is thrown away.
+
+## D and W (question 105, rules written 1 January 2027, before any training)
+
+Two correction nets, one turn of the card of at most 20 minutes (`cuda/corr-0101.sh`; expected 11). Both as own-K186n (labels q + 1.857 (q - n) with today's Rustduck net, seed 1, the same learning rates), except:
+
+- **D, twice the positions:** second stage on own32.bin and own32b.bin together, 420.2 M positions, one pass (but for the shuffle buffer: some 6 M positions are never seen and as many twice, as with own-K186n). That is twice the steps too, so a gain would not say which of the two did it. own32b.bin is 41 hourly files of April to June and August to December 2024, drawn by lot, none of March or July. 512 columns, no cost in speed.
+- **W, twice as wide:** 1024 columns, from own-A-quiet (first stage 2.0 G samples; own-K186n's had 8.0 G, so W starts from less, though not from a worse net: held-out loss 0.0326 against 0.0328). The data of own-K186n. If W fails, this net is closed, not width.
+
+**Games.**
+- Each against today's engine with own-K186n: 16,000 simulations, one thread, 2,000 games, the same 1,000 new openings for both, GitHub, at most ten runners. One look, when both are in; whole and clean as in question 102.
+- **W pays for its time:** before its games its price is measured in the search, on the GitHub runners that would play the clock match, two copies on two cores, with a null pair (`match/price/vprice.py`, four runners, 15 minutes each, the mean of their figures); 1.5 Elo a percent. Its bar is +5 plus that price. D's bar is +5.
+- **Only one goes on,** the one further above its bar: 10+0.1, 2,000 games on new openings, adopted if the lower end is above 0. If both pass, the other is asked again against the winner, as a new question.
+- Two arms: the better one flatters itself, which is why nothing is adopted at fixed simulations. Under its bar a net is *not shown*, not worthless.
+- Losses are not compared with own-K186n's: they decide nothing. A net is thrown away unplayed only if its loss is out of range (0.040 to 0.050; own-K186n 0.0446), the trainer and the engine disagree, or its weights leave the 8-bit grid.
+- Expected at 16,000 simulations: D 0 to +8, W -5 to +10, less 3 to 10 for its time. Chances of adoption: D one in five, W one in six.
+
+**Trained** (1 January 2027, 23:06 to 23:16 UTC, 583 seconds of the card): D held-out loss 0.044288, W 0.044343, own-K186n 0.044590; the engine works out the same figures to the sixth digit, both nets are on the 8-bit grid. So neither is broken, and both play.
+
+**Price of W, first try** (run 53215447331): one runner of four ended, W +13.1% [+12.4, +13.8] of a simulation's time (null pair +0.3%, D +0.4%); the other three stopped at a position that was proven at once, a fault of the script. Measured again on four runners; the matches wait in the queue behind it. W's bar is set from that run before any score is looked at.
+
+**Price of W** (run 53218294221, four runners of different make, null pair within 0.1%): a simulation takes +12.5%, +9.6%, +6.4% and +6.2% longer, mean **8.7%, 13 Elo. So W's bar is +18**, D's +5 (D costs nothing: -0.3 to +0.1%). Written before any score of question 105 was looked at.
+
+**Result of question 105** (2 January 2027, run 53218364296, 2,000 games each, whole, no faults): **D +4 [-4, +13], W +0 [-9, +9]. Both under their bars (+5 and +18), closed;** own-K186n stays, nothing goes to the clock, `openings-x.txt` stays unused.
+- D missed by less than a point of Elo. It is *not shown*, not worthless: the match cannot tell +4 from 0 or from +10. No second look: that would be asking until the answer pleases.
+- W is the second wider net that gained nothing at equal simulations (own-A against own-B was the first), and it costs 13 Elo of time. With this recipe width is not where the gain lies; that does not say what another recipe would do.
+- So own-K186n's +17 came from fitting the correction to the net it corrects, not from size or amount of data. The next correction net is due when the Rustduck net here changes ("Standing practice").
