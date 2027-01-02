@@ -2,7 +2,7 @@
 # equal.sh NAME ENGINE "ENV FOR A" SIMS "ENV FOR B" SKIP PAIRS "CPUS": fixed simulations, A with ENV against B with ENV, one game on each CPU; 25 pairs a file
 set -u
 cd "$(dirname "${BASH_SOURCE[0]}")/.."; . scale8/env.sh; cpus=($8); pin=$(IFS=';'; echo "${cpus[*]}"); G=$W/games
-side() { echo "env MCTS_NET=$EL/policy.mcn MCTS_VNET=$EL/vnet.bin $(cat $T80/played-settings.txt) $1 $2"; }
+side() { echo "env MCTS_NET=$EL/policy.mcn MCTS_VNET=$EL/vnet.bin MCTS_BIGNET=$EL/bignet.mcn $(cat $T80/played-settings.txt) $1 $2"; }
 for ((s = $6; s < $6 + $7; s += 25)); do
   [ -e "$W/STOP-${cpus[0]}" ] && exit 0
   f=$G/games-$1-$s.jsonl; [ -e "$f.done" ] && continue
