@@ -848,6 +848,101 @@ fn main() {
         println!("{n} positions: loss {:.4}, best move {:.4}", loss / n as f64, top as f64 / n as f64);
         return;
     }
+    if args.get(1).map(|s| s.as_str()) == Some("priors") {
+        // priors FILE SIZE EVERY NET..: for every EVERY-th held-out record its position, and for each move the visit share in the record and the prior that
+        // each net gives it as played (with MCTS_XCLIP, MCTS_CHECKBONUS and MCTS_PTEMP): `fen;move share prior ..;..`
+        use gumbel_search::mcts::Evaluator;
+        let nets: Vec<McNet> = args[5..].iter().map(|f| McNet::load(f).expect("net")).collect();
+        let evals: Vec<_> = nets.iter().map(|n| evaluator(n, eng.vnet.as_ref(), None, 2, 0)).collect();
+        let data = std::fs::read(&args[2]).expect("records");
+        let (size, every): (usize, usize) = (args[3].parse().expect("record size"), args[4].parse().expect("EVERY"));
+        let temp = envf("MCTS_PTEMP", 1.0);
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        for r in data.chunks_exact(size).step_by(every) {
+            let man = |s: usize| (r[s / 2] >> (4 * (s % 2)) & 15) as usize;
+            let ranks: Vec<String> = (0..8).rev().map(|y| (0..8).map(|x| b"1PNBRQKpnbrqk"[man(y * 8 + x)] as char).collect()).collect();
+            let rights: String = "KQkq".chars().enumerate().filter(|(i, _)| r[32] >> i & 1 != 0).map(|(_, c)| c).collect();
+            let fen = format!("{} w {} - {} 1", ranks.join("/"), if rights.is_empty() { "-" } else { &rights }, r[33]);
+            let p = Position::from_fen_plain(&fen).unwrap_or_else(|e| panic!("{fen}: {e:?}"));
+            let moves = p.legal_moves();
+            if moves.len() < 2 || moves.len() > 64 {
+                continue;
+            }
+            let word = |at: usize| u16::from_le_bytes([r[at], r[at + 1]]);
+            let code = |m: &chesscore::Move| {
+                use chesscore::PieceType::*;
+                m.from() as u16 | (m.to() as u16) << 6 | match m.promotion() { Some(Knight) => 1, Some(Rook) => 2, Some(Bishop) => 3, _ => 0 } << 12
+            };
+            let share = |m: &chesscore::Move| (0..64).find(|k| word(64 + 2 * k) == code(m)).map_or(0.0, |k| word(192 + 2 * k) as f32);
+            let all: f32 = moves.iter().map(share).sum();
+            let priors: Vec<Vec<f32>> = evals.iter().map(|e| {
+                let l = e.policy(&p, &moves);
+                let max = l.iter().fold(f32::NEG_INFINITY, |a, &b| a.max(b));
+                let x: Vec<f32> = l.iter().map(|l| ((l - max) / temp).exp()).collect();
+                let sum: f32 = x.iter().sum();
+                x.iter().map(|x| x / sum).collect()
+            }).collect();
+            write!(out, "{fen}").unwrap();
+            for (i, m) in moves.iter().enumerate() {
+                write!(out, ";{} {:.5}", chesscore::movegen::move_to_uci(*m), share(m) / all).unwrap();
+                priors.iter().for_each(|p| write!(out, " {:.5}", p[i]).unwrap());
+            }
+            writeln!(out).unwrap();
+        }
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("along") {
+        // along: for each `position fen .. moves ..` of stdin every position of its line: `line ply|fen|fen after its best captures|is the other side to move there|
+        // value of both, of the NNUE, of MCTS_VNET`, each at that end and for the side to move at the position; with the played settings
+        use gumbel_search::mcts::Evaluator;
+        let net = eng.net.as_ref().expect("MCTS_NET");
+        let evals: Vec<_> = [2, 1, 0].iter().map(|&m| evaluator(net, eng.vnet.as_ref(), None, m, eng.qdepth)).collect();
+        for (k, line) in io::stdin().lock().lines().map_while(Result::ok).enumerate() {
+            let t: Vec<&str> = line.split_whitespace().skip(1).collect();
+            let first = t.iter().position(|x| *x == "moves").map_or(t.len(), |i| i + 1);
+            for n in first..=t.len() {
+                let p = *parse_position(&t[..n]).0.core();
+                let (end, odd, exact) = gumbel_search::mcnet::resolved(&p, eng.qdepth);
+                let v: Vec<String> = evals.iter().map(|e| exact.map_or_else(|| format!("{:.4}", e.evaluate(&Position::from_core_plain(p), &[]).value), |x| format!("{:.4}", if odd { -x } else { x }))).collect();
+                println!("{k} {}|{}|{}|{}|{}", n - first, p.to_fen(), end.to_fen(), odd as u8, v.join(" "));
+            }
+        }
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("backed") {
+        // backed NODES.. < positions: `FastTree::backed` after a search of NODES from an empty tree: `line nodes|move:visits:values,..|..` (`-`: the root)
+        for (k, line) in io::stdin().lock().lines().map_while(Result::ok).enumerate() {
+            let (p, h) = parse_position(&line.split_whitespace().skip(1).collect::<Vec<_>>());
+            for n in &args[2..] {
+                eng.forget();
+                eng.search(&p, &h, n.parse().expect("nodes"), (None, false));
+                let t = eng.fast.as_mut().expect("the compact tree");
+                let l: Vec<String> = t.backed().iter().map(|(m, v, x)| format!("{}:{v}:{}", m.map_or("-".into(), chesscore::movegen::move_to_uci), x.map(|x| format!("{x:.4}")).join(","))).collect();
+                println!("{k} {n}|{}", l.join("|"));
+            }
+        }
+        return;
+    }
+    if args.get(1).map(|s| s.as_str()) == Some("busy") {
+        // busy NODES.. < positions: how many nodes of a search from an empty tree get a policy, and how many reach 16, 64 and 256 visits, by size of the search
+        println!("simulations positions policies >=4 >=16 >=64 >=256 (a search, mean)");
+        let lines: Vec<String> = io::stdin().lock().lines().map_while(Result::ok).filter(|l| l.starts_with("position")).collect();
+        for n in &args[2..] {
+            let n: u32 = n.parse().expect("nodes");
+            let mut sum = [0f64; 5];
+            for l in &lines {
+                let (p, h) = parse_position(&l.split_whitespace().skip(1).collect::<Vec<_>>());
+                eng.forget();
+                eng.search(&p, &h, n, (None, false));
+                let t = eng.fast.as_mut().expect("the compact tree");
+                for (s, least) in sum.iter_mut().zip([1, 4, 16, 64, 256]) {
+                    *s += t.busy(least) as f64;
+                }
+            }
+            println!("{n} {} {}", lines.len(), sum.map(|s| format!("{:.0}", s / lines.len() as f64)).join(" "));
+        }
+        return;
+    }
     if args.get(1).map(|s| s.as_str()) == Some("units") {
         // units NODES EVERY OUT.bits < positions: the active units of MCTS_NET at every EVERY-th policy call of searches of these positions, for t80-bootstrap/regroup
         use gumbel_search::mcnet::{Price, PRICE, PRICING};

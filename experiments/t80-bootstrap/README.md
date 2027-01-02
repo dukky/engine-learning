@@ -5,7 +5,9 @@ result): `PLAN.md`. Data licence: `CREDITS.md` (Lc0 test80, ODbL 1.0 / DbCL 1.0)
 
 ## State (22 Dec 2026, 07:00 UTC)
 
-**Today's engine (1 Jan 2027): policy net rows-full-1024, correction net own-K186, Rustduck's net 2bfc4f3d.** rows-full-1024 (question 82: **+40 [+28, +51]** at 10+0.1, 1,200 games against policy-2048-xl with its head in 8 bits) has 1024 units
+**Today's engine (1 Jan 2027, evening): policy net rows-full-1024, correction net own-K186n, Rustduck's net 2bfc4f3d.** own-K186n is own-K186 trained again on the errors of the Rustduck net that is played now: **+17 [+9, +25]** at 10+0.1, 2,000 games (question 104).
+**Rating before this last change (question 100): 3508 [3486, 3531] with one thread, 3536 [3515, 3557] with four,** self-tested on the CCRL Blitz scale, not an official CCRL rating.
+rows-full-1024 (question 82: **+40 [+28, +51]** at 10+0.1, 1,200 games against policy-2048-xl with its head in 8 bits) has 1024 units
 where the net before had 2048, and describes each move by more than its two squares: what moves, what it takes, whether the target square is attacked or covered, what it attacks from there, what it leaves. Held-out loss 2.1420 (policy-2048-xl 2.1699). How it came about: `POLICY-PLAN-2026-12-31.md`.
 
 Before it: policy-2048-xl, which is policy-2048-long trained twice as long (held-out loss 2.1699 against
@@ -50,9 +52,9 @@ Then policy-18-more in place of policy-18 (four times the training, twice the da
 (twice as wide; +15 [+6, +24], question 32). Together the newer NNUE is worth +8 [-2, +17] (question 12), so do not
 add the two figures; the rating of question 13 gives the total.
 
-Run it with `env MCTS_NET=rows-full-1024.mcn MCTS_VNET=own-K186.bin $(cat played-settings.txt) mcts_uci` (`played-settings.txt`: the settings as they are played, from the joint tune of 31 December, +30 [+24, +35], questions 63 and 64; `MCTS_NEEDORDER=1` among them makes the engine refuse a policy net whose order of units it does not know, because that one would play slower than it can). With one thread `MCTS_QUICK=100` is on by itself (question 55, from 30 December). The next net: `NETS-DESIGN.md`.
+Run it with `env MCTS_NET=rows-full-1024.mcn MCTS_VNET=own-K186n.bin $(cat played-settings.txt) mcts_uci` (`played-settings.txt`: the settings as they are played, from the joint tune of 31 December, +30 [+24, +35], questions 63 and 64; `MCTS_NEEDORDER=1` among them makes the engine refuse a policy net whose order of units it does not know, because that one would play slower than it can). With one thread `MCTS_QUICK=100` is on by itself (question 55, from 30 December). The next net: `NETS-DESIGN.md`.
 **A folder from before 1 January 2027 may still hold the old net under the name `policy.mcn`, and the engine plays it without a word** (its order of units is known too). Check before you play:
-`echo "ac3cc4b982a00d286c135a70d4ffc96976a2df48023c2d5546af418ab9b1fce6  policy.mcn" | sha256sum -c`, and fetch the net again if that fails; `ci-build.sh` always does both.
+`echo "ac3cc4b982a00d286c135a70d4ffc96976a2df48023c2d5546af418ab9b1fce6  policy.mcn" | sha256sum -c`, and fetch the net again if that fails; `ci-build.sh` always does both. The correction net is called `vnet.bin` in a build (own-K186n, sha256 78a0406d8b59bc136eb6a3d3e03d32df09684e550b26c8acd25c0844a1965511); a folder that still has `own-K186.bin` is from before this change.
 The net is for the CPU: the GPU library (`MCTS_GPU`) takes only plain policy nets such as policy-2048-xl, and the engine stops with "MCNET4 nets are for the CPU".
  `ci-build.sh` fetches
 the two nets (branch `nets-own`) and Rustduck's `nnue.bin` and `rel.bin` from 2bfc4f3d, and builds the engine; the scale belongs to that net.

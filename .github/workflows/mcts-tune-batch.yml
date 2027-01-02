@@ -60,7 +60,7 @@ jobs:
         working-directory: experiments/gumbel-search/match/tune
         run: |
           pip install --quiet --break-system-packages chess
-          E="env MCTS_NET=$GITHUB_WORKSPACE/policy.mcn MCTS_VNET=$GITHUB_WORKSPACE/own-K186.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 {} $GITHUB_WORKSPACE/mcts"
+          E="env MCTS_NET=$GITHUB_WORKSPACE/policy.mcn MCTS_VNET=$GITHUB_WORKSPACE/vnet.bin MCTS_QMODE=1 MCTS_ROOTPUCT=1 MCTS_NRESOLVE=1 MCTS_NNUE_SCALE=297 MCTS_VSPREAD=1.0 MCTS_VREF=0.25 MCTS_PTEMP=1.2 MCTS_XCLIP=10 {} $GITHUB_WORKSPACE/mcts"
           python3 tune.py check "$E"
           python3 tune.py play tune-request.json "$PART" pairs-${{ inputs.batch }}-${{ matrix.part.shard }}.jsonl "$E"
       - uses: actions/upload-artifact@v4

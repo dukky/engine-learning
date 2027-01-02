@@ -3,7 +3,7 @@
 usage: cyc.py ROUNDS NODES LINES CPU "ENV=V ... BIN" ...   PERF: the perf to use; EL: checkout with the nets"""
 import os, random, subprocess, sys
 rounds, nodes, lines, cpu = (int(x) for x in sys.argv[1:5]); A = sys.argv[5:]; EL = os.environ["EL"]; here = os.path.dirname(os.path.abspath(__file__))
-env = {**os.environ, "MCTS_NET": EL + "/policy.mcn", "MCTS_VNET": EL + "/own-K186.bin", "MCTS_THREADS": "1", **dict(x.split("=") for x in open(EL + "/experiments/t80-bootstrap/played-settings.txt").read().split())}
+env = {**os.environ, "MCTS_NET": EL + "/policy.mcn", "MCTS_VNET": EL + "/vnet.bin", "MCTS_THREADS": "1", **dict(x.split("=") for x in open(EL + "/experiments/t80-bootstrap/played-settings.txt").read().split())}
 text = "uci\nisready\n" + "".join(l + (f"go nodes {nodes}\n" if l.startswith("position") else "") for l in open(here + "/../speed/positions.txt").readlines()[:lines]) + "quit\n"
 EV = ["cycles:u", "instructions:u", "ex_no_retire.load_not_complete:u"]; R = {a: [] for a in A}
 for r in range(rounds):
