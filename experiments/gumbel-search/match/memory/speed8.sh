@@ -1,6 +1,6 @@
 #!/bin/bash
 # speed of the new tree ($TIP) against the one before (605c841) with 8 and 4 threads, two builds of each in turns. Order on this machine: net-pairs, tree agent, this.
-TIP=9ac6191
+TIP=e614388
 if [ "$1" != go ]; then
   q=0; n=0; while [ $q -lt 16 ]; do n=$((n + 1)); [ $n -gt 2880 ] && { echo "gave up waiting"; echo "over"; exit 1; }
     if pgrep -f "^(/bin/)?bash (.*/)?(go|wrap|queue|long|run)\.sh" > /dev/null || pgrep -f "nnue-traine[r]" > /dev/null; then q=0; else q=$((q + 1)); fi; sleep 15; done
