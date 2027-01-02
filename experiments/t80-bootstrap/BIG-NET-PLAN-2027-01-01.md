@@ -212,6 +212,11 @@ rows-full-2048 ended at a loss of 2.1225 (the played net 2.1420), so it is the b
 - Trial of the job's script on our own machine after the bars were written, on the first three openings: 1.5 of 6 points for either arm. It says nothing (+-1,200 Elo) and changed nothing; the same games count in the match.
 - **Expected:** N16 +3 to +7, N64 +1 to +4. One chance in four that either passes, one in ten that the pair ends up in the engine.
 
+**Result of question 106** (2 January 2027, run 53256926403, 4,000 games an arm, whole, no faults): **N16 +9 [+2, +15], N64 +7 [+1, +14]. Both pass** (+8 and +4, each with the lower end above 0), against my expectation of +3 to +7 and +1 to +4.
+- N64 stands further above its bar and goes on. Less the price of asking, N64 is worth some +6 and N16 some +4 at equal time, by estimate: the price has not been measured with this net in the played tree.
+- N16 cleared its bar by less than a point, and the two arms cannot be told apart. Asking four times as many nodes brought next to nothing more, so what the big net is worth lies mostly in the nodes with many visits.
+- Not shown: that it pays on the clock, and that a bigger tree makes more of it.
+
 ### The policy arms (as registered on 1 January; replaced by question 106, nothing of it was played)
 
 **Arms.** The played engine with a better answer, its time free, at nodes that reach K visits, against the same engine without. Equal simulations.
