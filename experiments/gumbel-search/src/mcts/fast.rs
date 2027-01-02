@@ -466,6 +466,8 @@ struct Space {
     /// Bytes for the tree and how many of them are not taken; no limit: `usize::MAX`.
     limit: usize,
     left: usize,
+    /// Bytes that only blocks may take (`spare`).
+    spare: usize,
     /// Nodes of the tree (too many after `make_room`, until the next `walk`).
     live: usize,
     /// Number of the last `walk`, which the blocks of the tree bear.
@@ -478,8 +480,13 @@ struct Space {
 }
 
 /// Bytes of a node with its board.
-/// Bytes that only blocks may take, half of them only blocks of `more`: if nodes took all, a block could be had only by emptying many nodes.
+/// Bytes that only blocks may take, most of them only blocks of `more`: if nodes took all, a block could be had only by emptying many nodes.
 const SPARE: usize = 1 << 20;
+/// The same for a large limit: 7% of it. (With 16 and 32 MB, and up to 15 times more simulations than fit, blocks of `more` took 4 to 8%; with 1 MB for any
+/// limit they ran out in long games, and branches fell until two thirds of the places of nodes were empty.)
+fn spare(limit: usize) -> usize {
+    (limit / 100 * 7).max(SPARE)
+}
 const NODE: usize = std::mem::size_of::<Node>() + std::mem::size_of::<chesscore::Position>();
 
 impl Space {
@@ -495,7 +502,7 @@ impl Space {
             }
         };
         let limit = limit.unwrap_or(usize::MAX);
-        let mut s = Space { nodes, boards, priors, more, free: Default::default(), blocks: vec![Vec::new(); prior_words(218) / 8 + 1], later: Vec::new(), slots: Vec::new(), fallen: Vec::new(), limit, left: 0, live: 0, round: 1, below: 3, path: Vec::new(), now: 0 };
+        let mut s = Space { nodes, boards, priors, more, free: Default::default(), blocks: vec![Vec::new(); prior_words(218) / 8 + 1], later: Vec::new(), slots: Vec::new(), fallen: Vec::new(), limit, left: 0, spare: if limit == usize::MAX { 0 } else { spare(limit) }, live: 0, round: 1, below: 3, path: Vec::new(), now: 0 };
         s.clear();
         s
     }
@@ -582,7 +589,7 @@ impl Space {
             if let Some(i) = self.salvage() {
                 return i;
             }
-            if self.left >= NODE + SPARE && self.boards.len < MAX_NODES.min(1 << 26) - 64 {
+            if self.left >= NODE + self.spare && self.boards.len < MAX_NODES.min(1 << 26) - 64 {
                 if let Some(i) = Self::fresh(&mut self.nodes, &mut self.left, 1, NODE, usize::MAX) {
                     self.boards.take(1);
                     return i;
@@ -599,7 +606,7 @@ impl Space {
             if let Some(b) = self.blocks[words / 8].pop() {
                 break b as usize;
             }
-            if self.left >= 4 * words + SPARE / 2 {
+            if self.left >= 4 * words + self.spare / 8 * 7 {
                 if let Some(b) = Self::fresh(&mut self.priors, &mut self.left, words, 4 * words, u32::MAX as usize) {
                     self.priors.buf[b + 4] = words as u32;
                     break b;
@@ -1856,5 +1863,32 @@ mod tests {
                 assert!(after.legal_moves().is_empty() && terminal_value(&after) < 0.0, "{reply}: {:?}", r.best_move.map(Board::uci));
             }
         }
+    }
+
+    /// A limited tree goes on using its memory: it must not let branches fall for want of one kind of block while the places of nodes lie empty.
+    #[test]
+    fn a_limited_tree_stays_full() {
+        let mut t = FastTree::with(Some(64 << 20));
+        let (mut sizes, mut ply) = (Vec::new(), 0);
+        let (mut board, mut hist) = (Board::from_fen_plain("r1bq1rk1/pp2bppp/2n1pn2/2pp4/3P1B2/2PBPN2/PP1N1PPP/R2QK2R w KQ - 0 8").unwrap(), Vec::new());
+        while ply < 14 {
+            let c = Config { vspread: 1.0, vref: 0.25, ptemp: 1.2, fpu: 0.3, cpuct: 1.8, cgrow: 0.5, solver: true, gumbel_scale: 0.0, early_stop: false, ..cfg(350_000) };
+            let r = t.search(c, &board, &hist, &noise(true), true);
+            ply += 1;
+            // (a small tree that was just begun fills it only after a while)
+            if ply > 2 {
+                let n = check(&mut t);
+                sizes.push(n as f32 / t.s.nodes.len as f32);
+            }
+            let Some(mv) = r.best_move else { break };
+            hist.push(board.hash());
+            board = board.play(mv);
+            if board.legal_moves().is_empty() {
+                break;
+            }
+        }
+        let worst = sizes.iter().copied().fold(1.0, f32::min);
+        let mean = sizes.iter().sum::<f32>() / sizes.len() as f32;
+        assert!(sizes.len() > 8 && mean > 0.6 && worst > 0.3, "{mean} {worst}");
     }
 }

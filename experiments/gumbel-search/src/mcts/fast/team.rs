@@ -161,8 +161,6 @@ struct Trunk {
     more: Pool<u32>,
 }
 
-/// Bytes kept for blocks of moves under a limit (`Shared::spare`).
-const SPARE: i64 = 1 << 20;
 /// Bytes of a node with its board.
 const NODE: usize = std::mem::size_of::<Node>() + std::mem::size_of::<chesscore::Position>();
 
@@ -578,7 +576,8 @@ impl<'a> Shared<'a> {
             below,
             plans: (0..threads).map(|_| Line::default()).collect(),
             piles: (0..threads).map(|_| Mutex::default()).collect(),
-            spare: if left == usize::MAX { 0 } else { SPARE },
+            // (the buffer for nodes is as large as the limit)
+            spare: if left == usize::MAX { 0 } else { spare(s.nodes.buf.len() * NODE) as i64 },
             tidy: AtomicBool::new(left != usize::MAX),
             tickets: AtomicU32::new(0),
             stop: AtomicBool::new(false),
@@ -1176,7 +1175,7 @@ impl<'a> Worker<'a> {
             let t = self.t;
             let size = if which == 0 { CHUNK } else { WORDS };
             let bytes = (size * if which == 0 { NODE } else { 4 }) as i64;
-            if t.left.fetch_sub(bytes, Relaxed) < bytes + [t.spare, t.spare / 2, 0][which] {
+            if t.left.fetch_sub(bytes, Relaxed) < bytes + [t.spare, t.spare / 8 * 7, 0][which] {
                 t.left.fetch_add(bytes, Relaxed);
                 return None;
             }
@@ -2579,6 +2578,35 @@ mod tests {
                 assert_eq!(count.sims, 60_000, "{k}");
             }
             check(&mut t);
+        }
+    }
+
+    /// A limited tree goes on using its memory: it must not let branches fall for want of one kind of block while the places of nodes lie empty.
+    #[test]
+    fn a_limited_tree_stays_full() {
+        for threads in [3] {
+        let mut t = TeamTree::new(Some(64 << 20), 1 << 19);
+        let (mut sizes, mut ply) = (Vec::new(), 0);
+        let (mut board, mut hist) = (Board::from_fen_plain("r1bq1rk1/pp2bppp/2n1pn2/2pp4/3P1B2/2PBPN2/PP1N1PPP/R2QK2R w KQ - 0 8").unwrap(), Vec::new());
+        while ply < 14 {
+            let c = config(350_000, false);
+            let r = t.search(c, &board, &hist, &|| noise(true), threads, true).0;
+            ply += 1;
+            // (a small tree that was just begun fills it only after a while)
+            if ply > 2 {
+                let n = check(&mut t).len();
+                sizes.push(n as f32 / t.s.nodes.len as f32);
+            }
+            let Some(mv) = r.best_move else { break };
+            hist.push(board.hash());
+            board = board.play(mv);
+            if board.legal_moves().is_empty() {
+                break;
+            }
+        }
+        let worst = sizes.iter().copied().fold(1.0, f32::min);
+        let mean = sizes.iter().sum::<f32>() / sizes.len() as f32;
+        assert!(sizes.len() > 8 && mean > 0.6 && worst > 0.3, "{mean} {worst}");
         }
     }
 }

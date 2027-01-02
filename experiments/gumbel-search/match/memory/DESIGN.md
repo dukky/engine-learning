@@ -49,3 +49,16 @@ Checked on the Mac: the library's tests (83), the trees' also with assertions; o
   event also left a threshold that would have emptied almost the whole tree next time. One thread is not affected, so neither is question 113's first match.
 * `weld` with full buffers, no limit and several threads: the second one waits until the table is cleared (found in review by reading). No test shows this one: the damage would
   be a block found under a key that no longer fits, which `join` refuses.
+
+## Used memory was not used (2 January, found while counting sweeps for the reviewer, before any game)
+
+With 32 MB a threaded tree of 300,000 simulations ended with 23,000 to 55,000 nodes where 92,000 fit. Blocks of `more` (nodes with more than four visited moves) had
+only what nodes and priors had left, 1 MB whatever the limit; a tree that has been full for a while needs more of them, and when they ran out the least visited
+branches fell although node places were empty: 48 of 60 sweeps in a replayed game at 128 MB with one thread, and a third of its searches ended with 67,000 to 147,000 nodes
+where 374,000 fit. So question 113's first run was cancelled while it waited (no game played). Now 7% of the limit is kept for blocks. They took 4 to 8.5% in replays with 16 and 32 MB, with
+1.4 and 15 times more simulations than fit, and no sweep was for want of them.
+At 32 MB, nodes left over four positions, before and after (thousands): 1 thread (MCTS_CREW) 33-105 and 81-91, 2 threads 25-84 and 57-88, 4 threads 23-65 and 62-87, 8 threads 32-81 and 66-85.
+Test `a_limited_tree_stays_full`: the threaded tree fails it without the change; the one-thread tree passes either way, so there it is only a guard.
+
+Sweeps do not rise with threads (`sweeps.py`, 32 MB, four positions): 57 with 1, 69 with 2, 75 with 4, 72 with 8; at 8 MB, before this change, 1,220, 953, 843 and 633. No search ended early.
+`tc_match.py` now records searches that our threaded tree gave up for want of memory (`early`), and `sides.py` sums them.
