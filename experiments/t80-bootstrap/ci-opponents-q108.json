@@ -1,0 +1,13 @@
+{
+ "_comment": "MATCHES.md, question 108, the pair at 128,000 simulations. To start: as question 107.",
+ "max_parallel": 10,
+ "jobs": [
+  {
+   "name": "q108-N64",
+   "script": "read name skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['name'], j['skip'], j['shard'])\")\nW=$GITHUB_WORKSPACE; U=https://raw.githubusercontent.com/dukky/engine-learning/nets-own; e=${OURS##* }; N=$W/rows-full-2048.mcn\nfor x in a b; do curl -sSfL $U/rows-full-2048.mcn.$x; done > $N; curl -sSfL -o $N.order $U/rows-full-2048.mcn.order\necho \"d2899d14f6b4ac2b4e007addff48fb1d745bfc888b2c4fab3d5a0708a166140f  $N\" | sha256sum -c; echo \"88111b30bcbf8b816d84039f3ba2768fb0d84645236754eed4ec983d61a7a505  $N.order\" | sha256sum -c\npair() { echo \"${OURS% *} $2 MCTS_NET=$N MCTS_LATENET=$W/policy.mcn MCTS_LATE=$1 MCTS_LATE_XCLIP=10 $e\"; }\nlook() { printf 'uci\\nisready\\nposition startpos moves e2e4 c7c5 g1f3 d7d6\\ngo nodes 60000\\nquit\\n' | env MCTS_EDGES=1 $1 | grep -E '^info string edges|^info depth' | tail -2 | sed 's/ time [0-9]*//; s/ nps [0-9]*//'; }\nA=$(pair 64); B=$OURS; a=$(look \"$A\"); b=$(look \"$B\"); n=$(look \"$(pair 4294967295)\"); [ -n \"$a\" ] && [ -n \"$b\" ] && [ \"$a\" != \"$b\" ] || { echo \"the pair changes nothing, or an engine does not search\"; exit 1; }\n[ \"$b\" = \"$n\" ] || { echo \"with the big net never asked it is not today's engine\"; exit 1; }\necho \"A: ${a:0:300}\"; echo \"B: ${b:0:300}\"; echo \"never asked: the same as B\"\npython3 tc_match.py --a \"$A\" --b \"$B\" --nodes 128000 --openings ../../t80-bootstrap/openings-za.txt --pairs 30 --skip $skip --concurrency 2 --pin \"0;2\" --jsonl games-$name-$shard.jsonl",
+   "pairs": 30,
+   "skip": 0,
+   "shards": 25
+  }
+ ]
+}

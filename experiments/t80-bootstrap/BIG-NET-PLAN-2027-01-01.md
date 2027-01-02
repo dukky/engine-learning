@@ -217,6 +217,26 @@ rows-full-2048 ended at a loss of 2.1225 (the played net 2.1420), so it is the b
 - N16 cleared its bar by less than a point, and the two arms cannot be told apart. Asking four times as many nodes brought next to nothing more, so what the big net is worth lies mostly in the nodes with many visits.
 - Not shown: that it pays on the clock, and that a bigger tree makes more of it.
 
+### Questions 107 and 108: the pair in the played tree (rules written 2 January 2027, before any game of either)
+
+**Changed order, with the coordinator's word.** The plan was: first 128,000 simulations, then build. Now both at once, for the code is small and the test on the clock is the one that counts. What each of them decides:
+
+- **Question 107, the match on the clock, decides adoption, and nothing else does.**
+- **Question 108, 128,000 simulations, decides only whether the tree for threads is worth building for it.**
+
+**What was built** (branch `mcts-pair-0102`): the pair in the one-thread compact tree (`fast.rs`), off by default, with the settings of question 106 (`MCTS_NET` big, `MCTS_LATENET` small, `MCTS_LATE=64`). No node is changed: a node asks when it has exactly 64 visits, which happens once. The tree for threads and the shared tree refuse it, as before. What differs from question 106: a
+position's answer is kept for new nodes only as long as some node with that position uses it, so a few more are asked twice; and `MCTS_QUICK` is on, as played.
+- **Never asked is today's engine, node for node:** 737 searches of 2,000, 16,000 and 100,000 simulations in 4 whole games against a build of 605c841, and as many with the pair switched off. Each job on GitHub checks it again on one position before it plays.
+- **Asked, it is the older tree of question 106, node for node,** over whole games at 2, 16 and 64 visits (test `pair_searches_as_the_older_tree`, with policies that have nothing to do with each other; for that test without keeping answers for other nodes). A second test checks every block of priors as played.
+- Speed: a question costs about 6 us on a Zen 5 with AVX-512 and 7.6 with AVX2, against 2.8 and 3.2 for the small net; 0.9% of the simulations ask, **some 2% of the time**. The big net has all the small one has: head in 8 bits, its own tuned order of units, the same kernels. Fetching its rows or its second layer ahead did nothing that could be told from the noise and is left out.
+  The price on the runners is measured with question 107 (four of them, each once as it is and once held to AVX2, null pair).
+
+**Question 107.** Today's engine with the pair (N64) against today's engine, one build, 10+0.1, one thread, 4,000 games, `openings-z.txt` (2,000, new), GitHub, ten runners, `ci-opponents-q107.json`. **Adopted if and only if the lower end of the 95% interval is above 0.** Interval about +-6, so it needs some +6. Else the pair is closed for one thread, and with it a 4096 net.
+**Question 108.** The same two engines, 128,000 simulations, 1,500 games, `openings-za.txt` (750, new), `ci-opponents-q108.json`. Interval about +-10. **The tree for threads is built for the pair only if question 107 adopts it and this one scores +4 or more;** at 0 or less it is not; between, the coordinator decides. It can show that the gain vanishes in a big tree, hardly more.
+- One look at each, when it is in; whole and clean as in question 102. More than 1% time losses of the pair's side in question 107 void it.
+- Trial of question 107's script on our own machine after these rules were written, its first three openings: 4 points of 6. It says nothing and changed nothing.
+- **Expected:** question 107 +2 to +8, question 108 +3 to +9. Two chances in five that 107 passes: the two arms of question 106 flatter the better one, and its lower end was +1.
+
 ### The policy arms (as registered on 1 January; replaced by question 106, nothing of it was played)
 
 **Arms.** The played engine with a better answer, its time free, at nodes that reach K visits, against the same engine without. Equal simulations.
