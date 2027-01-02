@@ -271,7 +271,7 @@ impl Engine {
             return (rep.best_move, info);
         }
         let eval = mk();
-        let plain = envf("MCTS_FAST", 1.0) != 0.0 && envf("MCTS_LATE", 0.0) == 0.0 && self.hash_mb.is_none() && envf("MCTS_BATCH", 0.0) == 0.0 && matches!(refused, None | Some("twin" | "quick" | "sub" | "root_ptemp")) && vnet.is_some() && !pos.has_net();
+        let plain = envf("MCTS_FAST", 1.0) != 0.0 && self.hash_mb.is_none() && envf("MCTS_BATCH", 0.0) == 0.0 && matches!(refused, None | Some("twin" | "quick" | "sub" | "root_ptemp" | "MCTS_LATE")) && vnet.is_some() && !pos.has_net();
         let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
         if plain && gumbel_search::mcts::fast::unsupported(&cfg).is_none() {
             // On by default here only (question 55, +6 [+2, +9]): the other trees do not know it.
