@@ -164,19 +164,17 @@ const SPARE: i64 = 1 << 20;
 const NODE: usize = std::mem::size_of::<Node>() + std::mem::size_of::<chesscore::Position>();
 
 impl Trunk {
-    /// Room for a tree of `limit` bytes, whatever it consists of: the system gives the memory where it is used.
+    /// Room for a tree of `limit` bytes.
     fn new(limit: Option<usize>) -> Trunk {
-        // (64 million nodes, and as many words as 32 bits can name)
-        let most = [1 << 26, u32::MAX as usize, u32::MAX as usize];
-        let [nodes, priors, more] = limit.map_or(most, |l| [(l / NODE).max(1 << 12), (l / 4).max(1 << 17), (l / 4).max(1 << 16)].map(|x| x + 64)).iter().zip(most).map(|(&a, b)| a.min(b)).collect::<Vec<_>>().try_into().unwrap();
+        let [n, p, m] = sizes(limit, NODE, true);
         // SAFETY: plain numbers; `boards` is only read where it was written.
         unsafe {
-            if let (Some(a), Some(b), Some(c), Some(d)) = (HugeBuf::reserved(nodes), HugeBuf::reserved(nodes), HugeBuf::reserved(priors), HugeBuf::reserved(more)) {
+            if let (Some(a), Some(b), Some(c), Some(d)) = (HugeBuf::reserved(n), HugeBuf::reserved(n), HugeBuf::reserved(p), HugeBuf::reserved(m)) {
                 return Trunk { nodes: Pool { buf: a, len: 0 }, boards: Pool { buf: b, len: 0 }, priors: Pool { buf: c, len: 0 }, more: Pool { buf: d, len: 0 } };
             }
-            // A system that lends no memory: all of it at once, in the usual shares.
-            let l = limit.unwrap_or(1 << 30);
-            Trunk { nodes: Pool::new(l / 100 * 74 / NODE + 64), boards: Pool::new(l / 100 * 74 / NODE + 64), priors: Pool::new(l / 400 * 20 + 64), more: Pool::new(l / 400 * 6 + 64) }
+            // (these buffers do not grow)
+            let [n, p, m] = sizes(limit.or(Some(1 << 30)), NODE, false);
+            Trunk { nodes: Pool::new(n), boards: Pool::new(n), priors: Pool::new(p), more: Pool::new(m) }
         }
     }
 
@@ -193,11 +191,6 @@ impl Trunk {
     }
 }
 
-/// Words of a block of `n` moves as it is given out: a multiple of 8, so that it fits more others when it comes back.
-/// (Behind the moves up to 7 words are read and not used: `rank_words`.)
-const fn prior_words(n: usize) -> usize {
-    (HEAD + n + n.div_ceil(2) + 7).next_multiple_of(8)
-}
 /// Words of block `k` of `more`, as given out: whole cache lines.
 const fn wide_words(k: usize) -> usize {
     block_words(k).next_multiple_of(16)
@@ -211,6 +204,8 @@ const SIZES: [usize; 2] = [prior_words(218) / 8 + 1, wide_words(5) / 16 + 1];
 struct Purse {
     /// Ends of the thread's own new memory: nodes, words of `priors`, words of `more`.
     fresh: [Range<usize>; 3],
+    /// Blocks of `priors` that nodes have changed for their own (`settle`): others with the position may still want them in this search.
+    later: Vec<u32>,
     /// Places of nodes that hold nothing any more.
     slots: Vec<u32>,
     /// Nodes that nothing leads to any more, with all that hangs below them: taken apart when a place is needed (`salvage`).
@@ -226,6 +221,7 @@ impl Purse {
 
     /// All of `o`, but for its new memory.
     fn add(&mut self, o: &mut Purse) {
+        self.later.append(&mut o.later);
         self.slots.append(&mut o.slots);
         self.fallen.append(&mut o.fallen);
         self.blocks.iter_mut().flatten().zip(o.blocks.iter_mut().flatten()).for_each(|(a, b)| a.append(b));
@@ -641,6 +637,13 @@ impl<'a> Shared<'a> {
         }
     }
 
+    fn part_later(&self, purse: &mut Purse) {
+        while let Some(b) = purse.later.pop() {
+            // SAFETY: each stands for one user.
+            unsafe { self.part(b, purse) };
+        }
+    }
+
     /// The branches of node `h` as roots of fallen trees, and its blocks back. The node is the caller's alone.
     unsafe fn strip(&self, h: *mut Head, purse: &mut Purse) {
         // SAFETY: the caller's.
@@ -761,27 +764,13 @@ impl<'a> Shared<'a> {
                 lists.iter_mut().enumerate().for_each(|(k, l)| all.extend(l.drain(..).map(|b| (b, k * unit))));
             }
         }
-        all.sort_unstable();
-        let (mut runs, mut from) = (Vec::new(), 0);
-        while from < all.len() && runs.len() < 32 {
-            let (mut to, mut size) = (from, 0);
-            while to < all.len() && size < words && (to == from || all[to - 1].0 as usize + all[to - 1].1 == all[to].0 as usize) {
-                size += all[to].1;
-                to += 1;
-            }
-            if size >= words {
-                runs.push((from, to, size));
-                from = to;
-            } else {
-                from += 1;
-            }
-        }
+        let runs = weld(&mut all, words);
         if !runs.is_empty() {
             self.wait_for_plans();
         }
-        for &(from, to, size) in &runs {
-            let b = all[from].0;
-            all[from..to].iter_mut().for_each(|x| x.1 = 0);
+        for (run, size) in runs {
+            let b = all[run.start].0;
+            all[run].iter_mut().for_each(|x| x.1 = 0);
             for (b, n) in [(b, words), (b + words as u32, size - words)] {
                 if n == 0 {
                     continue;
@@ -1199,7 +1188,7 @@ impl<'a> Worker<'a> {
             if let Some(c) = self.fresh(0, 1) {
                 return Some(c);
             }
-            if !self.t.help(&mut self.purse, self.me, true, None) && !self.t.make_room(&mut self.purse, self.me, None) {
+            if !self.t.help(&mut self.purse, self.me, true, None) && !{ self.t.part_later(&mut self.purse); self.t.make_room(&mut self.purse, self.me, None) } {
                 return None;
             }
         }
@@ -1235,6 +1224,7 @@ impl<'a> Worker<'a> {
                 continue;
             }
             let want = Some((pool, words));
+            t.part_later(&mut self.purse);
             if !t.help(&mut self.purse, self.me, true, want) && !t.weld(&mut self.purse, pool, words) && !t.make_room(&mut self.purse, self.me, want) {
                 return None;
             }
@@ -1379,7 +1369,7 @@ impl<'a> Worker<'a> {
             }
             head.fetch_and(!RANKING, Release);
             if at > 0 {
-                t.part(from, &mut self.purse);
+                self.purse.later.push(from);
             } else {
                 self.purse.blocks[0][(word(t.priors.add(room as usize + 4)).load(Relaxed) & 0xffff) as usize / 8].push(room);
             }
@@ -1833,10 +1823,7 @@ pub struct TeamTree {
 impl TeamTree {
     /// `limit`: bytes for all of the tree and the table of positions. `seen`: entries of that table, 16 bytes each, if they fit into an eighth of it.
     pub fn new(limit: Option<usize>, seen: usize) -> TeamTree {
-        // (what eight threads need to begin with)
-        let limit = limit.map(|l| l.max(8 << 20));
-        let seen = Seen::new(limit.map_or(seen, |l| seen.min((l / 8 / 16 + 1).next_power_of_two() / 2)));
-        let room = limit.map(|l| l - seen.buf.len() * std::mem::size_of::<[Entry; 4]>());
+        let (seen, room) = room_for_seen(limit, seen);
         let mut s = Trunk::new(room);
         s.clear();
         TeamTree { cfg: Config::default(), s, limit: room, purses: Vec::new(), bin: Purse::new(), below: AtomicU32::new(3), round: 0, root: Box::new(NOTHING), own: 0, seen, gang: Default::default(), locks: Vec::new(), history: Vec::new(), leaf_evals: 0, start: Instant::now(), stages: [0.0; 4], kept: 0 }
@@ -1970,7 +1957,9 @@ impl TeamTree {
     fn walk(&mut self, threads: usize) {
         self.round = self.round.wrapping_add(1).max(1);
         let round = (self.round as u32) << 16;
+        let mut purses = std::mem::take(&mut self.purses);
         let t = Shared::new(&self.cfg, 1, &self.history, &mut self.s, &mut *self.root, self.own, &mut self.seen, std::mem::take(&mut self.locks), 0, 0, Purse::new(), &self.below, self.start);
+        purses.iter_mut().for_each(|p| t.part_later(p));
         let look = |i: u32, mut next: Option<&mut dyn FnMut(u32, u32)>| {
             // SAFETY: a node of the tree, each met once; the word is an atomic.
             unsafe {
@@ -2024,6 +2013,7 @@ impl TeamTree {
             self.gang.run(threads, || work(0), &work);
         }
         self.locks = t.end().1;
+        self.purses = purses;
     }
 
     /// A search of `threads` threads, each with an evaluator of its own from `mk`; `reuse`: go on from
@@ -2280,6 +2270,7 @@ mod tests {
         let blocks: Vec<u32> = t.purses.iter().chain([&t.bin]).flat_map(|p| p.blocks[0].iter().flatten()).copied().collect();
         let strips: Vec<u32> = t.purses.iter().chain([&t.bin]).flat_map(|p| p.blocks[1].iter().flatten()).copied().collect();
         let fallen: Vec<u32> = t.purses.iter().chain([&t.bin]).flat_map(|p| &p.fallen).copied().collect();
+        t.purses.iter().chain([&t.bin]).flat_map(|p| &p.later).for_each(|&b| *users.entry(b).or_insert(0) += 1);
         let s = t.view();
         let mut todo = vec![(0usize, root, own)];
         while let Some((i, d, own)) = todo.pop() {

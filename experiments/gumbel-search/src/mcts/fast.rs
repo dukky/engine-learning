@@ -14,6 +14,7 @@
 //! * All of it lies in huge pages that stay between moves; what is left of the
 //!   tree after a move is copied over to a second set (`reroot`).
 
+use std::ops::Range;
 use std::time::Instant;
 
 mod gang;
@@ -89,24 +90,6 @@ impl<T: Copy> Pool<T> {
         self.buf = b;
     }
 
-    /// Room for `n` more without moving again. Memory is taken where it is used.
-    fn reserve(&mut self, n: usize) {
-        let need = self.len + n + 8;
-        if need > self.buf.len() {
-            // SAFETY: as in `new`.
-            // (more than asked for: used pages stay with a buffer that stays)
-            let mut b = unsafe { HugeBuf::reserved(2 * need) }.unwrap_or_else(|| {
-                // Zeroed memory is used at once, all of it: 256 MB more at most.
-                // A search that needs more ends early.
-                let more = (n + 8).min((256 << 20) / std::mem::size_of::<T>());
-                // SAFETY: as in `new`.
-                unsafe { HugeBuf::zeroed(self.len + more) }
-            });
-            b[..self.len].copy_from_slice(&self.buf[..self.len]);
-            self.buf = b;
-        }
-    }
-
     #[inline(always)]
     fn at(&self, i: usize) -> &T {
         debug_assert!(i < self.len);
@@ -120,6 +103,46 @@ impl<T: Copy> Pool<T> {
         // SAFETY: as in `at`.
         unsafe { self.buf.get_unchecked_mut(i) }
     }
+}
+
+/// Words of a block of `n` moves as it is given out: a multiple of 8, so that it fits more others when it comes back.
+/// (Behind the moves up to 7 words are read and not used: `rank_words`.)
+const fn prior_words(n: usize) -> usize {
+    (HEAD + n + n.div_ceil(2) + 7).next_multiple_of(8)
+}
+
+/// Elements for the nodes, the boards, and the words of `priors` and `more` of a tree of `limit` bytes, whatever it consists of:
+/// the system gives the memory where it is used. With `false`: for a system that lends no memory, in the usual shares.
+fn sizes(limit: Option<usize>, node: usize, lent: bool) -> [usize; 3] {
+    // (64 million nodes, and as many words as 32 bits can name)
+    let most = [1 << 26, u32::MAX as usize, u32::MAX as usize];
+    let some = match (limit, lent) {
+        (None, true) => most,
+        (None, false) => [1 << 16, 1 << 21, 1 << 20],
+        (Some(l), true) => [(l / node).max(1 << 12), (l / 4).max(1 << 17), (l / 4).max(1 << 16)],
+        (Some(l), false) => [l / 100 * 74 / node, l / 400 * 20, l / 400 * 6],
+    };
+    [0, 1, 2].map(|i| (some[i] + 64).min(most[i]))
+}
+
+/// Blocks (place and size) to take out of `all`, each a run of neighbours of together `words` or more: their places in `all`, now sorted, and that size.
+fn weld(all: &mut Vec<(u32, usize)>, words: usize) -> Vec<(Range<usize>, usize)> {
+    all.sort_unstable();
+    let (mut runs, mut from) = (Vec::new(), 0);
+    while from < all.len() && runs.len() < 32 {
+        let (mut to, mut size) = (from, 0);
+        while to < all.len() && size < words && (to == from || all[to - 1].0 as usize + all[to - 1].1 == all[to].0 as usize) {
+            size += all[to].1;
+            to += 1;
+        }
+        if size >= words {
+            runs.push((from..to, size));
+            from = to;
+        } else {
+            from += 1;
+        }
+    }
+    runs
 }
 
 const INLINE: usize = 4;
@@ -166,8 +189,8 @@ struct Node {
     next_move: Option<Move>,
     /// First move of a gaining capture line, for `Config::quick`.
     quick: Option<Move>,
-    /// (the columns are a cache line)
-    _free: u32,
+    /// On the way of the simulation that is just being made (`Space::make_room`).
+    held: u32,
     /// The columns of up to four visited moves.
     cols: [u32; 4 * INLINE],
 }
@@ -175,7 +198,7 @@ struct Node {
 impl Node {
     const NEW: Node = Node {
         key: 0, visits: 0, vsum: 0.0, vsq: 0.0, edge_visits: 0, value: 0.0, seen_prior: 0.0, moves: 0, slot: INLINE.trailing_zeros(),
-        seen: 0, n: 0, edge: 0, proven: 0, terminal: false, any_proven: false, next: -1.0, go: NEW, next_move: None, quick: None, _free: 0, cols: [0; 4 * INLINE],
+        seen: 0, n: 0, edge: 0, proven: 0, terminal: false, any_proven: false, next: -1.0, go: NEW, next_move: None, quick: None, held: 0, cols: [0; 4 * INLINE],
     };
 
     /// Room of the columns.
@@ -272,9 +295,9 @@ unsafe fn best_neon(c: Cols, n: usize, explore: f32) -> (f32, usize) {
     }
 }
 
-/// Words before the priors of a block: key (2), number of moves and (high half) of those in place, new place while
-/// copying, and a node with this position, the first or the most visited one (`twin`).
-const HEAD: usize = 5;
+/// Words before the priors of a block: key (2), number of moves and (high half) of those in place, the nodes that use it, its
+/// size with (high half) a number for `walk`, and a node with this position, the first or the most visited one (`twin`).
+const HEAD: usize = 6;
 
 /// What a position needs that depends on nothing else.
 #[derive(Clone, Copy)]
@@ -283,8 +306,16 @@ struct Entry {
     key: u64,
     value: f32,
     /// Block of `priors`, 0 if there is none; checked against the key there,
-    /// for the blocks move when the tree does.
+    /// for blocks are used again.
     moves: u32,
+}
+
+/// The table of positions with `seen` entries, or as many as fit into an eighth of `limit`; and what is left of that (at least what a few nodes need).
+fn room_for_seen(limit: Option<usize>, seen: usize) -> (Seen, Option<usize>) {
+    let limit = limit.map(|l| l.max(8 << 20));
+    let seen = Seen::new(limit.map_or(seen, |l| seen.min((l / 8 / 16 + 1).next_power_of_two() / 2)));
+    let left = limit.map(|l| l - seen.buf.len() * std::mem::size_of::<[Entry; 4]>());
+    (seen, left)
 }
 
 struct Seen {
@@ -423,14 +454,50 @@ struct Space {
     boards: Pool<chesscore::Position>,
     priors: Pool<u32>,
     more: Pool<u32>,
-    /// Freed blocks of `more`, by the logarithm of their size.
+    /// Blocks of `more` to be used again, by the logarithm of their room; those of `priors`, by their size in 8 words.
     free: [Vec<u32>; 9],
+    blocks: Vec<Vec<u32>>,
+    /// Blocks of `priors` that a node has changed for one of its own (`settle`): other nodes with the position may still want them in this search.
+    later: Vec<u32>,
+    /// Places of nodes that hold nothing, and nodes that nothing leads to any more with all that hangs below them: those are
+    /// taken apart when a place is needed (`salvage`).
+    slots: Vec<u32>,
+    fallen: Vec<u32>,
+    /// Bytes for the tree and how many of them are not taken; no limit: `usize::MAX`.
+    limit: usize,
+    left: usize,
+    /// Nodes of the tree (too many after `make_room`, until the next `walk`).
+    live: usize,
+    /// Number of the last `walk`, which the blocks of the tree bear.
+    round: u32,
+    /// Visits below which nodes were last emptied.
+    below: u32,
+    /// The way of the simulation that is being made (nodes and moves), and the node it is at.
+    path: Vec<(u32, u32)>,
+    now: u32,
 }
 
+/// Bytes of a node with its board.
+/// Bytes that only blocks may take, half of them only blocks of `more`: if nodes took all, a block could be had only by emptying many nodes.
+const SPARE: usize = 1 << 20;
+const NODE: usize = std::mem::size_of::<Node>() + std::mem::size_of::<chesscore::Position>();
+
 impl Space {
-    fn new() -> Space {
+    fn new(limit: Option<usize>) -> Space {
+        let [n, p, m] = sizes(limit, NODE, true);
         // SAFETY: all of them plain numbers; `boards` is only read where it was written.
-        unsafe { Space { nodes: Pool::new(1 << 16), boards: Pool::new(1 << 16), priors: Pool::new(1 << 21), more: Pool::new(1 << 20), free: Default::default() } }
+        let (nodes, boards, priors, more) = unsafe {
+            if let (Some(a), Some(b), Some(c), Some(d)) = (HugeBuf::reserved(n), HugeBuf::reserved(n), HugeBuf::reserved(p), HugeBuf::reserved(m)) {
+                (Pool { buf: a, len: 0 }, Pool { buf: b, len: 0 }, Pool { buf: c, len: 0 }, Pool { buf: d, len: 0 })
+            } else {
+                let [n, p, m] = sizes(limit, NODE, false);
+                (Pool::new(n), Pool::new(n), Pool::new(p), Pool::new(m))
+            }
+        };
+        let limit = limit.unwrap_or(usize::MAX);
+        let mut s = Space { nodes, boards, priors, more, free: Default::default(), blocks: vec![Vec::new(); prior_words(218) / 8 + 1], later: Vec::new(), slots: Vec::new(), fallen: Vec::new(), limit, left: 0, live: 0, round: 1, below: 3, path: Vec::new(), now: 0 };
+        s.clear();
+        s
     }
 
     fn clear(&mut self) {
@@ -439,6 +506,227 @@ impl Space {
         self.priors.len = 16; // block 0 means none
         self.more.len = 0;
         self.free.iter_mut().for_each(Vec::clear);
+        self.blocks.iter_mut().for_each(Vec::clear);
+        self.later.clear();
+        self.slots.clear();
+        self.fallen.clear();
+        self.path.clear();
+        (self.left, self.live, self.below, self.now) = (self.limit, 0, 3, 0);
+        // (the table of positions still names blocks)
+        self.round = self.round % 0xffff + 1;
+    }
+
+    /// `n` elements of new memory, `bytes` in all, if there are so many.
+    #[inline(always)]
+    fn fresh<T: Copy>(pool: &mut Pool<T>, left: &mut usize, n: usize, bytes: usize, most: usize) -> Option<usize> {
+        if bytes > *left || pool.len + n + 8 > most {
+            return None;
+        }
+        if *left != usize::MAX {
+            *left -= bytes;
+        }
+        Some(pool.take(n))
+    }
+
+    /// The branches of node `i` fall, its blocks are free.
+    #[inline(always)]
+    fn strip(&mut self, i: usize) {
+        let c = self.cols(i);
+        let n = self.nodes.at(i);
+        let (seen, cap, more, moves) = (n.seen as usize, n.cap(), n.more(), n.moves);
+        // SAFETY: visited moves.
+        self.fallen.extend((0..seen).map(|e| unsafe { *c.child(e) } & INDEX));
+        if cap > INLINE {
+            self.free[cap.trailing_zeros() as usize].push(more);
+        }
+        if moves != 0 {
+            self.part(moves);
+        }
+    }
+
+    /// One user of a block of priors less.
+    #[inline(always)]
+    fn part(&mut self, block: u32) {
+        let b = block as usize;
+        self.priors.buf[b + 3] -= 1;
+        if self.priors.buf[b + 3] == 0 {
+            self.blocks[(self.priors.buf[b + 4] & 0xffff) as usize / 8].push(block);
+        }
+    }
+
+    fn part_later(&mut self) {
+        while let Some(b) = self.later.pop() {
+            self.part(b);
+        }
+    }
+
+    /// The place of a fallen node, whose branches fall in its stead and whose blocks are free.
+    #[inline(always)]
+    fn salvage(&mut self) -> Option<usize> {
+        let i = self.fallen.pop()? as usize;
+        self.strip(i);
+        if let Some(&next) = self.fallen.last() {
+            prefetch(self.nodes.buf.as_ptr().wrapping_add(next as usize), 1);
+        }
+        Some(i)
+    }
+
+    /// A place for a node: what fell is used before new memory, and when there is neither the least visited branches fall.
+    #[inline(always)]
+    fn node(&mut self) -> usize {
+        self.live += 1;
+        loop {
+            if let Some(i) = self.slots.pop() {
+                return i as usize;
+            }
+            if let Some(i) = self.salvage() {
+                return i;
+            }
+            if self.left >= NODE + SPARE && self.boards.len < MAX_NODES.min(1 << 26) - 64 {
+                if let Some(i) = Self::fresh(&mut self.nodes, &mut self.left, 1, NODE, usize::MAX) {
+                    self.boards.take(1);
+                    return i;
+                }
+            }
+            self.make_room();
+        }
+    }
+
+    /// A block of `priors` for `n` moves, used by one node, its head written but for the number of moves in place (0).
+    fn moves(&mut self, key: u64, n: usize, node: usize) -> usize {
+        let words = prior_words(n);
+        let at = loop {
+            if let Some(b) = self.blocks[words / 8].pop() {
+                break b as usize;
+            }
+            if self.left >= 4 * words + SPARE / 2 {
+                if let Some(b) = Self::fresh(&mut self.priors, &mut self.left, words, 4 * words, u32::MAX as usize) {
+                    self.priors.buf[b + 4] = words as u32;
+                    break b;
+                }
+            }
+            if let Some(b) = self.blocks[words / 8 + 1..].iter_mut().find_map(Vec::pop) {
+                break b as usize;
+            }
+            if let Some(i) = self.salvage() {
+                self.slots.push(i as u32);
+                continue;
+            }
+            // (smaller ones side by side)
+            let mut all = Vec::new();
+            self.blocks.iter_mut().enumerate().for_each(|(k, l)| all.extend(l.drain(..).map(|b| (b, 8 * k))));
+            for (run, size) in weld(&mut all, words) {
+                let b = all[run.start].0;
+                all[run].iter_mut().for_each(|x| x.1 = 0);
+                all.push((b, words));
+                all.push((b + words as u32, size - words));
+            }
+            for (b, n) in all.into_iter().filter(|x| x.1 > 0) {
+                let at = b as usize;
+                (self.priors.buf[at], self.priors.buf[at + 1], self.priors.buf[at + 3], self.priors.buf[at + 4]) = (0, 0, 0, n as u32);
+                self.blocks[n / 8].push(b);
+            }
+            if self.blocks[words / 8].is_empty() {
+                self.make_room();
+            }
+        };
+        let b = &mut self.priors.buf[at..at + HEAD];
+        (b[0], b[1], b[2], b[3], b[4], b[5]) = (key as u32, (key >> 32) as u32, n as u32, 1, b[4] & 0xffff | self.round << 16, node as u32);
+        at
+    }
+
+    /// A block of `more` for `cap` moves.
+    fn block(&mut self, cap: usize) -> u32 {
+        let k = cap.trailing_zeros() as usize;
+        loop {
+            if let Some(b) = self.free[k].pop() {
+                return b;
+            }
+            if let Some(b) = Self::fresh(&mut self.more, &mut self.left, 4 * cap, 16 * cap, u32::MAX as usize) {
+                return b as u32;
+            }
+            // (half of a larger one, or two of half the size)
+            if let Some(j) = (k + 1..self.free.len()).find(|&j| !self.free[j].is_empty()) {
+                let b = self.free[j].pop().unwrap();
+                (k..j).for_each(|j| self.free[j].push(b + (4u32 << j)));
+                return b;
+            }
+            if let Some(i) = self.salvage() {
+                self.slots.push(i as u32);
+                continue;
+            }
+            let mut all = Vec::new();
+            self.free.iter_mut().enumerate().for_each(|(k, l)| all.extend(l.drain(..).map(|b| (b, 4usize << k))));
+            let runs = weld(&mut all, 4 * cap);
+            for (run, size) in runs {
+                let b = all[run.start].0;
+                all[run].iter_mut().for_each(|x| x.1 = 0);
+                all.push((b, 4 * cap));
+                // (what is left over, in blocks of 32 words and their doubles)
+                let (mut at, mut rest) = (b + 4 * cap as u32, size - 4 * cap);
+                while rest > 0 {
+                    let n = 1 << rest.ilog2();
+                    all.push((at, n));
+                    (at, rest) = (at + n as u32, rest - n);
+                }
+            }
+            all.into_iter().filter(|x| x.1 > 0).for_each(|(b, n)| self.free[n.trailing_zeros() as usize - 2].push(b));
+            if self.free[k].is_empty() {
+                self.make_room();
+            }
+        }
+    }
+
+    /// The branches with the fewest visits fall, about a tenth of the tree or more: their topmost node keeps its visits and its value and is a leaf again.
+    /// Not the nodes that the simulation under way has passed.
+    #[cold]
+    fn make_room(&mut self) {
+        self.part_later();
+        let path: Vec<u32> = self.path.iter().map(|p| p.0).chain([self.now]).collect();
+        path.iter().for_each(|&i| self.nodes.at_mut(i as usize).held = 1);
+        let goal = (self.nodes.len / 10).max(1);
+        let mut below = self.below.max(3);
+        loop {
+            let (mut freed, mut todo) = (0usize, vec![0u32]);
+            while let Some(i) = todo.pop() {
+                let c = self.cols(i as usize);
+                for e in 0..self.nodes.at(i as usize).seen as usize {
+                    // SAFETY: a visited move.
+                    let k = (unsafe { *c.child(e) } & INDEX) as usize;
+                    let n = self.nodes.at(k);
+                    if n.visits >= below {
+                        todo.push(k as u32);
+                    } else if n.seen > 0 && n.held == 0 {
+                        freed += n.visits as usize - 1;
+                        self.strip(k);
+                        let n = self.nodes.at_mut(k);
+                        *n = Node { key: n.key, visits: n.visits, vsum: n.vsum, vsq: n.vsq, edge_visits: n.edge_visits, value: n.value, proven: n.proven, terminal: n.terminal, ..Node::NEW };
+                    }
+                }
+            }
+            if freed >= goal || below > 1 << 24 {
+                assert!(!self.fallen.is_empty(), "no room for one simulation");
+                // (next time where it was enough, or a little lower)
+                self.below = if freed > 3 * goal { below * 2 / 3 } else { below };
+                break;
+            }
+            below += below.div_ceil(2);
+        }
+        path.iter().for_each(|&i| self.nodes.at_mut(i as usize).held = 0);
+    }
+
+    /// Every node of the tree, level by level.
+    fn all(&mut self) -> Vec<u32> {
+        let mut out = if self.live > 0 { vec![0u32] } else { Vec::new() };
+        let mut at = 0;
+        while at < out.len() {
+            let i = out[at] as usize;
+            let c = self.cols(i);
+            // SAFETY: visited moves.
+            out.extend((0..self.nodes.at(i).seen as usize).map(|e| unsafe { *c.child(e) } & INDEX));
+            at += 1;
+        }
+        out
     }
 
     #[inline(always)]
@@ -453,10 +741,6 @@ impl Space {
             // SAFETY: a block given out by `block`.
             Cols { p: unsafe { self.more.buf.as_mut_ptr().add(at) }, cap }
         }
-    }
-
-    fn block(&mut self, cap: usize) -> u32 {
-        self.free[cap.trailing_zeros() as usize].pop().unwrap_or_else(|| self.more.take(4 * cap) as u32)
     }
 
     /// Append a visited move to node `i`.
@@ -546,9 +830,10 @@ impl Space {
         unsafe { *(self.priors.buf.as_ptr().add(block as usize + HEAD + n) as *const Move).add(i) }
     }
 
+    /// (Of a block that was in the tree when the search began, or was made since.)
     fn is_block_of(&self, block: u32, key: u64) -> bool {
         let b = block as usize;
-        b >= 16 && b + HEAD <= self.priors.len && self.priors.buf[b] == key as u32 && self.priors.buf[b + 1] == (key >> 32) as u32
+        b >= 16 && b + HEAD <= self.priors.len && self.priors.buf[b] == key as u32 && self.priors.buf[b + 1] == (key >> 32) as u32 && self.priors.buf[b + 3] > 0 && self.priors.buf[b + 4] >> 16 == self.round
     }
 
     /// Words of a block of `n` moves: head, priors, moves.
@@ -561,10 +846,7 @@ impl Space {
 pub struct FastTree {
     cfg: Config,
     s: Space,
-    /// The other set, empty between moves.
-    spare: Space,
     seen: Seen,
-    path: Vec<(u32, u32)>,
     keys: Vec<u64>,
     history: Vec<u64>,
     leaf_evals: u32,
@@ -588,14 +870,16 @@ impl Default for FastTree {
 
 impl FastTree {
     pub fn new() -> FastTree {
-        let mut s = Space::new();
-        s.clear();
+        FastTree::with(None)
+    }
+
+    /// `limit`: bytes for all of the tree and the table of positions.
+    pub fn with(limit: Option<usize>) -> FastTree {
+        let (seen, limit) = room_for_seen(limit, 1 << 19);
         FastTree {
             cfg: Config::default(),
-            s,
-            spare: Space::new(),
-            seen: Seen::new(1 << 19),
-            path: Vec::new(),
+            s: Space::new(limit),
+            seen,
             keys: Vec::new(),
             history: Vec::new(),
             leaf_evals: 0,
@@ -622,34 +906,40 @@ impl FastTree {
     }
 
     pub fn root_visits(&self) -> u32 {
-        if self.s.nodes.len == 0 { 0 } else { self.s.nodes.at(0).visits }
+        if self.is_empty() { 0 } else { self.s.nodes.at(0).visits }
     }
 
+    /// Nodes of the tree.
     pub fn len(&self) -> usize {
-        self.s.nodes.len
+        self.s.live
     }
 
     pub fn is_empty(&self) -> bool {
-        self.s.nodes.len == 0
+        self.s.live == 0
     }
 
-    /// How the memory is used, for `MCTS_MEMSTAT`: nodes, then bytes of nodes, boards, moves with priors and blocks of
-    /// columns; then how many nodes have 0, 1 to 4, 5 to 8, 9 to 16 and more visited moves, and how many have their moves.
-    pub fn usage(&self) -> ([usize; 5], [usize; 6]) {
+    /// Bytes held for the tree, used or to be used again.
+    pub fn bytes(&self) -> usize {
+        self.s.nodes.len * NODE + 4 * (self.s.priors.len + self.s.more.len)
+    }
+
+    /// `TeamTree::usage`.
+    pub fn usage(&mut self) -> ([usize; 5], [usize; 6]) {
+        let all = self.s.all();
         let s = &self.s;
         let mut h = [0; 6];
-        for i in 0..s.nodes.len {
-            let n = s.nodes.at(i);
+        for &i in &all {
+            let n = s.nodes.at(i as usize);
             h[match n.seen { 0 => 0, 1..=4 => 1, 5..=8 => 2, 9..=16 => 3, _ => 4 }] += 1;
             h[5] += (n.moves != 0) as usize;
         }
-        ([s.nodes.len, s.nodes.len * std::mem::size_of::<Node>(), s.boards.len * std::mem::size_of::<chesscore::Position>(), 4 * s.priors.len, 4 * s.more.len], h)
+        ([all.len(), s.nodes.len * std::mem::size_of::<Node>(), s.boards.len * std::mem::size_of::<chesscore::Position>(), 4 * s.priors.len, 4 * s.more.len], h)
     }
 
     /// Nodes on two plies below the root, as `Tree::reuse` looks for the new
     /// root: same position, same fifty-move clock.
     fn find(&mut self, root: &Board) -> Option<usize> {
-        if self.s.nodes.len == 0 {
+        if self.is_empty() {
             return None;
         }
         let (key, clock) = (root.hash(), root.halfmove_clock());
@@ -675,78 +965,91 @@ impl FastTree {
         None
     }
 
-    /// Keep what hangs below node `root`, which becomes node 0; the rest goes.
+    /// Keep what hangs below node `root`, which becomes node 0. Nothing moves but that node; the rest falls.
     fn reroot(&mut self, root: usize) {
-        let (old, new) = (&mut self.s, &mut self.spare);
-        new.clear();
-        let copy = |old: &Space, new: &mut Space, i: usize| {
-            let (a, b) = (new.nodes.take(1), new.boards.take(1));
-            debug_assert_eq!(a, b);
-            *new.nodes.at_mut(a) = *old.nodes.at(i);
-            *new.boards.at_mut(b) = *old.boards.at(i);
-            a
-        };
-        copy(old, new, root);
-        let mut i = 0;
-        while i < new.nodes.len {
-            let n = *new.nodes.at(i);
-            if n.moves != 0 {
-                let b = n.moves as usize;
-                let k = Space::words(n.n as usize);
-                if old.priors.buf[b + 3] == 0 {
-                    let to = new.priors.take(k);
-                    new.priors.buf[to..to + k].copy_from_slice(&old.priors.buf[b..b + k]);
-                    old.priors.buf[b + 3] = to as u32;
-                    (new.priors.buf[to + 3], new.priors.buf[to + 4]) = (0, i as u32);
-                    if let Some(e) = self.seen.get(n.key) {
-                        e.moves = to as u32;
-                    }
-                }
-                let to = old.priors.buf[b + 3];
-                new.nodes.at_mut(i).moves = to;
-                let twin = new.priors.buf[to as usize + 4] as usize;
-                if n.visits > new.nodes.at(twin).visits {
-                    new.priors.buf[to as usize + 4] = i as u32;
+        let s = &mut self.s;
+        s.path.clear();
+        s.now = 0;
+        for _ in 0..2 {
+            let before = s.fallen.len();
+            // (the way to the new root does not fall, but the nodes on it are free)
+            let (top, mut on) = (s.now as usize, None);
+            s.strip(top);
+            for k in before..s.fallen.len() {
+                let c = s.fallen[k] as usize;
+                let cols = s.cols(c);
+                // SAFETY: visited moves.
+                if c == root || (0..s.nodes.at(c).seen as usize).any(|e| (unsafe { *cols.child(e) } & INDEX) as usize == root) {
+                    on = Some(k);
+                    break;
                 }
             }
-            if n.cap() > INLINE {
-                let k = 4 * n.cap();
-                let to = new.block(n.cap());
-                new.more.buf[to as usize..to as usize + k].copy_from_slice(&old.more.buf[n.more() as usize..n.more() as usize + k]);
-                new.nodes.at_mut(i).slot = to | n.slot & 31;
+            let c = s.fallen.swap_remove(on.expect("the new root is in the tree"));
+            if top != 0 {
+                s.slots.push(top as u32);
             }
-            for e in 0..n.seen as usize {
-                // SAFETY: a visited move; the columns are read again after each node
-                // is added, for that can move the nodes.
-                unsafe {
-                    let c = *new.cols(i).child(e);
-                    let to = copy(old, new, (c & INDEX) as usize) as u32;
-                    let cols = new.cols(i);
-                    *cols.child(e) = to | (c & !INDEX);
-                    if c & INDEX == n.go {
-                        new.nodes.at_mut(i).go = to;
-                    }
-                }
+            s.now = c;
+            if c as usize == root {
+                break;
             }
-            i += 1;
         }
-        std::mem::swap(&mut self.s, &mut self.spare);
+        s.now = 0;
+        *s.nodes.at_mut(0) = *s.nodes.at(root);
+        *s.boards.at_mut(0) = *s.boards.at(root);
+        s.slots.push(root as u32);
+    }
+
+    /// The blocks of the tree get a new number and their places in the table of positions: a position that only fell has no moves, as if it
+    /// had never been there. Level by level: of two blocks of a position the one met last counts.
+    fn walk(&mut self) {
+        let s = &mut self.s;
+        s.part_later();
+        s.round = s.round % 0xffff + 1;
+        let (mut now, mut then, mut count) = (vec![0u32], Vec::new(), 0);
+        while !now.is_empty() {
+            count += now.len();
+            for &i in &now {
+                let n = *s.nodes.at(i as usize);
+                if n.moves != 0 {
+                    let b = n.moves as usize;
+                    if s.priors.buf[b + 4] >> 16 != s.round {
+                        s.priors.buf[b + 4] = s.priors.buf[b + 4] & 0xffff | s.round << 16;
+                        s.priors.buf[b + 5] = i;
+                        if let Some(e) = self.seen.get(n.key) {
+                            e.moves = n.moves;
+                        }
+                    } else if n.visits > s.nodes.at(s.priors.buf[b + 5] as usize).visits {
+                        s.priors.buf[b + 5] = i;
+                    }
+                }
+                if n.seen > 0 {
+                    let c = s.cols(i as usize);
+                    for e in 0..n.seen as usize {
+                        // SAFETY: a visited move.
+                        let k = unsafe { *c.child(e) } & INDEX;
+                        prefetch(s.nodes.buf.as_ptr().wrapping_add(k as usize), 1);
+                        then.push(k);
+                    }
+                }
+            }
+            std::mem::swap(&mut now, &mut then);
+            then.clear();
+        }
+        s.live = count;
     }
 
     /// A new node for `board`; true if it needs an evaluation.
     #[inline(always)]
     fn add_node(&mut self, board: chesscore::Position, key: u64, repeated: bool) -> (usize, bool) {
-        let first = self.s.nodes.len == 0;
-        let (i, j) = (self.s.nodes.take(1), self.s.boards.take(1));
-        debug_assert_eq!(i, j);
-        assert!(i < MAX_NODES, "the tree is full");
+        let first = self.is_empty();
+        let i = self.s.node();
         // (a position that was evaluated once has moves)
         let known = self.seen.get(key).is_some();
         let stuck = !known && !board.has_legal_move();
         let draw = !stuck && !first && (repeated || board.halfmove_clock() >= 100 || board.insufficient_material());
         let value = if stuck { terminal_value(&Board::from_core_plain(board)) } else { 0.0 };
         let terminal = stuck || draw;
-        *self.s.boards.at_mut(j) = board;
+        *self.s.boards.at_mut(i) = board;
         *self.s.nodes.at_mut(i) = Node { key, value, terminal, proven: if terminal && value <= -1.0 { -1 } else { 0 }, ..Node::NEW };
         (i, !terminal)
     }
@@ -779,7 +1082,11 @@ impl FastTree {
         let v = v.clamp(-1.0, 1.0);
         self.s.nodes.at_mut(i).value = v;
         if self.cfg.twin > 0 && twin != 0 && self.s.is_block_of(twin, key) {
-            let t = self.s.nodes.at(self.s.priors.buf[twin as usize + 4] as usize);
+            let t = self.s.nodes.at(self.s.priors.buf[twin as usize + 5] as usize);
+            // (its place may be another's by now)
+            if t.key != key {
+                return v;
+            }
             if t.proven != 0 {
                 let p = t.proven;
                 self.s.nodes.at_mut(i).proven = p;
@@ -798,6 +1105,7 @@ impl FastTree {
         let known = self.seen.get(key).map_or(0, |e| e.moves);
         if self.s.is_block_of(known, key) {
             let n = self.s.priors.buf[known as usize + 2] as u8;
+            self.s.priors.buf[known as usize + 3] += 1;
             let node = self.s.nodes.at_mut(i);
             (node.moves, node.n) = (known, n);
             self.s.set_next(i);
@@ -808,9 +1116,8 @@ impl FastTree {
         let mut priors = [0f32; 256];
         let legal = priors_of(&self.cfg, &board, eval, &mut priors);
         let n = legal.len();
-        let at = self.s.priors.take(Space::words(n)); // (no gaps: an old block's key could be left in one)
+        let at = self.s.moves(key, n, i);
         let b = &mut self.s.priors.buf[at..];
-        (b[0], b[1], b[2], b[3], b[4]) = (key as u32, (key >> 32) as u32, n as u32, 0, i as u32);
         b[HEAD..HEAD + n].iter_mut().zip(&priors).for_each(|(b, p)| *b = p.to_bits());
         // SAFETY: `words` has the room; moves are two bytes.
         unsafe {
@@ -846,10 +1153,9 @@ impl FastTree {
         let (from, mv, count) = (n.moves, n.quick, n.n as usize);
         let at = (0..count).find(|&k| Some(self.s.move_of(from, k)) == mv).expect("the capture is a legal move");
         if at > 0 {
-            let to = self.s.priors.take(Space::words(count));
-            self.s.priors.buf.copy_within(from as usize..from as usize + Space::words(count), to);
-            self.s.priors.buf[to + 2] = count as u32;
-            self.s.priors.buf[to + 4] = i as u32;
+            let to = self.s.moves(self.s.nodes.at(i).key, count, i);
+            self.s.priors.buf.copy_within(from as usize + HEAD..from as usize + Space::words(count), to + HEAD);
+            self.s.later.push(from);
             // SAFETY: the block's `count` priors and moves.
             unsafe {
                 let p = self.s.priors.buf.as_mut_ptr().add(to + HEAD);
@@ -886,8 +1192,10 @@ impl FastTree {
             }
         }
         let (from, n, seen) = (self.s.nodes.at(0).moves as usize, self.s.nodes.at(0).n as usize, self.s.nodes.at(0).seen as usize);
-        let to = self.s.priors.take(Space::words(n));
-        self.s.priors.buf.copy_within(from..from + Space::words(n), to);
+        let to = self.s.moves(self.s.nodes.at(0).key, n, 0);
+        self.s.priors.buf.copy_within(from + HEAD..from + Space::words(n), to + HEAD);
+        self.s.priors.buf[to + 2] = self.s.priors.buf[from + 2];
+        self.s.part(from as u32);
         let power = self.cfg.ptemp / self.cfg.root_ptemp;
         let priors = &mut self.s.priors.buf[to + HEAD..to + HEAD + n];
         let sum: f32 = priors.iter().map(|&p| f32::from_bits(p).powf(power)).sum();
@@ -932,8 +1240,8 @@ impl FastTree {
         let mut proven = l.proven;
         // the visits and the sum of the node below
         let (mut n, mut sum) = (l.visits as f32, l.vsum);
-        for k in (0..self.path.len()).rev() {
-            let (i, e) = (self.path[k].0 as usize, self.path[k].1 as usize);
+        for k in (0..self.s.path.len()).rev() {
+            let (i, e) = (self.s.path[k].0 as usize, self.s.path[k].1 as usize);
             v = -v;
             let c = self.s.cols(i);
             // SAFETY: a visited move of the node.
@@ -970,8 +1278,8 @@ impl FastTree {
         }
         // In a loop of its own: read as vectors right after single values in
         // them were written, the columns would have to wait for the cache.
-        for k in 0..self.path.len() {
-            self.choose(self.path[k].0 as usize);
+        for k in 0..self.s.path.len() {
+            self.choose(self.s.path[k].0 as usize);
         }
     }
 
@@ -980,15 +1288,15 @@ impl FastTree {
     #[inline(never)]
     fn small_searches(&mut self) {
         let mut changed = false;
-        for k in (1..self.path.len()).rev() {
-            let n = self.s.nodes.at(self.path[k].0 as usize);
+        for k in (1..self.s.path.len()).rev() {
+            let n = self.s.nodes.at(self.s.path[k].0 as usize);
             if n.visits == self.cfg.sub_at && n.proven == 0 {
                 changed |= self.small_search(k);
             }
         }
         if changed {
-            for k in 0..self.path.len() {
-                self.choose(self.path[k].0 as usize);
+            for k in 0..self.s.path.len() {
+                self.choose(self.s.path[k].0 as usize);
             }
         }
     }
@@ -996,7 +1304,7 @@ impl FastTree {
     /// A small search at node `k` of the path; false if it gave no score.
     fn small_search(&mut self, k: usize) -> bool {
         let t = Instant::now();
-        let i = self.path[k].0 as usize;
+        let i = self.s.path[k].0 as usize;
         let board = Board::from_core_plain(*self.s.boards.at(i));
         // the positions before this one: the game's, and the path's
         let mut before = self.history.clone();
@@ -1009,8 +1317,8 @@ impl FastTree {
         let mut delta = self.cfg.sub_w * (v * n.visits as f32 - n.vsum);
         self.shift(i, delta);
         for j in (0..k).rev() {
-            let (p, e) = (self.path[j].0 as usize, self.path[j].1 as usize);
-            let child = self.s.nodes.at(self.path[j + 1].0 as usize);
+            let (p, e) = (self.s.path[j].0 as usize, self.s.path[j].1 as usize);
+            let child = self.s.nodes.at(self.s.path[j + 1].0 as usize);
             let mean = (0.0 - child.vsum) / child.visits as f32;
             // SAFETY: a visited move of the node.
             unsafe { *self.s.cols(p).mean(e) = mean };
@@ -1053,12 +1361,13 @@ impl FastTree {
     /// One simulation; true if it evaluated a leaf.
     #[inline(always)]
     fn simulate(&mut self, eval: &dyn Evaluator) -> bool {
-        self.path.clear();
+        self.s.path.clear();
         self.keys.clear();
         let mut i = 0usize;
         loop {
             let mut first = None;
             if self.s.nodes.at(i).moves == 0 {
+                self.s.now = i as u32;
                 first = self.quick(i);
                 if first.is_none() {
                     self.expand(i, eval);
@@ -1069,7 +1378,7 @@ impl FastTree {
             }
             let node = self.s.nodes.at(i);
             let (e, go) = (node.edge as usize, node.go);
-            self.path.push((i as u32, e as u32));
+            self.s.path.push((i as u32, e as u32));
             self.keys.push(node.key);
             if go != NEW {
                 i = go as usize;
@@ -1179,14 +1488,14 @@ impl FastTree {
     }
 
     /// Nodes that have their moves and at least `least` visits below them.
-    pub fn busy(&self, least: u32) -> usize {
-        (0..self.len()).filter(|&i| self.s.nodes.at(i).moves != 0 && self.s.nodes.at(i).edge_visits >= least).count()
+    pub fn busy(&mut self, least: u32) -> usize {
+        self.s.all().into_iter().map(|i| i as usize).filter(|&i| self.s.nodes.at(i).moves != 0 && self.s.nodes.at(i).edge_visits >= least).count()
     }
 
     /// The visits of each move at the nodes with `least` visits or more, by position (of equal positions the most visited).
     pub fn shares(&mut self, least: u32) -> std::collections::HashMap<u64, Vec<(Move, u32)>> {
         let mut out = std::collections::HashMap::<u64, (u32, Vec<(Move, u32)>)>::new();
-        for i in 0..self.len() {
+        for i in self.s.all().into_iter().map(|i| i as usize) {
             let node = *self.s.nodes.at(i);
             if node.moves == 0 || node.edge_visits < least || out.get(&node.key).is_some_and(|x| x.0 >= node.edge_visits) {
                 continue;
@@ -1233,7 +1542,7 @@ impl FastTree {
         assert!(unsupported(&cfg).is_none());
         let same = self.prepare(cfg, root, history, eval, reuse);
         if !same {
-            (0..self.s.nodes.len).for_each(|i| if self.s.nodes.at(i).moves != 0 { self.choose(i) });
+            self.s.all().into_iter().for_each(|i| if self.s.nodes.at(i as usize).moves != 0 { self.choose(i as usize) });
         }
         if self.s.nodes.at(0).terminal {
             return self.report();
@@ -1278,7 +1587,8 @@ impl FastTree {
         match if reuse { self.find(root) } else { None } {
             Some(i) => {
                 self.reroot(i);
-                self.kept = self.s.nodes.len;
+                self.walk();
+                self.kept = self.len();
                 self.start = Instant::now();
             }
             None => {
@@ -1323,7 +1633,7 @@ impl FastTree {
             *n = OldNode { edges, value: root.value, visits: root.visits, edge_visits: root.edge_visits, proven: root.proven, vsum: root.vsum, vsq: root.vsq, ..std::mem::replace(n, OldNode::empty()) };
         }
         let mut r = t.finish();
-        r.nodes = self.s.nodes.len;
+        r.nodes = self.len();
         r
     }
 }
@@ -1363,6 +1673,7 @@ mod tests {
                     let prior = old.take().and_then(|t| Tree::reuse(t, c.clone(), &board));
                     let (want, tree) = super::super::search_reuse(c.clone(), &board, hist.clone(), &eval, prior);
                     let got = fast.search(c, &board, &hist, &eval, true);
+                    if !fast.s.nodes.at(0).terminal { check(&mut fast); }
                     let at = format!("game {g}, {sims} simulations, ply {ply}, {}", board.to_fen());
                     assert_eq!(got.best_move.map(Board::uci), want.best_move.map(Board::uci), "{at}");
                     assert_eq!(visits(&got), visits(&want), "{at}");
@@ -1429,5 +1740,96 @@ mod tests {
             board = board.play(mv);
         }
         assert!(kept > 8, "the tree was kept in {kept} searches");
+    }
+
+    /// Every node's numbers follow from its children's, blocks have as many users as they count, and nothing is there twice.
+    fn check(t: &mut FastTree) -> usize {
+        let limited = t.s.limit != usize::MAX;
+        let (all, mut met, mut users) = (t.s.all(), std::collections::HashSet::new(), std::collections::HashMap::<u32, u32>::new());
+        t.s.later.iter().for_each(|&b| *users.entry(b).or_default() += 1);
+        let mut below = t.s.fallen.clone();
+        for &i in &all {
+            let n = *t.s.nodes.at(i as usize);
+            let c = t.s.cols(i as usize);
+            let (mut visits, mut sum) = (0, 0f64);
+            for k in 0..n.seen as usize {
+                // SAFETY: visited moves.
+                let (x, mean, share, prior) = unsafe { (*c.child(k), *c.mean(k), *c.share(k), *c.prior(k)) };
+                let m = t.s.nodes.at((x & INDEX) as usize);
+                assert_eq!((mean, share), ((0.0 - m.vsum) / m.visits as f32, prior / (1.0 + m.visits as f32)));
+                assert_eq!(t.s.boards.at((x & INDEX) as usize).hash(), m.key);
+                if n.moves != 0 {
+                    assert_eq!(t.s.boards.at(i as usize).play(t.s.move_of(n.moves, k)).hash(), m.key);
+                }
+                visits += m.visits;
+                sum -= m.vsum as f64;
+            }
+            assert!(n.edge_visits == visits || limited && n.edge_visits > visits);
+            assert!(n.terminal || t.cfg.twin > 0 || n.edge_visits > visits || (n.vsum as f64 - sum - (n.visits - visits) as f64 * n.value as f64).abs() < 0.02 * (1.0 + (n.visits as f64).sqrt()), "{i} {} {visits} {} {} {sum} {} twin {}", n.visits, n.edge_visits, n.vsum, n.value, t.cfg.twin);
+            assert!(n.go == NEW || (0..n.seen as usize).any(|k| unsafe { *c.child(k) } & INDEX == n.go));
+        }
+        let mut todo = all.clone();
+        todo.append(&mut below);
+        todo.extend(&t.s.slots);
+        let (mut at, tree) = (0, all.len());
+        while at < todo.len() {
+            let i = todo[at];
+            assert!(met.insert(i), "a node met twice");
+            let slot = at >= tree + t.s.fallen.len() && at < tree + t.s.fallen.len() + t.s.slots.len();
+            at += 1;
+            if slot {
+                continue;
+            }
+            let n = *t.s.nodes.at(i as usize);
+            if n.moves != 0 {
+                *users.entry(n.moves).or_default() += 1;
+            }
+            if n.cap() > INLINE {
+                assert!(met.insert(1 << 31 | n.more()), "a block met twice");
+            }
+            if at > tree {
+                let c = t.s.cols(i as usize);
+                // SAFETY: visited moves.
+                todo.extend((0..n.seen as usize).map(|k| unsafe { *c.child(k) } & INDEX));
+            }
+        }
+        t.s.free.iter().flatten().for_each(|b| assert!(met.insert(1 << 31 | b), "a free block is used"));
+        users.iter().for_each(|(&b, &n)| assert_eq!(t.s.priors.buf[b as usize + 3], n, "users of a block"));
+        let mut once = std::collections::HashSet::new();
+        assert!(t.s.blocks.iter().flatten().all(|b| !users.contains_key(b) && once.insert(*b)), "a free block is used");
+        assert!(met.iter().filter(|&&i| i >> 31 == 0).count() == t.s.nodes.len, "a node is lost");
+        tree
+    }
+
+    /// With a limit all simulations are made, the tree stays sound, and the limit is kept; whole games, the tree kept.
+    #[test]
+    fn a_limit_is_kept() {
+        for (mb, twin) in [(8, 0), (16, 3), (128, 0)] {
+            let (eval, mut fast, mut free) = (noise(true), FastTree::with(Some(mb << 20)), FastTree::new());
+            let (mut board, mut hist, mut emptied) = (Board::from_fen_plain("r1bq1rk1/pp2bppp/2n1pn2/2pp4/3P1B2/2PBPN2/PP1N1PPP/R2QK2R w KQ - 0 8").unwrap(), Vec::new(), 0);
+            for ply in 0..30 {
+                let sims = [150_000, 2_000, 60_000][ply % 3];
+                let c = Config { vspread: 1.0, vref: 0.25, ptemp: 1.2, fpu: 0.3, cpuct: 1.8, cgrow: 0.5, solver: true, gumbel_scale: 0.0, early_stop: false, twin, ..cfg(sims) };
+                let r = fast.search(c.clone(), &board, &hist, &eval, true);
+                if fast.s.nodes.at(0).terminal {
+                    break;
+                }
+                assert!(fast.sims_done() == sims as usize);
+                assert!(fast.bytes() + fast.seen.buf.len() * 64 <= mb << 20);
+                let n = check(&mut fast);
+                emptied += (fast.root_visits() as usize > 2 * n) as u32;
+                if mb == 128 {
+                    let want = free.search(c, &board, &hist, &eval, true);
+                    assert_eq!(visits(&r), visits(&want));
+                }
+                let Some(mv) = r.best_move else { break };
+                hist.push(board.hash());
+                board = board.play(mv);
+                if board.legal_moves().is_empty() {
+                    break;
+                }
+            }
+            assert!(emptied > 0 || mb > 16);
+        }
     }
 }

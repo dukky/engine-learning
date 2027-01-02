@@ -281,7 +281,7 @@ fn a_forced_move_is_played_at_once() {
 #[test]
 fn the_hash_option_is_followed() {
     let fen = "position fen r2q1rk1/pp2bppp/2n1pn2/3p4/3P4/2NBPN2/PP3PPP/R2Q1RK1 w - - 0 10";
-    let game = |first: &str, then: &str| format!("uci\n{first}isready\n{fen}\ngo nodes 30000\n{then}{fen} moves a2a3 a7a6\ngo nodes 30000\nquit\n");
+    let game = |first: &str, then: &str| format!("uci\n{first}isready\n{fen}\ngo nodes 60000\n{then}{fen} moves a2a3 a7a6\ngo nodes 60000\nquit\n");
     let hash = |mb: &str| format!("setoption name Hash value {mb}\n");
     for par in ["0", "1"] {
         let x = [("MCTS_PAR", par), ("MCTS_EARLYSTOP", "0")];
@@ -294,10 +294,10 @@ fn the_hash_option_is_followed() {
         let later = run("", &hash("4"));
         assert_eq!(later[..2], base[..2]);
         assert_ne!(later[2], base[2]);
-        let fresh = play_lines(&format!("uci\n{}isready\n{fen} moves a2a3 a7a6\ngo nodes 30000\nquit\n", hash("4")), &x).0;
+        let fresh = play_lines(&format!("uci\n{}isready\n{fen} moves a2a3 a7a6\ngo nodes 60000\nquit\n", hash("4")), &x).0;
         assert_eq!(later[2..], fresh[..], "nothing of the old tree is left");
         for l in small.iter().chain(&later).filter(|l| l.starts_with("info")) {
-            assert!(field(l, "nodes") > 25_000, "the search goes on: {l}");
+            assert!(field(l, "nodes") > 50_000, "the search goes on: {l}");
         }
     }
 }

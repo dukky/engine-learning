@@ -122,7 +122,7 @@ impl Engine {
         self.rate = 0.0;
     }
 
-    /// Memory for tree and evaluations, in MB. The nets (about 200 MB) come on top.
+    /// Memory for tree and evaluations, in MB. The nets (about 200 MB) and what each thread works with come on top.
     fn set_hash(&mut self, mb: usize) {
         self.hash_mb = (mb != HASH_DEFAULT).then_some(mb.clamp(1, HASH_MAX));
         self.cache = Default::default();
@@ -137,7 +137,7 @@ impl Engine {
     /// evaluations in the cache. Measured: 0.9 to 1.1 KB a node, on the shared
     /// tree up to 1.4 KB, and 0.2 to 0.3 KB an evaluation. The shared tree needs at least a block of nodes for each
     /// thread, about 13 MB, whatever `Hash` says. A full tree is pruned and the
-    /// search goes on.
+    /// search goes on. (The compact trees, with one thread or several, count bytes: 8 MB at least.)
     fn limits(&self, shared: bool) -> (Option<usize>, usize) {
         let threads = if shared { self.threads } else { 1 };
         let cache = envf("MCTS_CACHE", 400000.0) as usize * threads;
@@ -219,7 +219,7 @@ impl Engine {
         let shared = setup.threads > 1 || setup.inflight > 1 || envf("MCTS_PAR", 0.0) != 0.0;
         // what the shared tree cannot do falls back to one thread, and says so
         // (the compact tree's threads know MCTS_QUICK, the shared tree does not)
-        let crew = (setup.threads > 1 || envf("MCTS_CREW", 0.0) != 0.0) && envf("MCTS_FAST", 1.0) != 0.0 && self.hash_mb.is_none() && vnet.is_some() && setup.inflight <= 1 && setup.vloss == 0.0 && gumbel_search::mcts::fast::unsupported(&cfg).or(gumbel_search::mcts::fast::refuses(&cfg)).is_none();
+        let crew = (setup.threads > 1 || envf("MCTS_CREW", 0.0) != 0.0) && envf("MCTS_FAST", 1.0) != 0.0 && vnet.is_some() && setup.inflight <= 1 && setup.vloss == 0.0 && gumbel_search::mcts::fast::unsupported(&cfg).or(gumbel_search::mcts::fast::refuses(&cfg)).is_none();
         let refused = par::unsupported(&Config { quick: if crew { 0 } else { cfg.quick }, ..cfg.clone() })
             .or((envf("MCTS_TMEXT", 0.0) > 0.0).then_some("MCTS_TMEXT"))
             .or((envf("MCTS_LATE", 0.0) > 0.0).then_some("MCTS_LATE"))
@@ -232,7 +232,9 @@ impl Engine {
         if crew && refused.is_none() {
             let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
             let cfg = Config { quick: envf("MCTS_QUICK", 100.0) as i32, ..cfg };
-            let hash = self.hash_mb.map(|mb| mb << 20);
+            // (each thread holds a little of its own)
+            let hash = self.hash_mb.map(|mb| (mb << 20).max((8 << 20) + (setup.threads << 18)));
+            self.fast = None; // (the memory is for one tree)
             let (seen, reuse) = (1 << (envf("MCTS_SEEN", 19.0) as u32).clamp(10, 30), envf("MCTS_REUSE", 1.0) != 0.0);
             let tree = self.team.get_or_insert_with(|| Box::new(gumbel_search::mcts::fast::TeamTree::new(hash, seen)));
             let (rep, st) = tree.search(cfg, pos, hist, &mk, setup.threads, reuse);
@@ -273,12 +275,14 @@ impl Engine {
             return (rep.best_move, info);
         }
         let eval = mk();
-        let plain = envf("MCTS_FAST", 1.0) != 0.0 && envf("MCTS_LATE", 0.0) == 0.0 && self.hash_mb.is_none() && envf("MCTS_BATCH", 0.0) == 0.0 && matches!(refused, None | Some("twin" | "quick" | "sub" | "root_ptemp")) && vnet.is_some() && !pos.has_net();
+        let plain = envf("MCTS_FAST", 1.0) != 0.0 && envf("MCTS_LATE", 0.0) == 0.0 && envf("MCTS_BATCH", 0.0) == 0.0 && matches!(refused, None | Some("twin" | "quick" | "sub" | "root_ptemp")) && vnet.is_some() && !pos.has_net();
         let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
         if plain && gumbel_search::mcts::fast::unsupported(&cfg).is_none() {
             // On by default here only (question 55, +6 [+2, +9]): the other trees do not know it.
             let cfg = Config { quick: envf("MCTS_QUICK", 100.0) as i32, ..cfg };
-            let tree = self.fast.get_or_insert_with(Default::default);
+            let hash = self.hash_mb.map(|mb| mb << 20);
+            self.team = None; // (the memory is for one tree)
+            let tree = self.fast.get_or_insert_with(|| Box::new(gumbel_search::mcts::fast::FastTree::with(hash)));
             let before = tree.computed;
             let ahead = envf("MCTS_ORACLE", 0.0) as u32;
             let rep = if ahead > 0 {
@@ -618,7 +622,7 @@ fn relabel(args: &[String], eng: &Engine) {
 }
 
 /// `MCTS_MEMSTAT`: a line to stderr after every search: what the tree holds, and what the process has (Linux).
-fn memstat(kept: usize, usage: impl Fn() -> ([usize; 5], [usize; 6])) {
+fn memstat(kept: usize, mut usage: impl FnMut() -> ([usize; 5], [usize; 6])) {
     if std::env::var("MCTS_MEMSTAT").is_ok() {
         let ([n, a, b, c, d], h) = usage();
         let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
@@ -1135,6 +1139,7 @@ fn main() {
                     "MaxConsidered" => eng.considered = v.parse().unwrap_or(eng.considered),
                     "Threads" => {
                         eng.threads = v.parse().unwrap_or(eng.threads).max(1);
+                        eng.team = None; // the least memory depends on the threads
                         eng.shared = None; // its cache is sized by the threads
                         eng.warm = false;
                     }
