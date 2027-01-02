@@ -1,0 +1,13 @@
+{
+ "_comment": "MATCHES.md, question 109, the mend of the capture that stood in front for other nodes. To start: copy to ci-opponents.json, commit without [skip ci], push.",
+ "max_parallel": 10,
+ "jobs": [
+  {
+   "name": "q109-settle",
+   "script": "read name skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['name'], j['skip'], j['shard'])\")\ne=${OURS##* }; A=$OURS; B=\"${OURS% *} MCTS_SETTLE=0 $e\"\nlook() { printf 'uci\\nisready\\nposition startpos moves e2e4 c7c5 g1f3 d7d6\\ngo nodes 60000\\nposition startpos moves e2e4 c7c5 g1f3 d7d6 d2d4 c5d4\\ngo nodes 60000\\nquit\\n' | env MCTS_EDGES=1 $1 | grep '^info string edges' | tail -1; }\na=$(look \"$A\"); b=$(look \"$B\"); [ -n \"$a\" ] && [ -n \"$b\" ] && [ \"$a\" != \"$b\" ] || { echo \"the mend changes nothing, or an engine does not search\"; exit 1; }\necho \"A: ${a:0:300}\"; echo \"B: ${b:0:300}\"\npython3 tc_match.py --a \"$A\" --b \"$B\" --tc 10+0.1 --openings ../../t80-bootstrap/openings-zb.txt --pairs 40 --skip $skip --concurrency 2 --pin \"0;2\" --jsonl games-$name-$shard.jsonl",
+   "pairs": 40,
+   "skip": 0,
+   "shards": 50
+  }
+ ]
+}
