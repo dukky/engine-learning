@@ -763,12 +763,16 @@ impl<'a> Shared<'a> {
     #[cold]
     fn weld(&self, mine: &mut Purse, pool: usize, words: usize) -> bool {
         let unit = UNIT[pool];
-        if !self.tidy.swap(true, SeqCst) {
-            // What was let go so far is still in the table: no position keeps its block there. (Who lets go of a block that is entered after this has
-            // held the lock of its set after us, and so sees `tidy`.)
-            for set in 0..=self.seen_mask as u64 {
-                let _g = self.hold(set);
-                (0..4).for_each(|k| { self.entry(set, k).1.fetch_and(0xffff_ffff, Relaxed); });
+        // (under a limit it was tidy from the start; else a second thread has to wait until the first has cleared all of the table)
+        if self.spare == 0 {
+            let _one = self.broom.lock().unwrap();
+            if !self.tidy.swap(true, SeqCst) {
+                // What was let go so far is still in the table: no position keeps its block there. (Who lets go of a block that is entered after this has
+                // held the lock of its set after us, and so sees `tidy`.)
+                for set in 0..=self.seen_mask as u64 {
+                    let _g = self.hold(set);
+                    (0..4).for_each(|k| { self.entry(set, k).1.fetch_and(0xffff_ffff, Relaxed); });
+                }
             }
         }
         let mut all: Vec<(u32, usize)> = Vec::new();
