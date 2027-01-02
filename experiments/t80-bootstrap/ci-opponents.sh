@@ -37,8 +37,8 @@ lc0-openblas|lc0-dnnl)
 ours:*)  # our own engine at an older commit (its full name) -> opp/ours-old, built as ci-build.sh builds (profile of its own searches, the nets of today)
   git fetch -q --depth 1 origin "${w#ours:}"; git worktree add -q --detach ours-src "${w#ours:}"
   cp ../experiments/chesscore-nnue/net/*.bin ours-src/experiments/chesscore-nnue/net/
-  RUSTFLAGS="-C target-cpu=native" MCTS_NET=$PWD/../policy.mcn MCTS_VNET=$PWD/../vnet.bin env $(cat ../experiments/t80-bootstrap/played-settings.txt) ours-src/experiments/gumbel-search/pgo.sh "$PWD/ours-old"
-  git -C ours-src log -1 --oneline; printf 'uci\nisready\nposition startpos\ngo nodes 2000\nquit\n' | env MCTS_NET=$PWD/../policy.mcn MCTS_VNET=$PWD/../vnet.bin $(cat ../experiments/t80-bootstrap/played-settings.txt) ./ours-old | grep '^bestmove' ;;
+  RUSTFLAGS="-C target-cpu=native" MCTS_NET=$PWD/../policy.mcn MCTS_VNET=$PWD/../vnet.bin MCTS_BIGNET=$PWD/../bignet.mcn env $(cat ../experiments/t80-bootstrap/played-settings.txt) ours-src/experiments/gumbel-search/pgo.sh "$PWD/ours-old"
+  git -C ours-src log -1 --oneline; printf 'uci\nisready\nposition startpos\ngo nodes 2000\nquit\n' | env MCTS_NET=$PWD/../policy.mcn MCTS_VNET=$PWD/../vnet.bin MCTS_BIGNET=$PWD/../bignet.mcn $(cat ../experiments/t80-bootstrap/played-settings.txt) ./ours-old | grep '^bestmove' ;;
 rustduck:*)  # Rustduck at a commit, profile-guided -> opp/rustduck
   git clone -q --filter=blob:none $G/dukky/rustduck rd-src; git -C rd-src checkout -q "${w#rustduck:}"; rustup component add llvm-tools
   (cd rd-src && bash scripts/build-pgo.sh > ../rd.log 2>&1) || { tail -40 rd.log; exit 1; }

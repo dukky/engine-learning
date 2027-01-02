@@ -303,3 +303,15 @@ fn the_hash_option_is_followed() {
         }
     }
 }
+
+/// `MCTS_BIGNET` with one thread: 0 visits is off (not the big net everywhere), a few visits are not, and other trees know nothing of it.
+#[test]
+fn the_pair_of_nets_can_be_off() {
+    let big = concat!(env!("CARGO_MANIFEST_DIR"), "/../t80-bootstrap/nets/policy-18.mcn");
+    let base = play(&[]);
+    assert_eq!(play(&[("MCTS_BIGNET", big), ("MCTS_BIGAT", "0")]), base);
+    assert_eq!(play(&[("MCTS_BIGAT", "0")]), base, "off needs no file");
+    assert_ne!(play(&[("MCTS_BIGNET", big), ("MCTS_BIGAT", "16")]).0, base.0);
+    assert_ne!(play(&[("MCTS_BIGNET", big)]).0, play(&[("MCTS_NET", big)]).0);
+    assert_eq!(play(&[("MCTS_FAST", "0"), ("MCTS_BIGNET", big), ("MCTS_BIGAT", "16")]), play(&[("MCTS_FAST", "0")]));
+}

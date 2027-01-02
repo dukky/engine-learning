@@ -274,13 +274,13 @@ impl Engine {
         let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
         let plain = plain && gumbel_search::mcts::fast::unsupported(&cfg).is_none();
         // `MCTS_BIGNET`, the pair of policy nets (question 107): in the one-thread compact tree only, every other search plays with the one net.
-        let big = big_net().filter(|_| plain && envf("MCTS_LATE", 0.0) == 0.0);
+        let big = if plain && envf("MCTS_LATE", 0.0) == 0.0 && big_at() > 0 { big_net() } else { None };
         let eval = big.map_or_else(mk, |b| McNetEvaluator { late: Some(net), ..evaluator(b, vnet, shadow, value_mode, qdepth) });
         if plain {
             // On by default here only (question 55, +6 [+2, +9]): the other trees do not know it.
             let cfg = Config { quick: envf("MCTS_QUICK", 100.0) as i32, ..cfg };
             let tree = self.fast.get_or_insert_with(Default::default);
-            tree.set_pair(if big.is_some() { envf("MCTS_BIGAT", 64.0) as u32 } else { std::env::var("MCTS_LATE").ok().and_then(|v| v.parse().ok()).unwrap_or(0) });
+            tree.set_pair(if big.is_some() { big_at() } else { std::env::var("MCTS_LATE").ok().and_then(|v| v.parse().ok()).unwrap_or(0) });
             let before = tree.computed;
             let ahead = envf("MCTS_ORACLE", 0.0) as u32;
             let rep = if ahead > 0 {
@@ -509,6 +509,11 @@ fn late_net() -> Option<&'static McNet> {
     .as_ref()
 }
 
+/// `MCTS_BIGAT`: the visits at which a node asks the big net; 0: never, the pair is off.
+fn big_at() -> u32 {
+    envf("MCTS_BIGAT", 64.0) as u32
+}
+
 /// `MCTS_BIGNET`, loaded once, without the weights that only a float net reads: the bigger policy net of the pair, asked at nodes with `MCTS_BIGAT`
 /// visits (64). The first search with one thread loads it, as a rule that of `isready`; a game with several threads never does.
 fn big_net() -> Option<&'static McNet> {
@@ -677,7 +682,7 @@ fn main() {
         std::process::exit(2);
     }
     // (the played settings name the visits: without the net the engine would play weaker than it should, and not say so)
-    if plays && std::env::var("MCTS_BIGAT").is_ok() && !std::env::var("MCTS_BIGNET").is_ok_and(|p| std::path::Path::new(&p).is_file()) {
+    if plays && std::env::var("MCTS_BIGAT").is_ok() && big_at() > 0 && !std::env::var("MCTS_BIGNET").is_ok_and(|p| std::path::Path::new(&p).is_file()) {
         eprintln!("MCTS_BIGAT needs MCTS_BIGNET, the file of the bigger policy net");
         std::process::exit(2);
     }
