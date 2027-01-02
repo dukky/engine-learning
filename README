@@ -34,7 +34,7 @@ The Lc0 training data collection is made available under the Open Database Licen
 (http://opendatacommons.org/licenses/dbcl/1.0/).
 
 rows-full-2048.mcn (2 January 2027), in two parts, rows-full-2048.mcn.a and rows-full-2048.mcn.b (`cat` them in this order), with rows-full-2048.mcn.order (the order in which the engine keeps its units; it changes the speed and no result):
-our own policy net under test in question 106, as rows-full-1024.mcn but with 2048 hidden units. sha256 of the whole d2899d14f6b4ac2b4e007addff48fb1d745bfc888b2c4fab3d5a0708a166140f, of the order 88111b30bcbf8b816d84039f3ba2768fb0d84645236754eed4ec983d61a7a505.
+our own policy net, played since that day as the bigger one of a pair (asked once at nodes with 64 visits, one thread; question 107, +7 [+1, +13]), as rows-full-1024.mcn but with 2048 hidden units. sha256 of the whole d2899d14f6b4ac2b4e007addff48fb1d745bfc888b2c4fab3d5a0708a166140f, of the order 88111b30bcbf8b816d84039f3ba2768fb0d84645236754eed4ec983d61a7a505.
 Trained by us from nothing on the visit shares of Lc0's search in about 470 M positions of Leela Chess Zero test80 training games of 2024 (April to December, never March), nothing else.
 The Lc0 training data collection is made available under the Open Database License 1.0 (http://opendatacommons.org/licenses/odbl/1.0/); rights in its individual contents are under the Database Contents License 1.0
 (http://opendatacommons.org/licenses/dbcl/1.0/).
