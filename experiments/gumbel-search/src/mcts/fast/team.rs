@@ -20,9 +20,14 @@
 //! Memory: 128 bytes a node as in `FastTree`; for a node with 5 to 8 visited moves 128
 //! bytes more (there: 128), up to 16: 320 (256, and the 128 left behind), up to 32: 704
 //! (512 and 384). The board, 88 bytes, and the moves with their priors, 6 bytes a move and
-//! 20 a position, are as there. What the kept part of the tree was copied from is given
-//! back to the system if it is large (`RELEASE`), so a long game needs room for one tree
-//! and the kept part, not for two trees.
+//! 24 a position, rounded up to 32, are about as there.
+//!
+//! Nothing moves. After a move the new root's contents go to node 0, and what does not hang
+//! below it falls: a list of topmost nodes (`Purse::fallen`). Whoever needs a node takes one
+//! from there, puts its branches on the list instead, and has its place (`salvage`); only then
+//! is new memory taken. Blocks of priors count their users, and come back by size. With a limit
+//! the branches with the fewest visits fall when nothing is left (`make_room`): their
+//! topmost node keeps its visits and value, which its parent counts, and is a leaf again.
 //!
 //! Who may touch what:
 //! * `Stat`: visits with flights, go and state are one word, sum and sum of squares another;
@@ -38,13 +43,18 @@
 //!   and counts are complete before `seen` counts it.
 //! * Blocks of priors belong to all nodes with the position: the best moves are put in front
 //!   under a lock bit in the block, and read once counted there.
-//! * Nodes, words of `priors` and of `more` are handed to the threads in chunks. The buffers
-//!   do not move while threads run; if one is used up, the search ends.
+//! * New memory is handed to the threads in chunks; the buffers never move. A node falls only if no
+//!   flight is under way through it, and with the mark `EXPANDING`, in one step. A thread whose flight
+//!   has ended may still write a plan (`go`) for a node that fell since, or is another's by now: so a plan
+//!   is a hint, and its number is compared with the moves there are.
+//! * A block of priors without users is anyone's. Its first words are those of some block for ever,
+//!   for places are not divided: who finds it in `Seen` counts himself, then looks at the key again.
 //! * `Seen` has a lock for each 1/1024 of its sets, for writing only: a lock taken to read is written too, and
 //!   its line goes from core to core. A reader looks at the key before and after; a writer takes the key away first.
 
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, AtomicI8, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
+use std::sync::atomic::{fence, AtomicBool, AtomicI64, AtomicI8, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering::*};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use super::*;
@@ -62,10 +72,6 @@ const CHUNK: usize = 64;
 const WORDS: usize = 1 << 13;
 const LOCKS: usize = 1024;
 const RANKING: u32 = 1 << 31;
-/// Bytes of the old tree from which its memory is given back after a copy: some two seconds of eight threads. (To take it
-/// again costs the system about 0.1 ms a megabyte of thread time, for clearing it: too much in short searches.)
-const RELEASE: usize = 1 << 30;
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counts {
     pub sims: u64,
@@ -152,10 +158,26 @@ struct Trunk {
     more: Pool<u32>,
 }
 
+/// Bytes kept for blocks of moves under a limit (`Shared::spare`).
+const SPARE: i64 = 1 << 20;
+/// Bytes of a node with its board.
+const NODE: usize = std::mem::size_of::<Node>() + std::mem::size_of::<chesscore::Position>();
+
 impl Trunk {
-    fn new() -> Trunk {
+    /// Room for a tree of `limit` bytes, whatever it consists of: the system gives the memory where it is used.
+    fn new(limit: Option<usize>) -> Trunk {
+        // (64 million nodes, and as many words as 32 bits can name)
+        let most = [1 << 26, u32::MAX as usize, u32::MAX as usize];
+        let [nodes, priors, more] = limit.map_or(most, |l| [(l / NODE).max(1 << 12), (l / 4).max(1 << 17), (l / 4).max(1 << 16)].map(|x| x + 64)).iter().zip(most).map(|(&a, b)| a.min(b)).collect::<Vec<_>>().try_into().unwrap();
         // SAFETY: plain numbers; `boards` is only read where it was written.
-        unsafe { Trunk { nodes: Pool::new(1 << 16), boards: Pool::new(1 << 16), priors: Pool::new(1 << 21), more: Pool::new(1 << 20) } }
+        unsafe {
+            if let (Some(a), Some(b), Some(c), Some(d)) = (HugeBuf::reserved(nodes), HugeBuf::reserved(nodes), HugeBuf::reserved(priors), HugeBuf::reserved(more)) {
+                return Trunk { nodes: Pool { buf: a, len: 0 }, boards: Pool { buf: b, len: 0 }, priors: Pool { buf: c, len: 0 }, more: Pool { buf: d, len: 0 } };
+            }
+            // A system that lends no memory: all of it at once, in the usual shares.
+            let l = limit.unwrap_or(1 << 30);
+            Trunk { nodes: Pool::new(l / 100 * 74 / NODE + 64), boards: Pool::new(l / 100 * 74 / NODE + 64), priors: Pool::new(l / 400 * 20 + 64), more: Pool::new(l / 400 * 6 + 64) }
+        }
     }
 
     fn set_len(&mut self, [nodes, priors, more]: [usize; 3]) {
@@ -163,19 +185,92 @@ impl Trunk {
     }
 
     fn clear(&mut self) {
-        self.set_len([0, 16, 0]); // block 0 of `priors` means none
+        self.set_len([0, 16, 32]); // block 0 of `priors` means none, and of `more` is all zeros, for who reads a node that is just emptied
     }
 
     fn bytes(&self) -> usize {
-        self.nodes.len * (std::mem::size_of::<Node>() + std::mem::size_of::<chesscore::Position>()) + 4 * (self.priors.len + self.more.len)
+        self.nodes.len * NODE + 4 * (self.priors.len + self.more.len)
+    }
+}
+
+/// Words of a block of `n` moves as it is given out: a multiple of 8, so that it fits more others when it comes back.
+/// (Behind the moves up to 7 words are read and not used: `rank_words`.)
+const fn prior_words(n: usize) -> usize {
+    (HEAD + n + n.div_ceil(2) + 7).next_multiple_of(8)
+}
+/// Words of block `k` of `more`, as given out: whole cache lines.
+const fn wide_words(k: usize) -> usize {
+    block_words(k).next_multiple_of(16)
+}
+/// The sizes of blocks of `priors` and of `more` are multiples of these; and how many sizes there are.
+const UNIT: [usize; 2] = [8, 16];
+const SIZES: [usize; 2] = [prior_words(218) / 8 + 1, wide_words(5) / 16 + 1];
+
+/// What may be used again.
+#[derive(Default)]
+struct Purse {
+    /// Ends of the thread's own new memory: nodes, words of `priors`, words of `more`.
+    fresh: [Range<usize>; 3],
+    /// Places of nodes that hold nothing any more.
+    slots: Vec<u32>,
+    /// Nodes that nothing leads to any more, with all that hangs below them: taken apart when a place is needed (`salvage`).
+    fallen: Vec<u32>,
+    /// Blocks of `priors` and of `more`, by size.
+    blocks: [Vec<Vec<u32>>; 2],
+}
+
+impl Purse {
+    fn new() -> Purse {
+        Purse { blocks: SIZES.map(|n| vec![Vec::new(); n]), ..Default::default() }
     }
 
-    /// Room for `n` nodes more, and for what that many take on average of the rest (measured: 60 words of priors, 30 of `more`).
-    fn reserve(&mut self, n: usize, threads: usize) {
-        self.nodes.reserve(n + threads * CHUNK);
-        self.boards.reserve(n + threads * CHUNK);
-        self.priors.reserve(n * 100 + threads * 2 * WORDS);
-        self.more.reserve(n * 100 + threads * 2 * WORDS);
+    /// All of `o`, but for its new memory.
+    fn add(&mut self, o: &mut Purse) {
+        self.slots.append(&mut o.slots);
+        self.fallen.append(&mut o.fallen);
+        self.blocks.iter_mut().flatten().zip(o.blocks.iter_mut().flatten()).for_each(|(a, b)| a.append(b));
+    }
+
+    /// What is more than a thread needs for itself goes to `bin`.
+    fn share(&mut self, bin: &Mutex<Purse>) {
+        let bin = &mut *bin.lock().unwrap();
+        for (a, b) in self.blocks.iter_mut().flatten().zip(bin.blocks.iter_mut().flatten()).chain([(&mut self.slots, &mut bin.slots)]) {
+            if a.len() > 64 {
+                some(a, a.len() - 32, b);
+            }
+        }
+    }
+
+    /// A block of at least `words` words.
+    fn has(&self, pool: usize, words: usize) -> bool {
+        self.blocks[pool][words / UNIT[pool]..].iter().any(|b| !b.is_empty())
+    }
+}
+
+/// The last `k` of `from`, or what there is.
+fn some(from: &mut Vec<u32>, k: usize, to: &mut Vec<u32>) {
+    let at = from.len().saturating_sub(k);
+    to.extend(from.drain(at..));
+}
+
+/// A number in a cache line of its own.
+#[repr(align(128))]
+#[derive(Default)]
+struct Line(AtomicU32);
+
+/// Makes the number of a thread odd for as long as it looks at what may have been let go (`Shared::wait_for_plans`).
+struct Section<'a>(&'a AtomicU32);
+impl<'a> Section<'a> {
+    #[inline(always)]
+    fn new(n: &'a AtomicU32) -> Section<'a> {
+        n.store(n.load(Relaxed).wrapping_add(1), Relaxed);
+        Section(n)
+    }
+}
+impl Drop for Section<'_> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        self.0.store(self.0.load(Relaxed).wrapping_add(1), Release);
     }
 }
 
@@ -196,6 +291,20 @@ struct Shared<'a> {
     /// First free place and end of nodes, priors and more.
     free: [AtomicUsize; 3],
     end: [usize; 3],
+    /// Bytes of new memory that may still be taken.
+    left: AtomicI64,
+    /// What any thread may take; and about how many fallen nodes are there.
+    bin: Mutex<Purse>,
+    fallen: AtomicUsize,
+    /// The fallen nodes that each thread takes apart. A lock each, for who has none takes of theirs.
+    piles: Vec<Mutex<Vec<u32>>>,
+    /// For the one who makes room, and the visits below which a node was last emptied.
+    broom: Mutex<()>,
+    below: &'a AtomicU32,
+    /// For each thread a number that is odd while it writes plans for nodes through which its flight has ended (`make_room` waits for those).
+    plans: Vec<Line>,
+    /// Bytes that only blocks of moves may take: if nodes took all, a block could be had only by emptying many nodes.
+    spare: i64,
     tickets: AtomicU32,
     stop: AtomicBool,
     /// A thread ended by a panic: the others must not wait for it.
@@ -441,7 +550,7 @@ fn first_of(s: [f32; 4], n: usize) -> (f32, usize) {
 
 impl<'a> Shared<'a> {
     #[allow(clippy::too_many_arguments)]
-    fn new(cfg: &'a Config, batch: u32, history: &'a [u64], s: &mut Trunk, root: *mut Stat, own: u32, seen: &mut Seen, locks: Vec<AtomicU8>, room: Option<usize>, start: Instant) -> Self {
+    fn new(cfg: &'a Config, batch: u32, history: &'a [u64], s: &mut Trunk, root: *mut Stat, own: u32, seen: &mut Seen, locks: Vec<AtomicU8>, left: usize, threads: usize, bin: Purse, below: &'a AtomicU32, start: Instant) -> Self {
         Shared {
             cfg,
             batch,
@@ -457,7 +566,15 @@ impl<'a> Shared<'a> {
             seen_locks: if locks.is_empty() { (0..LOCKS).map(|_| AtomicU8::new(0)).collect() } else { locks },
             free: [s.nodes.len, s.priors.len, s.more.len].map(AtomicUsize::new),
             // (a word of `priors` must fit 32 bits)
-            end: [s.nodes.buf.len().min(room.unwrap_or(usize::MAX)).min(MAX_NODES), (s.priors.buf.len() - 8).min(u32::MAX as usize), (s.more.buf.len() - 8).min(u32::MAX as usize)],
+            end: [s.nodes.buf.len().min(MAX_NODES), (s.priors.buf.len() - 8).min(u32::MAX as usize), (s.more.buf.len() - 8).min(u32::MAX as usize)],
+            left: AtomicI64::new(left.min(i64::MAX as usize) as i64),
+            fallen: AtomicUsize::new(bin.fallen.len()),
+            bin: Mutex::new(bin),
+            broom: Mutex::new(()),
+            below,
+            plans: (0..threads).map(|_| Line::default()).collect(),
+            piles: (0..threads).map(|_| Mutex::default()).collect(),
+            spare: if left == usize::MAX { 0 } else { SPARE },
             tickets: AtomicU32::new(0),
             stop: AtomicBool::new(false),
             dead: AtomicBool::new(false),
@@ -466,9 +583,259 @@ impl<'a> Shared<'a> {
         }
     }
 
-    /// The places given out (nodes, words of `priors` and of `more`), and the locks.
-    fn end(self) -> ([usize; 3], Vec<AtomicU8>) {
-        (self.free.map(AtomicUsize::into_inner), self.seen_locks)
+    /// The places given out (nodes, words of `priors` and of `more`), the locks, and what may be used again.
+    fn end(self) -> ([usize; 3], Vec<AtomicU8>, Purse) {
+        (self.free.map(AtomicUsize::into_inner), self.seen_locks, self.bin.into_inner().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// One more user of `block`, if it is (still) one of this position: its number of moves. A block that nobody uses may be given to
+    /// another position, but it keeps its start, so these words are always those of some block.
+    fn join(&self, block: u32, key: u64) -> Option<usize> {
+        if !self.is_block_of(block, key) {
+            return None;
+        }
+        // SAFETY: inside the buffer, as `is_block_of` says; atomics while threads run.
+        unsafe {
+            let b = self.priors.add(block as usize);
+            let users = word(b.add(3));
+            let mut n = users.load(Acquire);
+            loop {
+                if n == 0 {
+                    return None;
+                }
+                match users.compare_exchange_weak(n, n + 1, AcqRel, Acquire) {
+                    Ok(_) => break,
+                    Err(x) => n = x,
+                }
+            }
+            // (it may have changed hands before we were counted)
+            if self.is_block_of(block, key) {
+                Some((word(b.add(2)).load(Acquire) & 0xffff) as usize)
+            } else {
+                // (then it has a user of its own, but he may have gone too: whoever is last gives it back)
+                self.part(block, &mut *self.bin.lock().unwrap());
+                None
+            }
+        }
+    }
+
+    /// One user less; the last one puts the block into `purse`.
+    unsafe fn part(&self, block: u32, purse: &mut Purse) {
+        // SAFETY: a block that the caller is a user of.
+        unsafe {
+            let b = self.priors.add(block as usize);
+            if word(b.add(3)).fetch_sub(1, AcqRel) == 1 {
+                // (with a limit the place may become part of another block: nobody shall find this one any more)
+                if self.spare > 0 {
+                    let key = word(b).load(Relaxed) as u64 | (word(b.add(1)).load(Relaxed) as u64) << 32;
+                    let _g = self.hold(key);
+                    for (name, what) in (0..4).map(|k| self.entry(key, k)) {
+                        if name.load(Relaxed) == key && (what.load(Relaxed) >> 32) as u32 == block {
+                            what.fetch_and(0xffff_ffff, Relaxed);
+                        }
+                    }
+                }
+                // (word 4: the size of the place, which can be more than its moves need)
+                purse.blocks[0][(word(b.add(4)).load(Relaxed) & 0xffff) as usize / 8].push(block);
+            }
+        }
+    }
+
+    /// The branches of node `h` as roots of fallen trees, and its blocks back. The node is the caller's alone.
+    unsafe fn strip(&self, h: *mut Head, purse: &mut Purse) {
+        // SAFETY: the caller's.
+        unsafe {
+            let seen = (*h).seen as usize;
+            purse.fallen.extend((0..seen).map(|e| word(self.place(h, e).child).load(Relaxed) & INDEX));
+            if seen > 4 {
+                let last = (seen - 1).ilog2() as usize - 2;
+                (0..=last).rev().for_each(|k| {
+                    let b = self.block(h, k).offset_from(self.more) as u32;
+                    purse.blocks[1][wide_words(k) / 16].push(b);
+                });
+            }
+            if (*h).moves != 0 {
+                self.part((*h).moves, purse);
+            }
+        }
+    }
+
+    /// Empties the child whose counts are `stat`, if nobody is under way through it: it keeps its visits and its value, and gets its moves
+    /// again when it is next visited.
+    unsafe fn empty(&self, c: usize, stat: *mut Stat, purse: &mut Purse) -> bool {
+        // SAFETY: the rules at the top of this file.
+        unsafe {
+            let w = counts(stat);
+            let old = w.load(Relaxed);
+            // (no flights, nobody at work on the node: then all of it is ours with the mark `EXPANDING`, for who comes waits for that)
+            if old >> 32 & 0xffff != 0 || old >> 56 != 0 || w.compare_exchange(old, old & 0xffff_ffff | (MAKE as u64) << 48 | (EXPANDING as u64) << 56, Acquire, Relaxed).is_err() {
+                return false;
+            }
+            let h = self.head(c);
+            self.strip(h, purse);
+            byte(&raw mut (*h).seen).store(0, Relaxed);
+            word(&raw mut (*h).moves).store(0, Relaxed);
+            word(&raw mut (*h).more).store(0, Relaxed);
+            put(&raw mut (*h).seen_prior, 0.0);
+            put(&raw mut (*h).next, -1.0);
+            byte(&raw mut (*h).bits).fetch_and(!PROVEN, Relaxed);
+            state(stat).fetch_and(!EXPANDING, Release);
+            true
+        }
+    }
+
+    /// Nothing is left, new or used: the branches with the fewest visits go, about a tenth of the tree or more, into the bin. One thread does it, the
+    /// others search on for as long as they have something. False: even so nothing could be had.
+    #[cold]
+    fn make_room(&self, mine: &mut Purse, me: usize, want: Option<(usize, usize)>) -> bool {
+        let _one = self.broom.lock().unwrap();
+        // (somebody may have been here in between)
+        if self.help(mine, me, true, want) {
+            return true;
+        }
+        let mut got = Purse::new();
+        let goal = self.free[0].load(Relaxed) / 10;
+        let mut below = self.below.load(Relaxed).max(3);
+        loop {
+            // SAFETY: the rules at the top of this file. The nodes looked into have more visits than those emptied, and only this thread empties nodes.
+            let freed = unsafe {
+                let (mut freed, mut todo) = (0usize, vec![0u32]);
+                while let Some(i) = todo.pop() {
+                    let h = self.head(i as usize);
+                    let seen = byte(&raw mut (*h).seen).load(Acquire) as usize;
+                    for e in 0..seen {
+                        let p = self.place(h, e);
+                        if came(p.stat).0 > 1 {
+                            self.fetch((word(p.child).load(Relaxed) & INDEX) as usize);
+                        }
+                    }
+                    for e in 0..seen {
+                        let p = self.place(h, e);
+                        let (visits, c) = (came(p.stat).0, word(p.child).load(Relaxed) & INDEX);
+                        if visits >= below {
+                            todo.push(c);
+                        } else if visits > 1 && byte(&raw mut (*self.head(c as usize)).seen).load(Relaxed) != 0 && self.empty(c as usize, p.stat, &mut got) {
+                            freed += visits as usize - 1;
+                        }
+                    }
+                }
+                freed
+            };
+            if freed >= goal.max(1) || below > 1 << 24 {
+                // (next time where it was enough, or a little lower)
+                self.below.store(if freed > 3 * goal { below * 2 / 3 } else { below }, Relaxed);
+                break;
+            }
+            below += below.div_ceil(2);
+        }
+        let any = !got.fallen.is_empty();
+        self.wait_for_plans();
+        let mut bin = self.bin.lock().unwrap();
+        bin.add(&mut got);
+        self.fallen.store(bin.fallen.len(), Relaxed);
+        drop(bin);
+        any && self.help(mine, me, true, want)
+    }
+
+    /// Until no thread looks any more at what was let go before this call: who was under way there when his flight ended may still write a
+    /// plan, and who has found a block in `Seen` may still look at it. They wait for nobody then: who waits for memory has no lock.
+    fn wait_for_plans(&self) {
+        fence(SeqCst);
+        for p in &self.plans {
+            let was = p.0.load(Acquire);
+            let mut spins = 0;
+            while was % 2 == 1 && p.0.load(Acquire) == was && !self.dead.load(Relaxed) {
+                pause(&mut spins);
+            }
+        }
+    }
+
+    /// Makes blocks of `words` words of smaller ones that lie side by side, of a thread's own and those in the bin.
+    #[cold]
+    fn weld(&self, mine: &mut Purse, pool: usize, words: usize) -> bool {
+        let unit = UNIT[pool];
+        let mut all: Vec<(u32, usize)> = Vec::new();
+        {
+            let mut bin = self.bin.lock().unwrap();
+            for lists in [&mut mine.blocks[pool], &mut bin.blocks[pool]] {
+                lists.iter_mut().enumerate().for_each(|(k, l)| all.extend(l.drain(..).map(|b| (b, k * unit))));
+            }
+        }
+        all.sort_unstable();
+        let (mut runs, mut from) = (Vec::new(), 0);
+        while from < all.len() && runs.len() < 32 {
+            let (mut to, mut size) = (from, 0);
+            while to < all.len() && size < words && (to == from || all[to - 1].0 as usize + all[to - 1].1 == all[to].0 as usize) {
+                size += all[to].1;
+                to += 1;
+            }
+            if size >= words {
+                runs.push((from, to, size));
+                from = to;
+            } else {
+                from += 1;
+            }
+        }
+        if !runs.is_empty() {
+            self.wait_for_plans();
+        }
+        for &(from, to, size) in &runs {
+            let b = all[from].0;
+            all[from..to].iter_mut().for_each(|x| x.1 = 0);
+            for (b, n) in [(b, words), (b + words as u32, size - words)] {
+                if n == 0 {
+                    continue;
+                }
+                if pool == 0 {
+                    // SAFETY: free places, that nobody looks at any more. (A multiple of 8 words holds the head.)
+                    unsafe { [0, 0, 0, 0, n as u32].into_iter().enumerate().for_each(|(x, v)| word(self.priors.add(b as usize + x)).store(v, Relaxed)) };
+                }
+                mine.blocks[pool][n / unit].push(b);
+            }
+        }
+        for (b, n) in all {
+            if n > 0 {
+                mine.blocks[pool][n / unit].push(b);
+            }
+        }
+        mine.share(&self.bin);
+        mine.has(pool, words)
+    }
+
+    /// Something from the bin for thread `me`, which has nothing of a kind; if `all`, else what other threads have. True if that is a node
+    /// or a fallen one, or if a block is wanted (pool and words) such a block or a fallen node.
+    fn help(&self, mine: &mut Purse, me: usize, all: bool, want: Option<(usize, usize)>) -> bool {
+        let mut got = Vec::new();
+        let mut bin = self.bin.lock().unwrap();
+        // (the first ones have the largest trees below them: one thread alone must not have them all)
+        let share = bin.fallen.len().div_ceil(2 * self.piles.len()).min(32);
+        got.extend(bin.fallen.drain(..share));
+        if want.is_none() {
+            some(&mut bin.slots, 32, &mut mine.slots);
+        }
+        for (a, b) in bin.blocks.iter_mut().flatten().zip(mine.blocks.iter_mut().flatten()) {
+            if b.is_empty() {
+                some(a, 8, b);
+            }
+        }
+        self.fallen.store(bin.fallen.len(), Relaxed);
+        drop(bin);
+        let have = want.map_or(!mine.slots.is_empty(), |(pool, words)| mine.has(pool, words));
+        if got.is_empty() && !have && all {
+            for k in 1..self.piles.len() {
+                let mut pile = self.piles[(me + k) % self.piles.len()].lock().unwrap();
+                let half = pile.len().div_ceil(2);
+                got.extend(pile.drain(..half));
+                if !got.is_empty() {
+                    break;
+                }
+            }
+        }
+        let any = !got.is_empty() || have;
+        if !got.is_empty() {
+            self.piles[me].lock().unwrap().append(&mut got);
+        }
+        any
     }
 
     #[inline(always)]
@@ -489,7 +856,8 @@ impl<'a> Shared<'a> {
         // SAFETY: the caller's; places are written before `seen` counts a move there.
         unsafe {
             let first = self.more.add(word(&raw mut (*h).more).load(Relaxed) as usize);
-            if k == 0 { first } else { self.more.add(word(first.add(23 + k)).load(Relaxed) as usize) }
+            // (a node may be emptied while somebody looks at it for a plan: then the number can be anything)
+            if k == 0 { first } else { self.more.add((word(first.add(23 + k)).load(Relaxed) as usize).min(self.end[2] - wide_words(5))) }
         }
     }
 
@@ -708,6 +1076,7 @@ impl<'a> Shared<'a> {
         unsafe {
             let _g = lock(own);
             let h = self.head(i);
+            debug_assert!(e < (*h).seen as usize);
             let x = word(self.place(h, e).child);
             x.store(x.load(Relaxed) & INDEX | if proven == -1 { LOST } else { WON }, Relaxed);
             let bits = byte(&raw mut (*h).bits);
@@ -730,22 +1099,6 @@ impl<'a> Shared<'a> {
     }
 }
 
-/// `n` places from the thread's own chunk, or a new chunk of them. `None`: the buffer is used up.
-fn take(own: &mut Range<usize>, t: &Shared, which: usize, chunk: usize, n: usize, fresh: impl Fn(Range<usize>)) -> Option<usize> {
-    if own.len() < n {
-        let size = chunk.max(n);
-        let at = t.free[which].fetch_add(size, Relaxed);
-        if at + size > t.end[which] {
-            t.free[which].fetch_sub(size, Relaxed);
-            return None;
-        }
-        *own = at..at + size;
-        fresh(own.clone());
-    }
-    own.start += n;
-    Some(own.start - n)
-}
-
 /// A step of a simulation: from node `i` by move `e`, whose counts are `stat`, to node `c`.
 #[derive(Clone, Copy)]
 struct Step {
@@ -758,9 +1111,9 @@ struct Step {
 struct Worker<'a> {
     t: &'a Shared<'a>,
     eval: &'a dyn Evaluator,
-    nodes: Range<usize>,
-    priors: Range<usize>,
-    more: Range<usize>,
+    /// What this thread may use again.
+    purse: Purse,
+    me: usize,
     /// The way to `base`, where the simulations of a batch start, and the counts of `base`.
     stem: Vec<Step>,
     base: usize,
@@ -779,34 +1132,137 @@ struct Worker<'a> {
 }
 
 impl<'a> Worker<'a> {
-    fn new(t: &'a Shared<'a>, eval: &'a dyn Evaluator) -> Self {
-        Worker { t, eval, nodes: 0..0, priors: 0..0, more: 0..0, stem: Vec::new(), base: 0, base_stat: t.root, path: Vec::new(), keys: Vec::new(), k: 0, done: 0, sum: 0.0, squares: 0.0, proven: 0, count: Counts::default() }
+    fn new(t: &'a Shared<'a>, eval: &'a dyn Evaluator, purse: Purse, me: usize) -> Self {
+        Worker { t, eval, purse, me, stem: Vec::new(), base: 0, base_stat: t.root, path: Vec::new(), keys: Vec::new(), k: 0, done: 0, sum: 0.0, squares: 0.0, proven: 0, count: Counts::default() }
     }
 
-    fn new_node(&mut self) -> Option<usize> {
-        let t = self.t;
-        // (a place never used must read as a node without moves)
-        take(&mut self.nodes, t, 0, CHUNK, 1, |r| r.for_each(|i| unsafe { (*t.head(i)).moves = 0 }))
-    }
-
-    /// Room for move `e` of node `h`: a new block if it is the first of one. The caller has the node's lock, or the node.
+    /// `n` places of new memory: 0 nodes, 1 words of `priors`, 2 words of `more`. `None`: the limit is reached.
     #[inline(always)]
-    unsafe fn room(&mut self, h: *mut Head, e: usize) -> bool {
-        if e < 4 || !e.is_power_of_two() {
-            return true;
+    fn fresh(&mut self, which: usize, n: usize) -> Option<usize> {
+        let own = &mut self.purse.fresh[which];
+        if own.len() < n {
+            let t = self.t;
+            let size = if which == 0 { CHUNK } else { WORDS };
+            let bytes = (size * if which == 0 { NODE } else { 4 }) as i64;
+            if t.left.fetch_sub(bytes, Relaxed) < bytes + [t.spare, t.spare / 2, 0][which] {
+                t.left.fetch_add(bytes, Relaxed);
+                return None;
+            }
+            let at = t.free[which].fetch_add(size, Relaxed);
+            if at + size > t.end[which] {
+                t.free[which].fetch_sub(size, Relaxed);
+                t.left.fetch_add(bytes, Relaxed);
+                return None;
+            }
+            // (what is left of a chunk of words is too small for a block: at most a hundredth is lost that way; chunks that follow each other are one)
+            *own = if own.end == at { own.start..at + size } else { at..at + size };
         }
+        own.start += n;
+        Some(own.start - n)
+    }
+
+    /// The place of a fallen node, whose branches fall in its stead and whose blocks come back.
+    #[inline(always)]
+    fn salvage(&mut self) -> Option<usize> {
         let t = self.t;
-        let k = e.ilog2() as usize - 2;
-        let Some(b) = take(&mut self.more, t, 2, WORDS, block_words(k).next_multiple_of(16), |_| ()) else { return false };
-        // SAFETY: the caller's; the place is not read before `seen` counts a move there.
-        unsafe {
-            if k == 0 {
-                word(&raw mut (*h).more).store(b as u32, Relaxed);
-            } else {
-                word(t.block(h, 0).add(23 + k)).store(b as u32, Relaxed);
+        let mut pile = t.piles[self.me].lock().unwrap();
+        let c = pile.pop()? as usize;
+        std::mem::swap(&mut *pile, &mut self.purse.fallen);
+        // SAFETY: nothing leads to the node any more, and nobody was under way in it when that became so.
+        unsafe { t.strip(t.head(c), &mut self.purse) };
+        std::mem::swap(&mut *pile, &mut self.purse.fallen);
+        if let Some(&next) = pile.last() {
+            t.fetch(next as usize);
+        }
+        // (what fell is for all)
+        if pile.len() > 8 && t.fallen.load(Relaxed) < t.piles.len() {
+            let mut bin = t.bin.lock().unwrap();
+            let half = (pile.len() / 2).min(32);
+            bin.fallen.extend(pile.drain(..half));
+            t.fallen.store(bin.fallen.len(), Relaxed);
+        }
+        Some(c)
+    }
+
+    /// A place for a node. What fell is used before new memory. `None`: there is none even after the least visited branches went.
+    fn new_node(&mut self) -> Option<usize> {
+        loop {
+            if let Some(c) = self.purse.slots.pop() {
+                return Some(c as usize);
+            }
+            if let Some(c) = self.salvage() {
+                return Some(c);
+            }
+            if self.t.fallen.load(Relaxed) > 0 && self.t.help(&mut self.purse, self.me, false, None) {
+                continue;
+            }
+            if let Some(c) = self.fresh(0, 1) {
+                return Some(c);
+            }
+            if !self.t.help(&mut self.purse, self.me, true, None) && !self.t.make_room(&mut self.purse, self.me, None) {
+                return None;
             }
         }
-        true
+    }
+
+    /// A block of `words` words or more of `priors` (`pool` 0) or of `more` (1): used, new, or from what fell.
+    fn new_block(&mut self, pool: usize, words: usize) -> Option<u32> {
+        let (t, unit) = (self.t, UNIT[pool]);
+        loop {
+            if let Some(b) = self.purse.blocks[pool][words / unit].pop() {
+                return Some(b);
+            }
+            if let Some(b) = self.fresh(pool + 1, words) {
+                if pool == 0 {
+                    // SAFETY: a new block of our own; its size stays with the place.
+                    unsafe { word(t.priors.add(b + 4)).store(words as u32, Relaxed) };
+                }
+                return Some(b as u32);
+            }
+            // (a larger one: of `more` the rest is a block for itself)
+            if let Some(k) = (words / unit + 1..SIZES[pool]).find(|&k| !self.purse.blocks[pool][k].is_empty()) {
+                let b = self.purse.blocks[pool][k].pop().unwrap();
+                if pool == 1 {
+                    self.purse.blocks[1][k - words / unit].push(b + words as u32);
+                }
+                return Some(b);
+            }
+            if let Some(c) = self.salvage() {
+                self.purse.slots.push(c as u32);
+                if self.purse.slots.len() > 128 {
+                    self.purse.share(&t.bin);
+                }
+                continue;
+            }
+            let want = Some((pool, words));
+            if !t.help(&mut self.purse, self.me, true, want) && !t.weld(&mut self.purse, pool, words) && !t.make_room(&mut self.purse, self.me, want) {
+                return None;
+            }
+        }
+    }
+
+    /// The block that move `e` of a node needs: 0 if none, `None` if there is no room. Asked for before the node is locked: who waits for
+    /// memory must hold no lock (`make_room`).
+    #[inline(always)]
+    fn room(&mut self, e: usize) -> Option<u32> {
+        if e < 4 || !e.is_power_of_two() { Some(0) } else { self.new_block(1, wide_words(e.ilog2() as usize - 2)) }
+    }
+
+    /// Puts block `b` from `room` into its place. The caller has the lock of node `h`, or the node.
+    #[inline(always)]
+    unsafe fn widen(&mut self, h: *mut Head, e: usize, b: u32) {
+        if b == 0 {
+            return;
+        }
+        let t = self.t;
+        // SAFETY: the caller's; the place is not read before `seen` counts a move there.
+        unsafe {
+            if e == 4 {
+                word(&raw mut (*h).more).store(b, Relaxed);
+            } else {
+                word(t.block(h, 0).add(21 + e.ilog2() as usize)).store(b, Relaxed);
+            }
+        }
     }
 
     /// Child `c` with `prior` becomes visited move `e` of node `h`, one simulation under way to it. As for `room`.
@@ -832,35 +1288,50 @@ impl<'a> Worker<'a> {
         // SAFETY: nobody reads what is written before `moves` is there.
         unsafe {
             let key = (*h).key;
-            let known = t.known(key).map_or(0, |e| e.1);
-            let (block, count) = if t.is_block_of(known, key) {
-                (known, (word(t.priors.add(known as usize + 2)).load(Relaxed) & 0xffff) as usize)
+            let known = {
+                let _s = Section::new(&t.plans[self.me].0);
+                // (no flight orders this: either the other one sees that we look, or we do not find what he let go)
+                fence(SeqCst);
+                let known = t.known(key).map_or(0, |e| e.1);
+                t.join(known, key).map(|count| (known, count))
+            };
+            let (block, count) = if let Some((known, count)) = known {
+                (known, count)
             } else {
                 self.count.policies += 1;
                 let mut priors = [0f32; 256];
                 let legal = priors_of(t.cfg, &*t.boards.add(i), self.eval, &mut priors);
                 let count = legal.len();
-                let Some(at) = take(&mut self.priors, t, 1, WORDS, Space::words(count) + 8, |_| ()) else { return false };
-                let b = t.priors.add(at);
+                let Some(at) = self.new_block(0, prior_words(count)) else { return false };
+                let b = t.priors.add(at as usize);
                 word(b.add(2)).store(count as u32, Relaxed);
-                (*b.add(3), *b.add(4)) = (0, i as u32);
                 std::ptr::copy_nonoverlapping(priors.as_ptr() as *const u32, b.add(HEAD), count);
                 std::ptr::copy_nonoverlapping(legal.as_ptr(), b.add(HEAD + count) as *mut Move, count);
                 word(b).store(key as u32, Relaxed);
                 word(b.add(1)).store((key >> 32) as u32, Relaxed);
-                t.remember(key, (*h).value, at as u32);
-                (at as u32, count)
+                // (complete before it has a user)
+                word(b.add(3)).store(1, Release);
+                t.remember(key, (*h).value, at);
+                (at, count)
             };
             // (a node that went to its capture first has a child, whose thread may be on its way back)
-            let _g = ((*h).seen > 0).then(|| lock(own));
-            let block = if (*h).seen > 0 {
-                let Some(b) = self.settle(h, i, block, count) else { return false };
+            let first = (*h).seen > 0;
+            let room = if first { self.new_block(0, prior_words(count)) } else { Some(0) };
+            let Some(room) = room else {
+                t.part(block, &mut self.purse);
+                return false;
+            };
+            let _g = first.then(|| lock(own));
+            let block = if first {
                 go(own).store(ASK, Relaxed);
-                b
+                self.settle(h, block, count, room)
             } else {
                 block
             };
-            (*h).n = count as u8;
+            // (a node that was emptied has its number already, and somebody may just read it)
+            if (*h).n != count as u8 {
+                (*h).n = count as u8;
+            }
             let k = (*h).seen as usize;
             let next = if k < count {
                 t.rank(block, k);
@@ -877,9 +1348,9 @@ impl<'a> Worker<'a> {
     }
 
     /// The capture that node `h` went to first takes the first place, in a block of its own if
-    /// it is not the best move. The caller expands the node and has its lock.
+    /// it is not the best move: `room`. The caller expands the node and has its lock.
     #[cold]
-    unsafe fn settle(&mut self, h: *mut Head, i: usize, from: u32, count: usize) -> Option<u32> {
+    unsafe fn settle(&mut self, h: *mut Head, from: u32, count: usize, room: u32) -> u32 {
         let t = self.t;
         // SAFETY: a complete block of `count` moves; the lock bit keeps `rank` away while it is read.
         unsafe {
@@ -894,24 +1365,28 @@ impl<'a> Worker<'a> {
             }
             let old = t.priors.add(from as usize + HEAD);
             let at = (0..count).find(|&k| Some(*(old.add(count) as *const Move).add(k)) == quick).expect("the capture is a legal move");
-            let to = if at == 0 { Some(from as usize) } else { take(&mut self.priors, t, 1, WORDS, Space::words(count) + 8, |_| ()) };
-            if let (Some(to), true) = (to, at > 0) {
+            let to = if at == 0 { from as usize } else { room as usize };
+            if at > 0 {
                 let b = t.priors.add(to);
                 std::ptr::copy_nonoverlapping(old, b.add(HEAD), Space::words(count) - HEAD);
                 word(b.add(2)).store((count | 1 << 16) as u32, Relaxed);
-                (*b.add(3), *b.add(4)) = (0, i as u32);
                 std::ptr::swap(b.add(HEAD), b.add(HEAD + at));
                 let m = b.add(HEAD + count) as *mut Move;
                 std::ptr::swap(m, m.add(at));
                 word(b).store((*h).key as u32, Relaxed);
                 word(b.add(1)).store(((*h).key >> 32) as u32, Relaxed);
+                word(b.add(3)).store(1, Release);
             }
             head.fetch_and(!RANKING, Release);
-            let to = to?;
+            if at > 0 {
+                t.part(from, &mut self.purse);
+            } else {
+                self.purse.blocks[0][(word(t.priors.add(room as usize + 4)).load(Relaxed) & 0xffff) as usize / 8].push(room);
+            }
             let prior = f32::from_bits(*t.priors.add(to + HEAD));
             put(&raw mut (*h).prior as *mut f32, prior);
             put(&raw mut (*h).seen_prior, prior);
-            Some(to as u32)
+            to as u32
         }
     }
 
@@ -923,8 +1398,13 @@ impl<'a> Worker<'a> {
         // SAFETY: the rules at the top of this file; nobody else adds a child to a node without moves.
         unsafe {
             let (Some(mv), true) = (move_of((*h).more), (*h).seen == 0 && i != 0) else { return None };
-            if t.is_block_of(t.known((*h).key).map_or(0, |e| e.1), (*h).key) {
-                return None;
+            {
+                let _s = Section::new(&t.plans[self.me].0);
+                // (no flight orders this: either the other one sees that we look, or we do not find what he let go)
+                fence(SeqCst);
+                if t.is_block_of(t.known((*h).key).map_or(0, |e| e.1), (*h).key) {
+                    return None;
+                }
             }
             let c = self.new_node()?;
             Some((c, self.append(h, 0, 0.0, c), mv))
@@ -999,7 +1479,8 @@ impl<'a> Worker<'a> {
                     if way != ASK {
                         go(own).store(ASK, Relaxed);
                     }
-                    if way >= MAKE || self.busy(t.place(h, e).stat) {
+                    // (a plan can be older than the node's moves, if it was emptied in between)
+                    if e >= byte(&raw mut (*h).seen).load(Acquire) as usize || self.busy(t.place(h, e).stat) {
                         e = t.pick(h, own, self.here(i)).0;
                     }
                     if e < byte(&raw mut (*h).seen).load(Acquire) as usize {
@@ -1012,17 +1493,22 @@ impl<'a> Worker<'a> {
                         continue;
                     }
                     // a new child
+                    let (Some(wide), Some(c)) = (self.room(e), self.new_node()) else {
+                        self.undo();
+                        return None;
+                    };
                     let guard = lock(own);
                     if (*h).seen as usize != e {
+                        drop(guard);
+                        self.purse.slots.push(c as u32);
+                        if wide != 0 {
+                            self.purse.blocks[1][wide_words(e.ilog2() as usize - 2) / 16].push(wide);
+                        }
                         self.count.again += 1;
                         self.keys.pop();
                         continue;
                     }
-                    let Some(c) = self.room(h, e).then(|| self.new_node()).flatten() else {
-                        drop(guard);
-                        self.undo();
-                        return None;
-                    };
+                    self.widen(h, e, wide);
                     let (block, n) = ((*h).moves, (*h).n as usize);
                     let (mv, prior) = t.move_at(block, n, e);
                     let next = if e + 1 < n {
@@ -1107,6 +1593,7 @@ impl<'a> Worker<'a> {
         unsafe {
             let last = t.head(self.path.last().map_or(self.base, |p| p.c as usize));
             let mut proven = if over(last) { (*last).proven } else { 0 };
+            let section = Section::new(&t.plans[self.me].0);
             for (d, s) in self.path.iter().enumerate().rev() {
                 land(s.stat, 1, v, v * v);
                 if proven != 0 {
@@ -1124,6 +1611,7 @@ impl<'a> Worker<'a> {
                 }
                 own = s.stat;
             }
+            drop(section);
             (self.done, self.sum, self.squares, self.proven) = (self.done + 1, self.sum + v, self.squares + v * v, proven);
         }
         self.count.depth += (self.stem.len() + self.path.len()) as u64;
@@ -1167,11 +1655,16 @@ impl<'a> Worker<'a> {
                 }
                 t.fetch(c);
                 leave(p.stat, k);
+                let emptied = state(p.stat).load(Acquire) & EXPANDING != 0;
                 go(own).store(ASK, Relaxed);
                 self.stem.push(Step { i: i as u32, e: e as u32, c: c as u32, stat: p.stat });
                 self.keys.push((*h).key);
                 (i, own) = (c, p.stat);
                 (self.base, self.base_stat) = (c, own);
+                // (just now, before we were counted: `arrive` waits)
+                if emptied {
+                    return;
+                }
             }
         }
     }
@@ -1289,73 +1782,6 @@ impl<'a> Worker<'a> {
         }
     }
 
-    /// Node `i` of the tree `from` at a new place, its blocks still the old ones. (Room for all of the old tree was made.)
-    fn bring(&mut self, from: &Trunk, i: usize) -> usize {
-        let to = self.new_node().expect("room for the kept tree");
-        // SAFETY: a place of this thread's own.
-        unsafe {
-            self.t.nodes.add(to).write(*from.nodes.at(i));
-            self.t.boards.add(to).write(*from.boards.at(i));
-        }
-        to
-    }
-
-    /// Blocks and children of node `i`, which has been brought; `todo` gets the children that have some themselves.
-    /// `old`: the blocks of priors of `from`, whose word 3 takes the block's new place.
-    fn settle_in(&mut self, from: &Trunk, old: *mut u32, i: usize, mut todo: impl FnMut(u32, u32)) {
-        let t = self.t;
-        // SAFETY: the node is this thread's alone; the old tree does not change but for the blocks'
-        // word 3; a block in the new one is complete before its place is given out.
-        unsafe {
-            let h = t.head(i);
-            if (*h).moves != 0 {
-                let b = old.add((*h).moves as usize);
-                let place = word(b.add(3));
-                let mut to = place.load(Acquire);
-                if to == 0 {
-                    let k = Space::words((*h).n as usize);
-                    let at = take(&mut self.priors, t, 1, WORDS, k + 8, |_| ()).expect("room for the kept tree");
-                    let new = t.priors.add(at);
-                    for x in [0, 1, 2].into_iter().chain(HEAD..k) {
-                        *new.add(x) = *b.add(x);
-                    }
-                    (*new.add(3), *new.add(4)) = (0, i as u32);
-                    to = match place.compare_exchange(0, at as u32, AcqRel, Acquire) {
-                        Ok(_) => {
-                            let _g = t.hold((*h).key);
-                            t.found((*h).key, at as u32);
-                            at as u32
-                        }
-                        Err(theirs) => theirs,
-                    };
-                }
-                (*h).moves = to;
-            }
-            let seen = (*h).seen as usize;
-            if seen > 4 {
-                let was = from.more.buf.as_ptr().add((*h).more as usize);
-                let mut e = 4;
-                while e < seen {
-                    let k = e.ilog2() as usize - 2;
-                    let b = if k == 0 { was } else { from.more.buf.as_ptr().add(*was.add(23 + k) as usize) };
-                    assert!(self.room(h, e), "room for the kept tree");
-                    // (the places of larger blocks that come along are written anew by `room`)
-                    std::ptr::copy_nonoverlapping(b, t.block(h, k), if k == 0 { 24 } else { block_words(k) });
-                    e *= 2;
-                }
-            }
-            for e in 0..seen {
-                let p = t.place(h, e);
-                let c = *p.child;
-                let to = self.bring(from, (c & INDEX) as usize);
-                *p.child = to as u32 | c & !INDEX;
-                let n = t.head(to);
-                if (*n).seen > 0 || (*n).moves != 0 {
-                    todo((*p.stat).visits, to as u32);
-                }
-            }
-        }
-    }
 }
 
 /// A move in a word, 0 for none.
@@ -1381,8 +1807,14 @@ pub fn refuses(cfg: &Config) -> Option<&'static str> {
 pub struct TeamTree {
     cfg: Config,
     s: Trunk,
-    /// The other set, empty between moves.
-    spare: Trunk,
+    /// Bytes for the tree and the table of positions; `None`: as many as there are.
+    limit: Option<usize>,
+    /// What may be used again: by thread, and by anyone.
+    purses: Vec<Purse>,
+    bin: Purse,
+    below: AtomicU32,
+    /// Number of the last `walk`, to know a block that it has met.
+    round: u16,
     /// The root's counts, and 1 if one visit is its own evaluation.
     root: Box<Stat>,
     own: u32,
@@ -1390,8 +1822,6 @@ pub struct TeamTree {
     gang: gang::Gang,
     locks: Vec<AtomicU8>,
     history: Vec<u64>,
-    /// Less room than there would be (tests).
-    room: Option<usize>,
     leaf_evals: u32,
     start: Instant,
     /// Of the last search, ms (profiling): copying the kept tree, forgetting where the blocks were, making room, until the last thread has started.
@@ -1401,16 +1831,27 @@ pub struct TeamTree {
 }
 
 impl TeamTree {
-    /// `seen`: entries of the table of positions, 16 bytes each.
-    pub fn with_seen(seen: usize) -> TeamTree {
-        let mut s = Trunk::new();
+    /// `limit`: bytes for all of the tree and the table of positions. `seen`: entries of that table, 16 bytes each, if they fit into an eighth of it.
+    pub fn new(limit: Option<usize>, seen: usize) -> TeamTree {
+        // (what eight threads need to begin with)
+        let limit = limit.map(|l| l.max(8 << 20));
+        let seen = Seen::new(limit.map_or(seen, |l| seen.min((l / 8 / 16 + 1).next_power_of_two() / 2)));
+        let room = limit.map(|l| l - seen.buf.len() * std::mem::size_of::<[Entry; 4]>());
+        let mut s = Trunk::new(room);
         s.clear();
-        TeamTree { cfg: Config::default(), s, spare: Trunk::new(), root: Box::new(NOTHING), own: 0, seen: Seen::new(seen), gang: Default::default(), locks: Vec::new(), history: Vec::new(), room: None, leaf_evals: 0, start: Instant::now(), stages: [0.0; 4], kept: 0 }
+        TeamTree { cfg: Config::default(), s, limit: room, purses: Vec::new(), bin: Purse::new(), below: AtomicU32::new(3), round: 0, root: Box::new(NOTHING), own: 0, seen, gang: Default::default(), locks: Vec::new(), history: Vec::new(), leaf_evals: 0, start: Instant::now(), stages: [0.0; 4], kept: 0 }
+    }
+
+    /// Everything may be used again.
+    fn empty(&mut self) {
+        self.s.clear();
+        self.purses.clear();
+        self.bin = Purse::new();
     }
 
     /// Forget the game and the evaluations.
     pub fn clear(&mut self) {
-        self.s.clear();
+        self.empty();
         self.seen.buf.iter_mut().for_each(|b| *b = [Entry { key: 0, value: 0.0, moves: 0 }; 4]);
     }
 
@@ -1422,17 +1863,35 @@ impl TeamTree {
         self.s.nodes.len == 0
     }
 
-    /// How the memory is used, for `MCTS_MEMSTAT`: nodes, then bytes of nodes, boards, moves with priors and blocks of
-    /// columns; then how many nodes have 0, 1 to 4, 5 to 8, 9 to 16 and more visited moves, and how many have their moves.
-    pub fn usage(&self) -> ([usize; 5], [usize; 6]) {
+    /// How the memory is used, for `MCTS_MEMSTAT`: nodes of the tree, then the bytes held for nodes, boards, moves with priors and blocks
+    /// of moves, used or to be used again; then how many nodes have 0, 1 to 4, 5 to 8, 9 to 16 and more visited moves, and how many have their moves.
+    pub fn usage(&mut self) -> ([usize; 5], [usize; 6]) {
+        let (mut n, mut h) = (0, [0; 6]);
+        self.each(|_, x, _| {
+            n += 1;
+            h[match x.seen { 0 => 0, 1..=4 => 1, 5..=8 => 2, 9..=16 => 3, _ => 4 }] += 1;
+            h[5] += (x.moves != 0) as usize;
+        });
         let s = &self.s;
-        let mut h = [0; 6];
-        for i in 0..s.nodes.len {
-            let n = s.nodes.at(i).head;
-            h[match n.seen { 0 => 0, 1..=4 => 1, 5..=8 => 2, 9..=16 => 3, _ => 4 }] += 1;
-            h[5] += (n.moves != 0) as usize;
+        ([n, s.nodes.len * std::mem::size_of::<Node>(), s.boards.len * std::mem::size_of::<chesscore::Position>(), 4 * s.priors.len, 4 * s.more.len], h)
+    }
+
+    /// Every node with its number, and its counts to change. No thread runs.
+    fn each(&mut self, mut f: impl FnMut(usize, &Head, &mut Stat)) {
+        if self.is_empty() {
+            return;
         }
-        ([s.nodes.len, s.nodes.len * std::mem::size_of::<Node>(), s.boards.len * std::mem::size_of::<chesscore::Position>(), 4 * s.priors.len, 4 * s.more.len], h)
+        let root: *mut Stat = &mut *self.root;
+        let t = self.view();
+        let mut todo = vec![(0usize, root)];
+        while let Some((i, own)) = todo.pop() {
+            // SAFETY: visited moves of nodes of the tree; each has one parent.
+            unsafe {
+                let h = t.head(i);
+                f(i, &*h, &mut *own);
+                todo.extend((0..(*h).seen as usize).map(|e| { let p = t.place(h, e); ((*p.child & INDEX) as usize, p.stat) }));
+            }
+        }
     }
 
     pub fn root_visits(&self) -> u32 {
@@ -1444,8 +1903,14 @@ impl TeamTree {
         self.s.bytes()
     }
 
-    fn shared<'a>(cfg: &'a Config, batch: u32, history: &'a [u64], s: &mut Trunk, root: &mut Stat, own: u32, seen: &mut Seen, locks: &mut Vec<AtomicU8>, room: Option<usize>, start: Instant) -> Shared<'a> {
-        Shared::new(cfg, batch, history, s, root, own, seen, std::mem::take(locks), room, start)
+    /// Bytes that may still be taken beside what is held.
+    fn left(&self) -> usize {
+        self.limit.map_or(usize::MAX, |l| l.saturating_sub(self.s.bytes()))
+    }
+
+    /// The tree to look at, while no thread runs.
+    fn view(&mut self) -> Shared<'_> {
+        Shared::new(&self.cfg, 1, &self.history, &mut self.s, &mut *self.root, self.own, &mut self.seen, Vec::new(), 0, 0, Purse::new(), &self.below, self.start)
     }
 
     /// The node on two plies below the root with this position and fifty-move clock, with its counts.
@@ -1454,8 +1919,8 @@ impl TeamTree {
             return None;
         }
         let (key, clock) = (root.hash(), root.halfmove_clock());
-        let (s, mut locks) = (&mut self.s, Vec::new());
-        let t = Self::shared(&self.cfg, 1, &self.history, s, &mut self.root, 0, &mut self.seen, &mut locks, None, self.start);
+        let t = self.view();
+        // (a node with its counts, and the node above it if that is not the root)
         let mut frontier = vec![0usize];
         for _ in 0..2 {
             let mut next = Vec::new();
@@ -1474,59 +1939,91 @@ impl TeamTree {
         None
     }
 
-    /// Keep what hangs below node `root`, which becomes node 0; the rest goes. The tree is cut into
-    /// pieces by visits, and each thread copies one after the other.
-    fn reroot(&mut self, root: usize, stat: Stat, threads: usize) {
-        let (old, new) = (&mut self.s, &mut self.spare);
-        new.clear();
-        let more = threads * WORDS * 2;
-        new.nodes.reserve(old.nodes.len + threads * CHUNK);
-        new.boards.reserve(old.nodes.len + threads * CHUNK);
-        // (two threads may copy a block both)
-        new.priors.reserve(old.priors.len + old.priors.len / 2 + more);
-        new.more.reserve(old.more.len + more);
-        let (blocks, old) = (old.priors.buf.as_mut_ptr() as usize, &*old);
-        *self.root = stat;
-        let t = Self::shared(&self.cfg, 1, &self.history, new, &mut self.root, 1, &mut self.seen, &mut self.locks, None, self.start);
-        let idle = Idle;
-        let mut first = Worker::new(&t, &idle);
-        let top = first.bring(old, root);
-        let mut pieces = std::collections::BinaryHeap::from([(stat.visits, top as u32)]);
-        let small = stat.visits / (16 * threads as u32);
-        while let Some((_, i)) = pieces.peek().copied().filter(|p| threads > 1 && p.0 > small.max(500)) {
+    /// Keep what hangs below node `root`, which becomes node 0. Nothing moves but that node; the rest falls.
+    fn reroot(&mut self, root: usize, stat: Stat) {
+        let mut bin = std::mem::take(&mut self.bin);
+        let t = self.view();
+        // SAFETY: visited moves of nodes of the tree; no thread runs.
+        unsafe {
+            let before = bin.fallen.len();
+            t.strip(t.head(0), &mut bin);
+            // (the way to the new root does not fall, but the nodes on it are free)
+            let on = before + bin.fallen[before..].iter().position(|&c| c as usize == root || (0..(*t.head(c as usize)).seen as usize).any(|e| (*t.place(t.head(c as usize), e).child & INDEX) as usize == root)).expect("the new root is in the tree");
+            let a = bin.fallen.swap_remove(on) as usize;
+            if a != root {
+                let before = bin.fallen.len();
+                t.strip(t.head(a), &mut bin);
+                let on = before + bin.fallen[before..].iter().position(|&c| c as usize == root).expect("the new root is there");
+                bin.fallen.swap_remove(on);
+                bin.slots.push(a as u32);
+            }
+            t.nodes.copy_from(t.nodes.add(root), 1);
+            t.boards.copy_from(t.boards.add(root), 1);
+            bin.slots.push(root as u32);
+        }
+        drop(t);
+        (self.bin, *self.root, self.own) = (bin, stat, 1);
+    }
+
+    /// Enters the moves of all nodes in the table of positions, which has forgotten them: a position that only fell has none, as if it had
+    /// never been there. Breadth first with one thread, so that of two blocks of a position the one met last counts.
+    fn walk(&mut self, threads: usize) {
+        self.round = self.round.wrapping_add(1).max(1);
+        let round = (self.round as u32) << 16;
+        let t = Shared::new(&self.cfg, 1, &self.history, &mut self.s, &mut *self.root, self.own, &mut self.seen, std::mem::take(&mut self.locks), 0, 0, Purse::new(), &self.below, self.start);
+        let look = |i: u32, mut next: Option<&mut dyn FnMut(u32, u32)>| {
+            // SAFETY: a node of the tree, each met once; the word is an atomic.
+            unsafe {
+                let h = t.head(i as usize);
+                if (*h).moves != 0 {
+                    let w = word(t.priors.add((*h).moves as usize + 4));
+                    let old = w.load(Relaxed);
+                    if old & 0xffff_0000 != round {
+                        w.store(old & 0xffff | round, Relaxed);
+                        let _g = t.hold((*h).key);
+                        t.found((*h).key, (*h).moves);
+                    }
+                }
+                if let Some(next) = &mut next {
+                    for e in 0..(*h).seen as usize {
+                        let p = t.place(h, e);
+                        let c = *p.child & INDEX;
+                        // (a node with one visit has no moves)
+                        if (*p.stat).visits > 1 {
+                            t.fetch(c as usize);
+                            next((*p.stat).visits, c);
+                        }
+                    }
+                }
+            }
+        };
+        let mut pieces = std::collections::BinaryHeap::from([(self.root.visits, 0u32)]);
+        let small = (self.root.visits / (16 * threads as u32)).max(500);
+        while let Some((_, i)) = pieces.peek().copied().filter(|p| threads > 1 && p.0 > small) {
             pieces.pop();
-            first.settle_in(old, blocks as *mut u32, i as usize, |v, c| pieces.push((v, c)));
+            look(i, Some(&mut |v, c| pieces.push((v, c))));
         }
         let pieces: Vec<u32> = pieces.into_sorted_vec().into_iter().rev().map(|p| p.1).collect();
         let next = AtomicUsize::new(0);
-        let work = |mut w: Worker| {
-            let mut todo = Vec::new();
+        let work = |_: usize| {
+            let (mut now, mut then) = (Vec::new(), Vec::new());
             while let Some(&i) = pieces.get(next.fetch_add(1, Relaxed)) {
-                todo.clear();
-                todo.push(i);
-                let mut at = 0;
-                while at < todo.len() {
-                    w.settle_in(old, blocks as *mut u32, todo[at] as usize, |_, c| todo.push(c));
-                    at += 1;
+                now.push(i);
+                while !now.is_empty() {
+                    for &i in &now {
+                        look(i, Some(&mut |_, c| then.push(c)));
+                    }
+                    std::mem::swap(&mut now, &mut then);
+                    then.clear();
                 }
             }
         };
         if pieces.len() < 8 {
-            work(first);
+            work(0);
         } else {
-            self.gang.run(threads, || work(first), &|_| work(Worker::new(&t, &Idle)));
+            self.gang.run(threads, || work(0), &work);
         }
-        let (used, locks) = t.end();
-        (self.locks, self.own) = (locks, 1);
-        new.set_len(used);
-        let large = self.s.bytes() > RELEASE;
-        std::mem::swap(&mut self.s, &mut self.spare);
-        if large {
-            self.spare.nodes.buf.release();
-            self.spare.boards.buf.release();
-            self.spare.priors.buf.release();
-            self.spare.more.buf.release();
-        }
+        self.locks = t.end().1;
     }
 
     /// A search of `threads` threads, each with an evaluator of its own from `mk`; `reuse`: go on from
@@ -1536,8 +2033,8 @@ impl TeamTree {
         let first = mk();
         assert!(first.lazy());
         self.start = Instant::now();
-        // Blocks move when a tree is kept, or go. `Seen` must not name a place where
-        // something else will be: it forgets them all, and `settle_in` enters those kept.
+        // `Seen` forgets the blocks of all positions, and `walk` enters those of the kept tree. (So the search does not depend on what has
+        // fallen and is still there.)
         let (sets, all) = (self.seen.buf.as_mut_ptr() as usize, self.seen.buf.len());
         let forget = |me: usize| {
             for i in all * me / threads..all * (me + 1) / threads {
@@ -1558,15 +2055,15 @@ impl TeamTree {
         let clock = Instant::now();
         let kept = if reuse { self.find(root) } else { None };
         if let Some((i, stat)) = kept {
-            self.reroot(i, stat, threads);
+            self.reroot(i, stat);
+            self.walk(threads);
             self.stages[0] = clock.elapsed().as_secs_f64() * 1e3;
             self.start = Instant::now();
         } else {
-            self.s.clear();
+            self.empty();
         }
-        self.kept = self.s.nodes.len;
+        self.kept = if kept.is_some() && std::env::var("MCTS_MEMSTAT").is_ok() { self.usage().0[0] } else { 0 };
         let clock = Instant::now();
-        self.s.reserve((self.cfg.simulations as usize).min(8_000_000), threads);
         // (all flights of all threads through one move must fit 16 bits)
         assert!(threads <= 8192, "too many threads");
         let batch = if threads > 1 { self.cfg.batch.clamp(1, 256.min(32_768 / threads as u32)) } else { 1 };
@@ -1575,8 +2072,19 @@ impl TeamTree {
         } else if !same {
             self.ask_all();
         }
-        let t = Self::shared(&self.cfg, batch, &self.history, &mut self.s, &mut self.root, self.own, &mut self.seen, &mut self.locks, self.room, self.start);
-        let mut w = Worker::new(&t, &first);
+        let mut bin = std::mem::take(&mut self.bin);
+        if self.purses.len() > threads {
+            self.purses.drain(threads..).for_each(|mut p| bin.add(&mut p));
+        }
+        self.purses.resize_with(threads, Purse::new);
+        let purses: Vec<Mutex<Purse>> = std::mem::take(&mut self.purses).into_iter().map(Mutex::new).collect();
+        let purse = |me: usize| std::mem::take(&mut *purses[me].lock().unwrap());
+        let left = self.left();
+        let t = Shared::new(&self.cfg, batch, &self.history, &mut self.s, &mut *self.root, self.own, &mut self.seen, std::mem::take(&mut self.locks), left, threads, bin, &self.below, self.start);
+        for (pile, p) in t.piles.iter().zip(&purses) {
+            std::mem::swap(&mut *pile.lock().unwrap(), &mut p.lock().unwrap().fallen);
+        }
+        let mut w = Worker::new(&t, &first, purse(0), 0);
         if kept.is_none() {
             let i = w.new_node().expect("room for a node");
             // SAFETY: the first node; no other thread runs.
@@ -1587,10 +2095,11 @@ impl TeamTree {
         let over = unsafe { (*t.head(0)).bits & TERMINAL != 0 };
         self.stages[2] = clock.elapsed().as_secs_f64() * 1e3;
         let (clock, started) = (Instant::now(), AtomicU64::new(0));
-        let total = std::sync::Mutex::new(Counts::default());
+        let total = Mutex::new(Counts::default());
         let work = |me: usize, mut w: Worker| {
             let _alarm = Alarm(&t.dead);
             w.work(me, threads);
+            *purses[me].lock().unwrap() = std::mem::take(&mut w.purse);
             let mut c = total.lock().unwrap();
             c.sims += w.count.sims;
             c.evals += w.count.evals;
@@ -1602,19 +2111,23 @@ impl TeamTree {
             c.policies += w.count.policies;
         };
         if over {
-            drop(w);
+            *purses[0].lock().unwrap() = w.purse;
         } else {
             self.gang.run(threads, || work(0, w), &|me| {
                 // also when `mk` panics
                 let _alarm = Alarm(&t.dead);
                 let eval = mk();
                 started.fetch_max(clock.elapsed().as_nanos() as u64, Relaxed);
-                work(me, Worker::new(&t, &eval));
+                work(me, Worker::new(&t, &eval, purse(me), me));
             });
         }
         self.stages[3] = started.into_inner() as f64 / 1e6;
-        let (used, locks) = t.end();
-        self.locks = locks;
+        for (pile, p) in t.piles.iter().zip(&purses) {
+            p.lock().unwrap().fallen.append(&mut *pile.lock().unwrap());
+        }
+        let (used, locks, bin) = t.end();
+        (self.locks, self.bin) = (locks, bin);
+        self.purses = purses.into_iter().map(|p| p.into_inner().unwrap_or_else(|e| e.into_inner())).collect();
         self.s.set_len(used);
         let count = total.into_inner().unwrap();
         self.leaf_evals += count.evals as u32;
@@ -1625,27 +2138,12 @@ impl TeamTree {
 
     /// Other rules, other ways: no plan holds.
     fn ask_all(&mut self) {
-        let mut todo = vec![0usize];
-        let mut locks = Vec::new();
-        self.root.go = ASK;
-        let t = Self::shared(&self.cfg, 1, &self.history, &mut self.s, &mut self.root, 0, &mut self.seen, &mut locks, None, self.start);
-        while let Some(i) = todo.pop() {
-            let h = t.head(i);
-            // SAFETY: visited moves; no thread runs.
-            unsafe {
-                for e in 0..(*h).seen as usize {
-                    let p = t.place(h, e);
-                    (*p.stat).go = ASK;
-                    todo.push((*p.child & INDEX) as usize);
-                }
-            }
-        }
+        self.each(|_, _, own| own.go = ASK);
     }
 
     /// `Tree::finish` on a tree that has only this root.
     fn report(&mut self) -> SearchReport {
-        let mut locks = Vec::new();
-        let t = Self::shared(&self.cfg, 1, &self.history, &mut self.s, &mut self.root, 0, &mut self.seen, &mut locks, None, self.start);
+        let t = self.view();
         // SAFETY: visited moves; no thread runs.
         let (root, edges) = unsafe {
             let h = t.head(0);
@@ -1707,14 +2205,6 @@ impl Worker<'_> {
     }
 }
 
-/// For copying: evaluates nothing.
-struct Idle;
-impl Evaluator for Idle {
-    fn evaluate(&self, _: &Board, _: &[Move]) -> super::super::EvalOut {
-        unreachable!("a copy evaluates nothing")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::super::tree_rules::{cfg, noise};
@@ -1751,7 +2241,7 @@ mod tests {
     }
 
     fn tree() -> TeamTree {
-        TeamTree::with_seen(1 << 19)
+        TeamTree::new(None, 1 << 19)
     }
 
     fn config(sims: u32, early: bool) -> Config {
@@ -1781,16 +2271,31 @@ mod tests {
     /// Every node's numbers follow from its children's, and nothing is left locked or under way. Gives back
     /// all that is known of each node, the children in the order of their moves.
     fn check(t: &mut TeamTree) -> Vec<[u32; 8]> {
-        let (mut out, mut locks) = (Vec::new(), Vec::new());
-        let (cfg, len) = (t.cfg.clone(), t.s.nodes.len);
-        let own = t.own;
-        let s = TeamTree::shared(&cfg, 1, &[], &mut t.s, &mut t.root, own, &mut t.seen, &mut locks, None, Instant::now());
-        let mut todo = vec![(0usize, *t.root, own)];
+        let (mut out, mut met) = (Vec::new(), std::collections::HashSet::new());
+        let (mut users, mut wide) = (std::collections::HashMap::new(), 0);
+        let (len, own, root, limited) = (t.s.nodes.len, t.own, *t.root, t.limit.is_some());
+        let held = t.s.more.len;
+        // what may be used again, and what hangs below it
+        let free: Vec<u32> = t.purses.iter().chain([&t.bin]).flat_map(|p| p.slots.iter().chain(&p.fallen)).copied().collect();
+        let blocks: Vec<u32> = t.purses.iter().chain([&t.bin]).flat_map(|p| p.blocks[0].iter().flatten()).copied().collect();
+        let strips: Vec<u32> = t.purses.iter().chain([&t.bin]).flat_map(|p| p.blocks[1].iter().flatten()).copied().collect();
+        let fallen: Vec<u32> = t.purses.iter().chain([&t.bin]).flat_map(|p| &p.fallen).copied().collect();
+        let s = t.view();
+        let mut todo = vec![(0usize, root, own)];
         while let Some((i, d, own)) = todo.pop() {
             // SAFETY: visited moves; no thread runs.
             unsafe {
                 let h = s.head(i);
                 let n = *h;
+                assert!(met.insert(i as u32), "a node met twice");
+                if n.moves != 0 {
+                    *users.entry(n.moves).or_insert(0) += 1;
+                    assert!(s.is_block_of(n.moves, n.key));
+                }
+                for k in (0..6).take_while(|k| n.seen as usize > 4 << k) {
+                    assert!(met.insert(1 << 31 | s.block(h, k).offset_from(s.more) as u32), "a block met twice");
+                    wide += block_words(k).next_multiple_of(16);
+                }
                 assert_eq!((d.flights, d.state), (0, 0));
                 out.push([n.key as u32, d.visits, d.sum.to_bits(), d.squares.to_bits(), n.seen as u32, n.proven as u32, n.next.to_bits(), (*s.boards.add(i)).hash() as u32]);
                 let (mut visits, mut sum, mut mass) = (0, 0f64, 0f32);
@@ -1816,12 +2321,38 @@ mod tests {
                 if n.bits & TERMINAL != 0 {
                     assert_eq!(n.seen, 0);
                 } else {
-                    assert_eq!(d.visits, visits + own);
-                    assert!((d.sum as f64 - sum - own as f64 * n.value as f64).abs() < 0.02 * (1.0 + (d.visits as f64).sqrt()), "{} {sum} {}", d.sum, n.value);
+                    // (an emptied node keeps its visits)
+                    assert!(d.visits == visits + own || limited && d.visits > visits + own, "{} {visits} {own}", d.visits);
+                    assert!(d.visits > visits + own || (d.sum as f64 - sum - own as f64 * n.value as f64).abs() < 0.02 * (1.0 + (d.visits as f64).sqrt()), "{} {sum} {}", d.sum, n.value);
                 }
             }
         }
-        assert!(out.len() <= len);
+        assert!(out.len() <= len && wide <= held);
+        // nothing that may be used again is in the tree, or there twice
+        let mut below = fallen;
+        while let Some(i) = below.pop() {
+            // SAFETY: as above.
+            unsafe {
+                let h = s.head(i as usize);
+                if (*h).moves != 0 {
+                    *users.entry((*h).moves).or_insert(0) += 1;
+                }
+                for e in 0..(*h).seen as usize {
+                    let c = *s.place(h, e).child & INDEX;
+                    assert!(met.insert(c), "a fallen node met twice");
+                    below.push(c);
+                }
+            }
+        }
+        for i in free.into_iter().chain(strips.into_iter().map(|b| 1 << 31 | b)) {
+            assert!(met.insert(i), "a free place met twice");
+        }
+        for (b, n) in &users {
+            // SAFETY: as above.
+            assert_eq!(unsafe { *s.priors.add(*b as usize + 3) }, *n, "users of a block");
+        }
+        let mut once = std::collections::HashSet::new();
+        assert!(blocks.iter().all(|b| !users.contains_key(b) && once.insert(*b)), "a free block is used");
         out
     }
 
@@ -1873,7 +2404,7 @@ mod tests {
         }
     }
 
-    /// Several threads copy the kept tree as one does.
+    /// What is known of positions after a move does not depend on the number of threads, and is that of the kept tree.
     #[test]
     fn the_kept_tree_is_the_same() {
         for fen in STARTS[..3].iter() {
@@ -1884,7 +2415,10 @@ mod tests {
                 let best = r.edges.iter().max_by_key(|e| e.visits).unwrap();
                 let next = board.play(best.mv);
                 let (i, stat) = t.find(&next).unwrap();
-                t.reroot(i, stat, threads);
+                t.reroot(i, stat);
+                let none = |t: &mut TeamTree| t.seen.buf.iter_mut().flatten().for_each(|e| e.moves = 0);
+                none(&mut t);
+                t.walk(threads);
                 assert!(t.root_visits() > 1_000 && t.root_visits() == best.visits);
                 let all = check(&mut t);
                 let known = t.seen.buf.iter().flatten().filter(|e| e.moves != 0).count();
@@ -1917,16 +2451,37 @@ mod tests {
         assert!(r.is_err());
     }
 
-    /// Too little room ends the search early with a sound tree.
+    /// With a limit all simulations are made, the tree stays sound, and the limit is kept; whole games, the tree kept.
     #[test]
-    fn a_full_tree_ends_the_search() {
-        for batch in [0, 8] {
-            let mut t = tree();
-            t.room = Some(20_000);
-            let c = Config { batch, batch_at: 40, ..config(200_000, false) };
-            let (r, count) = t.search(c, &Board::from_fen_plain(STARTS[1]).unwrap(), &[], &|| noise(true), 4, true);
-            assert!(count.sims > 5_000 && count.sims < 200_000 && r.best_move.is_some(), "{count:?}");
-            check(&mut t);
+    fn a_limit_is_kept() {
+        for (mb, threads, batch) in [(8, 1, 0), (8, 4, 0), (8, 4, 8), (16, 16, 5), (32, 3, 0)] {
+            let mut t = TeamTree::new(Some(mb << 20), 1 << 19);
+            let mut emptied = 0;
+            game(STARTS[1], 24, |board, hist, ply| {
+                let sims = [150_000, 2_000, 60_000][ply % 3];
+                let c = Config { batch, batch_at: 40, quick: 100 * (ply as i32 / 6 % 2), ..config(sims, false) };
+                let (r, count) = t.search(c, board, hist, &|| captures(), threads, true);
+                if count.sims == 0 {
+                    return None;
+                }
+                assert!(count.sims == sims as u64 || t.s.nodes.at(0).head.proven != 0, "{count:?}");
+                assert!(t.bytes() + t.seen.buf.len() * 64 <= mb << 20);
+                let n = check(&mut t).len();
+                emptied += ((t.root_visits() as usize) > 2 * n) as u32;
+                r.best_move
+            });
+            assert!(emptied > 0 || mb > 16, "{mb}");
         }
+    }
+
+    /// A limit that is not reached changes nothing.
+    #[test]
+    fn a_wide_limit_changes_nothing() {
+        let (mut a, mut b) = (tree(), TeamTree::new(Some(1 << 30), 1 << 19));
+        game(STARTS[1], 30, |board, hist, _| {
+            let [x, y] = [&mut a, &mut b].map(|t| t.search(config(5_000, false), board, hist, &|| captures(), 1, true).0);
+            assert_eq!(visits(&x), visits(&y));
+            x.best_move
+        });
     }
 }

@@ -232,8 +232,9 @@ impl Engine {
         if crew && refused.is_none() {
             let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
             let cfg = Config { quick: envf("MCTS_QUICK", 100.0) as i32, ..cfg };
+            let hash = self.hash_mb.map(|mb| mb << 20);
             let (seen, reuse) = (1 << (envf("MCTS_SEEN", 19.0) as u32).clamp(10, 30), envf("MCTS_REUSE", 1.0) != 0.0);
-            let tree = self.team.get_or_insert_with(|| Box::new(gumbel_search::mcts::fast::TeamTree::with_seen(seen)));
+            let tree = self.team.get_or_insert_with(|| Box::new(gumbel_search::mcts::fast::TeamTree::new(hash, seen)));
             let (rep, st) = tree.search(cfg, pos, hist, &mk, setup.threads, reuse);
             memstat(tree.kept, || tree.usage());
             let ms = t.elapsed().as_secs_f64() * 1000.0;
