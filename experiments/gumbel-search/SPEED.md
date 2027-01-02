@@ -118,3 +118,8 @@ load; no single place stands out, and most of it is net weights from the third c
 - No gain, all with 8 threads: fetching boards and moves ahead, longer stays below one node (cross-core lines halved, yet slower), not choosing nodes another thread
   works on, wide nodes 8 or 16 moves at a time.
 - No limit to its memory but 8 million simulations a search, as before.
+- **Closed, 2 January 2027.** In searches with real net work 8 threads do 6.29 times the simulations of one thread, 8 separate copies with trees as large 6.75 times:
+  93% of what the machine allows, inside the stop rule (within 10%). In positions where nearly every simulation ends in a finished game 8 threads do only 1.6 times as many.
+  At most 7% is left. Strength: new against old tree +10 [-5, +26] with 4 threads on the clock, +14 [-3, +31] with 8 at equal simulations; batches of 32 -13 [-28, +2].
+- Not done: question 97 (the clock curve against Rustduck with the new net), question 92 (settings at a million simulations), question 95 (the screen of threads that
+  explore differently; the switch was never merged), the rest of question 94 (Rustduck with 2 threads, ours with 8 at equal simulations).
