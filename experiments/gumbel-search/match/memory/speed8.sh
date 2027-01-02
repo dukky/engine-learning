@@ -1,5 +1,5 @@
 #!/bin/bash
-# speed of the new tree (459cbcb) against the one before (605c841) with 8 and 4 threads, two builds of each in turns. Order on this machine: net-pairs, tree agent, this.
+# speed of the new tree (TIP) against the one before (605c841) with 8 and 4 threads, two builds of each in turns. Order on this machine: net-pairs, tree agent, this.
 if [ "$1" != go ]; then
   q=0; n=0; while [ $q -lt 16 ]; do n=$((n + 1)); [ $n -gt 2880 ] && { echo "gave up waiting"; echo "over"; exit 1; }
     if pgrep -f "^(/bin/)?bash (.*/)?(go|wrap|queue|long|run)\.sh" > /dev/null || pgrep -f "nnue-traine[r]" > /dev/null; then q=0; else q=$((q + 1)); fi; sleep 15; done
@@ -9,7 +9,7 @@ echo "free: $(date -u)"; was=$(systemctl is-active ob-worker)
 trap 'sudo systemctl start ob-worker; echo "worker: $(systemctl is-active ob-worker)"; date -u; echo over' EXIT; trap 'exit 1' TERM INT HUP
 sudo systemctl stop ob-worker; sleep 5; echo "worker was $was"; uptime
 export PATH=$HOME/.cargo/bin:$PATH EL=$HOME/scale0101/new W=$HOME/scale0101 VAR=$HOME/scale0101/var2
-V=$EL/experiments/gumbel-search/match/scale8/variant.sh; for b in "605c841 o1" "459cbcb n1" "605c841 o2" "459cbcb n2"; do bash $V $b 0-7 2> /dev/null; done; echo "built $(date -u +%H:%M)"
+V=$EL/experiments/gumbel-search/match/scale8/variant.sh; for b in "605c841 o1" "TIP n1" "605c841 o2" "TIP n2"; do bash $V $b 0-7 2> /dev/null; done; echo "built $(date -u +%H:%M)"
 export MCTS_NET=$EL/policy.mcn MCTS_VNET=$EL/vnet.bin $(cat $EL/experiments/t80-bootstrap/played-settings.txt); B=$W/bin
 python3 speed3.py 8 500000 24 840 o1=$B/o1 n1=$B/n1 o2=$B/o2 n2=$B/n2; date -u
 python3 speed3.py 4 250000 24 600 o1=$B/o1 n1=$B/n1 o2=$B/o2 n2=$B/n2; date -u

@@ -33,3 +33,13 @@ The others search on meanwhile: a node is emptied only if no simulation is under
 
 Checked on the Mac: the library's tests (83), the trees' also with assertions; one thread without a limit gives the same moves and nodes as 605c841 in
 6 games of 15 searches with 8,000 simulations and 2 with 60,000, times 1.002 to 1.013 and 0.986 to 1.009. Open: the race detector, and 4 and 8 threads.
+
+## After the review (2 January)
+
+* Found by the reviewer: an emptied node stayed proven without the move that proved it. When it became the root, the search stopped at once and played almost any
+  move. Now an emptied node is not proven any more (its parent's mark stays), and a test for each tree plays the reviewer's position; both failed before. Clearing it only
+  for a root without children would not do: such a node can have got new children since.
+* `weld` without a limit (buffers full) first takes all blocks out of `Seen`, and from then on each that is let go (`tidy`); test `full_buffers_are_as_a_limit`.
+* The report of an emptied root that has not got its moves again shows none, instead of reading block 0.
+* Known and left: `Hash` 5500, the default, means no limit also when a user sets it, until a limit becomes the default. The lists of free places are not
+  counted in `Hash` (1 to 2% by the reviewer's estimate). With `MCTS_TWIN` (off) a node can take the proof of an equal position without having the move; that is older than this work.

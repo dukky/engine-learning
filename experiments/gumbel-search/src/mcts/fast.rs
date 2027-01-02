@@ -700,7 +700,8 @@ impl Space {
                         freed += n.visits as usize - 1;
                         self.strip(k);
                         let n = self.nodes.at_mut(k);
-                        *n = Node { key: n.key, visits: n.visits, vsum: n.vsum, vsq: n.vsq, edge_visits: n.edge_visits, value: n.value, proven: n.proven, terminal: n.terminal, ..Node::NEW };
+                        // (not proven any more: the move that proved it is gone, and the node may become the root. What its parent knows stays.)
+                        *n = Node { key: n.key, visits: n.visits, vsum: n.vsum, vsq: n.vsq, edge_visits: n.edge_visits, value: n.value, ..Node::NEW };
                     }
                 }
             }
@@ -1766,6 +1767,9 @@ mod tests {
             }
             assert!(n.edge_visits == visits || limited && n.edge_visits > visits);
             assert!(n.terminal || t.cfg.twin > 0 || n.edge_visits > visits || (n.vsum as f64 - sum - (n.visits - visits) as f64 * n.value as f64).abs() < 0.02 * (1.0 + (n.visits as f64).sqrt()), "{i} {} {visits} {} {} {sum} {} twin {}", n.visits, n.edge_visits, n.vsum, n.value, t.cfg.twin);
+            let marks: Vec<u32> = (0..n.seen as usize).map(|k| unsafe { *c.child(k) } & !INDEX).collect();
+            // (with `twin` the proof can be another node's)
+            assert!(n.terminal || t.cfg.twin > 0 || n.proven == 0 || if n.proven == 1 { marks.contains(&LOST) } else { n.seen == n.n && marks.iter().all(|&m| m == WON) }, "proven {} without a reason", n.proven);
             assert!(n.go == NEW || (0..n.seen as usize).any(|k| unsafe { *c.child(k) } & INDEX == n.go));
         }
         let mut todo = all.clone();
@@ -1830,6 +1834,27 @@ mod tests {
                 }
             }
             assert!(emptied > 0 || mb > 16);
+        }
+    }
+
+    /// A node that was emptied has lost the move that proved it, so it is not proven any more: when the game gets there, the mate must be found again
+    /// and not some move played because "it is won".
+    #[test]
+    fn an_emptied_win_is_played() {
+        let start = Board::from_fen_plain("r1b2rk1/ppp2ppp/8/8/3Q4/2B5/PPP2PPP/R3R1K1 b - - 0 1").unwrap();
+        for reply in ["f7f5", "c8e6", "a7a5", "h7h6", "b7b6"] {
+            {
+                let mut t = FastTree::with(Some(8 << 20));
+                let c = |sims| Config { vspread: 1.0, vref: 0.25, ptemp: 1.2, fpu: 0.3, cpuct: 1.8, cgrow: 0.5, solver: true, gumbel_scale: 0.0, early_stop: false, ..cfg(sims) };
+                t.search(c(100_000), &start, &[], &noise(true), true);
+                check(&mut t);
+                let mv = start.legal_moves().into_iter().find(|&m| Board::uci(m) == reply).unwrap();
+                let next = start.play(mv);
+                let r = t.search(c(3_000), &next, &[start.hash()], &noise(true), true);
+                check(&mut t);
+                let after = next.play(r.best_move.unwrap());
+                assert!(after.legal_moves().is_empty() && terminal_value(&after) < 0.0, "{reply}: {:?}", r.best_move.map(Board::uci));
+            }
         }
     }
 }

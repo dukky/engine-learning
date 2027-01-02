@@ -301,6 +301,9 @@ struct Shared<'a> {
     plans: Vec<Line>,
     /// Bytes that only blocks of moves may take: if nodes took all, a block could be had only by emptying many nodes.
     spare: i64,
+    /// Blocks let go are also taken out of `Seen`, so that `weld` may use their places for others. From the start under a limit, else when
+    /// it is first needed (buffers full): each costs a look into a large table.
+    tidy: AtomicBool,
     tickets: AtomicU32,
     stop: AtomicBool,
     /// A thread ended by a panic: the others must not wait for it.
@@ -571,6 +574,7 @@ impl<'a> Shared<'a> {
             plans: (0..threads).map(|_| Line::default()).collect(),
             piles: (0..threads).map(|_| Mutex::default()).collect(),
             spare: if left == usize::MAX { 0 } else { SPARE },
+            tidy: AtomicBool::new(left != usize::MAX),
             tickets: AtomicU32::new(0),
             stop: AtomicBool::new(false),
             dead: AtomicBool::new(false),
@@ -621,8 +625,8 @@ impl<'a> Shared<'a> {
         unsafe {
             let b = self.priors.add(block as usize);
             if word(b.add(3)).fetch_sub(1, AcqRel) == 1 {
-                // (with a limit the place may become part of another block: nobody shall find this one any more)
-                if self.spare > 0 {
+                // (the place may become part of another block: nobody shall find this one any more)
+                if self.tidy.load(Relaxed) {
                     let key = word(b).load(Relaxed) as u64 | (word(b.add(1)).load(Relaxed) as u64) << 32;
                     let _g = self.hold(key);
                     for (name, what) in (0..4).map(|k| self.entry(key, k)) {
@@ -682,6 +686,8 @@ impl<'a> Shared<'a> {
             put(&raw mut (*h).seen_prior, 0.0);
             put(&raw mut (*h).next, -1.0);
             byte(&raw mut (*h).bits).fetch_and(!PROVEN, Relaxed);
+            // (the move that proved it is gone, and the node may become the root; what its parent knows stays)
+            AtomicI8::from_ptr(&raw mut (*h).proven).store(0, Relaxed);
             state(stat).fetch_and(!EXPANDING, Release);
             true
         }
@@ -757,6 +763,14 @@ impl<'a> Shared<'a> {
     #[cold]
     fn weld(&self, mine: &mut Purse, pool: usize, words: usize) -> bool {
         let unit = UNIT[pool];
+        if !self.tidy.swap(true, SeqCst) {
+            // What was let go so far is still in the table: no position keeps its block there. (Who lets go of a block that is entered after this has
+            // held the lock of its set after us, and so sees `tidy`.)
+            for set in 0..=self.seen_mask as u64 {
+                let _g = self.hold(set);
+                (0..4).for_each(|k| { self.entry(set, k).1.fetch_and(0xffff_ffff, Relaxed); });
+            }
+        }
         let mut all: Vec<(u32, usize)> = Vec::new();
         {
             let mut bin = self.bin.lock().unwrap();
@@ -2137,10 +2151,12 @@ impl TeamTree {
         // SAFETY: visited moves; no thread runs.
         let (root, edges) = unsafe {
             let h = t.head(0);
-            if (*h).n > 0 {
-                t.rank((*h).moves, (*h).n as usize - 1);
+            // (a node that was emptied knows how many moves it had, and may not have got them again)
+            let n = if (*h).moves != 0 { (*h).n as usize } else { 0 };
+            if n > 0 {
+                t.rank((*h).moves, n - 1);
             }
-            let edges = (0..(*h).n as usize)
+            let edges = (0..n)
                 .map(|k| {
                     let (mv, prior) = t.move_at((*h).moves, (*h).n as usize, k);
                     let mut e = OldEdge { mv, prior, visits: 0, value_sum: 0.0, mean: 0.0, pu: prior, child: NO_CHILD, proven: 0, vl: 0 };
@@ -2263,7 +2279,7 @@ mod tests {
     fn check(t: &mut TeamTree) -> Vec<[u32; 8]> {
         let (mut out, mut met) = (Vec::new(), std::collections::HashSet::new());
         let (mut users, mut wide) = (std::collections::HashMap::new(), 0);
-        let (len, own, root, limited) = (t.s.nodes.len, t.own, *t.root, t.limit.is_some());
+        let (len, own, root, limited) = (t.s.nodes.len, t.own, *t.root, t.limit.is_some() || t.s.nodes.buf.len() < 1 << 20);
         let held = t.s.more.len;
         // what may be used again, and what hangs below it
         let free: Vec<u32> = t.purses.iter().chain([&t.bin]).flat_map(|p| p.slots.iter().chain(&p.fallen)).copied().collect();
@@ -2309,6 +2325,8 @@ mod tests {
                     todo.push((child, *p.stat, 1));
                 }
                 assert!((mass - n.seen_prior).abs() < 1e-4);
+                let marks: Vec<u32> = (0..n.seen as usize).map(|k| *s.place(h, k).child & !INDEX).collect();
+                assert!(n.bits & TERMINAL != 0 || n.proven == 0 || if n.proven == 1 { marks.contains(&LOST) } else { n.seen == n.n && marks.iter().all(|&m| m == WON) }, "proven {} without a reason", n.proven);
                 if n.bits & TERMINAL != 0 {
                     assert_eq!(n.seen, 0);
                 } else {
@@ -2474,5 +2492,47 @@ mod tests {
             assert_eq!(visits(&x), visits(&y));
             x.best_move
         });
+    }
+
+    /// A node that was emptied has lost the move that proved it, so it is not proven any more: when the game gets there, the mate must be found again
+    /// and not some move played because "it is won".
+    #[test]
+    fn an_emptied_win_is_played() {
+        let start = Board::from_fen_plain("r1b2rk1/ppp2ppp/8/8/3Q4/2B5/PPP2PPP/R3R1K1 b - - 0 1").unwrap();
+        for reply in ["f7f5", "c8e6", "a7a5", "h7h6", "b7b6"] {
+            for threads in [1, 2] {
+                let mut t = TeamTree::new(Some(8 << 20), 1 << 19);
+                let c = |sims| config(sims, false);
+                t.search(c(100_000), &start, &[], &|| noise(true), threads, true);
+                check(&mut t);
+                let mv = start.legal_moves().into_iter().find(|&m| Board::uci(m) == reply).unwrap();
+                let next = start.play(mv);
+                let r = t.search(c(3_000), &next, &[start.hash()], &|| noise(true), threads, true).0;
+                check(&mut t);
+                let after = next.play(r.best_move.unwrap());
+                assert!(after.legal_moves().is_empty() && terminal_value(&after) < 0.0, "{reply}: {:?}", r.best_move.map(Board::uci));
+            }
+        }
+    }
+
+    /// Without a limit, but with buffers that are full: the same.
+    #[test]
+    fn full_buffers_are_as_a_limit() {
+        for threads in [1, 4] {
+            let mut t = tree();
+            // SAFETY: as in `Trunk::new`.
+            t.s = unsafe { Trunk { nodes: Pool::new(20_000), boards: Pool::new(20_000), priors: Pool::new(600_000), more: Pool::new(150_000) } };
+            t.empty();
+            game(STARTS[1], 20, |board, hist, ply| {
+                let sims = [120_000, 2_000, 60_000][ply % 3];
+                let (r, count) = t.search(config(sims, false), board, hist, &|| captures(), threads, true);
+                if count.sims == 0 {
+                    return None;
+                }
+                assert!(count.sims == sims as u64 || t.s.nodes.at(0).head.proven != 0, "{count:?}");
+                check(&mut t);
+                r.best_move
+            });
+        }
     }
 }
