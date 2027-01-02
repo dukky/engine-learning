@@ -1396,6 +1396,8 @@ pub struct TeamTree {
     start: Instant,
     /// Of the last search, ms (profiling): copying the kept tree, forgetting where the blocks were, making room, until the last thread has started.
     pub stages: [f64; 4],
+    /// Nodes kept from the search before (profiling).
+    pub kept: usize,
 }
 
 impl TeamTree {
@@ -1403,7 +1405,7 @@ impl TeamTree {
     pub fn with_seen(seen: usize) -> TeamTree {
         let mut s = Trunk::new();
         s.clear();
-        TeamTree { cfg: Config::default(), s, spare: Trunk::new(), root: Box::new(NOTHING), own: 0, seen: Seen::new(seen), gang: Default::default(), locks: Vec::new(), history: Vec::new(), room: None, leaf_evals: 0, start: Instant::now(), stages: [0.0; 4] }
+        TeamTree { cfg: Config::default(), s, spare: Trunk::new(), root: Box::new(NOTHING), own: 0, seen: Seen::new(seen), gang: Default::default(), locks: Vec::new(), history: Vec::new(), room: None, leaf_evals: 0, start: Instant::now(), stages: [0.0; 4], kept: 0 }
     }
 
     /// Forget the game and the evaluations.
@@ -1418,6 +1420,19 @@ impl TeamTree {
 
     pub fn is_empty(&self) -> bool {
         self.s.nodes.len == 0
+    }
+
+    /// How the memory is used, for `MCTS_MEMSTAT`: nodes, then bytes of nodes, boards, moves with priors and blocks of
+    /// columns; then how many nodes have 0, 1 to 4, 5 to 8, 9 to 16 and more visited moves, and how many have their moves.
+    pub fn usage(&self) -> ([usize; 5], [usize; 6]) {
+        let s = &self.s;
+        let mut h = [0; 6];
+        for i in 0..s.nodes.len {
+            let n = s.nodes.at(i).head;
+            h[match n.seen { 0 => 0, 1..=4 => 1, 5..=8 => 2, 9..=16 => 3, _ => 4 }] += 1;
+            h[5] += (n.moves != 0) as usize;
+        }
+        ([s.nodes.len, s.nodes.len * std::mem::size_of::<Node>(), s.boards.len * std::mem::size_of::<chesscore::Position>(), 4 * s.priors.len, 4 * s.more.len], h)
     }
 
     pub fn root_visits(&self) -> u32 {
@@ -1549,6 +1564,7 @@ impl TeamTree {
         } else {
             self.s.clear();
         }
+        self.kept = self.s.nodes.len;
         let clock = Instant::now();
         self.s.reserve((self.cfg.simulations as usize).min(8_000_000), threads);
         // (all flights of all threads through one move must fit 16 bits)

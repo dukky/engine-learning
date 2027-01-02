@@ -572,6 +572,8 @@ pub struct FastTree {
     start: Instant,
     /// Positions whose value, and whose policy, had to be computed (profiling).
     pub computed: (u64, u64),
+    /// Nodes kept from the search before (profiling).
+    pub kept: usize,
     /// For `Config::sub`, made when first used.
     probe: Option<Box<crate::probe::Probe>>,
     /// Small searches done, their nodes and their time in ns (profiling).
@@ -600,6 +602,7 @@ impl FastTree {
             next_sim: 0,
             start: Instant::now(),
             computed: (0, 0),
+            kept: 0,
             probe: None,
             subs: (0, 0, 0),
         }
@@ -628,6 +631,19 @@ impl FastTree {
 
     pub fn is_empty(&self) -> bool {
         self.s.nodes.len == 0
+    }
+
+    /// How the memory is used, for `MCTS_MEMSTAT`: nodes, then bytes of nodes, boards, moves with priors and blocks of
+    /// columns; then how many nodes have 0, 1 to 4, 5 to 8, 9 to 16 and more visited moves, and how many have their moves.
+    pub fn usage(&self) -> ([usize; 5], [usize; 6]) {
+        let s = &self.s;
+        let mut h = [0; 6];
+        for i in 0..s.nodes.len {
+            let n = s.nodes.at(i);
+            h[match n.seen { 0 => 0, 1..=4 => 1, 5..=8 => 2, 9..=16 => 3, _ => 4 }] += 1;
+            h[5] += (n.moves != 0) as usize;
+        }
+        ([s.nodes.len, s.nodes.len * std::mem::size_of::<Node>(), s.boards.len * std::mem::size_of::<chesscore::Position>(), 4 * s.priors.len, 4 * s.more.len], h)
     }
 
     /// Nodes on two plies below the root, as `Tree::reuse` looks for the new
@@ -1262,9 +1278,11 @@ impl FastTree {
         match if reuse { self.find(root) } else { None } {
             Some(i) => {
                 self.reroot(i);
+                self.kept = self.s.nodes.len;
                 self.start = Instant::now();
             }
             None => {
+                self.kept = 0;
                 self.s.clear();
                 if self.add_node(*root.core(), root.hash(), false).1 {
                     self.evaluate(0, eval);

@@ -74,6 +74,7 @@ const OPTIONS: &[(&str, &str, Kind)] = &[
     ("MCTS_ORACLEMIX", "0.5", Outside("detail of MCTS_ORACLE")),
     ("MCTS_OVERHEAD", "5", Outside("clock, before the search")),
     ("MCTS_PAR", "1", Outside("the shared tree itself")),
+    ("MCTS_MEMSTAT", "1", Outside("output only")),
     ("MCTS_PARSTAT", "1", Outside("output only")),
     ("MCTS_PROF", "1", Outside("output only")),
     ("MCTS_PROVENMEAN", "1", Same),

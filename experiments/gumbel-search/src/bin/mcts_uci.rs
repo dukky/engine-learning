@@ -235,6 +235,7 @@ impl Engine {
             let (seen, reuse) = (1 << (envf("MCTS_SEEN", 19.0) as u32).clamp(10, 30), envf("MCTS_REUSE", 1.0) != 0.0);
             let tree = self.team.get_or_insert_with(|| Box::new(gumbel_search::mcts::fast::TeamTree::with_seen(seen)));
             let (rep, st) = tree.search(cfg, pos, hist, &mk, setup.threads, reuse);
+            memstat(tree.kept, || tree.usage());
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             if rep.leaf_evals >= 64 && ms > 1.0 {
                 let r = rep.leaf_evals as f64 / ms;
@@ -291,6 +292,7 @@ impl Engine {
             } else {
                 tree.search(cfg, pos, hist, &eval, envf("MCTS_REUSE", 1.0) != 0.0)
             };
+            memstat(tree.kept, || tree.usage());
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             if rep.leaf_evals >= 64 && ms > 1.0 {
                 let r = rep.leaf_evals as f64 / ms;
@@ -611,6 +613,16 @@ fn relabel(args: &[String], eng: &Engine) {
     for (k, mut w, cut) in outs {
         w.flush().unwrap();
         println!("K {k}: {:.3}% of the labels cut at 0.002 or 0.998", 100.0 * cut as f64 / n as f64);
+    }
+}
+
+/// `MCTS_MEMSTAT`: a line to stderr after every search: what the tree holds, and what the process has (Linux).
+fn memstat(kept: usize, usage: impl Fn() -> ([usize; 5], [usize; 6])) {
+    if std::env::var("MCTS_MEMSTAT").is_ok() {
+        let ([n, a, b, c, d], h) = usage();
+        let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let mb = |k: &str| s.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok()).unwrap_or(0) >> 10;
+        eprintln!("mem: kept {kept} nodes {n} bytes: nodes {a} boards {b} priors {c} blocks {d} visited-moves {h:?} rss {} peak {}", mb("VmRSS"), mb("VmHWM"));
     }
 }
 
