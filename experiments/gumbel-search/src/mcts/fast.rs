@@ -588,7 +588,7 @@ pub struct FastTree {
     start: Instant,
     /// Positions whose value, and whose policy, had to be computed (profiling).
     pub computed: (u64, u64),
-    /// `MCTS_LATE`, the pair of policy nets: a node has `Evaluator::early_policy` until it has this many visits, then `Evaluator::policy`, the big
+    /// The pair of policy nets (`MCTS_BIGAT`, or `MCTS_LATE` for measurements): a node has `Evaluator::early_policy` until it has this many visits, then `Evaluator::policy`, the big
     /// net, once (`ask_big`); the root has the big net at once. 0: off, one net. `u32::MAX`: the big net is never asked, for the root neither.
     big_at: u32,
     /// The visits at which `simulate` asks (`u32::MAX`: never).
@@ -632,12 +632,11 @@ impl FastTree {
             probe: None,
             subs: (0, 0, 0),
         }
-        .with_pair(std::env::var("MCTS_LATE").ok().and_then(|v| v.parse().ok()).unwrap_or(0))
     }
 
-    fn with_pair(mut self, at: u32) -> FastTree {
+    /// The visits at which a node asks the big net (see `big_at`), before a search.
+    pub fn set_pair(&mut self, at: u32) {
         (self.big_at, self.ask_at) = (at, if at == 0 { u32::MAX } else { at });
-        self
     }
 
     /// Forget the game and the evaluations.
@@ -1460,6 +1459,13 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    impl FastTree {
+        fn with_pair(mut self, at: u32) -> FastTree {
+            self.set_pair(at);
+            self
         }
     }
 

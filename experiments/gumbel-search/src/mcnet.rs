@@ -332,7 +332,7 @@ fn group_units(on: &[Vec<u64>]) -> Vec<usize> {
 /// The order found for a net by a long search on positions of whole games
 /// (`experiments/t80-bootstrap/regroup`): fewer active groups than `group_units` gives.
 /// A file: a print of layer 2 (`print_of`), then the units as u16.
-static ORDERS: [&[u8]; 3] = [include_bytes!("../orders/policy-2048-long.order"), include_bytes!("../orders/policy-2048-xl.order"), include_bytes!("../orders/rows-full-1024.order")];
+static ORDERS: [&[u8]; 4] = [include_bytes!("../orders/rows-full-2048.order"), include_bytes!("../orders/policy-2048-long.order"), include_bytes!("../orders/policy-2048-xl.order"), include_bytes!("../orders/rows-full-1024.order")];
 
 /// A net's order may also lie beside it, as `NET.order`; one that belongs to other weights is an error (`load`).
 fn known_order(w2: &[f32], h1: usize, beside: &[u8]) -> Option<Vec<usize>> {
@@ -1044,6 +1044,10 @@ impl McNet {
     }
 
     /// Switch the quantised layer 2 on or off (parity tests).
+    pub fn is_quantised(&self) -> bool {
+        self.quant
+    }
+
     pub fn set_quant(&mut self, on: bool) {
         self.quant = on;
     }

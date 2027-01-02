@@ -242,7 +242,11 @@ answer serves every later node with that position, but when the tree is copied f
 - **Question 107 (run 53270688198): +7 [+1, +13] on the clock, 4,000 games. The pair (N64) is adopted,** by the rule and only just: the lower end is a little above 0.
 - **Question 108 (run 53270748229): +3 [-6, +13] at 128,000 simulations, 1,500 games.** Between 0 and +4, so the coordinator decides about the tree for threads. It shows neither that the gain grows in a big tree nor that it vanishes.
 - **Price on four runners: 3.2% of the time as the CPUs are (2.1, 3.3, 3.1, 4.2), 2.6% held to AVX2 (1.7, 2.9, 2.9, 3.0);** null pair within 0.7%, but for one reading of 1.7%. That is 4 to 5 Elo, not the 1 Elo of my estimate. N16 would cost 7.3%, 11 Elo: asking earlier is out.
-- To do before it is played everywhere: with several threads `MCTS_LATE` makes the engine fall back to *one* thread. The played settings must leave the threads alone and use the small net there.
+- **Switch:** settings of its own, `MCTS_BIGNET` and `MCTS_BIGAT=64`, which only the one-thread compact tree reads; node for node the engine of question 107 (329 searches in 3 whole games), and without them node for node the engine before (509). With several threads nothing changes and the big net is not loaded. (`MCTS_LATE`, the measuring option, would have made the engine fall
+  back to one thread.)
+
+**Decided by the coordinator, 2 January 2027: no pair in the tree for threads for now, and no 4096 net. What would reopen them:** a ceiling match of the pair with 4 threads, its time free or paid, that shows **+6 or more**. Until then +3 [-6, +13] in a tree of 128,000 simulations is all there is for it. The same result would reopen the 4096 net; at some 5 hours of the card and a higher price a question it is not worth it
+on today's +7.
 
 ### The policy arms (as registered on 1 January; replaced by question 106, nothing of it was played)
 

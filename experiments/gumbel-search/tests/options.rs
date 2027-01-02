@@ -30,6 +30,8 @@ const OPTIONS: &[(&str, &str, Kind)] = &[
     ("MCTS_BRAMP", "8", Outside("detail of MCTS_BATCH")),
     ("MCTS_COLL", "8", Outside("detail of MCTS_BATCH")),
     ("MCTS_GPU", "", Outside("the library of a GPU, for MCTS_BATCH")),
+    ("MCTS_BIGAT", "64", Outside("needs MCTS_BIGNET; one thread only")),
+    ("MCTS_BIGNET", "", Outside("one thread only: a second net file")),
     ("MCTS_BEST", "0.5", Refused),
     ("MCTS_BESTK", "10", NoEffect), // needs MCTS_BEST
     ("MCTS_CACHE", "1000", NoEffect),

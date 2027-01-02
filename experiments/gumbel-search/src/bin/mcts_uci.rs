@@ -270,13 +270,17 @@ impl Engine {
             let info = info_line(&rep, ms);
             return (rep.best_move, info);
         }
-        let eval = mk();
         let plain = envf("MCTS_FAST", 1.0) != 0.0 && self.hash_mb.is_none() && envf("MCTS_BATCH", 0.0) == 0.0 && matches!(refused, None | Some("twin" | "quick" | "sub" | "root_ptemp" | "MCTS_LATE")) && vnet.is_some() && !pos.has_net();
         let cfg = Config { early_stop: cfg.early_stop && envf("MCTS_EARLYSTOP", 1.0) != 0.0, ..cfg };
-        if plain && gumbel_search::mcts::fast::unsupported(&cfg).is_none() {
+        let plain = plain && gumbel_search::mcts::fast::unsupported(&cfg).is_none();
+        // `MCTS_BIGNET`, the pair of policy nets (question 107): in the one-thread compact tree only, every other search plays with the one net.
+        let big = big_net().filter(|_| plain && envf("MCTS_LATE", 0.0) == 0.0);
+        let eval = big.map_or_else(mk, |b| McNetEvaluator { late: Some(net), ..evaluator(b, vnet, shadow, value_mode, qdepth) });
+        if plain {
             // On by default here only (question 55, +6 [+2, +9]): the other trees do not know it.
             let cfg = Config { quick: envf("MCTS_QUICK", 100.0) as i32, ..cfg };
             let tree = self.fast.get_or_insert_with(Default::default);
+            tree.set_pair(if big.is_some() { envf("MCTS_BIGAT", 64.0) as u32 } else { std::env::var("MCTS_LATE").ok().and_then(|v| v.parse().ok()).unwrap_or(0) });
             let before = tree.computed;
             let ahead = envf("MCTS_ORACLE", 0.0) as u32;
             let rep = if ahead > 0 {
@@ -505,6 +509,23 @@ fn late_net() -> Option<&'static McNet> {
     .as_ref()
 }
 
+/// `MCTS_BIGNET`, loaded once, without the weights that only a float net reads: the bigger policy net of the pair, asked at nodes with `MCTS_BIGAT`
+/// visits (64). The first search with one thread loads it, as a rule that of `isready`; a game with several threads never does.
+fn big_net() -> Option<&'static McNet> {
+    static NET: std::sync::OnceLock<Option<McNet>> = std::sync::OnceLock::new();
+    NET.get_or_init(|| {
+        let mut n = McNet::load(std::env::var("MCTS_BIGNET").ok()?).unwrap_or_else(|e| {
+            eprintln!("MCTS_BIGNET: {e}");
+            std::process::exit(2)
+        });
+        if n.is_quantised() {
+            n.lighten();
+        }
+        Some(n)
+    })
+    .as_ref()
+}
+
 /// `MCTS_PSHADOW`, loaded once.
 fn shadow_policy() -> Option<&'static McNet> {
     static NET: std::sync::OnceLock<Option<McNet>> = std::sync::OnceLock::new();
@@ -653,6 +674,11 @@ fn main() {
     let plays = args.len() < 2 || args[1] == "bench";
     if let Some(Err(e)) = eng.net.as_ref().filter(|_| plays).map(|n| Engine::check(n, eng.vnet.as_ref(), eng.value_mode)) {
         eprintln!("MCTS_NET: {e}");
+        std::process::exit(2);
+    }
+    // (the played settings name the visits: without the net the engine would play weaker than it should, and not say so)
+    if plays && std::env::var("MCTS_BIGAT").is_ok() && !std::env::var("MCTS_BIGNET").is_ok_and(|p| std::path::Path::new(&p).is_file()) {
+        eprintln!("MCTS_BIGAT needs MCTS_BIGNET, the file of the bigger policy net");
         std::process::exit(2);
     }
     if let Ok(path) = std::env::var("MCTS_GPU") {
