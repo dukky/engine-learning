@@ -698,10 +698,22 @@ impl<'a> Shared<'a> {
     #[cold]
     fn make_room(&self, mine: &mut Purse, me: usize, want: Option<(usize, usize)>) -> bool {
         let _one = self.broom.lock().unwrap();
-        // (somebody may have been here in between)
-        if self.help(mine, me, true, want) {
-            return true;
+        // What is there can for a moment be all in the hands or on the ways of other threads: that alone must not end a search.
+        for _ in 0..1000 {
+            // (somebody may have been here in between)
+            if self.help(mine, me, true, want) || self.sweep() {
+                return true;
+            }
+            if self.dead.load(Relaxed) || self.stop.load(Relaxed) {
+                break;
+            }
+            std::thread::yield_now();
         }
+        false
+    }
+
+    /// The work of `make_room`; whether anything fell. (Others may have taken it again before the caller comes for it: then he comes back.)
+    fn sweep(&self) -> bool {
         let mut got = Purse::new();
         let goal = self.free[0].load(Relaxed) / 10;
         let mut below = self.below.load(Relaxed).max(3);
@@ -730,10 +742,13 @@ impl<'a> Shared<'a> {
                 }
                 freed
             };
-            if freed >= goal.max(1) || below > 1 << 24 {
+            if freed >= goal.max(1) {
                 // (next time where it was enough, or a little lower)
                 self.below.store(if freed > 3 * goal { below * 2 / 3 } else { below }, Relaxed);
                 break;
+            }
+            if below > 1 << 24 {
+                break; // (not for the next time: that one would empty the whole tree)
             }
             below += below.div_ceil(2);
         }
@@ -743,7 +758,11 @@ impl<'a> Shared<'a> {
         bin.add(&mut got);
         self.fallen.store(bin.fallen.len(), Relaxed);
         drop(bin);
-        any && self.help(mine, me, true, want)
+        if cfg!(test) {
+            // (the moment in which others can take all of it: once that ended the search)
+            std::thread::sleep(std::time::Duration::from_micros(300));
+        }
+        any
     }
 
     /// Until no thread looks any more at what was let go before this call: who was under way there when his flight ended may still write a
@@ -2537,6 +2556,20 @@ mod tests {
                 check(&mut t);
                 r.best_move
             });
+        }
+    }
+
+    /// Little memory and many threads: what is free can for a moment be all with others, and that ends no search.
+    #[test]
+    fn many_threads_with_little_memory() {
+        let board = Board::from_fen_plain(STARTS[1]).unwrap();
+        for k in 0..12 {
+            let mut t = TeamTree::new(Some(8 << 20), 1 << 19);
+            for _ in 0..3 {
+                let (_, count) = t.search(config(60_000, false), &board, &[], &|| captures(), [12, 24][k % 2], false);
+                assert_eq!(count.sims, 60_000, "{k}");
+            }
+            check(&mut t);
         }
     }
 }

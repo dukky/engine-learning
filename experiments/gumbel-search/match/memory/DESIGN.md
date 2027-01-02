@@ -43,3 +43,9 @@ Checked on the Mac: the library's tests (83), the trees' also with assertions; o
 * The report of an emptied root that has not got its moves again shows none, instead of reading block 0.
 * Known and left: `Hash` 5500, the default, means no limit also when a user sets it, until a limit becomes the default. The lists of free places are not
   counted in `Hash` (1 to 2% by the reviewer's estimate). With `MCTS_TWIN` (off) a node can take the proof of an equal position without having the move; that is older than this work.
+* A second flaw, found by running the tests with all threads at once: with a limit and several threads a search now and then ended early (2 of 9 runs at first, then none
+  in 42). What one thread had just let fall could be taken by the others before it came back for it, and it gave up. With a pause of 2 ms at that point the old code failed
+  2 of 2 runs, the new one 0 of 2. Now it comes back as long as anything falls, and tries 1,000 times if nothing does; the tests keep a pause of 0.3 ms there. The same
+  event also left a threshold that would have emptied almost the whole tree next time. One thread is not affected, so neither is question 113's first match.
+* `weld` with full buffers, no limit and several threads: the second one waits until the table is cleared (found in review by reading). No test shows this one: the damage would
+  be a block found under a key that no longer fits, which `join` refuses.
