@@ -17,3 +17,19 @@ The others search on meanwhile: a node is emptied only if no simulation is under
 **What counts.** `Hash` is the sum of nodes, boards, blocks and the table of positions, which shrinks to an eighth of a small `Hash`. The nets (some 170 MB) and the threads' own sums come on top and are printed.
 **Not changed** while there is room: every choice; numbers of nodes never enter one. Tests: one thread against the tree of today over whole games; with a limit, sound numbers and the limit kept.
 **Later, if worth it:** boards only for nodes with children (-40 bytes a node), leaves as records of 24 bytes (-50): together about 255 to 165.
+
+## As built (2 January, afternoon), where it differs from the above
+
+* `Seen` still forgets its blocks at each move: `walk` goes through the kept tree and enters its blocks again, as copying did. Without it a position that
+  only fell would still have its moves, and the search would not be today's. The plain tree numbers its blocks instead of clearing the table.
+* A block that a node changed for one of its own (`settle`) is given back only at the next move or when memory runs out: others may still want it in this search.
+* Sizes run out before memory does: an early version ended searches with 17,000 free nodes and no block for a position with many moves. So free
+  blocks that lie side by side are joined (`weld`), and the last 1 MB is kept from nodes.
+* Who waits for memory holds no lock. Who looks at something that may have been let go (a plan after the flight has ended, a block found in `Seen`) says so by an odd
+  number, and it is used again only after he is done (`wait_for_plans`).
+* An emptied node keeps its visits and its value. Its children start from nothing, so until they have caught up it explores a little more than a node that was never emptied.
+* At least 8 MB, and with threads 256 KB for each on top. Memory given to nodes never goes to blocks or back, except in a new tree.
+* The search still ends early if nothing at all can be freed. No test meets that.
+
+Checked on the Mac: the library's tests (83), the trees' also with assertions; one thread without a limit gives the same moves and nodes as 605c841 in
+6 games of 15 searches with 8,000 simulations and 2 with 60,000, times 1.002 to 1.013 and 0.986 to 1.009. Open: the race detector, and 4 and 8 threads.
