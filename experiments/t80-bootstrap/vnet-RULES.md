@@ -220,3 +220,5 @@ Two correction nets, one turn of the card of at most 20 minutes (`cuda/corr-0101
 **Trained** (1 January 2027, 23:06 to 23:16 UTC, 583 seconds of the card): D held-out loss 0.044288, W 0.044343, own-K186n 0.044590; the engine works out the same figures to the sixth digit, both nets are on the 8-bit grid. So neither is broken, and both play.
 
 **Price of W, first try** (run 53215447331): one runner of four ended, W +13.1% [+12.4, +13.8] of a simulation's time (null pair +0.3%, D +0.4%); the other three stopped at a position that was proven at once, a fault of the script. Measured again on four runners; the matches wait in the queue behind it. W's bar is set from that run before any score is looked at.
+
+**Price of W** (run 53218294221, four runners of different make, null pair within 0.1%): a simulation takes +12.5%, +9.6%, +6.4% and +6.2% longer, mean **8.7%, 13 Elo. So W's bar is +18**, D's +5 (D costs nothing: -0.3 to +0.1%). Written before any score of question 105 was looked at.
