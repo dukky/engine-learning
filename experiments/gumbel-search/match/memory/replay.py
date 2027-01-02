@@ -32,4 +32,6 @@ for k, g in enumerate(G):
         put(f"position {start} moves " + " ".join(g["moves"][:i]) if i else f"position {start}"); t = time.perf_counter(); c = int(max(left, 1))
         put(f"go wtime {c} btime {c} winc {int(inc)} binc {int(inc)}"); o = until("bestmove"); dt = (time.perf_counter() - t) * 1000; left += inc - dt; same += o.rsplit("bestmove", 1)[1].split()[0] == g["moves"][i]
         m = re.findall(r"^mem: .*", o, re.M); nd = re.findall(r" nodes (\d+) time", o); M.append([i, round(dt), int(nd[-1]) if nd else 0] + ([int(x) for x in re.findall(r"\d+", m[-1])] if m else []))
-    put("quit"); p.wait(); open(out, "a").write(json.dumps({"game": int(a) + k, "tc": tc, "threads": os.environ.get("MCTS_THREADS", "1"), "opts": opts, "left": round(left), "same": same, "turns": len(M), "mem": M}) + "\n"); print(k, len(M), "turns, peak MB", max((m[-1] for m in M if len(m) > 3), default=0), "left ms", round(left), flush=True)
+    try: hwm = next(int(l.split()[1]) >> 10 for l in open(f"/proc/{p.pid}/status") if l.startswith("VmHWM"))  # (also for engines without MCTS_MEMSTAT)
+    except OSError: hwm = 0
+    put("quit"); p.wait(); open(out, "a").write(json.dumps({"game": int(a) + k, "tc": tc, "threads": os.environ.get("MCTS_THREADS", "1"), "opts": opts, "left": round(left), "same": same, "turns": len(M), "peak": hwm, "mem": M}) + "\n"); print(k, len(M), "turns, peak MB", hwm, "left ms", round(left), flush=True)
