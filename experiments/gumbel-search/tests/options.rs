@@ -107,6 +107,7 @@ const OPTIONS: &[(&str, &str, Kind)] = &[
     ("MCTS_TMCAP", "3", Outside("clock, before the search")),
     ("MCTS_TMDIV", "6", Outside("clock, before the search")),
     ("MCTS_TMEXT", "0.5", Refused),
+    ("MCTS_SETTLE", "0", Outside("one thread: the match of question 109")),
     ("MCTS_TWIN", "1", Outside("as MCTS_QUICK")),
     ("MCTS_VALUE", "1", Same),
     ("MCTS_VLOSS", "0.2", Outside("shared tree only")),

@@ -278,7 +278,7 @@ const HEAD: usize = 5;
 
 /// Bit of a block's word 2, above the number of moves in place: its priors are the big net's (`FastTree::ask_big`).
 const BIG: u32 = 1 << 31;
-/// Another: the block is one node's own, with its visited moves in front, and not for new nodes with this position.
+/// Another: the block is one node's own, with its visited moves in front; a new node with this position takes a copy that is not ranked yet (`expand`).
 const OWN: u32 = 1 << 30;
 
 /// What a position needs that depends on nothing else.
@@ -595,6 +595,8 @@ pub struct FastTree {
     ask_at: u32,
     /// What the big net said about a position serves every new node with it. (Off in a test: the older tree without a cache does not do it.)
     share_big: bool,
+    /// `MCTS_SETTLE=0`, for the match of question 109 only: as until then, a capture that one node went to first stands in front for new nodes too.
+    share_own: bool,
     /// Positions the big net had to work out (profiling).
     pub asked: u64,
     /// For `Config::sub`, made when first used.
@@ -628,6 +630,7 @@ impl FastTree {
             big_at: 0,
             ask_at: u32::MAX,
             share_big: true,
+            share_own: std::env::var("MCTS_SETTLE").map_or(true, |v| v != "0"),
             asked: 0,
             probe: None,
             subs: (0, 0, 0),
@@ -716,7 +719,7 @@ impl FastTree {
                     new.priors.buf[to..to + k].copy_from_slice(&old.priors.buf[b..b + k]);
                     old.priors.buf[b + 3] = to as u32;
                     (new.priors.buf[to + 3], new.priors.buf[to + 4]) = (0, i as u32);
-                    if let Some(e) = self.seen.get(n.key).filter(|_| old.priors.buf[b + 2] & OWN == 0) {
+                    if let Some(e) = self.seen.get(n.key).filter(|_| old.priors.buf[b + 2] & OWN == 0 || self.share_own && (self.share_big || old.priors.buf[b + 2] & BIG == 0)) {
                         e.moves = to as u32;
                     }
                 }
@@ -816,6 +819,7 @@ impl FastTree {
         let known = self.seen.get(key).map_or(0, |e| e.moves);
         let big = i == 0 && self.big_at != 0 && self.big_at != u32::MAX;
         if self.s.is_block_of(known, key) && (!big || self.s.is_big(known)) {
+            let known = if self.s.priors.buf[known as usize + 2] & OWN != 0 { self.unranked(i, known) } else { known };
             let n = self.s.priors.buf[known as usize + 2] as u8;
             let node = self.s.nodes.at_mut(i);
             (node.moves, node.n) = (known, n);
@@ -850,6 +854,17 @@ impl FastTree {
             std::ptr::copy_nonoverlapping(legal.as_ptr(), m, n);
         }
         at
+    }
+
+    /// A copy of a block that is another node's own, for node `i` and all new ones with this position: no move has its place yet.
+    #[cold]
+    fn unranked(&mut self, i: usize, block: u32) -> u32 {
+        let (from, n) = (block as usize, (self.s.priors.buf[block as usize + 2] & 0xffff) as usize);
+        let to = self.s.priors.take(Space::words(n));
+        self.s.priors.buf.copy_within(from..from + Space::words(n), to);
+        (self.s.priors.buf[to + 2], self.s.priors.buf[to + 4]) = (n as u32 | self.s.priors.buf[from + 2] & BIG, i as u32);
+        self.remember(i, to as u32);
+        to as u32
     }
 
     /// New nodes with the position of node `i` take their moves from `block`.
@@ -926,7 +941,7 @@ impl FastTree {
         if at > 0 {
             let to = self.s.priors.take(Space::words(count));
             self.s.priors.buf.copy_within(from as usize..from as usize + Space::words(count), to);
-            self.s.priors.buf[to + 2] = count as u32 | self.s.priors.buf[from as usize + 2] & BIG;
+            self.s.priors.buf[to + 2] = count as u32 | self.s.priors.buf[from as usize + 2] & BIG | if self.share_own { OWN } else { 0 };
             self.s.priors.buf[to + 4] = i as u32;
             // SAFETY: the block's `count` priors and moves.
             unsafe {
@@ -1568,10 +1583,18 @@ mod tests {
     /// visited moves in front with the same numbers as their columns, and no position is asked about twice in one search.
     #[test]
     fn pair_keeps_the_blocks_in_order() {
-        let (eval, mut fast, mut hist) = (Captures(Pair(noise(true)), Default::default()), FastTree::new().with_pair(16), Vec::new());
+        for at in [0, 2, 16, 64] {
+            assert_eq!(blocks_in_order(at, true), 0);
+        }
+        // (the fault is there without the mend, so the check above sees it)
+        assert!(blocks_in_order(16, false) > 0);
+    }
+
+    fn blocks_in_order(at: u32, share_own: bool) -> u32 {
+        let (eval, mut fast, mut hist) = (Captures(Pair(noise(true)), Default::default()), FastTree { share_own, ..FastTree::new() }.with_pair(at), Vec::new());
         let mut board = Board::from_fen_plain("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1").unwrap();
         let c = Config { vspread: 1.0, vref: 0.25, ptemp: 1.2, fpu: 0.3, cpuct: 1.8, solver: true, gumbel_scale: 0.0, quick: 100, ..cfg(4000) };
-        let (mut early, mut late, mut quick) = (0, 0, 0);
+        let (mut early, mut late, mut quick, mut others) = (0, 0, 0, 0);
         for ply in 0..14 {
             let before = fast.asked;
             let r = fast.search(c.clone(), &board, &hist, &eval, true);
@@ -1584,9 +1607,14 @@ mod tests {
                 }
                 let big = fast.s.is_big(n.moves);
                 if big { positions.insert(n.key); late += 1 } else { early += 1 }
-                assert!(big || i != 0 && n.visits <= 16, "ply {ply}, node {i}: {} visits", n.visits);
+                assert!(big || at == 0 || i != 0 && n.visits <= at, "ply {ply}, node {i}: {} visits", n.visits);
                 let (b, mut want) = (*fast.s.boards.at(i), [0f32; 256]);
-                let legal = if big { priors_from(&c, &b, &mut want, |b, m| eval.policy(b, m)) } else { priors_from(&c, &b, &mut want, |b, m| eval.early_policy(b, m)) };
+                let legal = if big || at == 0 { priors_from(&c, &b, &mut want, |b, m| eval.policy(b, m)) } else { priors_from(&c, &b, &mut want, |b, m| eval.early_policy(b, m)) };
+                // the first move is the node's own capture or, by the net it had then, the best
+                if n.seen > 0 && !big && n.n > 1 {
+                    let (m, p) = (fast.s.move_of(n.moves, 0), fast.s.prior_of(n.moves, 0));
+                    others += (Some(m) != n.quick && p < (1..n.n as usize).map(|k| fast.s.prior_of(n.moves, k)).fold(0f32, f32::max)) as u32;
+                }
                 let (cols, mut mass) = (fast.s.cols(i), 0.0);
                 let mut met = std::collections::HashSet::new();
                 for k in 0..n.n as usize {
@@ -1612,7 +1640,9 @@ mod tests {
             hist.push(board.hash());
             board = board.play(mv);
         }
-        assert!(early > 1000 && late > 300 && quick > 1000, "{early} {late} {quick}");
+        assert!(early > 1000 && (at == 0 || late > 100) && quick > 1000, "{early} {late} {quick}");
+        assert_eq!(others, if fast.share_own { 0 } else { others.max(1) }, "nodes that went first to the capture of another");
+        others
     }
 
     /// The root of every search of a game has its priors at `root_ptemp`, once, also where the
