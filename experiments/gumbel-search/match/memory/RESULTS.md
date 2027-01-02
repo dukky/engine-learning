@@ -33,3 +33,5 @@ Peaks at 120+1, game by game (the replays do not think alike, so single games di
 * Race detector on the new code, with the limit: 0 warnings, 8 tests passed.
 * Speed, time after over time before, equal simulations: 1 thread 0.969 (1 game, all 10 searches alike); 4 threads 0.990 and 1.023; 8 threads 1.067 and 1.011.
   **Two games a row: 8 threads may be a few per cent slower. Open**, to be measured properly before a merge.
+  (`speed2.py` also went three plies on each time, so no tree was ever kept there: these say nothing about the step after a move. `speed3.py` with `speed8.sh`
+  goes two plies, 24 games, two builds of each engine in turns.)

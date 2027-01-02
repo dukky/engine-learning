@@ -1,0 +1,13 @@
+{
+ "_comment": "MATCHES.md, question 113, Hash 32 (stands for 256) against no limit. To start, only after the review's OK: copy to ci-opponents.json, commit without [skip ci], push.",
+ "max_parallel": 10,
+ "jobs": [
+  {
+   "name": "q113-32",
+   "script": "read skip shard <<< $(python3 -c \"import json,os; j=json.loads(os.environ['J']); print(j['skip'], j['shard'])\")\nlook() { printf 'uci\\n%sisready\\nposition startpos moves e2e4 c7c5 g1f3 d7d6\\ngo nodes 400000\\nquit\\n' \"$1\" | env MCTS_EDGES=1 $OURS | grep -E '^info string edges|^info depth' | tail -2 | sed 's/ time [0-9]*//; s/ nps [0-9]*//'; }\nn=$(look \"\"); w=$(look $'setoption name Hash value 4096\\n'); s=$(look $'setoption name Hash value 16\\n')\n[ -n \"$n\" ] && [ \"$n\" = \"$w\" ] || { echo \"a limit that is not reached changes the search\"; exit 1; }\n[ -n \"$s\" ] && [ \"$n\" != \"$s\" ] || { echo \"a small limit changes nothing\"; exit 1; }; echo \"none: ${n:0:200}\"; echo \"16 MB: ${s:0:200}\"\npython3 tc_match.py --a \"$OURS\" --a-option Hash=32 --b \"$OURS\" --nodes 300000 --openings ../../t80-bootstrap/openings-mem.txt --pairs 30 --skip $skip --concurrency 2 --pin \"0;2\" --jsonl games-q113-32-$shard.jsonl",
+   "pairs": 30,
+   "skip": 1200,
+   "shards": 10
+  }
+ ]
+}
