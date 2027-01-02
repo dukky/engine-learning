@@ -1,5 +1,5 @@
 {
- "_comment": "MATCHES.md, question 113, Hash 128 (stands for 1024) against no limit. To start, only after the review's OK: copy to ci-opponents.json, commit without [skip ci], push.",
+ "_comment": "MATCHES.md, question 113, Hash 128 (stands for 1024) against no limit. To start, only after the review's OK: copy to ci-opponents.json, commit without [skip ci], push. Second start, engine e614388.",
  "max_parallel": 10,
  "jobs": [
   {
