@@ -222,3 +222,8 @@ Two correction nets, one turn of the card of at most 20 minutes (`cuda/corr-0101
 **Price of W, first try** (run 53215447331): one runner of four ended, W +13.1% [+12.4, +13.8] of a simulation's time (null pair +0.3%, D +0.4%); the other three stopped at a position that was proven at once, a fault of the script. Measured again on four runners; the matches wait in the queue behind it. W's bar is set from that run before any score is looked at.
 
 **Price of W** (run 53218294221, four runners of different make, null pair within 0.1%): a simulation takes +12.5%, +9.6%, +6.4% and +6.2% longer, mean **8.7%, 13 Elo. So W's bar is +18**, D's +5 (D costs nothing: -0.3 to +0.1%). Written before any score of question 105 was looked at.
+
+**Result of question 105** (2 January 2027, run 53218364296, 2,000 games each, whole, no faults): **D +4 [-4, +13], W +0 [-9, +9]. Both under their bars (+5 and +18), closed;** own-K186n stays, nothing goes to the clock, `openings-x.txt` stays unused.
+- D missed by less than a point of Elo. It is *not shown*, not worthless: the match cannot tell +4 from 0 or from +10. No second look: that would be asking until the answer pleases.
+- W is the second wider net that gained nothing at equal simulations (own-A against own-B was the first), and it costs 13 Elo of time. With this recipe width is not where the gain lies; that does not say what another recipe would do.
+- So own-K186n's +17 came from fitting the correction to the net it corrects, not from size or amount of data. The next correction net is due when the Rustduck net here changes ("Standing practice").
