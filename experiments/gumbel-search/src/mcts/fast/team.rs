@@ -84,6 +84,9 @@ pub struct Counts {
     /// Values and policies that had to be computed.
     pub values: u64,
     pub policies: u64,
+    /// Under a limit: how often the least visited branches were let fall, and threads that ended the search because nothing could be had even so.
+    pub sweeps: u64,
+    pub full: u64,
 }
 
 /// What is counted of a move, or of the root.
@@ -296,6 +299,7 @@ struct Shared<'a> {
     piles: Vec<Mutex<Vec<u32>>>,
     /// For the one who makes room, and the visits below which a node was last emptied.
     broom: Mutex<()>,
+    sweeps: AtomicU32,
     below: &'a AtomicU32,
     /// For each thread a number that is odd while it writes plans for nodes through which its flight has ended (`make_room` waits for those).
     plans: Vec<Line>,
@@ -570,6 +574,7 @@ impl<'a> Shared<'a> {
             fallen: AtomicUsize::new(bin.fallen.len()),
             bin: Mutex::new(bin),
             broom: Mutex::new(()),
+            sweeps: AtomicU32::new(0),
             below,
             plans: (0..threads).map(|_| Line::default()).collect(),
             piles: (0..threads).map(|_| Mutex::default()).collect(),
@@ -714,6 +719,7 @@ impl<'a> Shared<'a> {
 
     /// The work of `make_room`; whether anything fell. (Others may have taken it again before the caller comes for it: then he comes back.)
     fn sweep(&self) -> bool {
+        self.sweeps.fetch_add(1, Relaxed);
         let mut got = Purse::new();
         let goal = self.free[0].load(Relaxed) / 10;
         let mut below = self.below.load(Relaxed).max(3);
@@ -1752,7 +1758,8 @@ impl<'a> Worker<'a> {
             self.climb(k);
             while self.done < k {
                 let Some(evaluated) = self.simulate() else {
-                    t.stop.store(true, Relaxed);
+                    // (the one reason that is no panic and no end of time)
+                    self.count.full += (!t.stop.swap(true, Relaxed) && !t.dead.load(Relaxed)) as u64;
                     break;
                 };
                 self.count.sims += 1;
@@ -2136,6 +2143,7 @@ impl TeamTree {
             c.again += w.count.again;
             c.values += w.count.values;
             c.policies += w.count.policies;
+            c.full += w.count.full;
         };
         if over {
             *purses[0].lock().unwrap() = w.purse;
@@ -2152,11 +2160,12 @@ impl TeamTree {
         for (pile, p) in t.piles.iter().zip(&purses) {
             p.lock().unwrap().fallen.append(&mut *pile.lock().unwrap());
         }
+        let sweeps = t.sweeps.load(Relaxed) as u64;
         let (used, locks, bin) = t.end();
         (self.locks, self.bin) = (locks, bin);
         self.purses = purses.into_iter().map(|p| p.into_inner().unwrap_or_else(|e| e.into_inner())).collect();
         self.s.set_len(used);
-        let count = total.into_inner().unwrap();
+        let count = Counts { sweeps, ..total.into_inner().unwrap() };
         self.leaf_evals += count.evals as u32;
         let mut r = self.report();
         r.elapsed_ms = self.start.elapsed().as_secs_f64() * 1000.0;
@@ -2496,7 +2505,7 @@ mod tests {
                 if count.sims == 0 {
                     return None;
                 }
-                assert!(count.sims == sims as u64 || t.s.nodes.at(0).head.proven != 0, "{count:?}");
+                assert!(count.full == 0 && (count.sims == sims as u64 || t.s.nodes.at(0).head.proven != 0), "{count:?}");
                 assert!(t.bytes() + t.seen.buf.len() * 64 <= mb << 20);
                 let n = check(&mut t).len();
                 emptied += ((t.root_visits() as usize) > 2 * n) as u32;
@@ -2552,7 +2561,7 @@ mod tests {
                 if count.sims == 0 {
                     return None;
                 }
-                assert!(count.sims == sims as u64 || t.s.nodes.at(0).head.proven != 0, "{count:?}");
+                assert!(count.full == 0 && (count.sims == sims as u64 || t.s.nodes.at(0).head.proven != 0), "{count:?}");
                 check(&mut t);
                 r.best_move
             });

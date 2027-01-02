@@ -240,6 +240,9 @@ impl Engine {
             let (rep, st) = tree.search(cfg, pos, hist, &mk, setup.threads, reuse);
             memstat(tree.kept, || tree.usage());
             let ms = t.elapsed().as_secs_f64() * 1000.0;
+            if st.full > 0 {
+                eprintln!("SEARCH ENDED EARLY: the tree is full and nothing could be let go, after {} simulations", st.sims);
+            }
             if rep.leaf_evals >= 64 && ms > 1.0 {
                 let r = rep.leaf_evals as f64 / ms;
                 self.rate = if self.rate <= 0.0 { r } else { 0.7 * self.rate + 0.3 * r };

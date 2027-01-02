@@ -169,8 +169,10 @@ def play(job):
         board.push(mv); moves.append(bm)
     use = {k: {"s": round(took[e], 2), "cpu": round(e.usage() - cpu0[e], 2), "mb": e.rss, "nps": sorted(nps[e])[len(nps[e]) // 2] if nps[e] else 0} for k, e in (("a", ea), ("b", eb))}
     ea.close(); eb.close()
+    early = {}  # searches that our engine gave up because its memory was full (it says so on stderr)
+    for k, e in (("a", ea), ("b", eb)): e.err.seek(0); early[k] = e.err.read().count(b"SEARCH ENDED EARLY")
     res_a = res_w if a_white else 1.0 - res_w
-    return {"start": start, "clock_left": {"a": round(clock[a_white], 2), "b": round(clock[not a_white], 2)}, "a_white": a_white, "res_a": res_a, "reason": reason, "plies": len(moves), "moves": moves, "ms": ms, "use": use,
+    return {"start": start, "clock_left": {"a": round(clock[a_white], 2), "b": round(clock[not a_white], 2)}, "a_white": a_white, "res_a": res_a, "reason": reason, "plies": len(moves), "moves": moves, "early": early, "ms": ms, "use": use,
             "nodes": {"a": sum(nodes_of[ea]), "b": sum(nodes_of[eb]), "moves_a": len(nodes_of[ea]), "moves_b": len(nodes_of[eb])}, "first_mover_a": (start_turn == chess.WHITE) == a_white}
 
 
